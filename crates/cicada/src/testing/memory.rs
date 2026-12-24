@@ -95,6 +95,8 @@ struct OutcomeRow {
     visible_until: Option<Timestamp>,
     keep_seq: Option<i64>,
     stripped: bool,
+    /// The latest copy an operator's retry sent.
+    retried_by: Option<MessageId>,
 }
 
 #[derive(Default)]
@@ -255,6 +257,46 @@ impl InMemoryStore {
         Ok(stored)
     }
 
+    fn enqueue_locked(&self, s: &mut State, message: OutgoingMessage, now: Timestamp) -> StoreResult<EnqueueResult> {
+        if self.is_id_in_use(s, &message.id, now) {
+            return Ok(EnqueueResult::Duplicate(message.id));
+        }
+        if !s.actors.contains_key(message.to.as_str()) {
+            return Ok(EnqueueResult::NoSuchInstance);
+        }
+        Ok(EnqueueResult::Enqueued(self.insert(s, message, now, false)?))
+    }
+
+    /// The visible outcomes `keep` takes, a page after `cursor` in the order of the outcomes listing.
+    fn outcome_page(
+        &self,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+        keep: impl Fn(&OutcomeRow) -> bool,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        check_limit(limit)?;
+        let after = cursor.map(support::decode_outcome_cursor).transpose()?;
+        self.locked(|s, now| {
+            let mut items: Vec<OutcomeRecord> = s
+                .outcomes
+                .values()
+                .filter(|r| self.is_visible(r, now) && keep(r))
+                .map(|r| &r.record)
+                .filter(|r| match &after {
+                    None => true,
+                    Some((at, id)) => {
+                        let f = time::to_micros(r.finished_at);
+                        f > *at || (f == *at && r.message_id.as_str() > id.as_str())
+                    }
+                })
+                .cloned()
+                .collect();
+            items.sort_by(|a, b| (a.finished_at, a.message_id.as_str()).cmp(&(b.finished_at, b.message_id.as_str())));
+            items.truncate(limit + 1);
+            Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+        })
+    }
+
     fn finish(
         &self,
         s: &mut State,
@@ -289,6 +331,7 @@ impl InMemoryStore {
                 visible_until: support::visible_until(&message, status, now),
                 keep_seq,
                 stripped: false,
+                retried_by: None,
             },
         );
         if let Some(count) = keep_last {
@@ -668,14 +711,26 @@ impl Backend for InMemoryStore {
     }
 
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
+        self.locked(|s, now| self.enqueue_locked(s, message, now))
+    }
+
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>> {
         self.locked(|s, now| {
-            if self.is_id_in_use(s, &message.id, now) {
-                return Ok(EnqueueResult::Duplicate(message.id));
+            if once && s.outcomes.get(original).is_none_or(|r| r.retried_by.is_some()) {
+                return Ok(None);
             }
-            if !s.actors.contains_key(message.to.as_str()) {
-                return Ok(EnqueueResult::NoSuchInstance);
+            let result = self.enqueue_locked(s, copy, now)?;
+            if let EnqueueResult::Enqueued(copy) = &result
+                && let Some(row) = s.outcomes.get_mut(original)
+            {
+                row.retried_by = Some(copy.id.clone());
             }
-            Ok(EnqueueResult::Enqueued(self.insert(s, message, now, false)?))
+            Ok(Some(result))
         })
     }
 
@@ -916,31 +971,21 @@ impl Backend for InMemoryStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        check_limit(limit)?;
-        let after = cursor.map(support::decode_outcome_cursor).transpose()?;
-        self.locked(|s, now| {
-            let mut items: Vec<OutcomeRecord> = s
-                .outcomes
-                .values()
-                .filter(|r| self.is_visible(r, now))
-                .map(|r| &r.record)
-                .filter(|r| {
-                    status.is_none_or(|status| r.status == status)
-                        && r.actor.has_prefix(prefix)
-                        && r.finished_at >= since
-                })
-                .filter(|r| match &after {
-                    None => true,
-                    Some((at, id)) => {
-                        let f = time::to_micros(r.finished_at);
-                        f > *at || (f == *at && r.message_id.as_str() > id.as_str())
-                    }
-                })
-                .cloned()
-                .collect();
-            items.sort_by(|a, b| (a.finished_at, a.message_id.as_str()).cmp(&(b.finished_at, b.message_id.as_str())));
-            items.truncate(limit + 1);
-            Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+        self.outcome_page(cursor, limit, |r| {
+            status.is_none_or(|status| r.record.status == status)
+                && r.record.actor.has_prefix(prefix)
+                && r.record.finished_at >= since
+        })
+    }
+
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(cursor, limit, |r| {
+            r.record.status == OutcomeStatus::Failed && r.retried_by.is_none() && r.record.actor.has_prefix(prefix)
         })
     }
 

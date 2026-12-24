@@ -76,13 +76,13 @@ async fn a_retry_by_filter_is_not_repeated_once_its_copy_ended_done_without_a_re
 
 ## Done when
 
-- [ ] The test above passes on every store: add the case to the conformance suite
+- [x] The test above passes on every store: add the case to the conformance suite
       (`crates/cicada/src/tests/conformance`) so that memory, SQLite and PostgreSQL run it.
-- [ ] A test with more failed and already retried messages than one page of the filter shows that a later call still
+- [x] A test with more failed and already retried messages than one page of the filter shows that a later call still
       reaches and retries the one failure behind them.
-- [ ] A test shows that a copy which failed again is retried by the next call, once.
-- [ ] The migration is appended, and a database of 0.40.2 opens and keeps its outcomes.
-- [ ] The guide text on bulk retry (`docs/operations.md` or `docs/guide/http.md`) says what "already retried" means.
+- [x] A test shows that a copy which failed again is retried by the next call, once.
+- [x] The migration is appended, and a database of 0.40.2 opens and keeps its outcomes.
+- [x] The guide text on bulk retry (`docs/operations.md` or `docs/guide/http.md`) says what "already retried" means.
 
 ## Check
 

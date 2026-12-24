@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 14.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 15.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -41,7 +41,12 @@
 //! its claims, and it cannot open the migrated database. Migration 14 is additive: it adds the tables of projections
 //! (ADR 0102), which a node of version 13 never reads or writes; but it deletes an actor without its projection data,
 //! whose rows then stay until a higher version of the projection completes, so every node runs schema 14 before any
-//! node declares a projection. Start the new nodes before stopping the old ones.
+//! node declares a projection. Migration 15 is additive: it adds the mark of a retried outcome; an operator's retry
+//! through a node of version 14 that keeps running sets no mark, so a later retry by filter sends that message again.
+//! It adds the column and fills the marks in within one transaction, so `outcomes` is locked (`ACCESS EXCLUSIVE`) until
+//! that commits: every read, send and commit of a running node that touches the table waits, and fails as unavailable
+//! after its socket timeout. The upgrade guide says what to do with a large table. Start the new nodes before stopping
+//! the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -258,6 +263,19 @@ const MIGRATIONS: &[&[&str]] = &[
         "CREATE INDEX projection_rows_source ON {s}.projection_rows (source)",
         "CREATE INDEX projection_rows_filters ON {s}.projection_rows USING gin (filters jsonb_path_ops)",
     ],
+    // 15: the mark of a retried outcome. `outcomes.retried_by` is the id of the latest copy an operator's retry sent,
+    // null for none. An outcome whose copy the store still holds, hidden or not, gets it here; no other message has a
+    // failed or cancelled one as its cause. No index: a retry by filter reads the failed outcomes in order. Additive
+    // (see the module docs).
+    &[
+        r#"ALTER TABLE {s}.outcomes ADD COLUMN retried_by text COLLATE "C""#,
+        "UPDATE {s}.outcomes SET retried_by = coalesce(
+    (SELECT min(m.id) FROM {s}.messages m WHERE m.caused_by = outcomes.message_id),
+    (SELECT min(o.message_id) FROM {s}.outcomes o WHERE o.caused_by = outcomes.message_id))
+WHERE status IN ('failed', 'cancelled') AND message_id IN (
+    SELECT caused_by FROM {s}.messages WHERE caused_by IS NOT NULL
+    UNION SELECT caused_by FROM {s}.outcomes WHERE caused_by IS NOT NULL)",
+    ],
 ];
 
 /// The schema version this code writes.
@@ -393,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_14() {
-        assert_eq!(VERSION, 14);
+    fn the_schema_is_at_version_15() {
+        assert_eq!(VERSION, 15);
     }
 }

@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 14: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 15: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -32,8 +32,9 @@
 //! and claims as before, as it does not check the registered hash in its claims, and it cannot open the migrated
 //! database. Migration 14 is additive: it adds the tables of projections (ADR 0102), which a node of version 13 never
 //! reads or writes; but it deletes an actor without its projection data, whose rows then stay until a higher version
-//! of the projection completes, so every node runs schema 14 before any node declares a projection. Start the new
-//! nodes before stopping the old ones.
+//! of the projection completes, so every node runs schema 14 before any node declares a projection. Migration 15 is
+//! additive: it adds the mark of a retried outcome; an operator's retry through a node of version 14 that keeps running
+//! sets no mark, so a later retry by filter sends that message again. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -271,6 +272,19 @@ SELECT address, type, state, version, epoch, lease_owner, lease_until, lease_mes
 )",
         "CREATE INDEX projection_rows_order ON projection_rows (name, version, ord, source, key)",
         "CREATE INDEX projection_rows_source ON projection_rows (source)",
+    ],
+    // 15: the mark of a retried outcome. `outcomes.retried_by` is the id of the latest copy an operator's retry sent,
+    // null for none. An outcome whose copy the store still holds, hidden or not, gets it here; no other message has a
+    // failed or cancelled one as its cause. No index: a retry by filter reads the failed outcomes in order. Additive
+    // (see the module docs).
+    &[
+        "ALTER TABLE outcomes ADD COLUMN retried_by TEXT",
+        "UPDATE outcomes SET retried_by = coalesce(
+    (SELECT min(m.id) FROM messages m WHERE m.caused_by = outcomes.message_id),
+    (SELECT min(o.message_id) FROM outcomes o WHERE o.caused_by = outcomes.message_id))
+WHERE status IN ('failed', 'cancelled') AND message_id IN (
+    SELECT caused_by FROM messages WHERE caused_by IS NOT NULL
+    UNION SELECT caused_by FROM outcomes WHERE caused_by IS NOT NULL)",
     ],
 ];
 

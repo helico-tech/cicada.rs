@@ -397,6 +397,20 @@ A deleted handler may continue briefly and perform external calls, but cannot co
 Large trees delete in one transaction: remove leaves first or raise the management node’s PostgreSQL transaction timeout
 if the removal cannot finish. Long removals can also block watchers’ renewals.
 
+### Retry after an incident
+
+`cicada retry messages --prefix TYPE/` (`POST /messages/bulk-retry` with a `prefix` or a `messageType`) sends every
+failed message under the prefix again, at most 1000 per call. Call it until `more` is false.
+
+It skips a message that was **already retried**: one for which a copy was accepted, by an earlier bulk retry or by
+`retry message ID`. The store records that on the failed outcome when it accepts the copy, and keeps it as long as the
+outcome. What happens to the copy does not matter: it may be waiting, done, or gone because its retention removed it. So
+you can call it again, or from two places at once, and no message is sent twice.
+
+- A copy that fails again is a new failed message. The next call retries the copy, once.
+- A retry by id (`retry message ID`, or `--id`) does not look at the mark. Each call sends another copy.
+- Cancelled messages are not matched by a filter. Retry them by id.
+
 ### The claim limit
 
 The default limit is 5 lost claims. A claim is counted lost when another claimant replaces it without a commit/release.

@@ -1834,41 +1834,48 @@ impl ActorSystem {
 
     /// Sends a message that ended `failed` or `cancelled` again (`POST /messages/{id}/retry`): a new message with a new
     /// id and `caused_by` the original, otherwise equal in target, type, payload, correlation id, headers, retry and
-    /// retention. A retry is not idempotent: every call sends another message. A stored payload nested deeper than
+    /// retention. A retry is not idempotent: every call sends another message. It marks the original as retried, so that
+    /// [`Self::bulk_retry`] with a filter skips it. A stored payload nested deeper than
     /// [`MAX_DEPTH`](super::limits::MAX_DEPTH) is not sent again: [`RetryResult::TooDeep`].
     pub async fn retry_message(&self, id: &MessageId) -> Result<RetryResult, OpError> {
+        let not_retryable = |state: &str| Ok(RetryResult::NotRetryable { state: state.to_owned() });
         let original = match self.inner.store.status(id).await? {
             None => return Ok(RetryResult::NotFound),
-            Some(MessageStatus::Pending(_)) => return Ok(RetryResult::NotRetryable { state: "pending".to_owned() }),
-            Some(MessageStatus::Running { .. }) => {
-                return Ok(RetryResult::NotRetryable { state: "running".to_owned() });
-            }
+            Some(MessageStatus::Pending(_)) => return not_retryable("pending"),
+            Some(MessageStatus::Running { .. }) => return not_retryable("running"),
             Some(MessageStatus::Finished(o)) => match o.status {
                 OutcomeStatus::Failed | OutcomeStatus::Cancelled => o.envelope,
-                status => return Ok(RetryResult::NotRetryable { state: status.wire_name().to_owned() }),
+                status => return not_retryable(status.wire_name()),
             },
         };
+        Ok(self.send_copy(original, false).await?.unwrap_or(RetryResult::NotFound))
+    }
+
+    /// Sends the copy of a finished message and marks its outcome as retried; `None` when `once` and it is marked
+    /// already or gone.
+    async fn send_copy(&self, original: Message, once: bool) -> Result<Option<RetryResult>, OpError> {
         if let Err(why) = limits::check_depth("payload", &original.payload) {
-            return Ok(RetryResult::TooDeep(why));
+            return Ok(Some(RetryResult::TooDeep(why)));
         }
         let to = original.to.clone();
-        let outgoing = OutgoingMessage {
+        let copy = OutgoingMessage {
             correlation_id: original.correlation_id,
             headers: original.headers,
             retry: original.retry,
             retention: original.retention,
-            caused_by: Some(original.id),
+            caused_by: Some(original.id.clone()),
             ..OutgoingMessage::new(original.to, original.message_type, original.payload)
         };
-        Ok(match self.inner.store.enqueue(outgoing).await? {
-            EnqueueResult::Enqueued(message) => {
+        Ok(match self.inner.store.enqueue_retry(&original.id, copy, once).await? {
+            Some(EnqueueResult::Enqueued(message)) => {
                 self.wake_up();
-                RetryResult::Accepted(message)
+                Some(RetryResult::Accepted(message))
             }
-            EnqueueResult::NoSuchInstance => RetryResult::NoSuchInstance(to),
-            EnqueueResult::Duplicate(id) => {
+            Some(EnqueueResult::NoSuchInstance) => Some(RetryResult::NoSuchInstance(to)),
+            Some(EnqueueResult::Duplicate(id)) => {
                 return Err(OpError::Store(StoreError::Corrupt(format!("the new message id {id} is already in use"))));
             }
+            None => None,
         })
     }
 
@@ -1913,9 +1920,11 @@ impl ActorSystem {
 
     /// Retries at most [`BULK_LIMIT`] messages (`POST /messages/bulk-retry`), each as [`Self::retry_message`] does;
     /// ones that are not eligible, also one whose payload is too deep, are skipped and not counted. With a filter it
-    /// walks the `failed` outcomes and also skips one already retried (it has a `caused_by` child), so that calling
-    /// again until `more` is false does not send a message twice. Not one transaction: a store failure half way reports
-    /// it as an error, with the work done so far kept.
+    /// walks the `failed` outcomes that no retry was sent for, by a filter or by id: sending the copy marks the outcome
+    /// in the same transaction, for as long as the outcome is kept and whatever becomes of the copy. So calling again
+    /// until `more` is false, or two calls at once, do not send a message twice; a copy that fails again is a failure
+    /// of its own, which the next call retries. Not one transaction: a store failure half way reports it as an error,
+    /// with the work done so far kept.
     pub async fn bulk_retry(&self, selection: BulkSelection) -> Result<BulkResult, OpError> {
         match selection {
             BulkSelection::Ids(ids) => {
@@ -1932,19 +1941,16 @@ impl ActorSystem {
                 let mut affected = 0;
                 let mut cursor = None;
                 loop {
-                    let page =
-                        self.outcomes(Some(OutcomeStatus::Failed), &prefix, None, cursor.as_ref(), BULK_LIMIT).await?;
-                    for outcome in page.items.iter().filter(|o| of_type(&message_type, &o.envelope.message_type)) {
-                        let retried = !self.inner.store.caused_by(&outcome.message_id, None, 1).await?.items.is_empty();
-                        if retried {
+                    let page = self.inner.store.unretried_failures(&prefix, cursor.as_ref(), BULK_LIMIT).await?;
+                    for outcome in page.items {
+                        if !of_type(&message_type, &outcome.envelope.message_type) {
                             continue;
                         }
-                        if affected < BULK_LIMIT as u64 {
-                            if matches!(self.retry_message(&outcome.message_id).await?, RetryResult::Accepted(_)) {
-                                affected += 1;
-                            }
-                        } else {
+                        if affected == BULK_LIMIT as u64 {
                             return Ok(BulkResult { affected, more: true });
+                        }
+                        if let Some(RetryResult::Accepted(_)) = self.send_copy(outcome.envelope, true).await? {
+                            affected += 1;
                         }
                     }
                     match page.next {

@@ -68,6 +68,7 @@ mod placement;
 mod projections;
 mod reschedule;
 mod retention;
+mod retry;
 mod robustness;
 mod s1_to_s10;
 mod turn_cancel;
@@ -93,6 +94,7 @@ pub mod cases {
     pub use super::projections::*;
     pub use super::reschedule::*;
     pub use super::retention::*;
+    pub use super::retry::*;
     pub use super::robustness::*;
     pub use super::s1_to_s10::*;
     pub use super::turn_cancel::*;
@@ -249,6 +251,11 @@ macro_rules! for_each_case {
             deliver_now_makes_a_delayed_message_due_at_once_with_a_new_seq,
             deliver_now_refuses_running_finished_and_unknown_messages,
             deliver_now_keeps_the_message_order_after_an_enqueue_following_it,
+            // retry.rs
+            retry_a_filter_does_not_send_again_what_its_copy_ended_without_a_record,
+            retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that_failed_enters_it,
+            retry_once_racing_from_many_nodes_sends_one_copy,
+            retry_of_an_absent_instance_or_outcome_marks_and_sends_nothing,
             // children.rs
             children_a_commit_creates_a_child_of_the_committing_actor_and_other_creates_have_no_parent,
             children_are_listed_by_parent_in_address_order_with_paging_and_only_direct_ones,
@@ -437,6 +444,7 @@ fn every_case_is_generated() {
         include_str!("projections.rs"),
         include_str!("reschedule.rs"),
         include_str!("retention.rs"),
+        include_str!("retry.rs"),
         include_str!("robustness.rs"),
         include_str!("turn_cancel.rs"),
         include_str!("type_versions.rs"),

@@ -49,6 +49,7 @@ pub enum Method {
     Unwatch,
     Watches,
     Enqueue,
+    EnqueueRetry,
     ClaimDue,
     Renew,
     Release,
@@ -61,6 +62,7 @@ pub enum Method {
     Purge,
     Status,
     Outcomes,
+    UnretriedFailures,
     CausedBy,
     Stats,
     SweepExpired,
@@ -77,7 +79,7 @@ pub enum Method {
 
 impl Method {
     /// Every method.
-    pub const ALL: [Method; 38] = [
+    pub const ALL: [Method; 40] = [
         Method::Now,
         Method::Register,
         Method::ListTypes,
@@ -92,6 +94,7 @@ impl Method {
         Method::Unwatch,
         Method::Watches,
         Method::Enqueue,
+        Method::EnqueueRetry,
         Method::ClaimDue,
         Method::Renew,
         Method::Release,
@@ -104,6 +107,7 @@ impl Method {
         Method::Purge,
         Method::Status,
         Method::Outcomes,
+        Method::UnretriedFailures,
         Method::CausedBy,
         Method::Stats,
         Method::SweepExpired,
@@ -733,6 +737,15 @@ impl Backend for FaultStore {
         self.gate(Method::Enqueue, || self.do_enqueue(message)).await
     }
 
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>> {
+        self.gate(Method::EnqueueRetry, || self.inner.enqueue_retry(original, copy, once)).await
+    }
+
     async fn claim_due(
         &self,
         types: &BTreeMap<TypeName, String>,
@@ -802,6 +815,15 @@ impl Backend for FaultStore {
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
         self.gate(Method::Outcomes, || self.inner.outcomes(status, prefix, since, cursor, limit)).await
+    }
+
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.gate(Method::UnretriedFailures, || self.inner.unretried_failures(prefix, cursor, limit)).await
     }
 
     async fn caused_by(

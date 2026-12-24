@@ -52,6 +52,13 @@ moves: a correction is a new version.
   `/out/transcript.jsonl`, and the node loaded it whole and built every line's JSON. A file over 32 MiB is now left
   unread and the events come from the stored log. Of each line only `seq` and `kind` are read, so an event nested too
   deeply for a JSON value, and one without a valid `time`, are now given instead of skipped.
+- `cicada` — A bulk retry with a filter (`cicada retry messages --prefix`, `POST /messages/bulk-retry`) could send a
+  message twice when the record of its first copy was gone, as with `Retention::REMOVE_ON_DONE`. The store now marks
+  the failed message when it accepts the copy, and the filter skips marked ones, without a query per failure. Two
+  calls at once send one copy. A retry by id sets the mark too and still sends a copy every time. Schema migration
+  15 adds the column `outcomes.retried_by`; it is additive, but a 0.40.2 node cannot open the migrated database, and
+  on PostgreSQL it locks the table `outcomes` while it runs, which running nodes wait for. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 
 ## 0.40.2 — 2026-12-14
 

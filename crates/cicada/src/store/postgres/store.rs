@@ -1263,6 +1263,22 @@ async fn insert(tx: &mut Tx, message: &OutgoingMessage, notification: bool) -> R
     Ok(Some(message.clone().into_message(deliver_at, seq, notification)))
 }
 
+/// Enqueues `message` under the row lock of its target.
+async fn enqueue_in(tx: &mut Tx, message: &OutgoingMessage) -> TxResult<EnqueueResult> {
+    let Some(t) = lock_actor(tx, message.to.as_str()).await? else {
+        return commit(if is_id_in_use(tx, &message.id).await? {
+            EnqueueResult::Duplicate(message.id.clone())
+        } else {
+            EnqueueResult::NoSuchInstance
+        });
+    };
+    let Some(stored) = insert(tx, message, false).await? else {
+        return Ok(Done::Rollback(EnqueueResult::Duplicate(message.id.clone())));
+    };
+    tx.notify(t);
+    commit(EnqueueResult::Enqueued(stored))
+}
+
 async fn refresh_next_due(tx: &mut Tx, addr: &str) -> Result<(), TxError> {
     sqlx::query(
         "UPDATE actors SET next_due_at = (SELECT min(deliver_at) FROM messages WHERE actor_address = $1) WHERE address = $1",
@@ -1298,7 +1314,7 @@ async fn finish(
             error = excluded.error, finished_at = excluded.finished_at, envelope = excluded.envelope,
             caused_by = excluded.caused_by,
             visible_until = excluded.visible_until, keep_last = excluded.keep_last,
-            keep_seq = excluded.keep_seq, stripped = excluded.stripped",
+            keep_seq = excluded.keep_seq, stripped = excluded.stripped, retried_by = NULL",
     )
     .bind(message.id.as_str())
     .bind(message.to.as_str())
@@ -1452,6 +1468,66 @@ async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>,
 
 fn commit<T>(value: T) -> TxResult<T> {
     Ok(Done::Commit(value))
+}
+
+impl PostgresStore {
+    /// A page of the visible outcomes: of one `status` or all, and only those no retry marked when `unretried`.
+    async fn outcome_page(
+        &self,
+        status: Option<OutcomeStatus>,
+        unretried: bool,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        check_limit(limit)?;
+        let after = cursor.map(support::decode_outcome_cursor).transpose()?;
+        let since = lower_bound(time::truncate(since));
+        transaction!(self, true, |tx| -> Page<OutcomeRecord> {
+            let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
+            // Without a status the condition is left out (a null status parameter would hide the partial index).
+            let base = concat!(
+                "SELECT ",
+                outcome_columns!(),
+                " FROM outcomes
+                 WHERE finished_at >= $1 AND ",
+                visible!(2, 3),
+                " AND actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)"
+            );
+            let status_filter = if status.is_some() { " AND status = $7" } else { "" };
+            let retry_filter = if unretried { " AND retried_by IS NULL" } else { "" };
+            let n = 6 + usize::from(status.is_some());
+            let sql = match &after {
+                None => {
+                    format!("{base}{status_filter}{retry_filter} ORDER BY finished_at, message_id LIMIT ${}", n + 1)
+                }
+                Some(_) => format!(
+                    "{base}{status_filter}{retry_filter} AND (finished_at, message_id) > (${}, ${}) \
+                     ORDER BY finished_at, message_id LIMIT ${}",
+                    n + 1,
+                    n + 2,
+                    n + 3
+                ),
+            };
+            let mut query = sqlx::query(AssertSqlSafe(sql))
+                .bind(since)
+                .bind(cutoff)
+                .bind(now)
+                .bind(prefix)
+                .bind(upper_bound(prefix))
+                .bind(prefix);
+            if let Some(status) = status {
+                query = query.bind(status.wire_name());
+            }
+            if let Some((at, id)) = &after {
+                query = query.bind(lower_bound(time::from_micros(*at))).bind(id.clone());
+            }
+            let rows = query.bind(limit as i64 + 1).fetch_all(&mut *tx.c).await?;
+            let outcomes = rows.iter().map(outcome).collect::<Result<Vec<_>, _>>()?;
+            commit(support::page_of(outcomes, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+        })
+    }
 }
 
 #[async_trait]
@@ -1655,19 +1731,44 @@ impl Backend for PostgresStore {
     // ---- mailbox ----
 
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
-        transaction!(self, false, |tx| -> EnqueueResult {
-            let Some(t) = lock_actor(tx, message.to.as_str()).await? else {
-                return commit(if is_id_in_use(tx, &message.id).await? {
-                    EnqueueResult::Duplicate(message.id.clone())
-                } else {
-                    EnqueueResult::NoSuchInstance
-                });
-            };
-            let Some(stored) = insert(tx, &message, false).await? else {
-                return Ok(Done::Rollback(EnqueueResult::Duplicate(message.id.clone())));
-            };
-            tx.notify(t);
-            commit(EnqueueResult::Enqueued(stored))
+        transaction!(self, false, |tx| -> EnqueueResult { enqueue_in(tx, &message).await })
+    }
+
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>> {
+        transaction!(self, false, |tx| -> Option<EnqueueResult> {
+            if once {
+                // The copy goes to the actor of the original, so its row lock makes concurrent retries take turns.
+                let locked = lock_actor(tx, copy.to.as_str()).await?.is_some();
+                let unmarked: Option<i32> =
+                    sqlx::query_scalar("SELECT 1 FROM outcomes WHERE message_id = $1 AND retried_by IS NULL")
+                        .bind(original.as_str())
+                        .fetch_optional(&mut *tx.c)
+                        .await?;
+                if unmarked.is_none() {
+                    return commit(None);
+                }
+                // Without a row there was nothing to take turns on, also when the actor was created again by now.
+                if !locked {
+                    return commit(Some(EnqueueResult::NoSuchInstance));
+                }
+            }
+            let done = enqueue_in(tx, &copy).await?;
+            if let Done::Commit(EnqueueResult::Enqueued(copy)) = &done {
+                sqlx::query("UPDATE outcomes SET retried_by = $1 WHERE message_id = $2")
+                    .bind(copy.id.as_str())
+                    .bind(original.as_str())
+                    .execute(&mut *tx.c)
+                    .await?;
+            }
+            Ok(match done {
+                Done::Commit(result) => Done::Commit(Some(result)),
+                Done::Rollback(result) => Done::Rollback(Some(result)),
+            })
         })
     }
 
@@ -2065,49 +2166,16 @@ impl Backend for PostgresStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        check_limit(limit)?;
-        let after = cursor.map(support::decode_outcome_cursor).transpose()?;
-        let since = lower_bound(time::truncate(since));
-        transaction!(self, true, |tx| -> Page<OutcomeRecord> {
-            let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
-            // Without a status the condition is left out (a null status parameter would hide the partial index).
-            let base = concat!(
-                "SELECT ",
-                outcome_columns!(),
-                " FROM outcomes
-                 WHERE finished_at >= $1 AND ",
-                visible!(2, 3),
-                " AND actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)"
-            );
-            let status_filter = if status.is_some() { " AND status = $7" } else { "" };
-            let n = 6 + usize::from(status.is_some());
-            let sql = match &after {
-                None => format!("{base}{status_filter} ORDER BY finished_at, message_id LIMIT ${}", n + 1),
-                Some(_) => format!(
-                    "{base}{status_filter} AND (finished_at, message_id) > (${}, ${}) \
-                     ORDER BY finished_at, message_id LIMIT ${}",
-                    n + 1,
-                    n + 2,
-                    n + 3
-                ),
-            };
-            let mut query = sqlx::query(AssertSqlSafe(sql))
-                .bind(since)
-                .bind(cutoff)
-                .bind(now)
-                .bind(prefix)
-                .bind(upper_bound(prefix))
-                .bind(prefix);
-            if let Some(status) = status {
-                query = query.bind(status.wire_name());
-            }
-            if let Some((at, id)) = &after {
-                query = query.bind(lower_bound(time::from_micros(*at))).bind(id.clone());
-            }
-            let rows = query.bind(limit as i64 + 1).fetch_all(&mut *tx.c).await?;
-            let outcomes = rows.iter().map(outcome).collect::<Result<Vec<_>, _>>()?;
-            commit(support::page_of(outcomes, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
-        })
+        self.outcome_page(status, false, prefix, since, cursor, limit).await
+    }
+
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, cursor, limit).await
     }
 
     async fn caused_by(

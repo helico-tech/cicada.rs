@@ -780,6 +780,15 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.enqueue(message).await
     }
 
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>> {
+        self.inner.enqueue_retry(original, copy, once).await
+    }
+
     async fn claim_due(
         &self,
         types: &BTreeMap<TypeName, String>,
@@ -837,6 +846,15 @@ impl<F: Faults> Backend for Faulty<F> {
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
         self.inner.outcomes(status, prefix, since, cursor, limit).await
+    }
+
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.inner.unretried_failures(prefix, cursor, limit).await
     }
 
     async fn caused_by(

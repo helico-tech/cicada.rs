@@ -120,6 +120,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A11. A client that is still sending a body over the limit can see a broken pipe instead of the 413.
   `crates/cicada-client/src/turns.rs` may then take a report that is too large for an unavailable server and send it
   again; not checked with a worker.
+- 2026-12-24, A01. The upgrade guide's `SELECT count(*) FROM outcomes` works as written only for the default schema;
+  with `PostgresOptions::schema` the table needs its schema in front. `docs/guide/http.md:251` is longer than 120
+  columns.
 
 ## Log
 
@@ -144,3 +147,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   grant is kept and told again, and no permit leaks.
 - 2026-12-24, A11. The command line shows control characters in stored text escaped, so a message id cannot drive the
   terminal; `serve` takes `--max-body` (`CICADA_MAX_BODY`).
+- 2026-12-24, A01. A bulk retry with a filter sends each failed message once, however often and from however many
+  places it runs; migration 15 marks what was retried.

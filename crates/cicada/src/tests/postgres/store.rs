@@ -498,6 +498,61 @@ async fn blocked_by(probe: &mut sqlx::PgConnection, pid: i32) -> Vec<i32> {
         .unwrap()
 }
 
+/// Two retries by filter find the actor of a failed message deleted, and it is created again before either writes. With
+/// no row to lock they do not take turns, so neither may send a copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn retries_that_found_no_actor_send_nothing_when_it_is_created_again_before_they_end() {
+    use crate::store::MessageId;
+
+    let db = test_db!("retry");
+    let store = db.open().await;
+    store.register(crate::tests::conformance::type_def(&type_name(), "test")).await.unwrap();
+    let a = addr("pg/a");
+    store.create(&a, json!({}), None).await.unwrap();
+    let message = OutgoingMessage::new(a.clone(), "T", json!(1));
+    let original = message.id.clone();
+    assert!(matches!(store.enqueue(message).await.unwrap(), EnqueueResult::Enqueued(_)));
+    let node = NodeId::new("n").unwrap();
+    let claim = store.claim_due(&types(type_name()), &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
+    let failure = CommitRequest::new(a.clone(), claim.epoch, original.clone(), TurnOutcome::Failed("boom".into()));
+    assert!(matches!(store.commit(failure).await.unwrap(), CommitResult::Committed { .. }));
+    store.delete(&a, &MessageId::random()).await.unwrap();
+
+    // The probe holds the table of outcomes, so both retries wait on it after they looked for the actor.
+    let mut probe = db.connect().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; LOCK TABLE \"{}\".outcomes IN ACCESS EXCLUSIVE MODE",
+        db.schema
+    )))
+    .execute(&mut probe)
+    .await
+    .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+    let retries: Vec<_> = (0..2)
+        .map(|_| {
+            let (store, original) = (store.clone(), original.clone());
+            let copy = OutgoingMessage::new(a.clone(), "T", json!(1));
+            tokio::spawn(async move { store.enqueue_retry(&original, copy, true).await.unwrap() })
+        })
+        .collect();
+    timeout(Duration::from_secs(30), async {
+        while blocked_by(&mut probe, pid).await.len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both retries wait on the probe");
+    store.create(&a, json!({}), None).await.unwrap();
+    sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();
+
+    for retry in join_all(retries).await {
+        assert_eq!(retry.unwrap(), Some(EnqueueResult::NoSuchInstance));
+    }
+    assert!(store.pending(&a, None, 10).await.unwrap().items.is_empty(), "no copy was sent");
+    assert_eq!(store.unretried_failures("", None, 10).await.unwrap().items.len(), 1, "the next call retries it");
+    db.cleanup().await;
+}
+
 /// Polls until `pid` blocks one backend, for at most 30 seconds, and returns that backend; fails with the answer of
 /// `task` when it ends before it waits.
 async fn wait_blocked<T: std::fmt::Debug>(

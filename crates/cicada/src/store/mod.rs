@@ -239,6 +239,18 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// outcome is a duplicate; a message to an absent instance is refused.
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult>;
 
+    /// Enqueues `copy`, an operator's retry of the finished message `original`, as [`Self::enqueue`] does, and in the
+    /// same transaction marks the outcome of `original` with the id of the copy, which leaves it out of
+    /// [`Self::unretried_failures`]. The mark lives as long as the outcome, whatever becomes of the copy. With `once`
+    /// the answer is `None`, and nothing is written, when that outcome is marked already or gone; without it a marked
+    /// outcome gets the new mark.
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>>;
+
     /// Claims up to `limit` instances of `types` that have a due head message and no valid lease, for `node`. `types`
     /// maps each type name to the contract hash of the claimer: an instance is claimed only when its type is registered
     /// with that hash, checked in the claim itself (ADR 0100), so a claimer with an older contract claims nothing of a
@@ -318,6 +330,14 @@ pub(crate) trait Backend: Send + Sync + 'static {
         status: Option<OutcomeStatus>,
         prefix: &str,
         since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>>;
+
+    /// The `failed` outcomes [`Self::outcomes`] lists under `prefix`, without those [`Self::enqueue_retry`] marked.
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>>;

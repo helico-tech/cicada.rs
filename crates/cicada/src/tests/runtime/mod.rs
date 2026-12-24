@@ -5,6 +5,7 @@ pub(crate) mod common;
 
 mod actor_type;
 mod after_handler;
+pub(crate) mod bulk_retry;
 mod changes;
 mod claim_limit;
 mod dispatch_loop;

@@ -1129,3 +1129,65 @@ async fn a_send_to_an_actor_whose_type_is_not_registered_answers_no_such_type_an
     sender.stop().await;
     store.close().await;
 }
+
+/// Migration 15 adds the mark of a retried outcome: a database of schema version 14 (0.40.2) opens at 15 with its
+/// outcomes, and a failure whose copy the store still holds, also hidden, counts as retried.
+#[tokio::test]
+async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_marked() {
+    let db = Db::at_version(14).await;
+    db.exec(
+        "INSERT INTO actors (address, type, state, version, epoch, next_due_at, created_at)
+            VALUES ('notes/a', 'notes', '{}', 1, 1, 0, 0)",
+        &[],
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO messages (id, actor_address, seq, type, payload, headers, deliver_at, caused_by)
+            VALUES ('waiting-copy', 'notes/a', 9, 'Note', '{}', '{}', 0, 'waiting')",
+        &[],
+    )
+    .await
+    .unwrap();
+    // The copy of `hidden` ended done and is kept only for dedup; `sent` came from the turn of `done`.
+    for (id, status, caused_by, visible_until) in [
+        ("waiting", "failed", None, None),
+        ("hidden", "failed", None, None),
+        ("hidden-copy", "done", Some("hidden"), Some("0")),
+        ("open", "failed", None, None),
+        ("done", "done", None, None),
+        ("sent", "failed", Some("done"), None),
+    ] {
+        let message = OutgoingMessage {
+            id: crate::store::MessageId::new(id).unwrap(),
+            ..OutgoingMessage::new(address("notes/a"), "Note", json!({}))
+        };
+        let envelope = support::envelope_to_json(&message.into_message(time::from_micros(0), 1, false));
+        db.exec(
+            "INSERT INTO outcomes (message_id, actor_address, status, finished_at, envelope, caused_by, visible_until)
+                VALUES (?, 'notes/a', ?, ?, ?, nullif(?, ''), CAST(nullif(?, '') AS INTEGER))",
+            &[
+                id,
+                status,
+                &now_micros(),
+                &envelope.to_string(),
+                caused_by.unwrap_or_default(),
+                visible_until.unwrap_or_default(),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let kept = store.outcomes(None, "notes/", time::from_micros(0), None, 10).await.unwrap().items;
+    assert_eq!(kept.len(), 5, "every visible outcome is kept: {kept:?}");
+    let marks = "SELECT message_id || '=' || retried_by FROM outcomes WHERE retried_by IS NOT NULL ORDER BY 1";
+    assert_eq!(Db::texts(&db.file, marks).await, ["hidden=hidden-copy", "waiting=waiting-copy"]);
+    let left = store.unretried_failures("notes/", None, 10).await.unwrap().items;
+    let mut left: Vec<_> = left.iter().map(|o| o.message_id.as_str()).collect();
+    left.sort();
+    assert_eq!(left, ["open", "sent"]);
+    store.close().await;
+}

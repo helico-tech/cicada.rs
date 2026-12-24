@@ -758,6 +758,44 @@ async fn a_database_of_schema_version_13_is_opened_and_its_actors_get_projection
     .await;
 }
 
+/// Migration 15 adds the mark of a retried outcome: a database of schema version 14 (0.40.2) opens at 15 with its
+/// outcomes, and a failure whose copy the store still holds, also hidden, counts as retried.
+#[tokio::test]
+async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_marked() {
+    Old::run(14, async |db| {
+        // The copy of `hidden` ended done and is kept only for dedup; `sent` came from the turn of `done`.
+        db.exec(
+            r#"INSERT INTO {s}.actors (address, type, state, version, epoch, next_due_at, created_at)
+                VALUES ('notes/a', 'notes', '{}', 1, 1, now(), now());
+               INSERT INTO {s}.messages (id, actor_address, seq, type, payload, headers, deliver_at, caused_by)
+                VALUES ('waiting-copy', 'notes/a', 9, 'Note', '{}', '{}', now(), 'waiting');
+               INSERT INTO {s}.outcomes
+                (message_id, actor_address, status, finished_at, envelope, caused_by, visible_until)
+                SELECT id, 'notes/a', status, now(), jsonb_build_object('id', id, 'to', 'notes/a', 'type', 'Note',
+                       'payload', '{}'::jsonb, 'deliverAt', '2026-01-01T00:00:00Z', 'seq', 1), caused_by, hidden
+                FROM (VALUES ('waiting', 'failed', NULL, NULL), ('hidden', 'failed', NULL, NULL),
+                             ('hidden-copy', 'done', 'hidden', '2026-01-01T00:00:00Z'::timestamptz),
+                             ('open', 'failed', NULL, NULL), ('done', 'done', NULL, NULL),
+                             ('sent', 'failed', 'done', NULL)) AS o (id, status, caused_by, hidden)"#,
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let kept = store.outcomes(None, "notes/", time::from_micros(0), None, 10).await.unwrap().items;
+        let left = store.unretried_failures("notes/", None, 10).await.unwrap().items;
+        store.close().await;
+        assert_eq!(kept.len(), 5, "every visible outcome is kept: {kept:?}");
+        let marks = "SELECT message_id || '=' || retried_by FROM {s}.outcomes WHERE retried_by IS NOT NULL ORDER BY 1";
+        assert_eq!(db.texts(marks).await, ["hidden=hidden-copy", "waiting=waiting-copy"]);
+        let mut left: Vec<_> = left.iter().map(|o| o.message_id.as_str()).collect();
+        left.sort();
+        assert_eq!(left, ["open", "sent"]);
+    })
+    .await;
+}
+
 fn expect_finished(status: Option<MessageStatus>) -> OutcomeRecord {
     match status {
         Some(MessageStatus::Finished(outcome)) => outcome,

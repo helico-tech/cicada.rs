@@ -263,6 +263,15 @@ impl Backend for Store {
         self.backend.enqueue(message).await
     }
 
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>> {
+        self.backend.enqueue_retry(original, copy, once).await
+    }
+
     async fn claim_due(
         &self,
         types: &BTreeMap<TypeName, String>,
@@ -332,6 +341,15 @@ impl Backend for Store {
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
         self.backend.outcomes(status, prefix, since, cursor, limit).await
+    }
+
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.backend.unretried_failures(prefix, cursor, limit).await
     }
 
     async fn caused_by(

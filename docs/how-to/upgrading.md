@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 14 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 15 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -280,6 +280,23 @@ migrated database.
 is a `400`. `ActorClient` leaves absent optional fields out of request bodies (no `"retry": null`), so a new client
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
+
+## Upgrade to 0.41.0
+
+**Migration 15 adds the mark of a retried message and is additive**: start new nodes first, then stop old ones, and do
+not restart 0.40.2 nodes against the migrated schema. It adds the column `outcomes.retried_by` and marks the failed and
+cancelled messages whose copy the store still holds.
+
+On PostgreSQL the migration locks the table `outcomes` until it is done. Sends, turn commits and reads of a message's
+status on the running nodes wait for it, and one that waits longer than the socket timeout (30 s by default) fails as
+unavailable. The time grows with the number of rows in `outcomes`, so:
+
+- Start the first new node at a quiet moment.
+- With a large table, do not roll: stop every old node, start one new node, wait until it is ready, then start the
+  rest. To see how large the table is, run `SELECT count(*) FROM outcomes`.
+
+Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
+[bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.
 
 ## Upgrade to 0.40.1
 

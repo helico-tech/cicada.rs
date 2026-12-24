@@ -991,6 +991,74 @@ impl SqliteStore {
         Ok(stored)
     }
 
+    /// A page of the visible outcomes: of one `status` or all, and only those no retry marked when `unretried`.
+    async fn outcome_page(
+        &self,
+        status: Option<OutcomeStatus>,
+        unretried: bool,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        check_limit(limit)?;
+        let (after_at, after_id) =
+            cursor.map(support::decode_outcome_cursor).transpose()?.unwrap_or((i64::MIN, String::new()));
+        let mut tx = self.read().await?;
+        let now = tx.now;
+        // Without a status the condition is left out, so that `outcomes_failures` or `outcomes_finished` serves the order.
+        let sql = format!(
+            concat!(
+                "SELECT ",
+                outcome_columns!(),
+                " FROM outcomes
+             WHERE {}{}finished_at >= ? AND ",
+                visible!(),
+                " AND substr(actor_address, 1, ?) = ?
+               AND (finished_at > ? OR (finished_at = ? AND message_id > ?))
+             ORDER BY finished_at, message_id LIMIT ?"
+            ),
+            if status.is_some() { "status = ? AND " } else { "" },
+            if unretried { "retried_by IS NULL AND " } else { "" }
+        );
+        let mut query = sqlx::query(AssertSqlSafe(sql));
+        if let Some(status) = status {
+            query = query.bind(status.wire_name());
+        }
+        let result = fetch_all(
+            tx.conn(),
+            query
+                .bind(micros(since))
+                .bind(self.cutoff(now))
+                .bind(micros(now))
+                .bind(prefix_len(prefix))
+                .bind(prefix)
+                .bind(after_at)
+                .bind(after_at)
+                .bind(after_id.as_str())
+                .bind(limit as i64 + 1),
+            rows::outcome,
+        )
+        .await
+        .map(|items| support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)));
+        tx.end(result).await
+    }
+
+    async fn enqueue_in(
+        &self,
+        c: &mut SqliteConnection,
+        message: OutgoingMessage,
+        now: Timestamp,
+    ) -> StoreResult<EnqueueResult> {
+        if self.is_id_in_use(c, &message.id, now).await? {
+            return Ok(EnqueueResult::Duplicate(message.id));
+        }
+        if !Self::actor_exists(c, message.to.as_str()).await? {
+            return Ok(EnqueueResult::NoSuchInstance);
+        }
+        Ok(EnqueueResult::Enqueued(self.insert(c, message, now, false).await?))
+    }
+
     async fn finish(
         &self,
         c: &mut SqliteConnection,
@@ -1018,7 +1086,7 @@ impl SqliteStore {
                     error = excluded.error, finished_at = excluded.finished_at, envelope = excluded.envelope,
                     caused_by = excluded.caused_by,
                     visible_until = excluded.visible_until, keep_last = excluded.keep_last,
-                    keep_seq = excluded.keep_seq, stripped = excluded.stripped",
+                    keep_seq = excluded.keep_seq, stripped = excluded.stripped, retried_by = NULL",
             )
             .bind(message.id.as_str())
             .bind(message.to.as_str())
@@ -1760,15 +1828,32 @@ impl Backend for SqliteStore {
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
         let mut tx = self.write().await?;
         let now = tx.now;
+        let result = self.enqueue_in(tx.conn(), message, now).await;
+        tx.end(result).await
+    }
+
+    async fn enqueue_retry(
+        &self,
+        original: &MessageId,
+        copy: OutgoingMessage,
+        once: bool,
+    ) -> StoreResult<Option<EnqueueResult>> {
+        let mut tx = self.write().await?;
+        let now = tx.now;
         let result = async {
             let c = tx.conn();
-            if self.is_id_in_use(c, &message.id, now).await? {
-                return Ok(EnqueueResult::Duplicate(message.id));
+            if once {
+                let unmarked = sqlx::query("SELECT 1 FROM outcomes WHERE message_id = ? AND retried_by IS NULL");
+                if fetch_optional(c, unmarked.bind(original.as_str())).await?.is_none() {
+                    return Ok(None);
+                }
             }
-            if !Self::actor_exists(c, message.to.as_str()).await? {
-                return Ok(EnqueueResult::NoSuchInstance);
+            let result = self.enqueue_in(c, copy, now).await?;
+            if let EnqueueResult::Enqueued(copy) = &result {
+                let mark = sqlx::query("UPDATE outcomes SET retried_by = ? WHERE message_id = ?");
+                execute(c, mark.bind(copy.id.as_str()).bind(original.as_str())).await?;
             }
-            Ok(EnqueueResult::Enqueued(self.insert(c, message, now, false).await?))
+            Ok(Some(result))
         }
         .await;
         tx.end(result).await
@@ -1961,46 +2046,16 @@ impl Backend for SqliteStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        check_limit(limit)?;
-        let (after_at, after_id) =
-            cursor.map(support::decode_outcome_cursor).transpose()?.unwrap_or((i64::MIN, String::new()));
-        let mut tx = self.read().await?;
-        let now = tx.now;
-        // Without a status the condition is left out, so that `outcomes_failures` or `outcomes_finished` serves the order.
-        let sql = format!(
-            concat!(
-                "SELECT ",
-                outcome_columns!(),
-                " FROM outcomes
-             WHERE {}finished_at >= ? AND ",
-                visible!(),
-                " AND substr(actor_address, 1, ?) = ?
-               AND (finished_at > ? OR (finished_at = ? AND message_id > ?))
-             ORDER BY finished_at, message_id LIMIT ?"
-            ),
-            if status.is_some() { "status = ? AND " } else { "" }
-        );
-        let mut query = sqlx::query(AssertSqlSafe(sql));
-        if let Some(status) = status {
-            query = query.bind(status.wire_name());
-        }
-        let result = fetch_all(
-            tx.conn(),
-            query
-                .bind(micros(since))
-                .bind(self.cutoff(now))
-                .bind(micros(now))
-                .bind(prefix_len(prefix))
-                .bind(prefix)
-                .bind(after_at)
-                .bind(after_at)
-                .bind(after_id.as_str())
-                .bind(limit as i64 + 1),
-            rows::outcome,
-        )
-        .await
-        .map(|items| support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)));
-        tx.end(result).await
+        self.outcome_page(status, false, prefix, since, cursor, limit).await
+    }
+
+    async fn unretried_failures(
+        &self,
+        prefix: &str,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, cursor, limit).await
     }
 
     async fn caused_by(
