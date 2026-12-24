@@ -133,16 +133,16 @@ TMPDIR=~/.cache/cicada-tmp CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 
 Colima gives containers the name `host.docker.internal`, as Docker Desktop and OrbStack do.
 
-The test waits for another run, builds the image (`docker build -f sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images
-(the `command`, `claude-code` and `door` targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose
-build installs curl from Debian's apt mirror and so needs network access), removes
-leftovers of an aborted run, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
+The test waits for another run, removes leftovers of an aborted run, builds the image (`docker build -f
+sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images (the `command`, `claude-code` and `door`
+targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose build installs curl from Debian's apt mirror
+and so needs network access), starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
 under load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again,
 full cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores, agent runs), and always
-removes every container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C.
-Every test is bounded by 4 minutes. A run takes about 3 minutes (170–180 s; plus the first image builds, which compile
-the workspace and `cicada-sandbox` in Docker). `--nocapture` shows progress (`E2E: PASS …` per test); without it the
-output appears only when the suite fails.
+removes every container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C. Every
+test is bounded by 4 minutes. A run takes about 8 minutes, plus the first image builds, which compile the workspace and
+`cicada-sandbox` in Docker. `--nocapture` shows progress (`E2E: PASS …` per test); without it the output appears only
+when the suite fails.
 
 Container logs of every run are saved to `target/e2e-logs/` before teardown (`compose-<time>.log`,
 `sqlite-<time>.log`, `executor-<time>.log`).

@@ -508,10 +508,10 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 
 - `const TYPE` and `type Request` (serde and `JsonSchema`; its schema is part of the contract, so the HTTP door checks
   it).
-- `const VERSION: u32`, optional (default 1), is the type's [version](core.md#change-a-type): raise it
-  when `Request` changes, so a node with the new code takes the type over. `cicada_containers::CONTAINER_VERSION` is
-  the base version, the version of Cicada's part of the contract (`ContainerMsg` and `ContainerState`): Cicada raises
-  it, a host never does. A job without a `VERSION` keeps its hash. The test job `RaisedJob` in
+- `const VERSION: u32`, optional (default 1), is the type's [version](core.md#change-a-type): raise it when `Request`
+  changes, so a node with the new code takes the type over. `cicada_containers::CONTAINER_VERSION` is the base version,
+  the version of Cicada's part of the contract (`ContainerMsg` and `ContainerState`): Cicada raises it, a host never
+  does. A job without a `VERSION` keeps its hash as long as `CONTAINER_VERSION` stays 0. The test job `RaisedJob` in
   [actor.rs](../../crates/cicada-containers/tests/actor.rs) sets it.
 - `spec(name, request)` returns the `ContainerSpec`. The actor sets the spec's name to `name`.
 - `inputs(name, request)`, optional, returns `Inputs { dirs, files }`: folders and files the container gets between
@@ -959,6 +959,8 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
     `Stop` or `Remove` comes or the deadline passes. It reads nothing of it.
   - While its [log and outputs are stored](#outputs-at-the-end): the end keeps its outcome, code and `logs`, and
     `outputs.error` says that the name is taken. Nothing of the other container is stored.
+  - After its end was recorded: the end does not say it. With a [retention](#retention), the actor then deletes what
+    the store holds under the name when the time comes, the other job's outputs included.
 
   The check and the calls after it are separate: a name that changes hands between them, within one poll, is not seen.
 - **Never reuse a key**, also after a delete: a new actor under an old key adopts the old container and reports its

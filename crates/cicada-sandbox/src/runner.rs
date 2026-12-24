@@ -447,9 +447,9 @@ async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink
     let text = format!("Checking out {commit} from {}", from.display());
     sink.emit(Draft::new(EventBody::Progress { text, stream: Stream::Out }))
         .map_err(|error| Failure::Runner(error.to_string()))?;
-    let git = Git::new().map_err(|error| Failure::Runner(format!("cannot create git's home: {error}")))?;
+    let git = Git::new(from).map_err(|error| Failure::Runner(format!("cannot prepare git's home: {error}")))?;
     let cannot_clone = |why: String| Failure::BadInput(format!("cannot clone {}: {}", from.display(), cut(&why)));
-    git.clone(&["--no-hardlinks"], from, work).await.map_err(cannot_clone)?;
+    git.clone(&["--no-hardlinks"], work).await.map_err(cannot_clone)?;
     let cannot_check_out = |why: String| Failure::BadInput(format!("cannot check out {commit}: {}", cut(&why)));
     // The full id, before the program: the step's clone of the mirror has its branches, so a short id or a branch with
     // a hex name could name another commit there.

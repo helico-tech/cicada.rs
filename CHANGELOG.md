@@ -149,6 +149,10 @@ moves: a correction is a new version.
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild
   your agent images to get the fix, as the runner is in them.
+- `cicada-sandbox` — A checkout whose git config the runner could not write, as on a full `/tmp`, ended the run
+  `badInput`, as if the repository were at fault. It ends `runnerFailed` now. Rebuild the agent images.
+- `cicada-agents` — An unknown key under the catalog's `llm` is answered with the keys `llm` has, without the three that
+  moved to `door`. The text of an `LlmError` says "the door section" when that is where the fault is.
 - `cicada-sandbox` — Nine large requests at once could take a run's door past its memory and kill it: the door read a
   body of up to 32 MiB before the request had one of its 8 places. It now takes the place first. A door that was killed
   also lost the cost of up to 8 requests under way; what they started at now stays in `usage.json`. Rebuild your door

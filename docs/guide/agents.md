@@ -161,7 +161,8 @@ before the policy, and `llm.missing`, `llm.invalid`, `egress.invalid`, `egress.d
   target, with a `CatalogError` that names the entry. A mount that a spec names twice is mounted once.
 - A mounted repository may belong to any user, as long as the run's user can read it. The runner tells git to trust it
   for its own clones of it, and trusts no other repository. The agent's program gets no such trust: to
-  use git on the mount itself, it adds the mount to `safe.directory` in its global git config.
+  use git on the mount itself, it adds the mount to `safe.directory` in its global git config. To clone a repository
+  with a work tree from the mount, it adds `<mount>/.git` too.
 
 ### The door section
 
@@ -175,7 +176,9 @@ Every Claude Code run has a [door](#the-runs-door), and so has a `command` run w
   digit, then `A-Za-z0-9_.-`.
 - `limits`: the door's `cpuMillis` (500 by default, at least 100) and `memoryBytes` (512 MiB by default, at least
   64 MiB). The door holds up to 8 request bodies of up to 32 MiB at once, 256 MiB in all, so with less memory than the
-  default a Claude Code run with large requests can lose its door.
+  default a Claude Code run with large requests can lose its door. The default memory goes with the default CPU: the
+  door starts one worker thread for each CPU it gets, and each thread needs memory of its own. Raise `memoryBytes`
+  when you raise `cpuMillis` to several CPUs.
 
 `Catalog::new` checks the section, but not that the egress network exists, as the node does not reach Docker then.
 

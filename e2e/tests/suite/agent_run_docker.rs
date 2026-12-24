@@ -98,8 +98,8 @@ impl Node {
         Node::with_catalog(mounts, None).await
     }
 
-    /// A node whose catalog has `mounts`, the door section and the LLM section `llm`, with the image `fake-claude` and a secret folder
-    /// that holds the door's key.
+    /// A node whose catalog has `mounts`, the door section and the LLM section `llm`, with the image `fake-claude` and
+    /// a secret folder that holds the door's key.
     async fn with_catalog(mounts: Value, llm: Option<Value>) -> Node {
         Node::with_config(mounts, llm, json!({})).await
     }
@@ -514,7 +514,8 @@ fn door_section() -> Value {
     json!({"image": {"reference": door, "pull": "never"}, "egressNetwork": EGRESS})
 }
 
-/// The catalog's LLM section of the door test: two models at Anthropic's prices of 2026-12-13, Claude Haiku 5.5 with its step past 100,000 tokens of prompt, and the key in `anthropic-key`.
+/// The catalog's LLM section of the door test: two models at Anthropic's prices of 2026-12-13, Claude Haiku 5.5 with
+/// its step past 100,000 tokens of prompt, and the key in `anthropic-key`.
 fn llm_section() -> Value {
     let opus = json!({"input": 4, "output": 20, "cacheWrite5m": 5, "cacheWrite1h": 8, "cacheRead": 0.2,
         "serverToolRequest": 0.01, "contextTokens": 1_000_000});

@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::Arc;
@@ -77,8 +77,16 @@ impl Run {
 
     /// Starts the runner after `configure` changed its command, such as its environment.
     fn start_with(&self, configure: impl FnOnce(&mut std::process::Command)) -> Child {
+        self.start_from(std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox")), configure)
+    }
+
+    /// Starts `command`, which runs the runner with the arguments it is given, as [`start_with`](Self::start_with).
+    fn start_from(
+        &self,
+        mut command: std::process::Command,
+        configure: impl FnOnce(&mut std::process::Command),
+    ) -> Child {
         let path = format!("{}:{}", self.root.path().join("bin").display(), std::env::var("PATH").unwrap());
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"));
         command
             .arg("run")
             .arg("--in")
@@ -825,6 +833,23 @@ fn a_repository_of_another_user_gives_its_changes_back() {
         let applied = applied(&run, &repo, &first, &run.patch().unwrap());
         assert_eq!(fs::read_to_string(applied.join("a.txt")).unwrap(), "edited\n");
     }
+}
+
+/// The umask lets the runner make git's home and write nothing in it, as a full `/tmp` can: its own fault, not the
+/// checkout's. Skipped as root, whom no mode keeps out.
+#[test]
+fn a_trust_file_that_cannot_be_written_is_the_runners_failure() {
+    let run = Run::new();
+    if fs::metadata(run.root.path()).unwrap().uid() == 0 {
+        return;
+    }
+    let (repo, first, _) = repository(&run, &[]);
+    run.file(with_changes(&repo, &first, "true", 1 << 20));
+    let mut shell = std::process::Command::new("sh");
+    shell.args(["-c", "umask 0300; exec \"$@\"", "sh", env!("CARGO_BIN_EXE_cicada-sandbox")]);
+    let ended = run.wait(run.start_from(shell, |_| {}), Duration::from_secs(30));
+    assert_eq!((ended.outcome(), ended.code), ("runnerFailed", Some(6)), "{:?}", ended.end);
+    assert!(ended.message().contains("git's home"), "{:?}", ended.end);
 }
 
 /// Each of the run's two clones first tries another repository beside the mount, with all the trust the clone has.

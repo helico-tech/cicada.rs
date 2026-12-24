@@ -57,7 +57,7 @@ const FIRST_SKIPPED: usize = 10;
 /// The label the container actor puts on every container it creates, with its settings' prefix as the value, after
 /// the job's [`spec`](ContainerJob::spec), which cannot drop or change it. The [`LogArchiver`](crate::LogArchiver)
 /// finds a job's containers by it, and the actor checks it before it adopts, starts, reads, stops or removes a
-/// container of its name. A container made before 0.22.1 does not carry it.
+/// container of its name.
 pub const PREFIX_LABEL: &str = "cicada.container.prefix";
 
 /// Why a started container that is gone ended.
@@ -74,8 +74,7 @@ pub(crate) fn name_taken(name: &str, prefix: &str) -> String {
 /// The version of Cicada's part of every container job's contract (ADR 0100): its messages, [`ContainerMsg`], and its
 /// state, [`ContainerState`], besides the host's request. It is the base version of each container job type, next to
 /// the host's [`ContainerJob::VERSION`]. Cicada raises it in the release that changes that part, so such a release does
-/// not ask any host to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which keeps
-/// every job's hash.
+/// not ask any host to raise its own number; a host never needs to. While it is 0, it is no part of the hash.
 pub const CONTAINER_VERSION: u32 = 0;
 
 /// A container job: a host-named actor type whose actors each run one container, built from a small typed request.
@@ -532,9 +531,11 @@ pub struct ContainerSettings {
     /// deletes them. With a store ([`ContainerActor::with_store`]), the step that removes the container saves the time
     /// of the deletion, now plus this, capped at the largest instant, and the actor deletes them then with
     /// [`OutputStore::remove`]. The saved time decides: changing or unsetting this later does not move it. Zero
-    /// deletes them in the poll after the removal. When another job's container took the name, before the start,
-    /// while the container ran or before its outputs were collected, the removal saves no time: what the store holds
-    /// under that name can be the other job's.
+    /// deletes them in the poll after the removal.
+    ///
+    /// The removal saves no time when the end or its outputs report says that another job's container took the name,
+    /// as what the store holds under that name can be the other job's. A name taken after the end was recorded, or
+    /// after the last failed try of a collection, is in neither: the deletion then takes the other job's outputs too.
     pub output_retention: Option<Duration>,
 }
 
@@ -657,8 +658,6 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// [`output_retention`](ContainerSettings::output_retention), until the actor deletes it that long after the
     /// container's removal. An actor deleted before then leaves its outputs in the store: call
     /// [`OutputStore::remove`] with the container's name when deleting it.
-    ///
-    /// A state saved in the phase `Collecting` cannot be read by 0.22: do not roll a node back while one is.
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -1539,7 +1538,8 @@ impl<J: ContainerJob> ContainerActor<J> {
 
     /// Records the pending end of a collecting step that failed [`COLLECT_TRIES`] times, timeouts included, and sends
     /// it: no copy, log read or progress read, which may be what failed; the report names the last error and counts
-    /// the files the store holds, none when it cannot list them.
+    /// the files the store holds, none when it cannot list them. It checks no label, so the count can include files of
+    /// another job that took the name.
     async fn give_up(&self, turn: &mut ContainerTurn<J>, store: &dyn OutputStore, name: &str) -> HandlerResult {
         let message = turn.message();
         let last = message.last_error.as_deref().unwrap_or("unknown");

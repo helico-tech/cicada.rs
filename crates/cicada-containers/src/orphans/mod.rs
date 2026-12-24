@@ -77,7 +77,7 @@ pub struct InvalidOrphanWatch(String);
 /// a failed read of an actor is logged, and that round does not count for the container, either way.
 ///
 /// **Limits.** Two stores on one Docker daemon with the same prefix, such as staging and production, see each other's
-/// containers as orphans: give each its own prefix. A container made before 0.22.1 carries no label and is never seen.
+/// containers as orphans: give each its own prefix. A container without the label is never seen.
 ///
 /// ```
 /// use std::sync::{Arc, Mutex};

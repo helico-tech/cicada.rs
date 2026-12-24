@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -18,17 +19,7 @@ chrono.workspace = true
 cicada = { workspace = true, features = ["sqlite"] }
 # The flow messages and states of the sample's test flow.
 cicada-actors.workspace = true
-# The agent run on Docker, in the agent run class.
-cicada-agents = { path = "../crates/cicada-agents" }
 cicada-client.workspace = true
-# The Docker backend under test in the container class (ADR 0056 allows it in a test crate), and `ObjectOutputStore`
-# on S3 and Azure Blob with `check_output_store` in the object store class.
-cicada-containers = { path = "../crates/cicada-containers", features = [
-    "docker",
-    "objects-aws",
-    "objects-azure",
-    "testing",
-] }
 cicada-examples.workspace = true
 # The refs, messages and states of the E2E actors that the tests send and read.
 cicada-sample-service = { path = "../sample-service" }
@@ -44,6 +35,18 @@ sha2.workspace = true
 # The agent run class's folder: its SQLite file and its output store.
 tempfile.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# The agent run on Docker, in the agent run class.
+cicada-agents = { path = "../crates/cicada-agents" }
+# The Docker backend under test in the container class (ADR 0056 allows it in a test crate), and `ObjectOutputStore`
+# on S3 and Azure Blob with `check_output_store` in the object store class.
+cicada-containers = { path = "../crates/cicada-containers", features = [
+    "docker",
+    "objects-aws",
+    "objects-azure",
+    "testing",
+] }
 
 [lints]
 workspace = true

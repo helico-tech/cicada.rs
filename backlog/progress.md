@@ -220,6 +220,7 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A31. TypeScript, for T10: the guide's part on the change stream (`docs/guide/typescript.md:212`) does
   not name the `ResponseError` of a stream that is not UTF-8. `worker.ts`, `#lease`: the worker waits for the release
   of leases that came too late before it asks for turns again (A31).
+- 2026-12-24, A27. `crates/cicada-agents/src/run.rs:556` is one column too long (A27).
 
 ## Log
 
@@ -323,3 +324,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   the TypeScript package before a release.
 - 2026-12-24, A31. The TypeScript package refuses broken text in the change stream too, and a worker says at once why
   a batch of turns was wrong.
+- 2026-12-24, A27. Small repairs for containers and agent runs: a trust file that cannot be written counts as the
+  runner's own failure, and the hint for a moved catalog key names only keys that are valid.

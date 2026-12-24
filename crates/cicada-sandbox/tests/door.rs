@@ -1815,17 +1815,12 @@ impl ChildDoor {
     }
 
     /// Waits until the door is ready: every address it listens on, each of which answered `GET /ready`. Panics with
-    /// the door's exit code and stderr once the door has ended, or after [`PATIENCE`].
+    /// the door's exit code and stderr once the door has ended, also when it ends before it answers, or after
+    /// [`PATIENCE`].
     async fn all_ready(&mut self) -> Vec<SocketAddr> {
         let start = Instant::now();
         let addresses = loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                // The reader ends with the door: then the text is whole.
-                while !self.reader.is_finished() {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-                panic!("the door ended before it was ready, with exit code {:?}: {}", status.code(), self.log());
-            }
+            self.still_runs().await;
             if let Some(addresses) = self.addresses() {
                 break addresses;
             }
@@ -1839,10 +1834,25 @@ impl ChildDoor {
             let ready = reqwest::Client::new().get(format!("http://{address}/ready")).timeout(PATIENCE);
             match ready.send().await {
                 Ok(response) => assert_eq!(response.status(), StatusCode::NO_CONTENT, "{address}: {}", self.log()),
-                Err(error) => panic!("no answer on {address}: {error:?}: {}", self.log()),
+                Err(error) => {
+                    // A door that ends closes its connections a moment before it can be reaped.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    self.still_runs().await;
+                    panic!("no answer on {address}: {error:?}: {}", self.log())
+                }
             }
         }
         addresses
+    }
+
+    /// Panics with the door's exit code and stderr when it has ended.
+    async fn still_runs(&mut self) {
+        let Some(status) = self.child.try_wait().unwrap() else { return };
+        // The reader ends with the door: then the text is whole.
+        while !self.reader.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("the door ended before it was ready, with exit code {:?}: {}", status.code(), self.log());
     }
 
     /// Waits until the door's stderr holds `needle`, within [`PATIENCE`].

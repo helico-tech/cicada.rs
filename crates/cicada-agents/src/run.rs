@@ -554,8 +554,7 @@ impl<R: Runs> AgentRuns<R> {
 /// refuse, or the upstream's host (`egress.invalid`), and a `command` spec with a profile and no section, whose door
 /// takes its settings from it (`egress.door`); a section without an LLM
 /// ([`ResolvedLlm::door_only`](crate::ResolvedLlm::door_only)) does for a `command` spec; then a `claudeCode` spec whose
-/// MCP servers
-/// ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
+/// MCP servers ([`Resolved::tools`](crate::Resolved::tools)) the catalog's rules refuse, or whose app tools
 /// ([`Resolved::app`](crate::Resolved::app)) the app section's rules refuse (`tool.invalid`), while a `command` spec
 /// has both dropped, unchecked, the policy's marks kept, so its door serves no tools. A refusal answers
 /// `refused`, and a policy that cannot answer `notStarted` (`policyUnavailable`), without a retry, as the caller

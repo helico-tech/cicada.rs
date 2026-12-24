@@ -1,11 +1,11 @@
 //! The runner's git: each call in a cleared environment and a process group of its own, for the checkout and for the
 //! step that gives back a run's changes as one patch (ADR 0105).
 //!
-//! Each git gets `HOME` an empty folder of its own, the runner's `PATH`, no global or system config and no hooks, so
-//! it reads no config of the image's, the user's or the agent's: the checkout writes the files as they are stored,
-//! and the step reads them as they are. Only a clone of the mount gets a global config, the runner's own file, which
-//! trusts that one repository whoever owns it. A git's process group is killed once it has ended, past the step's 60
-//! seconds, and when its future is dropped, as on a stop.
+//! Each git gets the runner's `PATH`, no global or system config, no hooks and a new folder as `HOME`, which holds
+//! only the runner's own config file, so it reads no config of the image's, the user's or the agent's: the checkout
+//! writes the files as they are stored, and the step reads them as they are. Only a clone of the mount gets that file
+//! as its global config: it trusts that one repository whoever owns it. A git's process group is killed once it has
+//! ended, past the step's 60 seconds, and when its future is dropped, as on a stop.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -35,9 +35,12 @@ pub(crate) const PATCH_FILE: &str = "changes.patch";
 /// The folder of the changes in `<out>`.
 pub(crate) const CHANGES_FOLDER: &str = "changes";
 
-/// The runner's git, with an empty `HOME` of its own.
+/// The runner's git for one repository on a mount, with a `HOME` of its own that holds only the config of its clones.
 pub(crate) struct Git {
     home: tempfile::TempDir,
+    mount: PathBuf,
+    /// The config that trusts `mount`, in `home`.
+    trust: PathBuf,
     path: Option<OsString>,
 }
 
@@ -57,10 +60,13 @@ struct Ran {
 }
 
 impl Git {
-    /// A git with a fresh empty `HOME` under the temporary folder and the runner's own `PATH`.
-    pub(crate) fn new() -> io::Result<Git> {
+    /// A git for the repository at `mount`, which may belong to another user, with a fresh `HOME` under the temporary
+    /// folder and the runner's own `PATH`.
+    pub(crate) fn new(mount: &Path) -> io::Result<Git> {
         let home = tempfile::Builder::new().prefix("cicada-sandbox-home-").tempdir()?;
-        Ok(Git { home, path: std::env::var_os("PATH") })
+        let trust = home.path().join("trust.gitconfig");
+        fs::write(&trust, trust_config(mount))?;
+        Ok(Git { home, mount: mount.to_owned(), trust, path: std::env::var_os("PATH") })
     }
 
     /// The command `git -c core.hooksPath=/dev/null <args>` with the cleared environment and `vars`, in a process
@@ -94,16 +100,14 @@ impl Git {
         self.call(args, &[], Stdout::Memory(0)).await.map(|_| ())
     }
 
-    /// Clones the repository at `from`, which may belong to another user, into `to` with `options`. Git trusts `from`
-    /// for this clone alone, by a global config file in the private `HOME`: a clone reads the repository in a child
-    /// process, which gets no config of the command line's.
-    pub(crate) async fn clone(&self, options: &[&str], from: &Path, to: &Path) -> Result<(), String> {
-        let trust = self.home.path().join("trust.gitconfig");
-        fs::write(&trust, trust_config(from)).map_err(|error| format!("cannot write git's config: {error}"))?;
+    /// Clones the mount's repository into `to` with `options`. Git trusts it for this clone alone, by a global config
+    /// file in the private `HOME`: a clone reads the repository in a child process, which gets no config of the command
+    /// line's.
+    pub(crate) async fn clone(&self, options: &[&str], to: &Path) -> Result<(), String> {
         let mut args: Vec<&OsStr> = vec!["clone".as_ref(), "--quiet".as_ref()];
         args.extend(options.iter().map(OsStr::new));
-        args.extend([OsStr::new("--"), from.as_os_str(), to.as_os_str()]);
-        self.call(&args, &[("GIT_CONFIG_GLOBAL", trust.as_os_str())], Stdout::Memory(0)).await.map(|_| ())
+        args.extend([OsStr::new("--"), self.mount.as_os_str(), to.as_os_str()]);
+        self.call(&args, &[("GIT_CONFIG_GLOBAL", self.trust.as_os_str())], Stdout::Memory(0)).await.map(|_| ())
     }
 
     /// Runs git with `args` and gives its stdout without the line end.
@@ -261,13 +265,11 @@ async fn build(
 ) -> Result<(Option<PathBuf>, tempfile::TempDir), Built> {
     let io = |what: &'static str| move |error: io::Error| Built::Failed(format!("cannot {what}: {error}"));
     let folder = tempfile::Builder::new().prefix("cicada-sandbox-changes-").tempdir().map_err(io("create a folder"))?;
-    let git = Git::new().map_err(io("create git's home"))?;
+    let git = Git::new(mirror).map_err(io("prepare git's home"))?;
     let repository = folder.path().join("repository.git");
     let index = folder.path().join("index");
     let patch = folder.path().join(PATCH_FILE);
-    git.clone(&["--bare", "--shared"], mirror, &repository)
-        .await
-        .map_err(|why| Built::Failed(format!("git clone: {why}")))?;
+    git.clone(&["--bare", "--shared"], &repository).await.map_err(|why| Built::Failed(format!("git clone: {why}")))?;
     let vars: [(&str, &OsStr); 3] = [
         ("GIT_DIR", repository.as_os_str()),
         ("GIT_WORK_TREE", work.as_os_str()),

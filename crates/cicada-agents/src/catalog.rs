@@ -10,7 +10,7 @@ use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
 
 use crate::egress::{EgressProfile, Mark, Marks, ResolvedEgress, upstream_host};
-use crate::llm::{DoorConfig, LlmConfig, ResolvedLlm, check_server_tool_name, dollars};
+use crate::llm::{DoorConfig, LlmConfig, ResolvedLlm, check_server_tool_name, dollars, read_section};
 use crate::mcp::{
     APP, AppToolsConfig, McpServerConfig, ResolvedServer, check_app, check_server, check_tool, split_tool,
 };
@@ -89,7 +89,7 @@ pub struct CatalogConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub door: Option<DoorConfig>,
     /// The LLM of `claudeCode` specs, which are refused without it (`llm.missing`). It needs a `door`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_section")]
     pub llm: Option<LlmConfig>,
 }
 
@@ -245,16 +245,17 @@ impl std::error::Error for CatalogError {}
 /// their servers, but for the app's tools (`app/<tool>`), which it resolves from its app section into
 /// [`Resolved::app`]. A tool given twice is used once.
 ///
-/// It gives its door and LLM sections to a `claudeCode` spec ([`Resolved::llm`]), and to a `command` spec with an egress
-/// profile, for its door's settings: resolved as for a `claudeCode` spec that names no model or budget, or its door
-/// section alone when it has no LLM section ([`ResolvedLlm::door_only`]). A `command` spec without a profile gets none.
-/// A `claudeCode` spec's section has the spec's model, or the section's `defaultModel` when the spec names none; a model the section does not price is refused (`llm.model`), and so is a
-/// server tool it does not name (`llm.serverTool`). The run's budget is the spec's, or the section's `default` when it
-/// asks none; a budget of 0, over the section's `max`, or over its `default` when it has no `max`, is refused
-/// (`llm.budget`). One cap for every author: a host that wants one per group wraps the catalog in its own policy.
-/// Without an LLM section it answers a `claudeCode` spec without one, and looks up neither its model nor its
-/// `serverTools`: the run refuses it (`llm.missing`). Without a door section it answers a `command` spec with a profile
-/// without one, and the run refuses that too (`egress.door`).
+/// It gives its door and LLM sections to a `claudeCode` spec ([`Resolved::llm`]), and to a `command` spec with an
+/// egress profile, for its door's settings: resolved as for a `claudeCode` spec that names no model or budget, or its
+/// door section alone when it has no LLM section ([`ResolvedLlm::door_only`]). A `command` spec without a profile gets
+/// none. A `claudeCode` spec's section has the spec's model, or the section's `defaultModel` when the spec names none;
+/// a model the section does not price is refused (`llm.model`), and so is a server tool it does not name
+/// (`llm.serverTool`). The run's budget is the spec's, or the section's `default` when it asks none; a budget of 0,
+/// over the section's `max`, or over its `default` when it has no `max`, is refused (`llm.budget`). One cap for every
+/// author: a host that wants one per group wraps the catalog in its own policy. Without an LLM section it answers a
+/// `claudeCode` spec without one, and looks up neither its model nor its `serverTools`: the run refuses it
+/// (`llm.missing`). Without a door section it answers a `command` spec with a profile without one, and the run refuses
+/// that too (`egress.door`).
 #[derive(Clone, Debug)]
 pub struct Catalog {
     config: CatalogConfig,
@@ -264,11 +265,12 @@ impl Catalog {
     /// The catalog of `config`, checked once. It refuses an image's malformed runtime, a default or maximum under the
     /// floor, a default over the catalog's maximum, a mount target that is not absolute and normalised (no `.`, `..`,
     /// `//` or trailing `/`), that is `/`, or that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another
-    /// mount's target; a door section with an empty image reference, a malformed runtime or network name, or limits under
-    /// their floors (`door`); an LLM section without a door section (`door`), with a `defaultModel` it does not price, a
-    /// budget `max` under its `default` (`llm.budget`), that [`ResolvedLlm::check`] refuses for its `defaultModel`, so a catalog that loads gives doors
-    /// that start, or with a server tool's key that is not lowercase letters, digits and `_`, or that is the start of
-    /// another (`llm.serverTools.<key>`); and an egress profile without hosts, with a host the door refuses
+    /// mount's target; a door section with an empty image reference, a malformed runtime or network name, or limits
+    /// under their floors (`door`); an LLM section without a door section (`door`), with a `defaultModel` it does not
+    /// price, a budget `max` under its `default` (`llm.budget`), that [`ResolvedLlm::check`] refuses for its
+    /// `defaultModel`, so a catalog that loads gives doors that start, or with a server tool's key that is not
+    /// lowercase letters, digits and `_`, or that is the start of another (`llm.serverTools.<key>`); and an egress
+    /// profile without hosts, with a host the door refuses
     /// ([`EgressHost::check`](cicada_sandbox::door::EgressHost::check)), or, with an LLM section, with the LLM
     /// upstream's host on any port: the agent would reach the LLM around its door and its budget. It refuses an MCP
     /// server whose name is not 1 to 32 lowercase letters, digits and `-` or is `app`, whose URL the door would refuse

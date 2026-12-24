@@ -39,7 +39,7 @@ CICADA_UPDATE_CONTRACTS=true cargo test --workspace   # rewrites contract snapsh
 CICADA_UPDATE_OPENAPI=true cargo test --workspace     # rewrites docs/openapi.json
 CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada cargo test -p cicada   # with the PostgreSQL tests
 PROPTEST_CASES=100000 cargo test -p cicada --lib tests::fuzz   # a long randomised run; a short one is part of cargo test
-CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture   # E2E and fault tests in Docker, ~3 min 20 s; see e2e/README.md
+CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture   # E2E and fault tests in Docker, ~8 min; see e2e/README.md
 ```
 
 PostgreSQL for tests: `docker compose up -d postgres` (port 55432). Tests that need it are skipped when

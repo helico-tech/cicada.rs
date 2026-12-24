@@ -228,6 +228,35 @@ fn a_door_key_under_llm_fails_the_catalog_and_says_where_it_moved() {
     }
 }
 
+/// The hint of a misspelt key under `llm` names the section's keys, and none of the door's that were once there.
+#[test]
+fn an_unknown_key_under_llm_is_answered_with_the_keys_of_the_section() {
+    let expected = "unknown field `upstrem`, expected one of `upstream`, `keySecret`, `keyKind`, `models`, \
+                    `defaultModel`, `betas`, `budget`, `serverTools`";
+    let error = catalog(with("upstrem", json!("https://api.anthropic.com"))).unwrap_err();
+    assert!(error.contains(expected), "{error}");
+    for moved in ["`image`", "`egressNetwork`", "`doorLimits`"] {
+        assert!(!error.contains(moved), "{moved}: {error}");
+    }
+
+    // The door's key names a level deeper are only unknown there.
+    let error = catalog(with("models.claude-opus-5-5.image", json!("x"))).unwrap_err();
+    assert!(error.contains("unknown field `image`, expected one of `input`"), "{error}");
+}
+
+/// A command run's door has no LLM section, so its fault names the door's.
+#[test]
+fn a_fault_of_the_door_is_not_called_the_llm_sections() {
+    let door = DoorConfig::new(ImageConfig::new("registry.example.com/agents/door:1"), "agents egress");
+    let error = ResolvedLlm::door_only(&door).unwrap_err().to_string();
+    assert!(error.starts_with("the door section: egressNetwork "), "{error}");
+
+    let door = DoorConfig::new(ImageConfig::new("registry.example.com/agents/door:1"), "agents-egress");
+    let config = LlmConfig::new("https://api.anthropic.com", "a/b", "claude-opus-5-5", LlmBudget::new(20_000_000));
+    let error = ResolvedLlm::new(&door, &config, "claude-opus-5-5", None).unwrap_err().to_string();
+    assert!(error.starts_with("the LLM section: keySecret "), "{error}");
+}
+
 /// Scenario: An LLM section without a door section. Every Claude Code run has a door, so the catalog fails to load.
 #[test]
 fn an_llm_section_needs_a_door_section() {

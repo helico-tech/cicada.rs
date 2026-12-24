@@ -3,9 +3,10 @@
 //! module per test class, and `e2e/README.md` says how to run them.
 //!
 //! The suite runs only with `CICADA_E2E=1`; otherwise its one test returns at once, so `cargo test --workspace` needs
-//! no Docker. [`run_suite`] owns the life cycle: it waits for another run on the machine to end, builds the images, starts the stack once, runs the classes one after
-//! another in the given order, and always saves the container logs to `target/e2e-logs/` and removes every container
-//! and volume afterwards, also when a scenario fails, the suite panics or the run is interrupted with Ctrl-C.
+//! no Docker. [`run_suite`] owns the life cycle: it waits for another run on the machine to end, removes the leftovers
+//! of an aborted one, builds the images, starts the stack once, runs the classes one after another in the given order,
+//! and always saves the container logs to `target/e2e-logs/` and removes every container and volume afterwards, also
+//! when a scenario fails, the suite panics or the run is interrupted with Ctrl-C.
 
 pub mod cluster;
 pub mod docker;

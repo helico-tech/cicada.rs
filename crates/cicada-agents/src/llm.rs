@@ -156,7 +156,6 @@ impl DoorConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
-#[expect(clippy::manual_non_exhaustive, reason = "`moved` reads old keys; it is no marker")]
 pub struct LlmConfig {
     /// The LLM's base URL: `https`, or `http` only to a loopback address, with no user, query or fragment
     /// ([`upstream_base`](cicada_sandbox::door::upstream_base)).
@@ -186,24 +185,23 @@ pub struct LlmConfig {
     /// profile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub server_tools: BTreeMap<String, ServerToolConfig>,
-    /// The keys that were here before 0.41.0: any of them fails the parse, saying where it went.
-    #[serde(
-        default,
-        skip_serializing,
-        rename = "image",
-        alias = "egressNetwork",
-        alias = "doorLimits",
-        deserialize_with = "moved_to_door"
-    )]
-    moved: (),
 }
 
-/// Refuses a key of the LLM section that moved to the door section.
-fn moved_to_door<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
-    Err(D::Error::custom(
-        "`image`, `egressNetwork` and `doorLimits` moved from `llm` to the catalog's `door` section, where \
-         `doorLimits` is `limits`",
-    ))
+/// Reads the catalog's `llm`, and says of a key that moved to the door section where it went. It finds one by the text
+/// of serde's error for an unknown key of the section: a field that reads those keys would put them in the hint of
+/// every other unknown key.
+pub(crate) fn read_section<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<LlmConfig>, D::Error> {
+    Option::deserialize(deserializer).map_err(|error: D::Error| {
+        let text = error.to_string();
+        let moved = |key| text.contains(&format!("unknown field `{key}`, expected one of `upstream`"));
+        if !["image", "egressNetwork", "doorLimits"].into_iter().any(moved) {
+            return error;
+        }
+        D::Error::custom(
+            "`image`, `egressNetwork` and `doorLimits` moved from `llm` to the catalog's `door` section, where \
+             `doorLimits` is `limits`",
+        )
+    })
 }
 
 impl LlmConfig {
@@ -224,7 +222,6 @@ impl LlmConfig {
             betas: Vec::new(),
             budget,
             server_tools: BTreeMap::new(),
-            moved: (),
         }
     }
 }
@@ -665,25 +662,25 @@ impl ResolvedLlm {
     /// Checks the door's own settings: the image, the egress network and the limits.
     fn check_door(&self) -> Result<(), LlmError> {
         if self.image.reference.is_empty() {
-            return Err(LlmError::new("image: the door's image has an empty reference"));
+            return Err(LlmError::door("image: the door's image has an empty reference"));
         }
         if let Some(runtime) = &self.image.runtime {
             cicada_containers::check_runtime_name(runtime)
-                .map_err(|error| LlmError::new(format!("image: {}", error.message)))?;
+                .map_err(|error| LlmError::door(format!("image: {}", error.message)))?;
         }
-        check_network_name(&self.egress_network).map_err(|why| LlmError::new(format!("egressNetwork {why}")))?;
+        check_network_name(&self.egress_network).map_err(|why| LlmError::door(format!("egressNetwork {why}")))?;
         let limits = &self.door_limits;
         if limits.cpu_millis < MIN_DOOR_CPU_MILLIS {
             let why =
                 format!("the door's limits: cpuMillis {} under the least, {MIN_DOOR_CPU_MILLIS}", limits.cpu_millis);
-            return Err(LlmError::new(why));
+            return Err(LlmError::door(why));
         }
         if limits.memory_bytes < MIN_DOOR_MEMORY_BYTES {
             let why = format!(
                 "the door's limits: memoryBytes {} under the least, {MIN_DOOR_MEMORY_BYTES}",
                 limits.memory_bytes
             );
-            return Err(LlmError::new(why));
+            return Err(LlmError::door(why));
         }
         Ok(())
     }
@@ -706,23 +703,29 @@ impl ResolvedLlm {
     }
 }
 
-/// Why an LLM section is refused: what is wrong, naming its field.
+/// Why an LLM or a door section is refused: what is wrong, naming its field. Its text names the section too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LlmError {
     /// What is wrong, such as `keySecret "anthropic/key": …`.
     pub message: String,
+    /// The section at fault, for the text.
+    section: &'static str,
 }
 
 impl LlmError {
     fn new(message: impl Into<String>) -> Self {
-        LlmError { message: message.into() }
+        LlmError { message: message.into(), section: "LLM" }
+    }
+
+    fn door(message: impl Into<String>) -> Self {
+        LlmError { message: message.into(), section: "door" }
     }
 }
 
 impl fmt::Display for LlmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the LLM section: {}", self.message)
+        write!(f, "the {} section: {}", self.section, self.message)
     }
 }
 

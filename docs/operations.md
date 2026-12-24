@@ -292,12 +292,12 @@ egress profile, whose door is only a proxy.
   reads no key. Without the store or a secret, or with an empty one, a run ends `notStarted` (`door`) naming the
   secret. The door's `/in` holds `door.json` and every key, at most 1 MiB together counted in 4 KiB pages, else the run
   ends `notStarted` (`door`) naming the size.
-- **The egress network.** Create the `egressNetwork` of the catalog's `door` section on each Docker host before the first run; a missing one
-  fails each door's create until the door ends `failed`. It must route out to the LLM upstream, the hosts of the egress
-  profiles and the MCP servers. A host on a private address (a registry in the operator's network, a service on the
-  egress network) needs `private = true` on its profile entry, or the door refuses it (`egressPrivate`). The door
-  looks names up as absolute names, so a name only in the door's `/etc/hosts` does not resolve: give it in DNS (on
-  Docker, a network alias on the egress network resolves).
+- **The egress network.** Create the `egressNetwork` of the catalog's `door` section on each Docker host before the
+  first run; a missing one fails each door's create until the door ends `failed`. It must route out to the LLM
+  upstream, the hosts of the egress profiles and the MCP servers. A host on a private address (a registry in the
+  operator's network, a service on the egress network) needs `private = true` on its profile entry, or the door refuses
+  it (`egressPrivate`). The door looks names up as absolute names, so a name only in the door's `/etc/hosts` does not
+  resolve: give it in DNS (on Docker, a network alias on the egress network resolves).
 - **The app's tools.** A door reaches the node of the catalog's `[app]` URL from the egress network, so that URL must
   resolve and connect from there on every node that hosts doors. Where the door and the node are on different machines,
   put the route behind the host's own TLS and name it `https`. Whoever holds the route's secret can call any of the
