@@ -383,3 +383,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   and a changed contract that replaces the stored one; `--reset` starts empty.
 - 2026-12-24, A33. Every warning of the container actor is one line, and it warns whenever it gives up, also when
   files were left out of an end.
+- 2026-12-24, gate with E2E on `0534adfd`: green in 35 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
+  C01, F04, D01, C03 and A32. Building the sample's image took 821 s of it, against 76 s the time before.
