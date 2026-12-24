@@ -62,6 +62,10 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     400,000 rows took about 1.4 million steps, against 100 newest first. Add `finished_at >=` the cursor's time, with a
     plan test of a later page on both stores. `docs/adr/0117-outcomes-of-one-actor.md`, the third decision, then holds.
     `crates/cicada/src/store/postgres/upgrade_tests.rs`, near `:252`: a line of 140 characters.
+65. After D04. The summary of `PUT /types/{name}` in `docs/openapi.json` and the table in `crates/cicada-axum/src/lib.rs`,
+    near `:36`, say that the first registration wins and a different one is a 409: a raised version (ADR 0100) and a
+    `dev` node (ADR 0114) replace it. The 0.41.0 section of `docs/how-to/upgrading.md` lacks the breaking
+    `TurnSource::list_types`.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
