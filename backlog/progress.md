@@ -51,6 +51,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-24, A16. Added from what A05 found, after A06: a run could stay `cancelling` for ever.
 - 2026-12-24, A07. Only a `Remove` cuts the collection of a container's outputs short; the brief also named `Stop`. A
   `Stop` just before the end keeps the outputs, so one just after it must too, and the cap bounds what is left.
+- 2026-12-24, A16. Design approved: a new message `Withdraw` for both pools names the original request by its reply route
+  and is always answered; an unknown request that waits for its retry is cancelled in the pool's mailbox in that commit.
+  Both pool actors go to `VERSION = 2`; `Cancel` stays. ADR 0111 (A07 holds 0110).
 
 ## For the owner
 
@@ -133,6 +136,9 @@ Problems seen outside the task at hand that did not become a task.
   heartbeat misses the monitor's next sample, 10 s later; "that heartbeat again before the next sample" would be
   exact. Only the doc comment of `Subscribe` in `topic.rs` says that a topic watches itself, and `Publish` now does it
   too.
+- 2026-12-24, A16. From reading, not tested: an operator's retry copy of a message has no `from`
+  (`crates/cicada/src/runtime/system.rs:1861`), so a flow run ignores a retried `Reply` of a pool, and a grant in it is
+  not given back.
 
 ## Log
 
