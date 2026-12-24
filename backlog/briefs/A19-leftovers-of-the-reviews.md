@@ -81,6 +81,7 @@ Small code:
     it changes when `rerun` is set.
 39. Two briefs name a check that cargo refuses, `--doc` together with `--test`: they must run apart. Correct it in the
     briefs that are still to do.
+40. `typescript/src/http.ts`, `Http.request`: invalid UTF-8 in an answer is replaced; the Rust client refuses it.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
