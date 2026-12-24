@@ -1,13 +1,34 @@
-import { type ActorRef, addressOf, typeName } from "../address.ts";
+import { type ActorRef, addressOf, type Messages, typeName, watchTarget } from "../address.ts";
 import { parseJson, writeJson } from "../json.ts";
-import { type TurnLease, type TurnMessage, type TurnReport, type TurnSend, turnSend } from "./leases.ts";
+import { type CreateOptions, type PayloadAnd, type SendOptions, sendRequest } from "../send.ts";
+import { canonicalJson } from "./canonical.ts";
+import {
+  type ActorCreate,
+  actorCreate,
+  type Control,
+  id as messageId,
+  type TurnLease,
+  type TurnMessage,
+  type TurnReport,
+  type TurnSend,
+  turnSend,
+  type WatchChange,
+  watchChange,
+} from "./leases.ts";
+import { mayWatch } from "./notifications.ts";
 import type { Contract } from "./source.ts";
 
-/** The JSON Schema of a value, which the node checks, with the function that reads the same value in the worker. */
+/**
+ * The JSON Schema of a value, which the node checks at a create and a send over HTTP, with the function that reads the
+ * same value in the worker. `t` makes both from one definition.
+ */
 export interface Codec<T> {
   /** JSON Schema, as JSON. */
   schema: unknown;
-  /** Gives the value as `T`, or throws when it is none. */
+  /**
+   * Gives the value as `T`, or throws when it is none. A state is saved as the JSON of what this gives, so that must
+   * hold all of it: a change inside a `Map`, which is `{}` in JSON, is lost without an error.
+   */
   parse(input: unknown): T;
 }
 
@@ -23,34 +44,88 @@ export type MessageOf<M extends MessageCodecs> = {
 }[keyof M & string];
 
 /**
+ * `T` as it is written to a node and read by a client: an integer of 64 bits may be a `number` too, which is what a
+ * client reads when a `number` can hold it.
+ */
+export type Plain<T> = T extends bigint
+  ? number | bigint
+  : T extends object
+    ? { [K in keyof T]: Plain<T[K]> }
+    : T;
+
+/** The payloads of `M` by name, as {@link Plain} has them. */
+export type PlainMessages<M extends MessageCodecs> = { [Name in keyof M & string]: Plain<PayloadOf<M, Name>> };
+
+/**
  * One turn: what a handler can read and do. What it does is kept back until the handler returned, and then applied as
  * a whole. After an error nothing of it happens.
  *
- * A state and a payload are copied at the call. One that does not fit, or that JSON cannot hold, throws a
- * {@link PermanentFailure} there.
+ * What a call gets is copied at the call. One that cannot be done, such as a send of a value that JSON cannot hold,
+ * throws a {@link PermanentFailure} there. Where a call takes an actor, a typed reference has the compiler check the
+ * message and the state; `{ type, key }` and an address take any. A reference of a definition, `counter.ref("a")`,
+ * checks them at the call too. No node checks what a turn sends and creates: with any other target a value that does not
+ * fit shows at the receiver, whose message then fails.
  */
 export interface Turn<S, M extends MessageCodecs> {
   /** The address of the actor, `type/key`. */
   readonly actor: string;
   /** The id of the worker that runs the turn. */
   readonly owner: string;
-  /** The state, as the last {@link setState} of this turn left it. */
-  readonly state: S;
   /** The message with its id, headers, attempt and more. Give its `id` to a service that must do something once. */
   readonly message: Readonly<TurnMessage>;
+  /** The store's time when the turn was claimed. It does not move while the handler runs. */
+  readonly now: Date;
   /**
    * Aborts when the turn must end now: the grace period of a stop is over, the lease is lost, the time is over or an
    * operator cancelled the message. Pass it on to `fetch` and the like, and call `signal.throwIfAborted()` in a loop.
    */
   readonly signal: AbortSignal;
-  /** Replaces the state. A change inside `state` itself is not saved. */
-  setState(next: S): void;
-  /** Deletes the actor at the end of the turn. */
-  stop(): void;
-  /** Sends a message to an actor, and gives its id. */
-  send(to: ActorRef | string, type: string, payload: unknown): string;
+  /**
+   * The state. Change it in place or assign a new one: what it is when the handler returns is saved. One that does not
+   * fit then fails the message, without a retry.
+   */
+  state: S;
+
+  /** Sends a message to an actor, and gives its id. An actor that does not exist at the end fails the turn. */
+  send<P extends Messages = Messages, Name extends keyof P & string = keyof P & string>(
+    to: ActorRef<unknown, P> | string,
+    type: Name,
+    ...rest: PayloadAnd<SendOptions, P[Name]>
+  ): string;
   /** Sends a message to this actor itself, and gives its id. */
-  sendSelf<Name extends keyof M & string>(type: Name, payload: PayloadOf<M, Name>): string;
+  sendSelf<Name extends keyof M & string>(
+    type: Name,
+    ...rest: PayloadAnd<SendOptions, Plain<PayloadOf<M, Name>>>
+  ): string;
+  /** Cancels a waiting message of this actor; one that waits no more is left alone. One of this turn is not sent. */
+  cancel(id: string): void;
+
+  /** Creates an actor, before the messages of this turn are sent. One that exists stays as it is. */
+  create<State>(actor: ActorRef<State> | string, state: NoInfer<State>, options?: CreateOptions): void;
+  /** As {@link create}, below this actor: when this one goes, the child goes too. */
+  createChild<State>(actor: ActorRef<State> | string, state: NoInfer<State>, options?: CreateOptions): void;
+  /** Deletes this actor at the end of the turn, with its messages and all actors below it. */
+  stop(): void;
+
+  /**
+   * Has this actor told, with a `Failed`, when a message to `target` fails, and with a `Stopped` when it goes away.
+   * `target` is an actor; or the start of type names such as `billing`, or `*`, which give a `Failed` only. The messages
+   * of this type must have the `notifications`.
+   */
+  watch(target: ActorRef | string): void;
+  /** As {@link watch}, of one actor; if it does not exist at the end of the turn, a `Stopped` says so. */
+  watchExisting(actor: ActorRef | string): void;
+  /** Ends a watch of this actor. */
+  unwatch(target: ActorRef | string): void;
+
+  /** Pauses an actor: messages wait, and no new turn starts. One that does not exist is left alone, as in the next. */
+  pause(actor: ActorRef | string): void;
+  /** Resumes a paused actor. */
+  resume(actor: ActorRef | string): void;
+  /** Drops the waiting messages of an actor, before the messages of this turn are sent. */
+  purge(actor: ActorRef | string): void;
+  /** Deletes another actor and all actors below it, before this turn creates any: so a create after it restarts one. */
+  delete(actor: ActorRef | string): void;
 }
 
 /** Throw this from a handler when a retry has no use: the message fails at once. */
@@ -68,14 +143,39 @@ export interface HandlerEnd {
   interruption: unknown;
 }
 
-/** An actor type that a {@link Worker} can host; {@link defineActor} makes it. */
+/** An actor type that a {@link Worker} can host. */
 export interface ActorDefinition {
   /** The type name. */
-  readonly name: string;
+  readonly type: string;
   /** What the worker registers. */
   readonly contract: Contract;
   /** Runs one turn. It never rejects: a failure is in the report. */
   execute(lease: TurnLease, owner: string, signal: AbortSignal): Promise<HandlerEnd>;
+}
+
+/** An actor type with the types of its state and messages; {@link defineActor} makes it. */
+export interface ActorType<S, M extends MessageCodecs> extends ActorDefinition {
+  readonly state: Codec<S>;
+  readonly messages: M;
+  /**
+   * The actor of this type with this key, for the calls of a `Cicada` and of a turn. A turn checks what it sends to it
+   * and creates it with; a copy such as `{ ...ref }` loses that.
+   */
+  ref(key: string): ActorRef<Plain<S>, PlainMessages<M>>;
+}
+
+/** What a definition knows of the values of its type. */
+interface Codecs {
+  readonly state: Codec<unknown>;
+  /** The codec of a message, or an error that names the message. */
+  message(name: string): Codec<unknown>;
+}
+
+/** The definition behind a reference. Beside the reference and not in it: JSON, equality and a client do not see it. */
+const definitions = new WeakMap<object, Codecs>();
+
+function codecsOf(actor: ActorRef | string): Codecs | undefined {
+  return typeof actor === "string" ? undefined : definitions.get(actor);
 }
 
 /**
@@ -85,20 +185,22 @@ export interface ActorDefinition {
  * messages: the new contract then replaces the registered one.
  */
 export function defineActor<S, M extends MessageCodecs>(definition: {
-  name: string;
+  type: string;
   version?: number;
   state: Codec<S>;
   messages: M;
   handle(turn: Turn<S, M>, message: MessageOf<M>): void | Promise<void>;
-}): ActorDefinition {
+}): ActorType<S, M> {
   const { version, state, messages, handle } = definition;
-  const name = typeName(definition.name);
+  const type = typeName(definition.type);
+  const watches = mayWatch(messages);
 
-  const codecOf = (type: string): Codec<unknown> => {
-    const codec = Object.hasOwn(messages, type) ? messages[type] : undefined;
-    if (!codec) throw new Error(`${name} has no message '${type}'`);
+  const codecOf = (name: string): Codec<unknown> => {
+    const codec = Object.hasOwn(messages, name) ? messages[name] : undefined;
+    if (!codec) throw new Error(`${type} has no message '${name}'`);
     return codec;
   };
+  const codecs: Codecs = { state, message: codecOf };
 
   async function run(lease: TurnLease, owner: string, signal: AbortSignal): Promise<Omit<HandlerEnd, "at">> {
     const failed = (cause: "state" | "message" | "handler" | "refused", error: unknown) => ({
@@ -106,75 +208,173 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
       error,
       interruption: signal.reason,
     });
-    let current: S;
+    let initial: S;
+    let before: string;
     try {
-      current = state.parse(lease.state);
+      initial = state.parse(lease.state);
+      // Not the text of the lease: a field that this worker does not know is no change, and stays.
+      before = textOf(initial);
     } catch (error) {
       return failed("state", error);
     }
-    const { type } = lease.message;
     let payload: unknown;
     try {
-      payload = codecOf(type).parse(lease.message.payload);
+      payload = codecOf(lease.message.type).parse(lease.message.payload);
     } catch (error) {
       return failed("message", error);
     }
 
-    const sends: TurnSend[] = [];
-    let next: Extract<TurnReport, { kind: "returned" }>["state"] = { kind: "unchanged" };
-    const send = (to: string, type: string, payload: unknown): string => {
-      const id = crypto.randomUUID();
-      sends.push(turnSend(copy({ id, to, type, payload })));
-      return id;
-    };
+    const effects = new Effects(lease, watches);
     const turn: Turn<S, M> = {
       actor: lease.actor,
       owner,
       message: Object.freeze({ ...lease.message }),
+      get now() {
+        return new Date(lease.claimedAt);
+      },
       signal,
-      get state() {
-        return current;
-      },
-      setState: value =>
-        fitting("setState", () => {
-          const read = state.parse(copy(value));
-          const saved = copy(read);
-          current = read;
-          if (next.kind !== "stop") next = { kind: "set", value: saved };
-        }),
-      stop() {
-        next = { kind: "stop" };
-      },
-      send: (to, type, payload) => fitting("send", () => send(addressOf(to), type, payload)),
-      sendSelf: (type, payload) =>
-        fitting("sendSelf", () => send(lease.actor, type, codecOf(type).parse(copy(payload)))),
+      state: initial,
+      send: (to, name, ...rest) => fitting("send", () => effects.send(addressOf(to), name, rest, codecsOf(to))),
+      sendSelf: (name, ...rest) => fitting("sendSelf", () => effects.send(lease.actor, name, rest, codecs)),
+      cancel: id => fitting("cancel", () => effects.cancel(id)),
+      create: (to, value, options) => fitting("create", () => effects.create(to, value, false, options)),
+      createChild: (to, value, options) => fitting("createChild", () => effects.create(to, value, true, options)),
+      stop: () => void (effects.stopped = true),
+      watch: target => fitting("watch", () => effects.watch(watchTarget(target), true)),
+      watchExisting: target => fitting("watchExisting", () => effects.watch(addressOf(target), true, true)),
+      unwatch: target => fitting("unwatch", () => effects.watch(watchTarget(target), false)),
+      pause: target => fitting("pause", () => effects.control("pause", target)),
+      resume: target => fitting("resume", () => effects.control("resume", target)),
+      purge: target => fitting("purge", () => effects.control("purge", target)),
+      delete: target => fitting("delete", () => effects.control("delete", target)),
     };
     try {
-      await handle(turn, { type, payload } as MessageOf<M>);
+      await handle(turn, { type: lease.message.type, payload } as MessageOf<M>);
+      const after = effects.stopped ? before : fitting("state", () => textOf(state.parse(copy(turn.state))));
+      const next = after === before ? ({ kind: "unchanged" } as const) : { kind: "set" as const, value: parseJson(after) };
+      return { report: effects.report(next), interruption: signal.reason };
     } catch (error) {
       return failed(error instanceof PermanentFailure ? "refused" : "handler", error);
     }
-    // A copy of the list: a send after the end must not get into a report that is sent again.
-    return { report: { kind: "returned", state: next, effects: { sends: [...sends] } }, interruption: signal.reason };
   }
 
   return {
-    name,
+    type,
+    state,
+    messages,
     contract: {
       state: state.schema,
-      messages: Object.fromEntries(Object.entries(messages).map(([type, codec]) => [type, codec.schema])),
+      messages: Object.fromEntries(Object.entries(messages).map(([name, codec]) => [name, codec.schema])),
       ...(version !== undefined && { version }),
+    },
+    ref(key) {
+      const ref = { type, key };
+      definitions.set(ref, codecs);
+      return ref;
     },
     execute: async (lease, owner, signal) => ({ ...(await run(lease, owner, signal)), at: performance.now() }),
   };
 }
 
-/** `value` as it is now, by way of its JSON: what the caller changes in it later is not in the copy. */
-function copy(value: unknown): unknown {
-  // JSON has no text for undefined and for a function.
+type StateReport = Extract<TurnReport, { kind: "returned" }>["state"];
+
+/** What the handler of a turn did so far, but for its state. Each call checks what a turn in Rust checks. */
+class Effects {
+  stopped = false;
+  readonly #lease: TurnLease;
+  readonly #watches: boolean;
+  #sends: TurnSend[] = [];
+  #creates: ActorCreate[] = [];
+  #cancels: string[] = [];
+  #changes: WatchChange[] = [];
+  #controls: Control[] = [];
+
+  constructor(lease: TurnLease, watches: boolean) {
+    this.#lease = lease;
+    this.#watches = watches;
+  }
+
+  send(to: string, type: string, rest: unknown[], codecs?: Codecs): string {
+    // Left out, the payload is `{}`, as for a client. One that is given as undefined is a mistake.
+    const [payload, options = {}] = (rest.length === 0 ? [{}] : rest) as [unknown, SendOptions?];
+    const id = options.id ?? crypto.randomUUID();
+    const given = copy(payload, "payload");
+    // It is sent as it was given; only the receiver drops what it does not know. A copy, as a codec may change its input.
+    codecs?.message(type).parse(copy(given));
+    this.#sends.push(turnSend(copy({ to, ...sendRequest(id, type, given, options) })));
+    return id;
+  }
+
+  cancel(id: string): void {
+    messageId(id);
+    if (id === this.#lease.message.id) throw new Error("a turn cannot cancel its own message");
+    const others = this.#sends.filter(send => send.id !== id);
+    if (others.length === this.#sends.length && !this.#cancels.includes(id)) this.#cancels.push(id);
+    this.#sends = others;
+  }
+
+  create(actor: ActorRef | string, state: unknown, child: boolean, options: CreateOptions = {}): void {
+    const { labels, pinnedTo } = options;
+    const made = actorCreate(copy({ address: addressOf(actor), state, child, labels, pinnedTo }));
+    if (made.state === null) throw new Error("the state of an actor cannot be null");
+    codecsOf(actor)?.state.parse(copy(made.state));
+    const { address, state: _, ...how } = made;
+    const same = canonicalJson(writeJson(how));
+    for (const { address: other, state: _, ...before } of this.#creates) {
+      if (other !== address || canonicalJson(writeJson(before)) === same) continue;
+      throw new Error(`this turn creates ${address} already, with another parent, pin or labels`);
+    }
+    this.#creates.push(made);
+  }
+
+  watch(target: string, set: boolean, existing?: boolean): void {
+    if (set && !this.#watches) {
+      const type = this.#lease.actor.split("/")[0];
+      throw new Error(`${type} cannot watch: add \`...notifications\` to its messages, and name no other Failed or Stopped`);
+    }
+    this.#changes.push(watchChange({ target, set, existing }));
+  }
+
+  control(effect: Control["effect"], target: ActorRef | string): void {
+    const actor = addressOf(target);
+    if (effect === "delete") {
+      if (actor === this.#lease.actor) throw new Error("a turn cannot delete its own actor: call stop()");
+      if (this.#creates.some(create => create.address === actor)) {
+        throw new Error(`this turn creates ${actor} already: to restart an actor, delete it first`);
+      }
+    }
+    // Each effect once; of a pause and a resume the last one stands.
+    const replaced = effect === "pause" || effect === "resume" ? ["pause", "resume"] : [effect];
+    this.#controls = this.#controls.filter(other => other.actor !== actor || !replaced.includes(other.effect));
+    this.#controls.push({ effect, actor });
+  }
+
+  /** The report of a handler that returned. It has copies: a call after the end must not get into it. */
+  report(state: StateReport): TurnReport {
+    return {
+      kind: "returned",
+      state: this.stopped ? { kind: "stop" } : state,
+      effects: {
+        sends: [...this.#sends],
+        creates: [...this.#creates],
+        cancels: [...this.#cancels],
+        watches: [...this.#changes],
+        controls: [...this.#controls],
+      },
+    };
+  }
+}
+
+/** The JSON of `value`, which must have one: JSON has no text for undefined and for a function. */
+function textOf(value: unknown, what?: string): string {
   const text: string | undefined = writeJson(value);
-  if (text === undefined) throw new TypeError("expected a value that JSON can hold");
-  return parseJson(text);
+  if (text === undefined) throw new TypeError(`${what ? `${what}: ` : ""}expected a value that JSON can hold`);
+  return text;
+}
+
+/** `value` as it is now, by way of its JSON: what the caller changes in it later is not in the copy. */
+function copy(value: unknown, what?: string): unknown {
+  return parseJson(textOf(value, what));
 }
 
 /** Does `work` with a value of the handler. One that does not fit will not fit in a retry either. */

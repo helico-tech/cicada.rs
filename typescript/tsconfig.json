@@ -13,7 +13,8 @@
     // What `cicada-ts gen` writes imports the package by its name.
     "paths": {
       "@helico-tech/cicada": ["./src/index.ts"],
-      "@helico-tech/cicada/worker": ["./src/worker/index.ts"]
+      "@helico-tech/cicada/worker": ["./src/worker/index.ts"],
+      "@helico-tech/cicada/testing": ["./src/testing.ts"]
     }
   },
   "include": ["src", "test", "conformance"]

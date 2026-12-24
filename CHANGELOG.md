@@ -16,11 +16,16 @@ moves: a correction is a new version.
   errors have classes, and integers beyond a `number` are `bigint`. A `NaN`, an infinity or half a surrogate pair in
   what you send is a `TypeError`: `JSON.stringify` would make the first two `null`. It is not attached to a release yet;
   [the guide](docs/guide/typescript.md) says how to try it.
-- `typescript/` — `@helico-tech/cicada/worker` runs actors written in TypeScript on a node, over HTTP: `defineActor` with
-  a schema and a parse function for the state and each message, and `Worker`, which runs 16 turns at once by default,
-  renews leases and retries reports. At a stop it gives the running handlers 30 seconds to end. It passes every rule of
-  the referee, which runs it in the gate
+- `typescript/` — `@helico-tech/cicada/worker` runs actors written in TypeScript on a node, over HTTP. `t` describes a
+  state or a message once and gives its JSON Schema, its check and its type; `defineActor` makes an actor type of them,
+  whose handler changes `turn.state` and can do all that a node takes from a worker: send, create, cancel, watch, stop
+  and control other actors. `counter.ref("a")` is a typed reference for the client and for the turns of
+  other actors, which check what they send to it and create it with. `Worker` runs 16 turns at once by default, renews
+  leases and retries reports. At a stop it gives the running handlers 30 seconds to end. It passes every rule of the
+  referee, which runs it in the gate
   ([write an actor in TypeScript](docs/guide/typescript.md#write-an-actor-in-typescript)).
+- `typescript/` — `@helico-tech/cicada/testing` has `testTurn`, which runs one turn in a test without a node and gives
+  the state and what it sent, created and watched ([test a turn](docs/guide/typescript.md#test-a-turn)).
 - `typescript/` — `cicada.watch(watcher, target)` sets a watch.
 - `typescript/` — `cicada-ts gen` writes typed actor references from the contracts of a node or of a folder, so that a
   wrong message name or payload does not compile

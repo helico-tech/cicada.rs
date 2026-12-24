@@ -1,5 +1,4 @@
-import { type ActorRef, addressOf, type Messages, segment } from "./address.ts";
-import { type Duration, isoDuration } from "./duration.ts";
+import { type ActorRef, addressOf, type Messages, segment, watchTarget } from "./address.ts";
 import {
   ConflictError,
   ConnectionError,
@@ -12,6 +11,7 @@ import {
 import { type Change, followChanges } from "./events.ts";
 import { type Answer, type Call, decode, Http } from "./http.ts";
 import { pause } from "./pause.ts";
+import { type CreateOptions, instant, type PayloadAnd, type SendOptions, sendRequest } from "./send.ts";
 import type * as wire from "./wire.gen.ts";
 
 /** The time the last read of a wait may take, at the deadline: enough for a node that answers at all. */
@@ -30,54 +30,6 @@ export interface CicadaOptions {
   /** Used in place of the global `fetch`, for example to add a header or to go through a proxy. */
   fetch?: typeof fetch;
 }
-
-/** What a create can carry besides the state. An actor that exists already keeps its own. */
-export interface CreateOptions {
-  /** Labels to list actors by. */
-  labels?: Record<string, string>;
-  /** The id of the one node or worker that may run its turns. */
-  pinnedTo?: string;
-}
-
-/** When a message is tried again after its handler failed. */
-export interface RetryPolicy {
-  /** Runs of the handler in all, the first included: 1 to 100. */
-  maxAttempts: number;
-  /** The pause before each retry. `factor` is 2 by default. */
-  backoff:
-    | { kind: "exponential"; initial: Duration; factor?: number; max: Duration }
-    | { kind: "fixed"; delay: Duration };
-}
-
-/** How long the record of a finished message stays. */
-export type Keep = { kind: "remove" } | { kind: "for"; age: Duration } | { kind: "last"; count: number };
-
-/** How long the record of a message stays, by how it ended; the node's own setting where absent. */
-export interface Retention {
-  done?: Keep;
-  failed?: Keep;
-}
-
-/** What a send can carry besides the payload. */
-export interface SendOptions {
-  /** The id, by which the node knows a repeated send. The client makes one when absent. */
-  id?: string;
-  /** Deliver after this long; not together with `deliverAt`. */
-  delay?: Duration;
-  /** Deliver at this time: a `Date`, or ISO-8601 text. */
-  deliverAt?: Date | string;
-  /** Passed through to the handler. */
-  correlationId?: string;
-  /** Passed through to the handler. */
-  headers?: Record<string, string>;
-  retry?: RetryPolicy;
-  retention?: Retention;
-}
-
-/** The last arguments of a send. The payload may be left out where `{}` is one: the node takes that then. */
-export type PayloadAnd<Options, Payload> = {} extends Payload
-  ? [payload?: Payload, options?: Options]
-  : [payload: Payload, options?: Options];
 
 /** The limits of a wait. */
 export interface WaitOptions {
@@ -364,13 +316,12 @@ export class Cicada {
   }
 
   /**
-   * Has the actor `watcher` told when a message to `target` fails, and when that actor goes away. `target` is an actor,
-   * the start of type names such as `billing`, or `*`. False when it was watched already. The type of the watcher must
-   * have the messages `Failed` and `Stopped`; one that has not is an `InvalidError`.
+   * Has the actor `watcher` told when a message to `target` fails, and when that actor goes away. `target` is an actor;
+   * or the start of type names such as `billing`, or `*`, which tell of failures only. False when it was watched already.
+   * The type of the watcher must have the messages `Failed` and `Stopped`; one that has not is an `InvalidError`.
    */
   async watch(watcher: ActorRef | string, target: ActorRef | string): Promise<boolean> {
-    const watched = typeof target === "string" && !target.includes("/") ? target : addressOf(target);
-    const body: wire.WatchRequest = { watcher: addressOf(watcher), target: watched };
+    const body: wire.WatchRequest = { watcher: addressOf(watcher), target: watchTarget(target) };
     const answer = await this.#http.request("PUT", "/watches", { body, expect: [201, 200] });
     decode<wire.WatchView>(answer);
     return answer.status === 201;
@@ -552,12 +503,6 @@ function messagePath(id: string): string {
   return `/messages/${segment(id, "id of a message")}`;
 }
 
-function instant(time: Date | string): string {
-  if (typeof time === "string") return time;
-  if (Number.isNaN(time.getTime())) throw new TypeError("The time is an invalid Date");
-  return time.toISOString();
-}
-
 function isProblem(error: unknown, kind: typeof NotFoundError | typeof ConflictError, slug: string): boolean {
   return error instanceof kind && error.problem.type === `urn:cicada:problem:${slug}`;
 }
@@ -565,35 +510,4 @@ function isProblem(error: unknown, kind: typeof NotFoundError | typeof ConflictE
 function receipt(answer: Answer): Omit<Receipt, "duplicate"> {
   const { id, deliverAt } = decode<wire.SendResponse>(answer);
   return { id, deliverAt: deliverAt ?? null };
-}
-
-/** The body of a send. What is undefined in it is not written. */
-function sendRequest(id: string, type: string, payload: unknown, options: SendOptions): wire.SendRequest {
-  const { delay, deliverAt, correlationId, headers, retry, retention } = options;
-  return {
-    id,
-    type,
-    payload,
-    ...(delay !== undefined && { delay: isoDuration(delay) }),
-    ...(deliverAt !== undefined && { deliverAt: instant(deliverAt) }),
-    ...(correlationId !== undefined && { correlationId }),
-    ...(headers && { headers }),
-    ...(retry && { retry: { ...retry, backoff: wireBackoff(retry.backoff) } }),
-    ...(retention && {
-      retention: {
-        ...(retention.done && { done: wireKeep(retention.done) }),
-        ...(retention.failed && { failed: wireKeep(retention.failed) }),
-      },
-    }),
-  };
-}
-
-function wireBackoff(backoff: RetryPolicy["backoff"]): wire.Backoff {
-  return backoff.kind === "fixed"
-    ? { ...backoff, delay: isoDuration(backoff.delay) }
-    : { ...backoff, initial: isoDuration(backoff.initial), max: isoDuration(backoff.max) };
-}
-
-function wireKeep(keep: Keep): wire.Keep {
-  return keep.kind === "for" ? { ...keep, age: isoDuration(keep.age) } : keep;
 }

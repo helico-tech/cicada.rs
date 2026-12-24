@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Cicada } from "../src/index.ts";
-import { type Codec, defineActor, HttpTurnSource, Worker } from "../src/worker/index.ts";
+import { type Codec, defineActor, Worker } from "../src/worker/index.ts";
 
 const { app } = JSON.parse(readFileSync(new URL("../../fixtures/worker.json", import.meta.url), "utf8"));
 // The schemas as the fixture has them: any other text has another hash.
@@ -12,7 +12,7 @@ const contract = JSON.parse(app.contract);
 const codec = <T>(schema: unknown): Codec<T> => ({ schema, parse: input => input as T });
 
 const probe = defineActor({
-  name: contract.type,
+  type: contract.type,
   state: codec<{ pings: number }>(contract.state),
   messages: {
     Ping: codec<Record<string, never>>(contract.messages.Ping),
@@ -23,7 +23,7 @@ const probe = defineActor({
   async handle(turn, { type, payload }) {
     switch (type) {
       case "Ping":
-        turn.setState({ pings: turn.state.pings + 1 });
+        turn.state.pings++;
         break;
       case "Sleep":
         await fetch(`${payload.probe}/start`, { method: "POST", signal: turn.signal });
@@ -42,7 +42,7 @@ const { CICADA_SERVER: server = "", CICADA_TOKEN: token, CICADA_NODE_ID: owner =
 const stop = new AbortController();
 process.once("SIGTERM", () => stop.abort());
 
-const worker = new Worker({ source: new HttpTurnSource(server, { token }), owner, actors: [probe] });
+const worker = new Worker({ server, token, owner, actors: [probe] });
 await worker.register(stop.signal);
 
 const cicada = new Cicada(server, { token });

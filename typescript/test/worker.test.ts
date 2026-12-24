@@ -47,7 +47,7 @@ function harness(
   handle: (turn: CounterTurn, message: { type: "Add"; payload: number }) => void | Promise<void>,
   options: Partial<WorkerOptions> = {},
 ) {
-  const actor = defineActor({ name: "counter", state: integer, messages, handle });
+  const actor = defineActor({ type: "counter", state: integer, messages, handle });
   const lease: TurnLease = {
     ...{ actor: "counter/a", epoch: 9007199254740993n, ttl: "PT0.3S", state: 17, version: 1 },
     ...{ claimedAt: "2026-01-01T00:00:00Z", leaseUntil: "2026-01-01T00:00:00Z" },
@@ -135,7 +135,7 @@ const failure = (report: TurnReport | undefined) =>
 test("a turn ends in one report, with the state and the sends", async () => {
   const { worker, reports } = harness((turn, message) => {
     assert.deepEqual([turn.actor, turn.owner, turn.message.id, message.type], ["counter/a", "w", "m1", "Add"]);
-    turn.setState(turn.state + message.payload);
+    turn.state += message.payload;
     assert.equal(turn.state, 20);
     const id = turn.sendSelf("Add", 4);
     assert.notEqual(id, turn.send({ type: "other", key: "a b" }, "Go", { big: 2n ** 63n }));
@@ -150,10 +150,32 @@ test("a turn ends in one report, with the state and the sends", async () => {
   );
 });
 
+test("a worker of a server sends its token and an id of its own", async t => {
+  const { actor } = harness(() => {});
+  const asked: [string, string | null, string][] = [];
+  const hash = await contractHash(writeJson({ type: "counter", ...actor.contract }));
+  t.mock.method(globalThis, "fetch", async (url: string | URL, init: RequestInit = {}) => {
+    const { pathname } = new URL(url);
+    asked.push([pathname, new Headers(init.headers).get("authorization"), String(init.body)]);
+    if (pathname === "/types") return Response.json({ items: [] });
+    if (pathname === "/leases") return Response.json({ result: "leased", leases: [] });
+    return Response.json({ name: "counter", hash, ...actor.contract });
+  });
+  for (let i = 0; i < 2; i++) {
+    const worker = new Worker({ server: "http://127.0.0.1:1", token: "secret", actors: [actor] });
+    assert.equal(await worker.runOnce(), false);
+  }
+  assert.deepEqual([...new Set(asked.map(([, token]) => token))], ["Bearer secret"]);
+  const owners = asked.filter(([path]) => path === "/leases").map(([, , body]) => JSON.parse(body).owner);
+  assert.match(owners[0], /^[0-9a-f-]{36}$/);
+  assert.notEqual(owners[0], owners[1]);
+});
+
 test("a stop wins over a state, before and after it", async () => {
   const { worker, reports } = harness(turn => {
+    turn.state = 1;
     turn.stop();
-    turn.setState(1);
+    turn.state = 2;
   });
   await worker.runOnce();
   assert.ok(reports[0]?.kind === "returned");
@@ -174,7 +196,7 @@ test("a state or a message that does not fit fails for good, and no handler runs
 test("an error of a handler drops its effects and is logged; a PermanentFailure is not tried again", async () => {
   for (const error of [new Error("again"), new PermanentFailure("never")]) {
     const { worker, reports, logged } = harness(turn => {
-      turn.setState(42);
+      turn.state = 42;
       throw error;
     });
     await worker.runOnce();
@@ -184,7 +206,7 @@ test("an error of a handler drops its effects and is logged; a PermanentFailure 
   }
 });
 
-test("a send and a state are what they were at the call", async () => {
+test("a send is what it was at the call, and the state what it was when the handler returned", async () => {
   type State = { count: number };
   const object: Codec<State> = { schema: true, parse: input => input as State };
   const { source, lease, reports } = harness(() => {});
@@ -192,7 +214,7 @@ test("a send and a state are what they were at the call", async () => {
   lease.message.payload = { n: 0 };
   let leaked: Turn<State, { Add: Codec<unknown> }> | undefined;
   const actor = defineActor({
-    name: "counter",
+    type: "counter",
     state: object,
     messages: { Add: { schema: true, parse: input => input } },
     handle(turn) {
@@ -202,18 +224,19 @@ test("a send and a state are what they were at the call", async () => {
         turn.send("other/a", "Go", body);
         turn.sendSelf("Add", body);
       }
-      const next = { count: 1 };
-      turn.setState(next);
-      next.count = 98;
-      assert.deepEqual(turn.state, { count: 1 });
-      turn.state.count = 99;
+      turn.state = { count: 1 };
+      turn.state.count++;
     },
   });
   await new Worker({ source, owner: "w", actors: [actor] }).runOnce();
-  leaked?.send("other/a", "Go", "too late");
+  assert.ok(leaked);
+  leaked.state.count = 99;
+  leaked.send("other/a", "Go", "too late");
+  leaked.create("other/b", {});
   const [report] = reports;
   assert.ok(report?.kind === "returned");
-  assert.deepEqual(report.state, { kind: "set", value: { count: 1 } });
+  assert.deepEqual(report.state, { kind: "set", value: { count: 2 } });
+  assert.deepEqual(report.effects.creates, []);
   assert.deepEqual(report.effects.sends?.map(({ payload }) => payload), [1, 1, 2, 2, 3, 3].map(n => ({ n })));
 });
 
@@ -228,8 +251,6 @@ test("a value that no node takes fails at the call and for good, and names what 
     ["send: An actor is", turn => turn.send("other", "Go", {})],
     ["sendSelf: JSON has no NaN", turn => turn.sendSelf("Add", Number.NaN)],
     ["sendSelf: counter has no message 'Go'", turn => turn.sendSelf("Go" as "Add", 1)],
-    ["setState: JSON has no Infinity", turn => turn.setState(Number.POSITIVE_INFINITY)],
-    ["setState: expected an integer", turn => turn.setState(0.5)],
   ];
   for (const [reason, handle] of cases) {
     const { worker, reports } = harness(turn => {
@@ -242,7 +263,6 @@ test("a value that no node takes fails at the call and for good, and names what 
   }
   // A handler that catches it goes on, without the send.
   const { worker, reports } = harness(turn => {
-    assert.throws(() => turn.setState(0.5), PermanentFailure);
     assert.throws(() => turn.send("other/a", "Go", Number.NaN), PermanentFailure);
     assert.equal(turn.state, 17);
   });
@@ -392,7 +412,7 @@ test("a cancel wins over a stop and over a handler out of time that came before 
 
 test("a cancel after the handler ended changes nothing, and a lost lease wins over a cancel", async t => {
   const time = clock(t);
-  const late = harness(turn => turn.setState(18));
+  const late = harness(turn => void (turn.state = 18));
   await late.worker.register();
   late.source.renew = async () => ({ ...renewed, cancelRequested: true });
   const complete = late.source.complete;
@@ -471,7 +491,7 @@ test("a stop gives back a turn that it interrupted, and leaves one that does not
 
 test("a handler that returns or refuses is reported, also when the worker stops meanwhile", async () => {
   const ends: [string, (turn: CounterTurn) => Promise<void>][] = [
-    ["returned", async turn => turn.setState((await aborted(turn.signal), 9))],
+    ["returned", async turn => void (turn.state = (await aborted(turn.signal), 9))],
     ["refused", async turn => (await aborted(turn.signal), Promise.reject(new PermanentFailure("no")))],
   ];
   for (const [kind, handle] of ends) {
@@ -574,7 +594,7 @@ test("one type in conflict keeps every type from being registered; a higher vers
   const names: string[] = [];
   const { source } = harness(() => {});
   const define = (name: string, version?: number) =>
-    defineActor({ name, ...(version && { version }), state: integer, messages, handle() {} });
+    defineActor({ type: name, ...(version && { version }), state: integer, messages, handle() {} });
   const { register } = source;
   source.register = (name, contract) => (names.push(name), register(name, contract));
   const registered = { hash: "sha256:x", state: true, messages: {}, version: 1, baseVersion: 0 };
@@ -650,7 +670,7 @@ test("a stop takes no new turns and reports the handlers that end within 30 seco
     await new Promise(resolve => setTimeout(resolve, 29_900));
     assert.equal(turn.signal.aborted, false);
     if (turn.actor === "counter/1") throw failed;
-    turn.setState(18);
+    turn.state = 18;
   });
   await worker.register();
   const time = clock(t);
@@ -796,7 +816,11 @@ test("wrong settings are refused at once", () => {
   assert.throws(make({ maxTurnMs: 0 }), TypeError);
   for (const concurrency of [0, 1.5, Number.NaN]) assert.throws(make({ concurrency }), TypeError);
   for (const shutdownGracePeriodMs of [-1, Infinity]) assert.throws(make({ shutdownGracePeriodMs }), TypeError);
-  assert.throws(() => defineActor({ name: "Counter", state: integer, messages, handle() {} }), TypeError);
+  const bare = { actors: [actor] };
+  assert.throws(() => new Worker(bare), /needs the URL of its server/);
+  assert.throws(() => new Worker({ ...bare, source, server: "http://127.0.0.1:1" }), /a source, or a server/);
+  assert.throws(() => new Worker({ ...bare, server: "nowhere" }), TypeError);
+  assert.throws(() => defineActor({ type: "Counter", state: integer, messages, handle() {} }), TypeError);
 });
 
 test("JSON as Rust reads it tells 1.0 from 1, and a user gets plain numbers", () => {

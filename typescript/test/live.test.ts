@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { type TestContext, test } from "node:test";
 import { Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
-import { type Codec, defineActor, HttpTurnSource, PermanentFailure, Worker } from "../src/worker/index.ts";
+import { addressOf } from "../src/address.ts";
+import { type Codec, defineActor, HttpTurnSource, notifications, PermanentFailure, t, Worker } from "../src/worker/index.ts";
 
 // Against a node that hosts the sample service's types, such as
 // `cargo run -p cicada-sample-service -- serve --store /tmp/cicada.db --no-auth`.
@@ -138,14 +139,14 @@ const amount = <Field extends string>(field: Field): Codec<Record<Field, number>
 test("a worker written with the package runs a counter; a completion whose answer is lost counts once", live, async t => {
   let runs = 0;
   const counter = defineActor({
-    name: "ts.counter",
+    type: "ts.counter",
     state: amount("count"),
     messages: { Add: amount("amount"), AddTwice: amount("amount") },
     handle(turn, { type, payload }) {
       runs++;
       const count = turn.state.count + payload.amount;
       if (!Number.isSafeInteger(count)) throw new PermanentFailure("the counter is full");
-      turn.setState({ count });
+      turn.state.count = count;
       if (type === "AddTwice") turn.sendSelf("Add", payload);
     },
   });
@@ -190,6 +191,84 @@ test("a worker written with the package runs a counter; a completion whose answe
   const full = await cicada.sendAndWait(actor, "Add", { amount: Number.MAX_SAFE_INTEGER }, { retry, timeoutMs: 10_000 });
   assert.deepEqual([full?.status, full?.error], ["failed", "the counter is full"]);
   assert.deepEqual(await cicada.state(actor), { count: 25 });
+
+  stop.abort();
+  await running;
+});
+
+test("actors written with t: the counter of the guide, a child, its watcher, and what the node refuses", live, async context => {
+  const child = defineActor({
+    type: "ts.t-child",
+    state: t.object({}),
+    messages: { End: t.object({}) },
+    handle: turn => turn.stop(),
+  });
+  const counter = defineActor({
+    type: "ts.t-counter",
+    state: t.object({ total: t.int(), gone: t.optional(t.string()) }),
+    messages: { ...notifications, Add: t.object({ amount: t.int() }), Spawn: t.object({}) },
+    handle(turn, message) {
+      if (message.type === "Add") turn.state.total += message.payload.amount;
+      if (message.type === "Stopped") turn.state.gone = `${message.payload.actor} ${message.payload.cause}`;
+      if (message.type !== "Spawn") return;
+      const below = child.ref(turn.message.id);
+      turn.createChild(below, {}, { pinnedTo: turn.owner, labels: { of: "ts" } });
+      turn.watch(below);
+      turn.send(below, "End", {}, { headers: { h: "1" }, retry: { maxAttempts: 2, backoff: { kind: "fixed", delay: "1s" } } });
+      turn.sendSelf("Add", { amount: 100 }, { delay: "1h", id: `${turn.message.id}/late` });
+      turn.sendSelf("Add", { amount: 10 });
+    },
+  });
+  const wide = defineActor({
+    type: "ts.t-wide",
+    state: t.object({ i64: t.int64(), u64: t.uint64(), i32: t.int32(), u32: t.uint32(), int: t.int() }),
+    messages: { Turn: t.object({}) },
+    handle(turn) {
+      turn.state.i64 = -turn.state.i64 - 1n;
+      turn.state.u64--;
+    },
+  });
+  const owner = `ts-${randomUUID()}`;
+  const worker = new Worker({ server: server ?? "", token, owner, actors: [counter, child, wide], pollIntervalMs: 50 });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+  context.after(() => stop.abort());
+
+  const cicada = new Cicada(server ?? "", { token });
+  const a = counter.ref(randomUUID());
+  await assert.rejects(cicada.create(a, { total: "1" } as never), InvalidError);
+  await assert.rejects(cicada.create(a, {} as never), InvalidError);
+  await cicada.create(a, { total: 1 }, { pinnedTo: owner });
+  context.after(() => cicada.delete(a));
+  await assert.rejects(cicada.send(a, "Add", { amount: 0.5 }), InvalidError);
+  assert.equal((await cicada.sendAndWait(a, "Add", { amount: 2 }, { timeoutMs: 10_000 }))?.status, "done");
+  assert.deepEqual(await cicada.state(a), { total: 3 });
+
+  const spawn = await cicada.sendAndWait(a, "Spawn", {}, { timeoutMs: 10_000 });
+  assert.equal(spawn?.status, "done", spawn?.error ?? "");
+  const gone = `${addressOf(child.ref(spawn.id))} stopped`;
+  assert.deepEqual(await cicada.waitState(a, s => s.gone !== undefined && s.total > 3), { total: 13, gone });
+  assert.equal(await cicada.cancel(`${spawn.id}/late`), "cancelled");
+
+  // The ends of every size go to the node and back, and one past them does not get in.
+  const b = wide.ref(randomUUID());
+  const ends = { i64: 2n ** 63n - 1n, u64: 2n ** 64n - 1n, i32: 2 ** 31 - 1, u32: 2 ** 32 - 1, int: Number.MAX_SAFE_INTEGER };
+  const least = { i64: -(2n ** 63n), u64: 0, i32: -(2 ** 31), u32: 0, int: Number.MIN_SAFE_INTEGER };
+  for (const [name, most] of Object.entries(ends)) {
+    // The node reads what is below -2^63 as a float, and rounds the first 1024 of them up to it.
+    const below = name === "i64" ? 1025n : 1n;
+    for (const past of [BigInt(most) + 1n, BigInt(least[name as keyof typeof least]) - below]) {
+      await assert.rejects(cicada.create(b, { ...ends, [name]: past }), InvalidError, `${name}: ${past}`);
+    }
+  }
+  const low = wide.ref(randomUUID());
+  await cicada.create(low, least, { pinnedTo: owner });
+  context.after(() => cicada.delete(low));
+  await cicada.create(b, ends, { pinnedTo: owner });
+  context.after(() => cicada.delete(b));
+  assert.equal((await cicada.sendAndWait(b, "Turn", {}, { timeoutMs: 10_000 }))?.status, "done");
+  assert.deepEqual(await cicada.state(b), { ...ends, i64: -(2n ** 63n), u64: 2n ** 64n - 2n });
 
   stop.abort();
   await running;

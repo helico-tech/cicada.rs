@@ -88,7 +88,7 @@ const count: Codec<{ count: number }> = { schema: {}, parse: input => input as {
 
 const actor = () =>
   defineActor({
-    name: "typed",
+    type: "typed",
     state: count,
     messages: { Say: text, Add: count },
     handle(turn, message) {
@@ -98,9 +98,10 @@ const actor = () =>
       message.payload.text;
       // @ts-expect-error: no such message
       if (message.type === "Sya") return;
-      turn.setState({ count: turn.state.count + 1 });
+      turn.state.count++;
+      turn.state = { count: 1 };
       // @ts-expect-error: not a state
-      turn.setState({ count: "1" });
+      turn.state = { count: "1" };
       turn.sendSelf("Add", { count: 1 });
       // @ts-expect-error: the payload of another message
       turn.sendSelf("Say", { count: 1 });

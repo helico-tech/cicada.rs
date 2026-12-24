@@ -34,6 +34,11 @@ export function addressOf(actor: ActorRef | string): string {
   return canonical(type, name);
 }
 
+/** The text of what is watched: an actor's address, the start of type names, or `*`. */
+export function watchTarget(target: ActorRef | string): string {
+  return typeof target === "string" && !target.includes("/") ? target : addressOf(target);
+}
+
 function canonical(type: string, key: string): string {
   return `${typeName(type)}/${segment(key, `key of a ${type}`)}`;
 }

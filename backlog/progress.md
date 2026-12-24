@@ -303,3 +303,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   seconds to end.
 - 2026-12-24, A08. Folders count in the limits of a copy out of a container, and a container job checks that a
   container is its own before it adopts it, reads its progress, collects, stops or removes it.
+- 2026-12-24, T05. An actor in TypeScript is written once: `t` gives its schema, check and types, the handler changes
+  `turn.state` in place, and `testTurn` runs one turn in a test without a node.

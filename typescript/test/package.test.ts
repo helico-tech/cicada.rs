@@ -29,9 +29,11 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "json",
       "pause",
       "schema",
+      "send",
+      "testing",
       "version",
       "wire.gen",
-      ...["actor", "canonical", "index", "leases", "source", "worker"].map(name => `worker/${name}`),
+      ...["actor", "canonical", "index", "leases", "notifications", "source", "t", "worker"].map(name => `worker/${name}`),
     ].flatMap(name => [`dist/${name}.d.ts`, `dist/${name}.js`]),
     "package.json",
   ].sort());
@@ -43,13 +45,22 @@ test("the packed package holds what a user needs, and a project can use it", t =
   writeFileSync(
     join(project, "use.ts"),
     `import { Cicada, version, type wire } from "@helico-tech/cicada";
-import { Worker } from "@helico-tech/cicada/worker";
+import { testTurn } from "@helico-tech/cicada/testing";
+import { defineActor, t, Worker } from "@helico-tech/cicada/worker";
 const send: wire.SendRequest["type"] = "Add";
 // @ts-expect-error: the types arrive, and are not \`any\`
 const wrong: wire.SendRequest["type"] = 1;
 // @ts-expect-error: the client's too
 new Cicada("http://127.0.0.1:8080").send({ type: "counter", key: 1 }, "Add").catch(() => {});
 if (!Worker) throw new Error("no worker");
+const counter = defineActor({
+  type: "counter",
+  state: t.object({ total: t.int() }),
+  messages: { Add: t.object({ amount: t.int() }) },
+  handle: (turn, message) => void (turn.state.total += message.payload.amount),
+});
+const { state } = await testTurn(counter, { state: { total: 1 }, message: { type: "Add", payload: { amount: 2 } } });
+if (state.total !== 3) throw new Error("no turn");
 console.log(version);
 `,
   );

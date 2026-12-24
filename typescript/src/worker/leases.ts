@@ -26,6 +26,12 @@ export type RenewResult = wire.RenewTurnResponse;
 export type TurnReport = wire.TurnReportView;
 /** A message that a turn sends. */
 export type TurnSend = wire.TurnSendView;
+/** An actor that a turn creates. */
+export type ActorCreate = wire.ActorCreateView;
+/** A watch that a turn sets or removes. */
+export type WatchChange = wire.WatchChangeView;
+/** What a turn does to an actor: `pause`, `resume`, `purge` or `delete`. */
+export type Control = wire.ControlView;
 /** Why a turn failed. */
 export type TurnFailure = wire.TurnFailureView;
 type Completed = Extract<wire.CompleteTurnResponse, { result: "completed" }>;
@@ -38,20 +44,20 @@ export type CompleteResult =
 type Read<T> = (value: unknown) => T;
 type Fields<T> = { [K in keyof T]-?: Read<T[K]> };
 
-function expected(what: string): never {
+export function expected(what: string): never {
   throw new TypeError(`expected ${what}`);
 }
 
 /** Reads a part, and names it in the error. */
-function part<T>(name: string | number, read: Read<T>, value: unknown): T {
+export function part<T>(name: string | number, read: Read<T>, value: unknown): T {
   try {
     return read(value);
   } catch (error) {
-    throw new TypeError(`${name}: ${(error as Error).message}`);
+    throw new TypeError(`${name}: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-function fieldsOf(value: unknown): Record<string, unknown> {
+export function fieldsOf(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Float) {
     return expected("an object");
   }
@@ -130,13 +136,14 @@ const checked =
 function data(value: unknown): unknown {
   return value === undefined ? expected("a value") : plain(value);
 }
-function text(value: unknown): string {
+export function text(value: unknown): string {
   return typeof value === "string" ? value : expected("a text");
 }
 function flag(value: unknown): boolean {
   return typeof value === "boolean" ? value : expected("true or false");
 }
-const id = checked(text, value => /[^\p{White_Space}]/u.test(value), "a text that is not blank");
+/** The id of a message. */
+export const id = checked(text, value => /[^\p{White_Space}]/u.test(value), "a text that is not blank");
 /** The id of a node or a worker, also as a pin. */
 export const owner = checked(
   id,
@@ -148,7 +155,8 @@ function int64(value: unknown): Int64 {
   const whole = typeof value === "bigint" ? BigInt.asIntN(64, value) === value : Number.isSafeInteger(value);
   return whole ? (value as Int64) : expected("an integer of 64 bits");
 }
-const integer =
+/** An integer that a `number` holds exactly. */
+export const integer =
   (least: number, most: number): Read<number> =>
   value =>
     Number.isInteger(value) && (value as number) >= least && (value as number) <= most
@@ -240,7 +248,8 @@ const labels = checked(
   value => Object.keys(value).length <= 16,
   "at most 16 labels",
 );
-const create = object<wire.ActorCreateView>({
+/** An actor that a turn creates. */
+export const actorCreate = object<ActorCreate>({
   address,
   state: data,
   child: flag,
@@ -250,8 +259,9 @@ const create = object<wire.ActorCreateView>({
     return own && Object.keys(own).length > 0 ? own : undefined;
   },
 });
-const watch = checked(
-  object<wire.WatchChangeView>({
+/** A watch that a turn sets or removes. */
+export const watchChange = checked(
+  object<WatchChange>({
     target: value => (value === "*" ? value : text(value).includes("/") ? address(value) : typeName(value)),
     set: flag,
     existing: value => (value === undefined || !flag(value) ? undefined : true),
@@ -265,12 +275,12 @@ const turnReport = tagged<"kind", TurnReport>("kind", {
     state: tagged<"kind", wire.StateReportView>("kind", { unchanged: {}, set: { value: data }, stop: {} }),
     effects: object<wire.TurnEffectsView>({
       sends: defaulted(list(turnSend), []),
-      creates: defaulted(list(create), []),
+      creates: defaulted(list(actorCreate), []),
       cancels: defaulted(list(id), []),
-      watches: defaulted(list(watch), []),
+      watches: defaulted(list(watchChange), []),
       controls: defaulted(
         list(
-          object<wire.ControlView>({
+          object<Control>({
             effect: value =>
               value === "pause" || value === "resume" || value === "purge" || value === "delete"
                 ? value

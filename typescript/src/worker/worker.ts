@@ -5,14 +5,21 @@ import { LONGEST_TIMER, pause } from "../pause.ts";
 import type { ActorDefinition, HandlerEnd } from "./actor.ts";
 import { contractHash } from "./canonical.ts";
 import { owner as ownerId, type TurnLease, type TurnReport } from "./leases.ts";
-import type { RegisteredType, TurnSource } from "./source.ts";
+import { HttpTurnSource, type RegisteredType, type TurnSource } from "./source.ts";
 
 /** The settings of a {@link Worker}. */
 export interface WorkerOptions {
-  /** Where the turns come from: a `HttpTurnSource`. */
-  source: TurnSource;
-  /** The id of this worker, which stays the same when it starts again: at most 200 characters. */
-  owner: string;
+  /** The URL of the node's API that gives the turns. */
+  server?: string;
+  /** Sent to `server` as `Authorization: Bearer <token>`: a token with the scope `worker`, or `operator`. */
+  token?: string | undefined;
+  /** Where the turns come from, in place of `server` and `token`: a `HttpTurnSource` with settings of its own. */
+  source?: TurnSource;
+  /**
+   * The id of this worker, at most 200 characters; a random one by default. Set one that stays the same when it starts
+   * again to pin actors to it, and to know it in the logs and in the node's list of workers.
+   */
+  owner?: string;
   /** The types it hosts: 1 to 100. */
   actors: readonly ActorDefinition[];
   /** How many turns run at once; 16 by default. */
@@ -50,8 +57,7 @@ export class TurnInterrupted extends CicadaError {
  * It runs up to `concurrency` turns at once, and never two of one actor.
  *
  * ```ts
- * const source = new HttpTurnSource("http://127.0.0.1:8080", { token });
- * const worker = new Worker({ source, owner: "orders-1", actors: [order] });
+ * const worker = new Worker({ server: "http://127.0.0.1:8080", token, actors: [order] });
  * await worker.run(signal);
  * ```
  */
@@ -69,8 +75,13 @@ export class Worker {
   #running = false;
 
   constructor(options: WorkerOptions) {
-    this.#source = options.source;
-    this.#owner = ownerId(options.owner);
+    const { server, token, source } = options;
+    if (source && (server !== undefined || token !== undefined)) {
+      throw new TypeError("A worker has a source, or a server and its token");
+    }
+    if (!source && !server) throw new TypeError("A worker needs the URL of its server");
+    this.#source = source ?? new HttpTurnSource(server ?? "", { token });
+    this.#owner = ownerId(options.owner ?? crypto.randomUUID());
     this.#concurrency = options.concurrency ?? 16;
     this.#pollIntervalMs = options.pollIntervalMs ?? 500;
     this.#maxTurnMs = options.maxTurnMs ?? 15 * 60_000;
@@ -95,8 +106,8 @@ export class Worker {
       if (!(ms > 0 && ms < Infinity)) throw new TypeError(`A time of a worker is more than 0 ms: ${ms}`);
     }
     for (const actor of options.actors) {
-      if (this.#actors.has(actor.name)) throw new TypeError(`The worker has the type ${actor.name} twice`);
-      this.#actors.set(actor.name, actor);
+      if (this.#actors.has(actor.type)) throw new TypeError(`The worker has the type ${actor.type} twice`);
+      this.#actors.set(actor.type, actor);
     }
     if (this.#actors.size < 1 || this.#actors.size > 100) throw new TypeError("A worker hosts 1 to 100 types");
   }
@@ -109,7 +120,7 @@ export class Worker {
     if (this.#hashes) return;
     const registered = new Map((await this.#source.types(signal)).map(type => [type.name, type]));
     const hashes: Record<string, string> = {};
-    for (const { name, contract } of this.#actors.values()) {
+    for (const { type: name, contract } of this.#actors.values()) {
       const hash = await contractHash(writeJson({ type: name, ...contract }));
       hashes[name] = hash;
       const existing = registered.get(name);
@@ -121,7 +132,7 @@ export class Worker {
       const lower = version < existing.version || baseVersion < existing.baseVersion;
       if (!higher || lower) throw conflict(name, hash, existing);
     }
-    for (const { name, contract } of this.#actors.values()) {
+    for (const { type: name, contract } of this.#actors.values()) {
       const hash = hashes[name] ?? "";
       const answer = await this.#source.register(name, contract, signal);
       if (answer.result === "invalidContract") {

@@ -72,7 +72,7 @@ type's schema is an `InvalidError`. To have your editor and the compiler check b
 | `deliverNow(id)` | Makes a waiting message due now |
 | `waitOutcome(id, …)`, `waitState(actor, until, …)` | See [Wait](#wait) |
 | `types()`, `type(name)` | The registered types with their JSON Schemas |
-| `watch(watcher, target)` | Has `watcher` told when `target` fails or goes away; see [watches](core.md#watches). `false` when it was set already |
+| `watch(watcher, target)` | Has `watcher` told when a message to `target` fails or `target` goes away; types tell of failures only. See [watches](core.md#watches). `false` when it was set already |
 | `changes({ prefix, signal })` | See [Follow changes](#follow-changes) |
 | `health()` | `true` when the node runs and reaches its store |
 
@@ -285,26 +285,19 @@ You need no Rust of your own: any node will do.
 An actor type has a name, a state, messages and a handler:
 
 ```ts
-import { type Codec, defineActor, HttpTurnSource, PermanentFailure, Worker } from "@helico-tech/cicada/worker";
-
-/** An object with one whole number, in the field `name`. */
-const whole = <Name extends string>(name: Name): Codec<Record<Name, number>> => ({
-  schema: { type: "object", properties: { [name]: { type: "integer" } }, required: [name], additionalProperties: false },
-  parse(input) {
-    const value = (input as Record<Name, unknown> | null)?.[name];
-    if (typeof value !== "number" || !Number.isInteger(value)) throw new Error(`${name} is a whole number`);
-    return { [name]: value } as Record<Name, number>;
-  },
-});
+import { defineActor, PermanentFailure, t, Worker } from "@helico-tech/cicada/worker";
 
 const tally = defineActor({
-  name: "tally",
-  state: whole("count"),
-  messages: { Add: whole("amount"), Take: whole("amount") },
+  type: "tally",
+  state: t.object({ count: t.int() }),
+  messages: {
+    Add: t.object({ amount: t.int() }),
+    Take: t.object({ amount: t.int() }),
+  },
   handle(turn, message) {
     const change = message.type === "Add" ? message.payload.amount : -message.payload.amount;
     if (turn.state.count + change < 0) throw new PermanentFailure("there is not enough");
-    turn.setState({ count: turn.state.count + change });
+    turn.state.count += change;
   },
 });
 
@@ -312,49 +305,221 @@ const shutdown = new AbortController();
 process.once("SIGTERM", () => shutdown.abort());
 
 const worker = new Worker({
-  source: new HttpTurnSource("http://127.0.0.1:8080", { token: process.env.CICADA_TOKEN }),
-  owner: "tally-1",
+  server: "http://127.0.0.1:8080",
+  token: process.env.CICADA_TOKEN,
   actors: [tally],
 });
 await worker.run(shutdown.signal);
 ```
 
-The state and each message have a `schema` and a `parse`. The schema is JSON Schema: the node checks every create and
-every send with it. `parse` checks the same value in the worker and gives it its type, so `message.type` tells you what
-`message.payload` is.
+[`t`](#describe-the-state-and-the-messages) describes the state and each message. The node checks every create and every
+send over HTTP with it; what a turn sends and creates is [checked elsewhere](#who-checks-a-value). In your handler
+`message.type` tells you what `message.payload` is.
 
-`owner` is the id of the worker. Keep it the same when the worker starts again, and give each machine its own. The token
-needs the [scope](app.md#authentication) `worker`; an `operator` token works too.
+The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. A worker has a random id.
+Set `owner` when you [pin](core.md#pin-an-actor-to-an-executor) actors to it: an id that stays the same when the worker
+starts again, and that no other worker has.
 
-To create actors when the program starts, call `worker.register()` first. The node knows the type from then on:
+`tally.ref(key)` is a reference for the [client](#typed-actors) that knows the state and the messages. To create actors
+when the program starts, call `worker.register()` first. The node knows the type from then on:
 
 ```ts
 await worker.register();
-await cicada.create({ type: "tally", key: "shop" }, { count: 0 });
+await cicada.create(tally.ref("shop"), { count: 0 });
+await cicada.send(tally.ref("shop"), "Add", { amount: 5 }); // "Add" and its payload are checked by the compiler
+```
+
+### Describe the state and the messages
+
+| `t` | The value in your handler |
+| --- | --- |
+| `t.string()`, `t.boolean()`, `t.number()` | `string`, `boolean`, `number` |
+| `t.int()` | `number`: an integer that it holds exactly, so at most 2^53 - 1 |
+| `t.int32()`, `t.uint32()` | `number`: an `i32` or a `u32` in Rust |
+| `t.int64()`, `t.uint64()` | `bigint`, small values too: an `i64` or a `u64` in Rust |
+| `t.object({ name: … })` | An object. `t.object({})` is for a message without fields |
+| `t.optional(…)` | A field of an object that may be absent. It may not be `null` |
+| `t.nullable(…)` | The value, or `null` |
+| `t.array(…)`, `t.record(…)` | A list; an object with any names, whose values are all of one kind |
+| `t.enum(["open", "paid"])`, `t.literal("a")` | One of these texts; exactly this text, number, boolean or `null` |
+| `t.union("by", { card: { token: t.string() }, cash: {} })` | `{ by: "card", token }` or `{ by: "cash" }` |
+| `t.json()` | Any JSON, as `unknown` |
+
+`Infer` gives you the type of a definition:
+
+```ts
+import type { Infer } from "@helico-tech/cicada/worker";
+
+const line = t.object({ sku: t.string(), count: t.int(), note: t.optional(t.string()) });
+type Line = Infer<typeof line>; // { sku: string; count: number; note?: string }
+
+const tea: Line = { sku: "tea", count: 2 };
+```
+
+- An object may have fields that your definition does not name: a sender may know more, and an earlier version of the
+  actor may have saved more. They are dropped when the value is read. A state keeps them in the store as long as your
+  handlers change nothing, and loses them when a handler saves a change.
+- A state or a message that does not fit fails the message without a retry. The error says where:
+  `items: 0: count: expected …`.
+- The order of the fields, values and variants does not matter: moving lines does not change the
+  [contract](#change-the-state-or-the-messages).
+- Over HTTP a node refuses an integer out of range, with one exception: for `t.int64()` it takes one that is at most
+  1,024 below -2^63, and rounds it to -2^63.
+- A reference from `ref` has the type `number | bigint` for an integer of 64 bits, because the client reads a small one
+  as a `number`; see [Large integers](#large-integers).
+
+`t` has no ranges, patterns or recursive types. For those, give a pair of your own, for a whole value or inside a
+definition: `schema` is the JSON Schema that the node checks, and `parse` gives the value or throws. What `parse` gives
+must survive JSON: a change that your handler makes in a `Map`, for example, is lost without an error. Inside a
+definition the schema must not have a `$ref`. Use such a pair too for a type that Rust registers as well. `t` never
+writes the exact schema of a Rust type, so copy the schemas from its [contract](core.md#the-contract-of-a-type).
+
+```ts
+import type { Codec } from "@helico-tech/cicada/worker";
+
+const percent: Codec<number> = {
+  schema: { type: "integer", minimum: 0, maximum: 100 },
+  parse(input) {
+    if (typeof input !== "number" || !(input >= 0 && input <= 100)) throw new Error("expected 0 to 100");
+    return input;
+  },
+};
+const discount = t.object({ code: t.string(), off: percent });
 ```
 
 ### What a turn can do
 
+`turn.state` is the state. Change it in place, or assign a new one. What it is when the handler returns is saved, if it
+is not the same as before.
+
 | On `turn` | What it does |
 | --- | --- |
-| `state`, `setState(next)` | Read and replace the state. A change inside `state` itself is not saved |
-| `message` | The message: its `id`, `headers`, `attempt`, `from` and more |
-| `send(to, type, payload)` | Sends to another actor, as `{ type, key }` or an address, and gives the id |
-| `sendSelf(type, payload)` | Sends to this actor |
-| `stop()` | Deletes the actor when the turn ends |
+| `state` | Read and change the state |
+| `actor`, `message` | The address of this actor; the message with its `id`, `headers`, `attempt`, `from` and more |
+| `now` | The time of the store when the turn started, a `Date` |
+| `send(to, type, payload, options)` | Sends to another actor, and gives the id. The [options](#send) are those of the client |
+| `sendSelf(type, payload, options)` | Sends to this actor. With a `delay` it is a timer |
+| `cancel(id)` | Cancels a waiting message of this actor, such as a timer |
+| `create(actor, state, options)` | Creates an actor. One that exists stays as it is. The options are `labels` and `pinnedTo` |
+| `createChild(actor, state, options)` | The same, but the new actor goes away together with this one |
+| `watch(target)`, `watchExisting(actor)`, `unwatch(target)` | See [below](#watch-other-actors) |
+| `pause(actor)`, `resume(actor)`, `purge(actor)`, `delete(actor)` | [Control](core.md#control-effects) another actor |
+| `stop()` | Deletes this actor and its children when the turn ends |
 | `signal` | Aborts when the handler must end now |
+| `owner` | The id of the worker |
+
+An actor is a reference such as `tally.ref("shop")`, `{ type, key }` or an address. With a reference the compiler checks
+the message and the state. With the other two [nothing does](#who-checks-a-value), so use them for actors that you have
+no definition of.
+
+```ts
+const receipt = defineActor({
+  type: "receipt",
+  state: t.object({ sent: t.boolean() }),
+  messages: { Mail: t.object({ to: t.string() }) },
+  handle(turn) {
+    turn.state.sent = true;
+  },
+});
+
+const order = defineActor({
+  type: "order",
+  state: t.object({ status: t.enum(["open", "paid", "expired"]) }),
+  messages: { Open: t.object({}), Pay: t.object({ mail: t.string() }), Expire: t.object({}) },
+  handle(turn, message) {
+    const timer = `${turn.actor}/expire`;
+    if (message.type === "Open") {
+      turn.sendSelf("Expire", {}, { delay: "1h", id: timer });
+    } else if (message.type === "Pay") {
+      if (turn.state.status !== "open") throw new PermanentFailure(`the order is ${turn.state.status}`);
+      turn.state.status = "paid";
+      turn.cancel(timer);
+      turn.createChild(receipt.ref(turn.message.id), { sent: false });
+      turn.send(receipt.ref(turn.message.id), "Mail", { to: message.payload.mail });
+    } else {
+      turn.state.status = "expired";
+    }
+  },
+});
+```
 
 All of it happens together once the handler has returned, or not at all. After an error the state is as before and
 nothing is sent. The node then tries the message again when it has a [retry policy](core.md#retry). Throw a
 `PermanentFailure` when a retry has no use.
 
-`setState`, `send` and `sendSelf` copy the value you give, so you can change and use the object again. They throw a
-`PermanentFailure` at the call for a value that does not fit: one that `parse` refuses, a `NaN`, `undefined` or a wrong
-address. The message then fails without a retry, as a retry would meet the same value and repeat your calls to other
-services. Catch the error if the turn can go on without that value.
+The calls copy the value you give, so you can change and use the object again. A call that cannot be done throws a
+`PermanentFailure` at once: a `NaN`, `undefined`, a wrong address, a second create of an actor with another pin, or a
+value that does not fit the definition of its target. The message then fails without a retry, as a retry would meet the
+same value and repeat your calls to other services. Catch the error if the turn can go on without that call. What only
+the node can see shows after the handler has returned: a send to an actor that does not exist, or a create of a type
+that nobody registered, fails the message too.
 
 A handler can run more than once for one message, for example when the worker is killed. So give `turn.message.id` to a
-service that must do something once.
+service that must do something once. To read other actors, use the [client](#the-calls) in the handler.
+
+### Who checks a value
+
+The compiler sees a text in place of a number, but not a fraction in a `t.int()`. Who checks that depends on the way the
+value goes:
+
+| A state or a message | Checked by | One that does not fit |
+| --- | --- | --- |
+| Over HTTP, by the client or another program | The node | Is refused: an `InvalidError` |
+| In a turn, to `tally.ref("shop")` or with `sendSelf` | The call | Throws a `PermanentFailure`, also for a name that is no message |
+| In a turn, to a [generated reference](#typed-actors), `{ type, key }` or an address | Nobody before the receiver | Is sent or saved. The message fails at the receiver, and an actor created with a wrong state fails every message |
+
+### Watch other actors
+
+An actor that [watches](core.md#watches) gets the messages `Failed` and `Stopped`. Add them with `...notifications`:
+
+```ts
+import { notifications } from "@helico-tech/cicada/worker";
+
+const guard = defineActor({
+  type: "guard",
+  state: t.object({ problems: t.array(t.string()) }),
+  messages: { ...notifications, Guard: t.object({ actor: t.string() }) },
+  handle(turn, message) {
+    if (message.type === "Guard") turn.watch(message.payload.actor);
+    else if (message.type === "Failed") turn.state.problems.push(`${message.payload.actor}: ${message.payload.error}`);
+    else turn.state.problems.push(`${message.payload.actor} is gone: ${message.payload.cause}`);
+  },
+});
+```
+
+`watch` takes an actor, the start of type names such as `billing`, or `*`. The last two give only a `Failed`, never a
+`Stopped`. `watchExisting` takes an actor, and sends a `Stopped` when that actor does not exist. Without
+`...notifications` both throw.
+
+### Test a turn
+
+`testTurn` runs your handler once, without a node, and gives what it did:
+
+```ts
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { testTurn } from "@helico-tech/cicada/testing";
+
+test("a payment sends a receipt", async () => {
+  const pay = { type: "Pay", payload: { mail: "jan@example.com" }, id: "m1" } as const;
+  const result = await testTurn(order, { state: { status: "open" }, message: pay, key: "7" });
+  assert.deepEqual(result.state, { status: "paid" });
+  assert.deepEqual(result.cancelled, ["order/7/expire"]);
+  assert.partialDeepStrictEqual(result.sent, [{ to: "receipt/m1", type: "Mail", payload: { to: "jan@example.com" } }]);
+
+  const late = testTurn(order, { state: { status: "expired" }, message: pay });
+  await assert.rejects(late, { message: "the order is expired", retryable: false });
+});
+```
+
+- The result has `state`, `stopped`, `sent`, `created`, `cancelled`, `watches` and `controls`. After a `stop()`, which
+  saves no state, `state` is the one before the turn.
+- A handler that fails rejects with a `TurnFailed`. `retryable` is `false` for a `PermanentFailure` and for a value that
+  does not fit, and `cause` is what was thrown.
+- `message` also takes `id`, `from`, `headers`, `attempt` and the other fields of `turn.message`. You can set `key`,
+  `now`, `owner` and `signal` as well.
+- There is no node, so nothing says that an actor you send to does not exist, and nothing is tried again. A value for a
+  target without a definition is not checked, as in a [real turn](#who-checks-a-value).
 
 ### Many turns at once
 
@@ -370,20 +535,21 @@ lease is thrown away, and runs again. So do long computations in a
 ### Long turns, and stopping
 
 The worker holds a lease on the actor and renews it while your handler waits for something. JavaScript cannot stop a
-handler from outside, so a long one must look at `turn.signal`. Pass the signal on, and what waits throws when it aborts:
+handler from outside, so a long one must look at `turn.signal`. Pass the signal on, and what waits throws when it
+aborts:
 
 ```ts
 import { setTimeout as sleep } from "node:timers/promises";
 
 const report = defineActor({
-  name: "report",
-  state: whole("runs"),
-  messages: { Make: whole("year") },
+  type: "report",
+  state: t.object({ runs: t.int() }),
+  messages: { Make: t.object({ year: t.int() }) },
   async handle(turn, message) {
     const { year } = message.payload;
     await fetch(`https://reports.internal/${year}`, { method: "POST", signal: turn.signal });
     await sleep(60_000, undefined, { signal: turn.signal });
-    turn.setState({ runs: turn.state.runs + 1 });
+    turn.state.runs++;
   },
 });
 ```
@@ -395,8 +561,8 @@ const report = defineActor({
 | The handler takes longer than `maxTurnMs` | It fails as a timeout. It is tried again by its retry policy, unless the handler returned |
 | The lease was lost, for example because the node was away too long | Nothing is reported, and it runs again |
 
-- After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again when
-  the lease is over.
+- After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again
+  when the lease is over.
 - The worker reports the whole state in one request. A node takes 1 MiB at most; for larger states raise
   `serve --max-body`.
 
@@ -428,11 +594,8 @@ end first, as at a stop.
 
 The first registration of a type fixes its contract: the schemas of its state and messages. A worker with other schemas
 does not start, and its error names the type. When your new handler still reads the old states and messages, raise the
-version: `defineActor({ name: "tally", version: 2, … })`. The new contract then replaces the old one, and workers with
-the old one get no more turns of that type. Otherwise use another name.
+version: `defineActor({ type: "tally", version: 2, … })`. The new contract then replaces the old one, and `run` of a
+worker with the old one throws. Otherwise use another name.
 [Changing a contract](../operations.md#changing-a-contract) has the rules.
 
-A floating-point number such as `1.0` reaches your handler as `1`, and an integer beyond a `number` as a `bigint`; see
-[Large integers](#large-integers).
-
-[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for flows and tests in TypeScript.
+[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for flows in TypeScript.

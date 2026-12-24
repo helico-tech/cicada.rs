@@ -5,22 +5,16 @@ export type {
   ActorView,
   CancelResult,
   CicadaOptions,
-  CreateOptions,
-  Keep,
   Listing,
   MessageFilter,
   Outcome,
   OutcomeFilter,
   Page,
   PageOptions,
-  PayloadAnd,
   Receipt,
-  Retention,
-  RetryPolicy,
   Row,
   RowsFilter,
   RowsPage,
-  SendOptions,
   WaitOptions,
 } from "./client.ts";
 export type { Duration } from "./duration.ts";
@@ -37,6 +31,7 @@ export {
   WaitTimeoutError,
 } from "./errors.ts";
 export type { Change } from "./events.ts";
+export type { CreateOptions, Keep, PayloadAnd, Retention, RetryPolicy, SendOptions } from "./send.ts";
 export { version } from "./version.ts";
 /** The wire types of a node's HTTP API: `wire.ActorView` is the JSON of an actor, `wire.paths` every route. */
 export type * as wire from "./wire.gen.ts";
