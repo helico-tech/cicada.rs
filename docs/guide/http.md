@@ -67,7 +67,7 @@ Use `ActorClient::with_client` with a configured `reqwest::Client` for authentic
 Expected alternatives are values: missing actors are `None`, duplicate sends set `receipt.duplicate`.
 Other HTTP problems return `ClientError::Api`.
 
-From 0.26.0, `ActorClient::changes(prefix)` opens a stream of best-effort change hints
+`ActorClient::changes(prefix)` opens a stream of best-effort change hints
 ([ADR 0077](../adr/0077-a-client-for-the-change-stream.md)) for a literal address prefix, or an empty prefix for every
 actor, through the same configured client with its authentication headers and TLS settings:
 
@@ -115,11 +115,10 @@ async fn create_on_host(client: &ActorClient, reports: &Reports) -> anyhow::Resu
 
 `create_actor_with` is the raw-address form. An existing actor keeps its pin; the create response has only `address`
 and `created`, so read the actor to see its actual placement. [Core placement](core.md#pin-an-actor-to-an-executor)
-explains stable ids, waiting work and moving an actor. From 0.34.0 the same options carry
-[labels](core.md#label-an-actor), such as `CreateOptions::new().label("repo", "monorepo")`, and an existing actor
-keeps its labels too.
+explains stable ids, waiting work and moving an actor. The same options carry [labels](core.md#label-an-actor), such as
+`CreateOptions::new().label("repo", "monorepo")`, and an existing actor keeps its labels too.
 
-From 0.32.0, `ActorClient::wait_state(&r, every, until)` polls an actor's state until `until` returns `Some`: it reads
+`ActorClient::wait_state(&r, every, until)` polls an actor's state until `until` returns `Some`: it reads
 at once, then every `every`, and returns what `until` gave. This waits for a run of the
 [onboarding flow](../../examples/src/flow_onboarding.rs) to end, done, cancelled or failed, then reads its outcome:
 
@@ -172,7 +171,7 @@ Sends retry I/O failures and 503 responses with the **same id** (3 attempts by d
 The [OpenAPI document](../openapi.json) contains the exact request and response schemas.
 `GET /openapi.json` serves the live copy. Payload/state schemas for each actor type come from `GET /types/{name}`.
 
-From 0.29.1 the document names each route's token scope: the scheme `bearer` and, per operation, `worker`,
+The document names each route's token scope: the scheme `bearer` and, per operation, `worker`,
 `operator` or none (`GET /health`). A client generated from it sends `Authorization: Bearer <token>` where the
 operation's security asks for it; a server without a token check ignores the header. The `401` and `403` answers are
 problems of type `urn:cicada:problem:unauthorized` and `urn:cicada:problem:forbidden`. `Problem.type` lists the known
@@ -207,17 +206,16 @@ Use `{type}/{key}` from the canonical address, preserving its percent-encoded ke
 | Readiness | `GET /health` |
 
 A create body is `{"state":{}}` (state is required). Add `"pinnedTo":"host-a"` to pin a new actor;
-absent or null means unpinned. From 0.34.0 add `"labels":{"repo":"monorepo"}` to give it
-[labels](core.md#label-an-actor); absent, null or `{}` mean none. `GET /actors/{type}/{key}` and `GET /actors/states`
-always write `labels` after `pinnedTo`, `{}` for none. A send body is `{"type":"Run","payload":{}}`.
-Sends can also carry `id`, `delay` **or** `deliverAt`, `correlationId`, `headers`, `retry` and `retention`.
-Creating an existing actor leaves it untouched (200); a new create is 201. New sends return 202; duplicates return 200.
-Sending never creates an actor.
+absent or null means unpinned. Add `"labels":{"repo":"monorepo"}` to give it [labels](core.md#label-an-actor); absent,
+null or `{}` mean none. `GET /actors/{type}/{key}` and `GET /actors/states` always write `labels` after `pinnedTo`, `{}`
+for none. A send body is `{"type":"Run","payload":{}}`. Sends can also carry `id`, `delay` **or** `deliverAt`,
+`correlationId`, `headers`, `retry` and `retention`. Creating an existing actor leaves it untouched (200); a new create
+is 201. New sends return 202; duplicates return 200. Sending never creates an actor.
 
-`GET /stats?prefix=counter/` returns `actors`, `pending`, `oldestDue` and, from 0.26.0, `failed`: the failed outcomes
+`GET /stats?prefix=counter/` returns `actors`, `pending`, `oldestDue` and `failed`: the failed outcomes
 that `GET /outcomes?status=failed&prefix=counter/` would list now, without a `since` filter. An omitted or empty prefix
 counts across all addresses. A failure stays visible as long as its message's keep policy, by default the store's
-retention, keeps it, so the count can go down. A 0.26.0 server includes `failed` also when it is zero; `ActorClient`
+retention, keeps it, so the count can go down. The server includes `failed` also when it is zero; `ActorClient`
 reads a missing field from an older server as `None`.
 
 ### Errors and limits
@@ -254,7 +252,7 @@ See [operations](../operations.md#on-call) before using destructive controls.
 
 ### Register a type over HTTP
 
-`PUT /types/{name}` accepts `{state, messages}` schemas and, from 0.34.0, optional `version` and `baseVersion`
+`PUT /types/{name}` accepts `{state, messages}` schemas and optional `version` and `baseVersion`
 (absent: 1 and 0; 0 or more than 2147483647 is `400`). The server computes the hash:
 
 | The body has | Answer |
@@ -265,8 +263,9 @@ See [operations](../operations.md#on-call) before using destructive controls.
 
 `GET /types` and `GET /types/{name}` always write `version` and `baseVersion`; a view of an older server reads as 1
 and 0. `ActorClient::register_type` sends the versions only when they are not 1 and 0, so a contract at the defaults
-still registers on a 0.33 server. That server refuses a body with them: upgrade servers before clients that send a
-raised version. Use the contract generated by `contract_of::<A>()`, rather than a second handwritten definition.
+still registers on an older server that does not know them. That server refuses a body with them: upgrade servers before
+clients that send a raised version. Use the contract generated by `contract_of::<A>()`, rather than a second handwritten
+definition.
 
 Registration runs no handler. Creates and sends wait until a host of the type starts. Schema structure/depth is checked,
 but schemas are not compiled at registration. This is a trusted write, available only on the full router.
@@ -294,10 +293,10 @@ worker.stop().await;
 
 Set a stable, unique `WorkerConfig::worker_id` for pinned work. Leases use that id, never the server's: a worker
 runs actors pinned to it and unpinned actors of its types. `Turn::node_id()` returns the worker's id. Returned creates
-in a `/leases/complete` report accept optional `pinnedTo` and, from 0.34.0, `labels`, with the same bounds and
+in a `/leases/complete` report accept optional `pinnedTo` and `labels`, with the same bounds and
 absent/null rules as HTTP creates; a child create gets the leased actor's labels at the commit.
 
-From 0.28.1 a worker leaves a row in `GET /workers` (`ActorClient::workers()`) from its first lease request on, also
+A worker leaves a row in `GET /workers` (`ActorClient::workers()`) from its first lease request on, also
 when it finds no work, so an operator can tell a worker that is down from one that polls and finds nothing. Each row
 has the types of its latest request, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s since
 `lastSeen` or while it holds a lease, `suspect` under 2 min, else `dead`. A server writes a worker's row at most once
@@ -312,10 +311,8 @@ decide who runs what. A worker never deregisters; rows last seen more than a day
 - A random worker id leaves a dead row for up to a day after each restart; a stable `worker_id` avoids that.
 - An older server answers `404`, which `ActorClient::workers()` returns as an error.
 
-Upgrade all servers before sending `pinnedTo`; 0.19 servers reject it as an unknown field. A 0.19 worker over HTTP
-can still use a 0.20 server, which enforces pins, but cannot create pinned actors. This does not permit mixing old
-and new [direct-store runtimes](../how-to/upgrading.md#upgrade-to-0200). Likewise, upgrade all servers to 0.34.0
-before a worker sends labels: a 0.33 server refuses a report whose creates carry them.
+Upgrade all servers before a client or a worker sends a new request field, such as `pinnedTo` or `labels`: an older
+server refuses a body or a report with a field it does not know.
 
 When constructing your own HTTP client, disable redirects and transport retry layers. Each lease call must issue
 one request; the worker controls completion retries with the same report. `turn_timeout` bounds all four calls through
@@ -337,12 +334,12 @@ Protect the type-registration and all lease routes with authentication; a `worke
 `serve` with [`App::tokens`](app.md#authentication) covers exactly the routes a worker needs. Epochs are fencing
 tokens, not secrets.
 Workers need type reads as well as writes. No sticky session is required, but every selected server must support the
-protocol (0.16.16 or newer). Size proxy/server body limits for a whole completion report, not one outgoing message:
+protocol. Size proxy/server body limits for a whole completion report, not one outgoing message:
 repeated 413 responses can exhaust the [claim limit](core.md#claim-limit).
 
 ### The actor API over HTTP
 
-`cicada_client::HttpActorApi` (from 0.29.0, [ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)) is the
+`cicada_client::HttpActorApi` ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)) is the
 [actor API](core.md#the-actor-api-of-start-up-code) of a worker over HTTP, which App gives its hooks and tasks.
 `HttpActorApi::new(client, &worker)` takes the worker's id and hosted types:
 
@@ -381,21 +378,20 @@ A `409` is `Invalid` here and `Fatal` in the turn source. Use a client without r
 redirect resends a POST and is not `Fatal`, and too many redirects come out as `Unavailable`. The portable fixtures
 classify these statuses under `actorApi` in `status.json`.
 
-For a worker implementation in another language, test against the portable fixtures shipped from 0.18.12 onward.
-Download the archive matching your server version; for 0.40.1:
+For a worker implementation in another language, test against the portable fixtures. Download the archive matching your
+server version; for 0.40.1:
 
 ```sh
 gh release download v0.40.1 --repo helico-tech/cicada.rs --pattern 'cicada-fixtures-*.tar.gz'
 tar -xzf cicada-fixtures-v0.40.1.tar.gz
 ```
 
-`cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The five files declare `format: 1`
-(archives before 0.29.1 hold the first four):
+`cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The five files declare `format: 1`:
 
 | File | Check |
 | --- | --- |
 | [canonical.json](../../fixtures/canonical.json) | Canonical text and hashes, including parser refusals and the tested dependency baseline, and child keys (`childKeys`, [ADR 0099](../adr/0099-a-child-key-from-a-parent-and-a-name.md)) |
-| [contracts.json](../../fixtures/contracts.json) | Contract hashes after removing schema descriptions; from 0.34.0 also contracts with a version and a base version, which are part of the hash only when they are not 1 and 0 |
+| [contracts.json](../../fixtures/contracts.json) | Contract hashes after removing schema descriptions; also contracts with a version and a base version, which are part of the hash only when they are not 1 and 0 |
 | [leases.json](../../fixtures/leases.json) | Bodies for the four lease operations: valid, accepted-and-normalized, and refused at decode or conversion |
 | [status.json](../../fixtures/status.json) | Success statuses, error classification and type-registration exceptions |
 | [worker.json](../../fixtures/worker.json) | The rules W1–W12 of a worker over HTTP (ADR 0089) and the conformance app: the contract and hash of `conformance.probe`, what each message does, and the start-up steps |
@@ -418,14 +414,13 @@ field meanings need a new format. Finite fixtures do not prove compatibility for
 `ActorClient::list_actors_with_state` / `GET /actors/states` returns full actor snapshots in one store read per page.
 Use this for dashboards instead of listing addresses then fetching each actor. Keep pages small for large states;
 one unreadable row fails the page. Each row, like `GET /actors/{type}/{key}`, includes `pinnedTo` (`null` when
-unpinned) and, from 0.33.0, `lastTurnAt` (`null` before the first turn): the store time of the commit of the actor's
+unpinned) and `lastTurnAt` (`null` before the first turn): the store time of the commit of the actor's
 latest turn, also of one a worker completed through `POST /leases/complete`. A turn given back through
 `POST /leases/release` leaves it. Dashboards read it here instead of reading outcomes per actor. New clients read an
 older server's missing fields as `None`; for `lastTurnAt` that looks the same as no turn yet.
 See [the core guide](core.md#list-actors-with-their-state) for paging and for what sets the last turn.
 
-From 0.34.0 each row also has `labels`, and both listings filter by them
-([list actors by labels](core.md#list-actors-by-labels)):
+Each row also has `labels`, and both listings filter by them ([list actors by labels](core.md#list-actors-by-labels)):
 
 ```text
 GET /actors?prefix=runs.run/&label=repo=monorepo&label=finding=fafe3eb5
@@ -437,7 +432,7 @@ answers with the header `Cicada-Label-Filter: applied`. In Rust,
 `client.list_actors(ActorFilter::new().label("repo", "monorepo"), None, None)` sends the labels and fails with
 `ClientError::Body` ("the server ignored the label filter") when the answer lacks that header.
 
-**Upgrade every server before a client filters by labels.** A server before 0.34.0 ignores `label` and lists every
+**Upgrade every server before a client filters by labels.** An older server ignores `label` and lists every
 actor under the prefix, and so may an old node behind a load balancer during a rolling deploy. `ActorClient` refuses
 such an answer, but a hand-written HTTP caller checks the header itself before it acts on the list, for example by
 deleting what it lists.
@@ -465,7 +460,7 @@ is the special case of an empty 200 response.
 
 ### Read projections over HTTP
 
-From 0.36.3 a screen reads the rows of a [projection](core.md#projections-lists-for-a-screen) over HTTP. A node
+A screen reads the rows of a [projection](core.md#projections-lists-for-a-screen) over HTTP. A node
 serves the projections it declares (`App::project` or `ActorSystemBuilder::project`), on both routers with the
 `operator` scope; any other name is `404 no-such-projection`.
 

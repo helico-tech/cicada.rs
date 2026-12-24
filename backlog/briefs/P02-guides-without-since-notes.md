@@ -30,10 +30,10 @@ Do not touch `CHANGELOG.md`, `docs/adr/`, `docs/how-to/upgrading.md`, `docs/how-
 
 ## Done when
 
-- [ ] The grep above finds nothing in the README and the guides, or only lines you list in your report with the
+- [x] The grep above finds nothing in the README and the guides, or only lines you list in your report with the
       reason each one stays.
-- [ ] No Rust block changed: `git diff` shows prose only.
-- [ ] The doctests, links and skill routes still pass.
+- [x] No Rust block changed: `git diff` shows prose only.
+- [x] The doctests, links and skill routes still pass.
 
 ## Check
 

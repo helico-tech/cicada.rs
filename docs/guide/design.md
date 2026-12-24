@@ -64,8 +64,8 @@ Use stable business keys. A composite key is still one string; [fanout.rs](../..
 conversion. If outside work from an earlier life can arrive, give the next life a new key. Delete purges the old
 mailbox and fences old turns, but cannot retract their outside calls ([ADR 0024](../adr/0024-control-effects.md)).
 
-A key identifies an actor and must be stable across retries; it does not have to describe the actor. From 0.34.0
-[labels](core.md#label-an-actor) describe it: what it reads, which repository, which workflow. Children inherit them,
+A key identifies an actor and must be stable across retries; it does not have to describe the actor.
+[Labels](core.md#label-an-actor) describe it: what it reads, which repository, which workflow. Children inherit them,
 so a child's key can be short. The parent says where an actor came from and owns its life. Prefer
 `runs.fetch/<short id>` with the labels `workflow=sigrid` and `repo=monorepo` over packing those into the key.
 
@@ -109,7 +109,7 @@ state observation and socket I/O, outside a turn's commit. The host reads state 
 
 Ask what each screen lists, filters and sorts. A list that one actor holds in the right shape is read from that
 actor. A list over many actors, or one actor that becomes many rows, is a
-[projection](core.md#projections-lists-for-a-screen) (from 0.36.3): the app shapes the rows, as the actor does not
+[projection](core.md#projections-lists-for-a-screen): the app shapes the rows, as the actor does not
 know which screens exist; Cicada keeps them current soon after each commit; and the screen pages through them by
 filters and one order. Keep in the actor what decides; put in a projection what only shows. The app adds up sums and
 counts over many actors from the rows. A row that needs data outside the actor reads only what every node with a store
@@ -135,8 +135,8 @@ A business work id that names a piece of work across many actors and days can tr
 [`CopyHeaders`](core.md#observers): every send of a turn gets it from the turn's message. That is right when each turn
 works for the item whose message it handles. An actor that sends in a turn caused by another item passes on that item's
 correlation id and headers, so a copied header then names the wrong item. The permit pool, placement and the job graph
-keep the request's headers and correlation id and answer with them (from 0.28.1,
-[headers of a request](actors.md#shared-conventions)). The batcher, the debouncer's manual flush, and a scheduler
+keep the request's headers and correlation id and answer with them
+([headers of a request](actors.md#shared-conventions)). The batcher, the debouncer's manual flush, and a scheduler
 shared by several items still pass on the headers of the turn's message. The debouncer's scheduled flush carries the
 correlation id and headers of the last submission, which armed its timer. For these, put the work id in the payload or
 the actor key; watch notifications carry no headers either.

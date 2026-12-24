@@ -41,8 +41,8 @@ myapp worker --server https://actors.internal --types billing.invoices
 The first command assumes the host gives `App::tokens` or has its own layer with `App::host_auth()`. Without either,
 `serve` exits with code 2 before it opens the store; with `--no-auth` it runs open and warns in the start log, which
 always says how the API is protected. A deployment that still sets `CICADA_TOKENS_FILE` fails to start until the
-variable is removed and its lines go to `App::tokens` (the tokens file is gone since 0.30.0). The OpenAPI document
-(`GET /openapi.json`, [docs/openapi.json](openapi.json)) names the scope of every route from the same table the check
+variable is removed and its lines go to `App::tokens`. The OpenAPI document (`GET /openapi.json`,
+[docs/openapi.json](openapi.json)) names the scope of every route from the same table the check
 uses, so a client or a proxy rule can be derived from it.
 `serve --types none` serves without running turns. A worker serves no HTTP and has no readiness endpoint.
 See [App](guide/app.md) for mode selection and startup errors.
@@ -61,7 +61,7 @@ In Compose, set `entrypoint: ["/usr/local/bin/cicada-sample-executor"]`, supply 
 use `healthcheck: { disable: true }`. Pass the client token through `CICADA_TOKEN`; `API_TOKEN` or `SAMPLE_TOKENS`
 protects a served sample API, and a sample `serve` needs one of them or `CICADA_NO_AUTH=true`. The executor creates no
 singletons or watches; [bootstrap the workload separately](guide/app.md#sample-service), or run the default binary as
-`worker --server`, which runs its start hook over HTTP (from 0.29.0).
+`worker --server`, which runs its start hook over HTTP.
 
 Pass an explicit `--server`: it overrides the image's `CICADA_STORE`, while `CICADA_SERVER` alone loses to that
 store default. Supplying both `--store` and `--server` is a usage error. SIGTERM drains the worker and exits 0;
@@ -113,7 +113,7 @@ host merges ([a transcript over HTTP](guide/agents.md#a-transcript-over-http)), 
 
 ### Changing a contract
 
-From 0.34.0 a type has a version ([ADR 0100](adr/0100-a-version-per-type.md)). A node starts with the registered
+A type has a version ([ADR 0100](adr/0100-a-version-per-type.md)). A node starts with the registered
 contract, or with a higher version, which replaces the registration; a lower version, or another contract at the same
 version, fails its start with `ContractConflict`. Even a field added with a serde default changes the contract.
 Snapshot the contract and check old state samples before deployment. Descriptions do not affect hashes; schemars
@@ -136,8 +136,6 @@ shows the registered version.
 - **No way back.** Going back to a lower version after a higher one ran is refused at the start; it needs a backup.
 - **A change the new code cannot read**, or a flow whose steps change order or id, still needs a new type name or a
   maintenance window.
-- **Every node runs 0.34 or later before any type raises its version**: a 0.33 node does not check the registered
-  contract in its claims.
 
 `DELETE /types/{name}` refuses while actors exist. Deleting an actor also removes descendants, purges its mailbox and
 notifies watchers: plan for those effects before resetting. A type gaining watch variants, or a new Failed cause,
@@ -150,37 +148,6 @@ Store opening applies missing migrations; it refuses a newer schema. Only additi
 old nodes to continue. Start new nodes first for an additive migration, then stop old ones; do not restart/roll back
 old nodes against the migrated schema. A non-additive migration requires stopping all old nodes first.
 Upgrade nodes before clients unless the release requires coordinated replacement.
-Version 0.28.1's schema 9 only adds the `workers` table and is additive: start new nodes first, then stop old ones,
-and do not restart 0.27.0 nodes against the migrated schema. The worker list is not a liveness signal for alerts; the
-node-down monitor still watches nodes only.
-Version 0.33.0's schema 10 only adds `actors.last_turn_at` and is additive: start new nodes first, then stop old ones,
-and do not restart 0.32 nodes against the migrated schema. Turns on old nodes leave the time of the last turn as it was.
-Version 0.34.0's schemas 11 to 13 add `actors.labels`, on PostgreSQL the GIN index `actors_labels`, and
-`actor_types.version` and `actor_types.base_version`; all are additive: start new nodes first, then stop old ones,
-and do not restart 0.33 nodes against the migrated schema. On PostgreSQL migration 12 holds writes to `actors` while it
-builds the index, one pass over the table. Children that old nodes create inherit no labels, and an old node's
-in-place restart on PostgreSQL keeps the old life's labels. Every node runs 0.34 before any type raises its version;
-follow the [0.34.0 procedure](how-to/upgrading.md#upgrade-to-0340).
-Version 0.36.3's schema 14 adds the tables `projections`, `projection_sources` and `projection_rows`; it is additive:
-start new nodes first, then stop old ones, and do not restart 0.36.2 nodes against the migrated schema. Every node runs
-0.36.3 before any node declares a projection, as an older node deletes an actor without its projection rows; follow
-the [0.36.3 procedure](how-to/upgrading.md#upgrade-to-0363).
-Version 0.20.0's schema 8 requires draining every old direct-store node and worker before migration; old claimers
-ignore pins. Follow the [0.20.0 procedure](how-to/upgrading.md#upgrade-to-0200).
-Version 0.21.0 changes the contract of every container job type and of every type that takes a `ContainerEnded`;
-follow the [0.21.0 procedure](how-to/upgrading.md#upgrade-to-0210).
-Version 0.25.0 changes the contract of `cicada.placement`, whose fixed type name needs a maintenance window; follow
-the [0.25.0 procedure](how-to/upgrading.md#upgrade-to-0250).
-Version 0.31.0 changes the contracts of `cicada.permits` and `cicada.placement`, whose fixed type names need one
-maintenance window; follow the [0.31.0 procedure](how-to/upgrading.md#upgrade-to-0310).
-Version 0.32.0 changes the contract of every flow type once; move each type to a new type name or through a
-maintenance window, following the [0.32.0 procedure](how-to/upgrading.md#upgrade-to-0320).
-Version 0.35.0 has no migration. It raises Cicada's base version of flows, so the first 0.35 node replaces the
-registration of every flow type in a rolling upgrade; every node and worker runs 0.34 first. Give a flow a keep only
-once every node runs 0.35; follow the [0.35.0 procedure](how-to/upgrading.md#upgrade-to-0350).
-Version 0.37.0 has no migration. It raises Cicada's base version of flows again, so the first 0.37 node replaces the
-registration of every flow type in a rolling upgrade, and older nodes stop claiming flow turns. It also raises the
-agent types' version, and agent runs need Docker 28; follow the [0.37.0 procedure](how-to/upgrading.md#upgrade-to-0370).
 
 ## Releasing
 
@@ -193,7 +160,7 @@ Start with `health`, `get nodes`, `get turns`, `get outcomes --status failed`, a
 Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores. The ready-made actors' own
 timers leave no outcome when they end `done` ([timers without outcomes](#timers-without-outcomes)).
 
-To see one piece of work at once, `cicada get tree ADDR --root` (from 0.36.1) prints the whole tree it belongs to, from
+To see one piece of work at once, `cicada get tree ADDR --root` prints the whole tree it belongs to, from
 the top actor down, with the given actor marked `◀`; add `-o json` to feed it to a script. The tree is read one actor at
 a time, so it is a snapshot over many reads: an actor created during the walk may be missing, and one deleted shows as
 `(gone)`.
@@ -224,9 +191,9 @@ Watch their mailbox too: notifications can queue up. A notification that fails d
 
 ### Timers without outcomes
 
-From 0.36.1 the ready-made actors' own timers leave no outcome when they end `done`: the placement pool's `Check` and
+The ready-made actors' own timers leave no outcome when they end `done`: the placement pool's `Check` and
 each member's `Offer`, the scheduler's `Tick`, the node-down monitor's `Poll` and the container actor's `Poll`. A failed
-one is listed as before, and a retried copy keeps the timer's retention. `get message ID` and `get caused ID` answer not
+one is listed, and a retried copy keeps the timer's retention. `get message ID` and `get caused ID` answer not
 found for a hidden timer, so a trace up from what it caused stops there: from a scheduled `Run`, a pool's `Alert` or
 grant `Notify`, a container's progress, end or flow reply, or a `NodeDown`. The caused message itself is listed.
 `Run`, a debouncer's or batcher's `Flush`, a heartbeat watch's `Expire` and a flow's `Continue` stay listed: each comes
@@ -236,9 +203,8 @@ A problem inside a timer's turn that ends `done` does not show as a failed timer
 the actor's state: a container runtime error in the container actor's `errors` and its end, a node-down read problem in
 the monitor's `lastProblem`, a node marked silent in the pool's state and its `silent` alert.
 
-- Timers armed before the upgrade keep their old retention until they fire.
-- The store still keeps a minimal record of each hidden timer for its retention period (the dedup window); no command
-  shows it.
+The store still keeps a minimal record of each hidden timer for its retention period (the dedup window); no command
+shows it.
 
 ### Pinned actors that wait
 
@@ -255,7 +221,7 @@ The chosen owner must poll that type. A node row can help find it, but a live he
 polling. Workers over HTTP have no node row, but `GET /workers` shows when each last asked for work, which tells an
 owner that is away from one that finds no work; it does not prove eligibility either. Other owners leave the work
 pending without new attempts, lost claims, failures or automatic reassignment. Start the owner with its original id and
-the needed type. From 0.34.0 the owner must also hold the type's registered contract: after a newer
+the needed type. The owner must also hold the type's registered contract: after a newer
 [version](#changing-a-contract) replaced it, compare `cicada get types` with the owner's code and restart the owner
 with the new code.
 
@@ -284,13 +250,13 @@ daemon. When only some nodes do, host the job's type only there, or pin its acto
 `CreateOptions::pinned_to`. A node that reaches another daemon sees the container missing and ends it `failed`, or
 creates a second one there; the actor cannot tell. A `FolderOutputStore` root is written by one process: keep it on one
 node, host or pin there the container actors that write it, and run their log archiver there. A root on a mount shared
-by several nodes is not supported ([keep outputs in a folder](guide/containers.md#keep-outputs-in-a-folder)). From
-0.33.2 an `ObjectOutputStore` on an object store that every node reaches has no such limit
+by several nodes is not supported ([keep outputs in a folder](guide/containers.md#keep-outputs-in-a-folder)). An
+`ObjectOutputStore` on an object store that every node reaches has no such limit
 ([share outputs between nodes](guide/containers.md#share-outputs-between-nodes)).
 
 An image pull and the stop grace run inside one turn: set the job's `ContainerJob::MAX_TURN` above both. Once a job sets
 one, the node's `--max-turn` does not change that type's limit. Keep the log target
-`bollard` at `info` or above, as it logs request bodies with secret environment at `debug`. From 0.29.4 the logging of
+`bollard` at `info` or above, as it logs request bodies with secret environment at `debug`. The logging of
 `App` caps it there, whatever `RUST_LOG` says; an embedded host with its own subscriber puts `cicada_app::log_filter`
 on each layer that writes ([containers](guide/containers.md)). A container actor that
 ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that node. Send `Remove`
@@ -303,8 +269,8 @@ the archiver's interval (2 s by default), later while it backs off.
 
 ### Agent runs and their doors
 
-From 0.37.0 each [agent run](guide/agents.md#running-a-run) has a bridge network of its own, and each Claude Code run
-a [door](guide/agents.md#the-runs-door) container beside its agent; from 0.39.0 so does each `command` run with an
+Each [agent run](guide/agents.md#running-a-run) has a bridge network of its own, and each Claude Code run
+a [door](guide/agents.md#the-runs-door) container beside its agent; so does each `command` run with an
 egress profile, whose door is only a proxy.
 
 - **Docker 28** or later on every daemon that runs agent containers (isolated networks); the container runtime alone
@@ -414,7 +380,8 @@ Nodes heartbeat every 10 s. Display status is alive below 30 s, suspect below 2 
 A clean stop removes its row; rows over a day old are cleaned by node heartbeats.
 The table feeds displays and sampled [node-down alerts](#node-down-alerts): pins select eligible owners and leases
 fence turns; node status gates neither. Started systems, including send-only nodes and App workers on the store,
-have rows. Initialize-only systems and workers over HTTP do not.
+have rows. Initialize-only systems and workers over HTTP do not: the worker list (`GET /workers`) is not a liveness
+signal for alerts.
 
 `cicada get nodes` shows `HOSTNAME`; `-o wide` adds `HOSTED`, `VERSION` and `LABEL`, as does the TUI's wide nodes view.
 The host name is the machine's, looked up once when the node is built, or `NodeConfig::hostname` when set. A lookup that
@@ -429,8 +396,8 @@ Details stay fixed while a node runs and each heartbeat replaces all three, incl
 keeps its last details until expiry. Container host names may change on restart. Ids remain random by default:
 set `CICADA_NODE_ID` where an id should survive restarts, for example from a StatefulSet pod name, and keep it unique
 among live nodes. Nodes sharing an id share one row: the last writer's details win, and either clean stop removes it.
-A running 0.18 node can leave stale details during a [rollout](how-to/upgrading.md). Host names and labels are not
-unique or authenticated identities; host names may identify machines, and the API's access control covers them.
+Host names and labels are not unique or authenticated identities; host names may identify machines, and the API's access
+control covers them.
 
 ### Node-down alerts
 

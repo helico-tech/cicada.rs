@@ -81,6 +81,9 @@ Problems seen outside the task at hand that did not become a task.
   out: the owner edits or moves those notes, or the link check skips what git ignores.
 - 2026-12-24, P01. `cargo check` warns that `cicada-e2e` uses its dependency `cicada-agents` only in dev builds
   (`e2e/Cargo.toml:22`), and that `workspace.package.repository` is unused (`Cargo.toml`). Neither fails a check.
+- 2026-12-24, P02. The doc comments in `crates/cicada-containers/src/actor/mod.rs:59` and `:65` still carry version
+  notes (0.22.1, 0.34.0). `docs/guide/containers.md` says a job without a `VERSION` keeps its hash, which holds only
+  while `CONTAINER_VERSION` is 0.
 
 ## Log
 
@@ -90,3 +93,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24. On the owner's yes: the two hooks of the retired docs session were removed, the pre-push hook was
   installed again at the repository's new path, and the stale worktree entries were pruned.
 - 2026-12-24, P01. Version 0.41.0 is open; the unused workspace dependencies `http` and `tower-http` are gone.
+- 2026-12-24, P02. The guides say how Cicada works today; what an older version did is only in the upgrade guide.

@@ -10,7 +10,7 @@
 No other Cicada crate depends on it ([ADR 0056](../adr/0056-shared-external-resource-crates.md)) but
 `cicada-agents`, whose [agent run](agents.md) is a container job. Add it from the same tag as the other crates
 ([install](../how-to/install.md#choose-the-crates)): `features = ["docker"]` for `DockerRuntime`,
-`features = ["objects"]` for [`ObjectOutputStore`](#share-outputs-between-nodes) (from 0.33.2; `objects-aws` or
+`features = ["objects"]` for [`ObjectOutputStore`](#share-outputs-between-nodes) (`objects-aws` or
 `objects-azure` for S3 or Azure Blob), and `features = ["testing"]` in dev-dependencies for `FakeRuntime`.
 
 The crate's rustdoc has more examples (generate it with `cargo doc -p cicada-containers --all-features --no-deps`),
@@ -31,8 +31,7 @@ The trait is an `async_trait` and works as `Arc<dyn ContainerRuntime>`. No publi
 `DockerRuntime::connect()` uses the Docker the `docker` CLI uses, in this order: `DOCKER_HOST` (`unix://`, `tcp://` or
 `http://`); else the context `DOCKER_CONTEXT` names; else `/var/run/docker.sock` when it exists; else the CLI's current
 context (`docker context use`). So on a Mac with OrbStack, Colima or Docker Desktop it works without a link at
-`/var/run/docker.sock`. Context lookup arrives in 0.22.0; up to 0.21.1, `connect()` reads only `DOCKER_HOST` and the
-local socket.
+`/var/run/docker.sock`.
 
 `connect()` does not contact the daemon: the API version is agreed on the first call, so a host starts while Docker is
 down and its calls fail with the retryable `DaemonUnavailable` until it is up. It needs Docker 25 or later and the
@@ -59,7 +58,7 @@ let service = DockerRuntime::connect()?.docker_config("/srv/ci/.docker"); // the
   sets only where pulls find logins, not where `connect()` finds contexts.
 
 **Keep secrets out of logs.** bollard logs request bodies, secret environment included, at `debug` under the target
-`bollard`. From 0.29.4 the logging of `App::run` (`serve`, `worker`) caps that target at `info`, whatever `RUST_LOG`
+`bollard`. The logging of `App::run` (`serve`, `worker`) caps that target at `info`, whatever `RUST_LOG`
 says, so `RUST_LOG=debug` is safe; the cap cannot be lifted. A host that installs its own `tracing` subscriber puts
 `cicada_app::log_filter` on each layer that writes. It takes the syntax of `RUST_LOG`:
 
@@ -77,9 +76,9 @@ tracing_subscriber::registry()
 ```
 
 The cap is per layer: a layer without `log_filter` writes what its own filter lets through, `bollard=debug` included.
-Secrets inside bollard's `info` and higher lines are not redacted; none are known. Before 0.29.4, keep `bollard=info` in
-`RUST_LOG` by hand. The backend itself logs nothing, and its error messages never hold a secret value. The Docker socket
-gives root on the machine: never mount it into a container you do not trust.
+Secrets inside bollard's `info` and higher lines are not redacted; none are known. The backend itself logs nothing, and
+its error messages never hold a secret value. The Docker socket gives root on the machine: never mount it into a
+container you do not trust.
 
 ### Private images
 
@@ -106,7 +105,7 @@ container actor retries).
 
 An image built on the machine, such as `factory/proxy:dev`, has a name that a public registry may hold for someone
 else's image: with the default pull policy, a fresh machine without it pulls that image from Docker Hub's `factory`
-namespace and runs it. Set `spec.pull = PullPolicy::Never` for local images (from 0.28.1): a missing one then fails
+namespace and runs it. Set `spec.pull = PullPolicy::Never` for local images: a missing one then fails
 `create` with `ImageNotFound`, and no registry is contacted. Use `PullPolicy::Always` when a tag such as `:latest`
 must be the registry's current image at every create.
 
@@ -117,7 +116,7 @@ spelling of image platforms, so you can compare them with an image's platform as
 Rust's `std::env::consts::ARCH` (`x86_64`, `aarch64`); `arm` does not say `v6` or `v7`. The call changes nothing and
 also shows that the runtime answers, so a host that offers work only while its runtime answers can call it each round.
 
-From 0.25.0, `RuntimeInfo` also has `id`: Docker's daemon id from `/info`, the same for every node that talks to that
+`RuntimeInfo` also has `id`: Docker's daemon id from `/info`, the same for every node that talks to that
 daemon, or `None` when the runtime gives none. Use it as a placement member's
 [resource key](actors.md#placement-pool), so two nodes on one daemon do not offer its places twice. Docker does not
 promise the id's format: compare it, never parse it. Fetching it is a second call, to `/info`, which can take seconds on
@@ -146,7 +145,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 | `remove(name)` | Removes it by force, with its anonymous volumes; a missing one is `Ok` |
 | `list(&label)` | The containers with that label whose status it can report |
 | `ensure_network(&spec)`, `ensure_volume(&spec)` | Makes a named network or volume unless it exists |
-| `remove_network(name)` | Removes the network named exactly `name` (from 0.37.0): `Removed`, `Absent` when there is none, or `InUse`, keeping it, while a running container is attached |
+| `remove_network(name)` | Removes the network named exactly `name`: `Removed`, `Absent` when there is none, or `InUse`, keeping it, while a running container is attached |
 | `inspect_network(name)` | Reads a network's `internal` and `isolated` flags and labels as a `NetworkInfo`, or `None` when there is none; creates nothing |
 | `sweep(&label)` | Removes the containers, then networks, then volumes with that label, best effort |
 | `info()` | The machine; see [The runtime's machine](#the-runtimes-machine) |
@@ -161,12 +160,12 @@ and Docker gets the values only in the body of the create call. The hardening fi
 `drop_all_capabilities`, `no_new_privileges`, `tmpfs`, `init`, `pids_limit`) are off by default. A memory limit allows
 no swap. A `tmpfs` is `noexec` unless its `exec` is set.
 
-`pull` (`PullPolicy`, from 0.28.1) says when `create` pulls the image of a container it makes: `IfMissing` (the
+`pull` (`PullPolicy`) says when `create` pulls the image of a container it makes: `IfMissing` (the
 default) only when the machine lacks it, `Never` not at all (a missing image is `ImageNotFound`), `Always` before every
 create that makes one (a failed pull fails the create; the local image is never used instead). A create of an existing
 container pulls nothing.
 
-`sysctls` (from 0.28.1) sets namespaced kernel parameters, such as `spec.sysctls.insert("net.ipv4.ip_forward".into(),
+`sysctls` sets namespaced kernel parameters, such as `spec.sysctls.insert("net.ipv4.ip_forward".into(),
 "0".into())`. Allowed names are `net.*`, `fs.mqueue.*`, the IPC sysctls (`kernel.msgmax`, `kernel.msgmnb`,
 `kernel.msgmni`, `kernel.sem`, `kernel.shmall`, `kernel.shmmax`, `kernel.shmmni`, `kernel.shm_rmid_forced`) and
 `kernel.domainname`; Docker sets the hostname, so `kernel.hostname` is refused. Any other name, an empty one, a name
@@ -175,7 +174,7 @@ before anything is made; Docker itself would fail only at start. A name in the s
 start. Host sysctls, such as `vm.*`, cannot be set per container. A value may hold spaces, and values are not secret:
 `Debug` shows them.
 
-`ulimits` (from 0.29.2) sets resource limits of the container's processes, as Docker's `--ulimit` does: a map from a
+`ulimits` sets resource limits of the container's processes, as Docker's `--ulimit` does: a map from a
 limit's name to a `Ulimit::new(soft, hard)`, such as `spec.ulimits.insert("core".into(), Ulimit::new(0, 0))`; -1 means
 unlimited. The names are Docker's: `core`, `cpu`, `data`, `fsize`, `locks`, `memlock`, `msgqueue`, `nice`, `nofile`,
 `nproc`, `rss`, `rtprio`, `rttime`, `sigpending` and `stack`. Another name, a limit below -1, or a soft limit above
@@ -185,7 +184,7 @@ fail only at start. The map is empty by default, so the container gets the daemo
 start with the runtime's error, such as `nofile` unlimited, which is always above the kernel's `fs.nr_open`, a hard
 limit above the daemon's own on rootless Docker, or a `nice` or `rtprio` value outside the small range Docker takes.
 
-`runtime` (from 0.36.1) names the OCI runtime the daemon runs the container under, such as gVisor's `runsc`
+`runtime` names the OCI runtime the daemon runs the container under, such as gVisor's `runsc`
 (`spec.runtime = Some("runsc".into())`); `None`, the default, is the daemon's default runtime (`runc` on most machines).
 Which runtimes exist is the daemon admin's choice: install gVisor and register `runsc` in Docker's `daemon.json`
 ([gVisor's install guide](https://gvisor.dev/docs/user_guide/install/)). The name is checked for its form only, by the
@@ -204,19 +203,19 @@ side finds nothing. Register `runsc` with `--overlay2=none`:
 
 No container runs under `runsc` in Cicada's tests; only an unknown runtime is tested against Docker.
 
-**Isolate a network from the host.** Set both `NetworkSpec::internal` and `NetworkSpec::isolated` (from 0.26.0) when
+**Isolate a network from the host.** Set both `NetworkSpec::internal` and `NetworkSpec::isolated` when
 containers must not reach the Docker host and its published ports through this bridge. Docker 28 or later (API 1.48)
 then leaves the bridge without a host address, with its IPv4 and IPv6 gateway modes set to `isolated`; the option is off
 by default. `ensure_network` returns `InvalidSpec` for `isolated` without `internal`, `Unsupported` when the Docker API
 is too old, and `Conflict` when either flag differs on an existing network: Docker cannot change them in place, so
-remove the old network first. From 0.37.0 it also returns `Conflict` when Docker's address pools are used up.
+remove the old network first. It also returns `Conflict` when Docker's address pools are used up.
 
-`remove_network` (from 0.37.0) answers a `NetworkRemoval`. A created or exited container keeps no network, as on
+`remove_network` answers a `NetworkRemoval`. A created or exited container keeps no network, as on
 Docker, so only a running one makes it `InUse`. An id, or a prefix of one, removes nothing: the Docker backend inspects
 the name and deletes the id it found. Docker's 403 and 409 for active endpoints are `InUse`.
 
 **Check a network name before trusting it.** When a caller names a network that its containers must join, read it
-with `inspect_network(name)` (from 0.28.1) and refuse it unless it is `Some` with the flags and labels you need, such
+with `inspect_network(name)` and refuse it unless it is `Some` with the flags and labels you need, such
 as `internal`, `isolated` and your own work's label. Do not use `ensure_network` for the check: it creates a missing
 network, so a stale or mistyped name leaves a network behind. `inspect_network` matches the exact name only; on Docker
 a network whose id starts with the name counts as missing. Every failure is an error, never `None`, so the check fails
@@ -276,7 +275,7 @@ the mode in the image.
 ### Secret files
 
 A hardened container (`read_only_root`, a tmpfs) can get a few small secrets, such as an API key or a Git token, that
-never land on the Docker machine's disk (from 0.28.1). Make the container with `spec.secret_files = true` and a tmpfs
+never land on the Docker machine's disk. Make the container with `spec.secret_files = true` and a tmpfs
 where the files go, writable by the container's user (its `uid`/`gid`, or a `mode`), then start it with
 `start_with_files(name, &files)` instead of `start`. Each file goes directly into the folder of a tmpfs, with no volume
 or bind mount at or below it (`/run/secrets/key` for a tmpfs at `/run/secrets`, not `/run/secrets/sub/key`): at most
@@ -289,7 +288,7 @@ Why not `copy_in`: it writes before start, and a tmpfs is mounted at start over 
 container with a read-only root fails, and with a writable root it lands in the container's layer on disk.
 
 **No core dumps.** Give a container with secret files the ulimit `core` with soft and hard limit 0
-(`spec.ulimits.insert("core".into(), Ulimit::new(0, 0))`, from 0.29.2). Docker's daemon often runs with an unlimited
+(`spec.ulimits.insert("core".into(), Ulimit::new(0, 0))`). Docker's daemon often runs with an unlimited
 core size (`LimitCORE=infinity` in the upstream `docker.service`), and the default core pattern writes into the
 working directory, which often sits on a named volume: a crash would then write the process's memory, the secrets
 included, to disk. `secret_files` does not set it for you, and no container gets a default ulimit. A process inside
@@ -305,9 +304,7 @@ stream: never in the config, the command line, the logs or a layer.
   before its command runs, with a `cicada:` message on stderr; the container actor sees that as the command's own
   exit 1, and the logs tell them apart.
 - The command keeps the image's umask, and its stdin is at its end, not a terminal or a pipe it can read.
-- `start_with_files` returns once the files are written and stdin is closed; it does not wait for the command. Before
-  0.37.0 (from 0.28.1) a start of a container that kept running could last until the container stopped, and its actor
-  could not stop it meanwhile.
+- `start_with_files` returns once the files are written and stdin is closed; it does not wait for the command.
 - Rotating a secret in a running container, and secret stores, are not covered.
 
 ### Follow a log
@@ -373,8 +370,8 @@ async fn follow(
 ```
 
 A missing container is `Conflict`, a created one gives an empty page, an out-of-range `max_lines` or a string that is
-not a cursor is `InvalidSpec`. A log the runtime can never read (Docker's log driver `none`) is `Unsupported` from
-0.22.0, and `logs` gives the same kind: stop following then, as no retry will read it. Retry the other kinds, counting
+not a cursor is `InvalidSpec`. A log the runtime can never read (Docker's log driver `none`) is `Unsupported`, and
+`logs` gives the same kind: stop following then, as no retry will read it. Retry the other kinds, counting
 errors in a row. On Docker each read scans
 the log from the cursor's second, so poll every few seconds, not in a tight loop. A line over 16 KiB comes back in
 parts. A line stamped before the cursor's second but written after it is missed, log rotation of that second shifts
@@ -382,7 +379,7 @@ the cursor, and a cursor after January 2038 is `Other`.
 
 ### Stream a log
 
-From 0.35.0, `follow_logs(name, cursor)` gives a container's log as a stream: the lines after the cursor, then each
+`follow_logs(name, cursor)` gives a container's log as a stream: the lines after the cursor, then each
 line as it is written. Page with `logs_since` to keep a run's output in a store, as in [Follow a log](#follow-a-log).
 Stream with `follow_logs` to show it within a second, such as in a live view. Never read the stream in a turn: it
 waits as long as the container runs.
@@ -392,8 +389,8 @@ The stream is a `LogFollow`, a boxed `Stream` of `FollowedLine`s; read it with t
 Keep the `next` of the last line you kept: a follow or a `logs_since` from it goes on without a gap or a repeat.
 
 The stream ends by itself after the last line of a container that ended, also one removed during the follow (Docker
-kills it first), and at once, empty, for a created one. A read after the end gives the end again (from 0.36.2 also on
-Docker, where it panicked before). An end looks the same in each case, so call `inspect` after it:
+kills it first), and at once, empty, for a created one. A read after the end gives the end again. An end looks the same
+in each case, so call `inspect` after it:
 
 - **`Running`**: the read closed, or a created container started since. Call again from the last `next`.
 - **`Created`**: wait until the container runs, as the container actor reports it or by calling `inspect` every few
@@ -472,13 +469,13 @@ its absolute path, contents and mode, ready for `copy_in` of another container.
 `CopyLimits::new(max_files, max_bytes)` bounds memory whatever the folder holds. A file larger than the bytes left goes
 into `skipped` with its size, and the copy goes on, though its bytes still count as read; a file is never cut.
 `max_files` bounds `files` and `skipped` together: the next entry past it stops the copy with one last `SkippedFile` for
-`path` ("the rest was not read"). From 0.23.1, `max_read` bounds what a copy reads: by default four times `max_bytes`,
+`path` ("the rest was not read"). `max_read` bounds what a copy reads: by default four times `max_bytes`,
 it counts the content bytes of every regular file, kept or skipped, as Docker sends a skipped file's data all the same.
 A file that would take the count past it stops the copy before its data, with one last `SkippedFile` for `path` ("the
 rest was not read: over the read limit of N bytes"); the files before it are kept. Change it with
 `CopyLimits::new(1000, 64 << 20).with_max_read(1 << 30)`. So a huge file early in a folder ends the copy there, and the
-smaller files after it are not kept, which 0.23.0 still kept; the order of entries is Docker's.
-Links are never followed: symbolic and hard links, devices, pipes and entries outside `path` are skipped with a reason.
+smaller files after it are not kept; the order of entries is Docker's. Links are never followed: symbolic and hard
+links, devices, pipes and entries outside `path` are skipped with a reason.
 
 A relative path, a `..` part, `/` or a zero limit, `max_read` included, is `InvalidSpec`; a missing container is `Conflict`; a missing path
 gives an empty result. An error during Docker's stream fails the whole call. Mind these limits:
@@ -508,24 +505,24 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 
 - `const TYPE` and `type Request` (serde and `JsonSchema`; its schema is part of the contract, so the HTTP door checks
   it).
-- `const VERSION: u32`, optional (from 0.34.0, default 1), is the type's [version](core.md#change-a-type): raise it
+- `const VERSION: u32`, optional (default 1), is the type's [version](core.md#change-a-type): raise it
   when `Request` changes, so a node with the new code takes the type over. `cicada_containers::CONTAINER_VERSION` is
   the base version, the version of Cicada's part of the contract (`ContainerMsg` and `ContainerState`): Cicada raises
-  it, a host never does. A job written before keeps its hash. The test job `RaisedJob` in
+  it, a host never does. A job without a `VERSION` keeps its hash. The test job `RaisedJob` in
   [actor.rs](../../crates/cicada-containers/tests/actor.rs) sets it.
 - `spec(name, request)` returns the `ContainerSpec`. The actor sets the spec's name to `name`.
 - `inputs(name, request)`, optional, returns `Inputs { dirs, files }`: folders and files the container gets between
   create and start, so a file can go into a fresh folder. `Inputs` is `non_exhaustive`: start from
-  `Inputs::default()`. From 0.28.1 `Inputs::secret_files` holds [secret files](#secret-files) for a tmpfs of the spec:
+  `Inputs::default()`. `Inputs::secret_files` holds [secret files](#secret-files) for a tmpfs of the spec:
   with any, the actor sets `secret_files` on the spec and starts with `start_with_files`, and a poll that finds the
   container still `Created` builds them again, so it never runs without them. A file the runtime refuses, or a runtime
-  without `start_with_files`, ends the container `failed` as `notStarted` at once. From 0.37.0 `Inputs::stored` lists
+  without `start_with_files`, ends the container `failed` as `notStarted` at once. `Inputs::stored` lists
   files of the actor's output store (`with_store`), such as another container's outputs:
   `StoredCopy::new(outputs, path, to, bytes)` writes the file `path` of the key `outputs` at `to`, with the other
   files, mode `0o644`. The actor reads each with `read_file` before it pulls, ensures or creates anything. A file gone,
   one of another size than `bytes`, a read the store refuses (`Invalid`) and an actor without a store end the container
   `failed` as `notStarted`, naming the file; another store error counts and backs off as a runtime error does.
-- `networks(request)`, optional (from 0.37.0), names the networks the actor owns for the container, none by default;
+- `networks(request)`, optional, names the networks the actor owns for the container, none by default;
   the job's `spec` attaches the container to them (`Networking::Attach`). The create step ensures each after it built
   the spec and the inputs and before the create, again when the step runs again. `Unsupported` (such as Docker before
   28 for an isolated network), `InvalidSpec` and `Conflict` (other flags under that name, used-up address pools) end the
@@ -537,9 +534,9 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   to a request raises its own `VERSION`.
 - `timeout(request, settings)`, optional, returns the request's time limit; the default returns the settings'
   `timeout`, and `None` is no limit.
-- `outputs(request)`, optional (from 0.23.0), names the output folder the actor keeps at the end; see
+- `outputs(request)`, optional, names the output folder the actor keeps at the end; see
   [Outputs at the end](#outputs-at-the-end).
-- `const MAX_TURN: Option<Duration>`, optional (from 0.22.0), is the turn limit of its actors; `None` keeps the node's
+- `const MAX_TURN: Option<Duration>`, optional, is the turn limit of its actors; `None` keeps the node's
   default. Set it above the two long turns: the create step (a pull of a missing image, the create, the folders and
   the copies) and a stop, which waits up to `stop_grace`; with [outputs](#outputs-at-the-end), the copy at the end is a
   third. It wins over `--max-turn` and `CICADA_MAX_TURN`, so an
@@ -608,7 +605,7 @@ impl ContainerJob for Tests {
    also takes `Progress(ContainerProgress)`.
 4. Later send `ContainerMsg::Stop` to stop it early, and `ContainerMsg::Remove` to remove the container.
 
-**A flow as the caller.** From 0.29.0 a flow can run a container job itself, without an actor that passes the end on
+**A flow as the caller.** A flow can run a container job itself, without an actor that passes the end on
 ([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)). Request the container as the run's child
 with `ContainerMsg::StartWithReply`; the wait returns the `ContainerEnd`. This flow runs one scan per repository and
 removes the container when it ends:
@@ -673,8 +670,8 @@ a repeated goal does the same. The settings are `non_exhaustive`, with public fi
 The deadline is asked once, when the container starts, and saved; it never moves when settings or code change. Each
 running container costs one turn per `poll_interval`.
 
-From 0.36.1 the actor's `Poll` leaves no outcome when it ends `done`, so a running container adds nothing to the
-outcomes until it ends; the progress and the end it sends are listed as usual. A failed `Poll` is listed as before. A
+The actor's `Poll` leaves no outcome when it ends `done`, so a running container adds nothing to the
+outcomes until it ends; the progress and the end it sends are listed as usual. A failed `Poll` is listed. A
 runtime error inside a poll shows in the actor's state (`errors`) and in the end it leads to, not as a failed `Poll`
 ([timers without outcomes](../operations.md#timers-without-outcomes)).
 
@@ -699,9 +696,9 @@ first reply.
 | `missing` | A started container was gone |
 | `runtimeErrors` | `max_errors` runtime errors in a row |
 
-Match `FailureKind` with a wildcard arm, as it is `non_exhaustive`. A `failed` end saved before 0.21.0 has no kind.
+Match `FailureKind` with a wildcard arm, as it is `non_exhaustive`. An old saved `failed` end may have no kind.
 
-From 0.27.0 the end and progress messages carry the correlation id of the message that last armed the actor's poll:
+The end and progress messages carry the correlation id of the message that last armed the actor's poll:
 the `Start`, or a later `Stop`, `Remove`, `Check` or `Start`; a `Start` on an ended job sends the saved end in its own
 turn, with its own id. A caller that needs the starter's id on the end gives its later messages to the job the same
 correlation id. With `CopyHeaders`, copied headers follow the same way.
@@ -721,9 +718,8 @@ gets its inputs again, which is safe.
 
 ### Progress
 
-A job's program can report its progress while it runs (from 0.23.0,
-[ADR 0065](../adr/0065-container-progress-through-a-file.md)). Ask for it in the `Start`; the owner's family takes the
-progress under its own variant:
+A job's program can report its progress while it runs ([ADR 0065](../adr/0065-container-progress-through-a-file.md)).
+Ask for it in the `Start`; the owner's family takes the progress under its own variant:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -779,8 +775,8 @@ let start = ContainerMsg::start_with_progress(&owner, "TestEnded", "TestProgress
 ### Outputs at the end
 
 An actor with an [output store](#keep-outputs) keeps what a container leaves behind, the rest of its log and the job's
-output folder, and the owner learns with the end what was kept (from 0.23.0,
-[ADR 0066](../adr/0066-container-outputs-at-the-end.md)). Give the actor the store with `with_store`, and the job an
+output folder, and the owner learns with the end what was kept
+([ADR 0066](../adr/0066-container-outputs-at-the-end.md)). Give the actor the store with `with_store`, and the job an
 `outputs` folder, as `Tests` does in [Define a job](#define-a-job):
 
 <!-- doctest
@@ -825,7 +821,7 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   warning in the log. A collecting turn past the job's `MAX_TURN` commits nothing and is not a runtime error, but
   after 3 failed tries of the same poll, timeouts included, the next try makes no copy and sends the end with
   `error: "(no outputs: the collection failed 3 times; last: …)"` and the counts of what the store already holds; so a
-  copy that always takes too long still ends, after about three turn limits (from 0.23.1). A relative
+  copy that always takes too long still ends, after about three turn limits. A relative
   outputs path, a runtime without `copy_out` and a container removed by someone else end the collection at once with
   the error; a runtime without `logs_since` skips the log. What was stored before an error stays stored.
 - **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` stops nothing
@@ -841,7 +837,7 @@ The store is yours: the actor deletes stored outputs only with a [retention](#re
 ### Retention
 
 With a store and `ContainerSettings::output_retention`, the actor deletes a container's stored log and files a set
-time after the container's removal (from 0.23.0). The default, `None`, keeps them until you delete them:
+time after the container's removal. The default, `None`, keeps them until you delete them:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -888,12 +884,12 @@ Mind these limits:
   (prefix plus key) when you delete it. A container actor that a flow run created as its child goes with the run once
   the run's [keep](actors.md#removing-ended-runs) passed: give the flow a keep at least as long as `output_retention`,
   or its outputs stay as a deleted actor's do. The actor does not list outputs whose actor is gone;
-  `FolderOutputStore` and, from 0.33.3, `ObjectOutputStore` expire them, as below, and a store of your own lists them
+  `FolderOutputStore` and `ObjectOutputStore` expire them, as below, and a store of your own lists them
   itself.
-- A container removed before 0.23.0, or by an actor without a store or a retention, gets no due time.
+- A container removed by an actor without a store or a retention gets no due time.
 - The name is computed from the settings' prefix at the due time: do not change the prefix while outputs wait.
 
-**Outputs whose actor is gone.** From 0.32.0 give a `FolderOutputStore` a retention in days and call `expire()` from
+**Outputs whose actor is gone.** Give a `FolderOutputStore` a retention in days and call `expire()` from
 an [app task](app.md#run-it-as-a-binary) in the process that writes the root, such as hourly. It removes each container
 folder whose last write (the newest change of `logs.ndjson` or `files.json`, else of the folder) is at least that many
 days old, and gives the count. The task logs an error and goes on, as a task that returns stops the node:
@@ -931,7 +927,7 @@ files stay quiet for the retention's days loses its stored outputs: choose more 
 beside it, stay. It tries every folder, then fails with the first error. Without a retention, or without
 `<root>/containers`, it gives 0.
 
-From 0.33.3 an `ObjectOutputStore` expires the same way: build it with
+An `ObjectOutputStore` expires the same way: build it with
 `ObjectOutputStore::new(Arc::new(store), "outputs").with_retention_days(days)` and run the same task, on one node per
 prefix. A container's last write is then the newest `last_modified` of its objects, as the object store lists them.
 Its costs and limits are under [share outputs between nodes](#share-outputs-between-nodes).
@@ -967,11 +963,11 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
 
 ## Keep outputs
 
-A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore` (from
-0.22.1), keyed by the container's name, so one store serves every job. Use it as `Arc<dyn OutputStore>`. A
-[`LogArchiver`](#archive-the-logs) fills it with the logs of a job's containers. From 0.32.0 use
+A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore`, keyed
+by the container's name, so one store serves every job. Use it as `Arc<dyn OutputStore>`. A
+[`LogArchiver`](#archive-the-logs) fills it with the logs of a job's containers. Use
 [`FolderOutputStore`](#keep-outputs-in-a-folder) in production: files under a folder, one folder per container, on one
-node. From 0.33.2 [`ObjectOutputStore`](#share-outputs-between-nodes) (feature `objects`) keeps them on an object store
+node. [`ObjectOutputStore`](#share-outputs-between-nodes) (feature `objects`) keeps them on an object store
 that several nodes share, such as [S3 or Azure Blob](#keep-outputs-on-s3-or-azure-blob). A store of your own, such
 as a database table, follows the rules of [one write](#one-write-for-lines-and-cursor) and
 [names and paths](#names-and-paths), and is [tested](#test-a-store) like Cicada's.
@@ -1018,7 +1014,7 @@ check_output_store(&store).await; // the rules of the trait hold
 
 ### Keep outputs in a folder
 
-`FolderOutputStore` (from 0.32.0, no feature needed) keeps the outputs in files under a root folder.
+`FolderOutputStore` (no feature needed) keeps the outputs in files under a root folder.
 `FolderOutputStore::new(root)` touches no disk and cannot fail: the first write makes the folders, and a read of a
 missing root or container gives nothing stored. Clones, and other values on the same root in one process, share their
 outputs and locks. This keeps a file and finds the container's folder:
@@ -1068,7 +1064,7 @@ case-insensitive file system. The layout is stable, as later versions keep readi
 
 ### Share outputs between nodes
 
-`ObjectOutputStore` (from 0.33.2, feature `objects` of `cicada-containers`) keeps the outputs on an object store that
+`ObjectOutputStore` (feature `objects` of `cicada-containers`) keeps the outputs on an object store that
 every node reaches, so a run placed on another node keeps outputs the first can read. The host builds and configures
 the object store with the re-exported `cicada_containers::object_store` (0.14), so Cicada holds no credential and both
 use one version, and gives it with a prefix: `ObjectOutputStore::new(Arc::new(store), "outputs")` touches nothing until
@@ -1114,7 +1110,7 @@ file under the SHA-256 of its path.
 - **Two folders are the store's.** `remove` and `expire` delete every object under the container's folder in
   `<prefix>/containers/`, and `<prefix>/probes/` holds the check's probe: keep nothing of your own there. Other data
   under the prefix stays.
-- **One value per node.** From 0.33.3 a value remembers each log's end in memory, for up to 1024 containers, and its
+- **One value per node.** A value remembers each log's end in memory, for up to 1024 containers, and its
   clones share what it remembers. A new value, as after a restart of the node, starts cold. So give one value, or its
   clones, to the `LogArchiver` and the container actors of a node. Memory is per process: after a restart each node
   pays one cold round per container. An end that another value made stale costs a listing, or a `Conflict` that stores
@@ -1124,9 +1120,8 @@ file under the SHA-256 of its path.
   block of 1000 pages crossed; `put_file` 2 (3 for a container's first write); `files` 2 and one per file (more for a
   header over 4 KiB); `read_file` 2; `remove` 3 and the deletes (2 when nothing is stored). A running container costs
   2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a round that stores a page, and 3 for each
-  further page in that round; the first round of a new value that stores a page costs 7. In 0.33.2 an idle round cost
-  4 with 2 lists, and each page 6 more.
-- **Expire.** From 0.33.3 give the store a retention with `with_retention_days(days)` and call `expire()` from an app
+  further page in that round; the first round of a new value that stores a page costs 7.
+- **Expire.** Give the store a retention with `with_retention_days(days)` and call `expire()` from an app
   task, as for [`FolderOutputStore`](#retention). It removes, as `remove` does, each container under
   `<prefix>/containers/` whose newest object, by the `last_modified` the object store lists, is at least that many
   days old, and gives the count; without a retention it gives 0 and makes no request. It reads no object: one list of
@@ -1152,7 +1147,7 @@ file under the SHA-256 of its path.
 
 ### Keep outputs on S3 or Azure Blob
 
-From 0.33.2 the features `objects-aws` and `objects-azure` of `cicada-containers` turn on object_store's S3 and Azure
+The features `objects-aws` and `objects-azure` of `cicada-containers` turn on object_store's S3 and Azure
 Blob backends, on the rustls the workspace already builds (no OpenSSL), and map their HTTP failures to `Unavailable`.
 Turn on these features, not `object_store/aws` or `object_store/azure` directly: with only `objects` and
 object_store's own feature the store builds, but an HTTP timeout is `Other` instead of `Unavailable`. The host builds
@@ -1213,8 +1208,8 @@ container, such as Storage Blob Data Contributor. This is object_store's own pat
   others get 412 or 409), give read-after-write and list-after-write, and support `DeleteObjects`.
   `check_create_only` proves only that the condition is honoured once, not under a race; the rest rests on the store's
   documents. RustFS and Azurite pass the E2E class `ObjectStoreDockerTest`; AWS S3 and Azure Blob document all three.
-  MinIO passed it in 0.33.2; from 0.33.3 the class no longer runs it.
-  S3 Express One Zone directory buckets and Azure accounts with a hierarchical namespace are not tested.
+  MinIO passed it once, but the class does not run it. S3 Express One Zone directory buckets and Azure accounts with a
+  hierarchical namespace are not tested.
 - **The check's probe.** `check_create_only` creates `<prefix>/probes/<32 hex digits>` twice with `PutMode::Create`
   and deletes it: 3 requests, no container touched, with the put and delete rights that `append_logs` and `remove`
   need anyway. The store never runs it on its own. A crash before the delete, a first create that timed out after it
@@ -1307,7 +1302,7 @@ assert_eq!(store.read_logs("ci-1", 0, 10).await?[1].line.text, "world");
 `ArchiveSettings::new()` gives the defaults, with public fields to change; `LogArchiver::new` refuses a `page_lines`
 outside 1 to `LOG_PAGE_MAX`, a zero `interval` and a zero `max_parallel` with `InvalidArchive`. Mind these limits:
 
-- A container made before 0.22.1 has no label and is not archived, also when the actor adopts it.
+- A container without the prefix label is not archived, also when the actor adopts it.
 - Lines a container writes after the last read are lost when the container is removed before the next round.
 - Do not `remove` a container's outputs while the container exists: its cursor would be `None` again, and the archiver
   would store the log from the start once more.
@@ -1328,7 +1323,7 @@ into file paths. Every method checks them first and fails with `Invalid` before 
 `check_container_name` (a letter or digit first, then only `A-Za-z0-9_.-`: no `/`, never `..`) and `clean_output_path`
 (absolute, no `..` part, not `/`; empty and `.` parts dropped, so `/a`, `//a` and `/./a` are one file, `/a`). Call both
 in your store and use the cleaned path as the key; `files` and `read_file` give the cleaned path, not the one put.
-From 0.23.0, a container name over 200 characters and a path with a control character (NUL included) are `Invalid`
+A container name over 200 characters and a path with a control character (NUL included) are `Invalid`
 too. A store on a case-insensitive file system (the defaults of macOS and Windows) must keep `/out/Job` and `/out/job`,
 and the containers `Job` and `job`, apart.
 
@@ -1346,7 +1341,7 @@ It does not check atomicity after a crash, the guard under parallel writers, or 
 ## Find containers without their actor
 
 A container that carries a job's prefix label but has no container actor (left by a lost store, a test, an actor
-deleted by hand) runs on unnoticed. `OrphanWatch` (from 0.23.1) lists the job's containers every `interval` (5 minutes)
+deleted by hand) runs on unnoticed. `OrphanWatch` lists the job's containers every `interval` (5 minutes)
 and reads the actor of each one, `J::TYPE` keyed by the name without the prefix. A container whose actor is missing in
 two rounds in a row is reported once: a warning in the log and one call of your `on_orphan` with its name. It never
 removes a container: decide with `sweep` or by hand.
@@ -1401,7 +1396,7 @@ limits:
 - A failed `list` or actor read is logged and does not count as a round.
 - Two stores on one Docker daemon with the same prefix (staging and production) see each other's containers as
   orphans: give each its own prefix.
-- Containers made before 0.22.1 carry no label and are never seen. A labelled name without the prefix is skipped with
+- Containers without the prefix label are never seen. A labelled name without the prefix is skipped with
   one warning.
 
 ## Write or wrap a runtime
@@ -1413,7 +1408,7 @@ otherwise. The container actor ends a container `notStarted` only when `make_dir
 `start_with_files` for a container with secret files. Report a container killed for lack of memory as
 `ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
 `ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the
-flag and create a weaker network. `remove_network` (from 0.37.0) is required, with no default, as one that removes
+flag and create a weaker network. `remove_network` is required, with no default, as one that removes
 nothing would leave a network behind for each container of a job that has one; a test runtime that keeps no networks
 can answer `Ok(NetworkRemoval::Absent)`.
 

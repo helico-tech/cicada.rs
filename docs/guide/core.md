@@ -67,7 +67,7 @@ cargo run -- get actor counter/a -o json
 ```
 
 After the message runs, `state.total` is 5. The create initializes it to 0 through `#[serde(default)]`.
-`--no-auth` runs the API open, for a first run on your own machine: since 0.30.0 `serve` requires auth. Before the node
+`--no-auth` runs the API open, for a first run on your own machine: `serve` requires auth. Before the node
 runs anywhere else, give it tokens with [`App::tokens`](app.md#authentication).
 
 **Addressing.** The ref serializes as one string: a struct with one string field or a string newtype.
@@ -131,7 +131,7 @@ Sends and creates reject invalid values; a handler producing invalid state fails
 Registered schemas have a separate limit of 120 levels.
 
 For untrusted text and JSON, such as agent output, files or a repository's content, use
-`cicada::runtime::limits::storable_text` and `storable_value` (from 0.28.1). Both replace each NUL with U+FFFD.
+`cicada::runtime::limits::storable_text` and `storable_value`. Both replace each NUL with U+FFFD.
 `storable_value(&value, max_depth)` also refuses a value deeper than `max_depth` with `NotStorable::TooDeep`, never
 cutting it, and two keys that become equal with `NotStorable::KeyClash`. Pass the room left at the value's place, such
 as `MAX_DEPTH - 1` for a field of a struct state, and keep the JSON as text (`value.to_string()`) when it is refused:
@@ -173,7 +173,7 @@ See the [fan-out example](../../examples/src/fanout.rs). Children do not inherit
 ### A key for a child
 
 A child's key must be stable: a turn that runs again must reach the same child, so never use a random key. Joining the
-parent's key and a name by hand makes keys grow at each level. From 0.34.0 `ActorAddress::child_key(name)` gives 12
+parent's key and a name by hand makes keys grow at each level. `ActorAddress::child_key(name)` gives 12
 characters from the parent's address and a name the parent chooses, the same on every node and after a restart
 ([ADR 0099](../adr/0099-a-child-key-from-a-parent-and-a-name.md)):
 
@@ -212,8 +212,8 @@ Use `turn.watch(target)` / `unwatch(target)`, or the corresponding `ActorSystem`
 
 A watch survives deletion and recreation of its target; deleting the watcher removes its watches.
 
-When a turn must learn that one actor ends but is not sure it is still there, use `turn.watch_existing(&actor)` (from
-0.22.0, [ADR 0063](../adr/0063-a-watch-of-an-actor-that-must-exist.md)). If the actor is there at the commit, it is a
+When a turn must learn that one actor ends but is not sure it is still there, use `turn.watch_existing(&actor)`
+([ADR 0063](../adr/0063-a-watch-of-an-actor-that-must-exist.md)). If the actor is there at the commit, it is a
 plain watch. If it is gone, the same commit writes the watcher a `Stopped` with the cause `deleted` and `by` null, and
 keeps no watch. So a pool that gives a run a place and watches it frees the place even when the run went before the
 pool's turn; a plain watch would land on nothing and never tell. It takes one actor: a type prefix or `*` is refused
@@ -270,7 +270,7 @@ For shutdown deadlines and a cancelled `close()`, see [shutdown guidance](../ope
 
 ### The actor API of start-up code
 
-`cicada::ActorApi` (from 0.29.0, [ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)) is the small set of calls
+`cicada::ActorApi` ([ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)) is the small set of calls
 that start-up code needs, such as [App](app.md#run-it-as-a-binary)'s `on_start` hooks and background tasks, which get
 the node as an `Arc<dyn ActorApi>`. `ActorSystem` implements it, and over HTTP
 [`HttpActorApi`](http.md#the-actor-api-over-http). Its six calls:
@@ -367,15 +367,14 @@ or `TurnError::Invalid` at a turn call. Repeated creates leave an existing actor
 inherits a pin. To move an actor, [delete and recreate](#control-effects) it as a new life; deletion removes its
 mailbox and descendants. The raw variants are `create_actor_with` / `create_actor_checked_with` outside a turn and
 `create_raw_with` / `create_child_raw_with` inside. The ready-made supervisor and event create protocols have no
-placement option for the actors they create; from 0.31.0 a flow pins the actor a send creates with
+placement option for the actors they create; a flow pins the actor a send creates with
 [`Target::pinned_to`](actors.md#sending-to-actors).
 
 ### Label an actor
 
-A key identifies an actor; from 0.34.0 labels say what it is about
-([ADR 0098](../adr/0098-names-labels-and-parents.md)). Give them at the create with `CreateOptions::label`, once per
-label, on any `_with` create. This creates the [reports actor](../../examples/src/sync.rs) with two labels and reads
-them back:
+A key identifies an actor; labels say what it is about ([ADR 0098](../adr/0098-names-labels-and-parents.md)). Give them
+at the create with `CreateOptions::label`, once per label, on any `_with` create. This creates the
+[reports actor](../../examples/src/sync.rs) with two labels and reads them back:
 
 <!-- doctest
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -424,7 +423,7 @@ literal address prefixes, and [labels](#list-actors-by-labels) can narrow them.
 Rows in a page share a committed snapshot; pages do not. Versions count state writes of one actor life, restart at 0
 on recreation, and do not track pause/resume. Pick small pages for large states. One unreadable row fails the page.
 
-From 0.33.0 each snapshot (`ActorSnapshot`, from `get_actor` and `list_actors_with_state`) has `last_turn_at`: when the
+Each snapshot (`ActorSnapshot`, from `get_actor` and `list_actors_with_state`) has `last_turn_at`: when the
 actor's latest turn ended, the store time of its commit
 ([ADR 0094](../adr/0094-an-actor-keeps-the-time-of-its-last-turn.md)). A dashboard reads it from the listing instead
 of reading outcomes, which retention removes:
@@ -451,14 +450,14 @@ for actor in &page.items {
 It is the latest commit of a turn, not the latest handler run, and equals the `finished_at` of the outcome that commit
 wrote; a retried attempt writes no outcome. A turn that never commits, on a node that died or with a lease given back,
 leaves it. It is `None` before the first turn, for a new life of the address (a delete and a create, or a supervisor's
-restart in one commit), and for an actor whose last turn came before the upgrade to 0.33.0.
+restart in one commit), and for an actor whose last turn came before its store kept this time.
 
 ### List actors by labels
 
-From 0.34.0 both listings take a `cicada::ActorFilter`: a prefix and [labels](#label-an-actor), all of which must
-match. A prefix converts into a filter, so `list_actors("runs.", None, 100)` lists as before. Add labels to list every
-actor of one repository or one finding, across types and levels. With `reports/acme` labelled `repo=monorepo` and
-`reports/globex` without labels:
+Both listings take a `cicada::ActorFilter`: a prefix and [labels](#label-an-actor), all of which must
+match. A prefix converts into a filter, so `list_actors("runs.", None, 100)` lists by the prefix alone. Add labels to
+list every actor of one repository or one finding, across types and levels. With `reports/acme` labelled `repo=monorepo`
+and `reports/globex` without labels:
 
 <!-- doctest
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -509,7 +508,7 @@ older PostgreSQL writers or manual SQL. See [HTTP changes](http.md#follow-change
 
 A screen often needs a list that no single actor holds in the right shape: one actor that becomes many rows, a list
 over several types, or rows that need a file. Reading every actor's state per request is slow (about 0.5 s at 5,000
-actors). From 0.36.3 declare a **projection** instead ([ADR 0102](../adr/0102-projections-rows-an-app-shapes.md)): a
+actors). Declare a **projection** instead ([ADR 0102](../adr/0102-projections-rows-an-app-shapes.md)): a
 function from one actor of its source types to any number of rows. Cicada runs it outside the turn, soon after a commit
 changed the actor, and replaces that actor's rows in one transaction. This one lists the findings of each repository:
 
@@ -630,9 +629,6 @@ rows, and answers `RemoveProjectionResult::Removed { versions }`; `Declared` whi
 none is stored. Remove it only after every node runs without it ([remove a
 projection](../operations.md#remove-a-projection)).
 
-Every node runs 0.36.3 or later before any node declares a projection
-([upgrade to 0.36.3](../how-to/upgrading.md#upgrade-to-0363)).
-
 ### The contract of a type
 
 `contract_of::<A>()` generates state and message schemas. Every executor that runs a type's turns has exactly the
@@ -642,12 +638,11 @@ deployment.
 
 The HTTP API checks registered schemas; the turn decodes with serde. Recursive message-family references are loosened
 in per-message schemas, so nested messages rely on decoding. An unusable schema is not enforced at the HTTP door;
-[sample tests](http.md#the-schema-check) catch this. The 0.15.0 compatibility cases are in the
-[upgrade procedure](../how-to/upgrading.md).
+[sample tests](http.md#the-schema-check) catch this.
 
 ### Change a type
 
-From 0.34.0 a type has a version, `Actor::VERSION`, 1 unless the type says otherwise
+A type has a version, `Actor::VERSION`, 1 unless the type says otherwise
 ([ADR 0100](../adr/0100-a-version-per-type.md)). When a change alters the contract, such as a state field added with
 `#[serde(default)]`, raise it:
 
@@ -708,14 +703,12 @@ code, then restart or stop the old ones, as in [changing a contract](../operatio
   higher one ran is refused at the start.
 - **`BASE_VERSION`** is the version of Cicada's own part of a type, such as a flow's journal. Leave it at 0: flows and
   container jobs set it for you.
-- **Every node runs 0.34 or later before any type raises its version**, as the
-  [upgrade guide](../how-to/upgrading.md#upgrade-to-0340) explains.
 
 ### Register a contract without hosting
 
 Call `register_contract(&contract_of::<A>()?)` on a handler-free system. An equal hash returns the stored definition
-(`Registered`). A higher version or base version, with neither lower, replaces it (`Replaced { registered, previous }`,
-from 0.34.0). Any other hash is a `Conflict`, whose `reason` names the rule, and replaces nothing. Creates and sends
+(`Registered`). A higher version or base version, with neither lower, replaces it (`Replaced { registered, previous }`).
+Any other hash is a `Conflict`, whose `reason` names the rule, and replaces nothing. Creates and sends
 can then wait for a worker to start.
 This does not start a node or prove that a handler exists. [HTTP registration](http.md#register-a-type-over-http)
 uses the same operation.
@@ -752,7 +745,7 @@ Call `start()` to register and poll, `stop()` to drain, and observe `stopped()` 
 turns the grace period and then cancels them. A turn that ignores cancellation is left behind after the cancel timeout.
 
 Workers have no node row, retention sweep or claim limit of their own. A worker does get a row in the worker list
-(`ActorSystem::workers`, `GET /workers`, from 0.28.1) from its lease requests: display only, written at most once per 10
+(`ActorSystem::workers`, `GET /workers`) from its lease requests: display only, written at most once per 10
 s per serving system. The source grants TTLs and applies its claim limit. Concurrency includes in-flight lease requests.
 A worker never closes or stops its source. Its `worker_id` selects the pins it may claim; use a stable id for pinned
 work, independent of the server's node id.
@@ -854,18 +847,18 @@ Observers can add send headers, but cannot refuse a turn. Explicit message heade
 headers are omitted. `add_header_for(Sends::Timers, ..)` targets delayed self-sends; `Sends::Others` targets the rest.
 
 **Copy headers.** To carry a business work id, such as `work-id: jira:ABC-123`, through every message of a piece of
-work, add `.observe(CopyHeaders::new(["work-id"])?)` (`cicada::observer::CopyHeaders`, from 0.27.0). It copies each
+work, add `.observe(CopyHeaders::new(["work-id"])?)` (`cicada::observer::CopyHeaders`). It copies each
 named header of a turn's message to every send of the turn, timers included, so the id follows replies, flows, timers
 and the ready-made actors that send in that work's own turn, on nodes and on HTTP workers alike. Set the header on the
 first message from outside with `SendOptions::new().header("work-id", ..)`. A send that sets the header keeps its own
 value, and `CopyHeaders::new` refuses a name with a NUL or of more than 200 characters at the start. Only the turn's
 message is copied from: a watch notification (`Failed`, `Stopped`) has no headers, so a watcher's sends lose them. The
-permit pool, the placement pool and the job graph keep the headers of the request they answer in a later turn (from
-0.28.1), so their answers carry the requester's work id; a request without the header gets the value of the turn that
+permit pool, the placement pool and the job graph keep the headers of the request they answer in a later turn, so their
+answers carry the requester's work id; a request without the header gets the value of the turn that
 answers it. For actors that send on behalf of several items, see [where a work id belongs](design.md#design-protocols).
 
 **A span per turn.** To put a work id on every log line of a turn, not only on its sends, an observer sets the
-`tracing` span the handler runs in with `TurnStart::set_span` (from 0.28.1). The node, and an HTTP worker alike, runs
+`tracing` span the handler runs in with `TurnStart::set_span`. The node, and an HTTP worker alike, runs
 the handler's future inside it, so every `tracing` line of the handler and of the code it awaits carries the span's
 fields. In `turn_started`, read the header from `turn.message().headers` and call
 `turn.set_span(tracing::info_span!("turn", work_id = %work))`; the rustdoc of `TurnStart::set_span` has the whole
@@ -877,7 +870,7 @@ warnings without `work_id`. Make the span at the level of the lowest line that n
 Spans from `turn_started` have no parent, so two observers' spans do not nest. `cicada-otel` builds its spans with the
 OpenTelemetry SDK, not `tracing`, and is not affected.
 
-**A log line per turn.** Add `.observe(TurnLog)` (`cicada::observer::TurnLog`, from 0.30.1) for one log line per turn
+**A log line per turn.** Add `.observe(TurnLog)` (`cicada::observer::TurnLog`) for one log line per turn
 under the target `cicada::turns`. It logs at `info` when a turn is done (with `took` in milliseconds and `sent`),
 retried (with `retry`) or cancelled, at `warn` when it failed, and at `debug` when it starts, for each send and when it
 ended without a commit. Every line carries `actor`, `msg` and `id`; no payload or state is logged. Set its level alone
@@ -971,14 +964,14 @@ An actor whose `rows` fails waits out its back-off on virtual time: `run_until_i
 Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
 
 To create, send to or watch actors of a type that another node hosts, register its contract without hosting it:
-`TestActors::builder().register::<OrderActor>()` (from 0.30.1). No turn of that type runs on the test node, so its
+`TestActors::builder().register::<OrderActor>()`. No turn of that type runs on the test node, so its
 messages stay pending; to run its turns, host it, or a [probe](#probes) of its ref, instead. The type is registered
 after the hosted types, and a conflicting contract of the same name fails `build` with a `StartError` that names it.
 
 ### Probes
 
-To test one actor without its real neighbours, host a `cicada_test::Probe` of the neighbour's ref in its place (from
-0.28.1). It records each message it receives and can answer with a reply chosen by a closure. This test, from
+To test one actor without its real neighbours, host a `cicada_test::Probe` of the neighbour's ref in its place. It
+records each message it receives and can answer with a reply chosen by a closure. This test, from
 [reply.rs](../../examples/tests/reply.rs), prices the cart's lines with a pricing probe:
 
 <!-- doctest
@@ -1036,7 +1029,7 @@ family ends `failed` before any handler runs, and is not in `received()`.
 ### Contract snapshots
 
 `cicada_test::assert_contracts_match("tests/contracts", &[contract_of::<A>()?])` checks for contract drift.
-Missing snapshots are written; commit them. From 0.34.0 a changed contract must come with a raised
+Missing snapshots are written; commit them. A changed contract must come with a raised
 [version](#change-a-type):
 
 | The contract changed and | The check |
@@ -1046,7 +1039,7 @@ Missing snapshots are written; commit them. From 0.34.0 a changed contract must 
 | A number went up and none down | Fails until you record the snapshot with `CICADA_UPDATE_CONTRACTS=true` |
 
 Each failure lists what changed: the state schema, and the messages added, removed or changed. Review it before you
-record the snapshot. A snapshot written before 0.34.0 reads as version 1 and base version 0, so it needs no change.
+record the snapshot. An older snapshot without a version reads as version 1 and base version 0, so it needs no change.
 `cicada_test::version_problem(old, new)` gives the same sentence for your own checks. A snapshot is the record of the
 registered contract: never edit its `version` by hand. A changed hash also needs a
 [contract deployment plan](../operations.md#changing-a-contract).

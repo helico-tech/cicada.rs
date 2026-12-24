@@ -41,18 +41,18 @@ after both. A task's error after the stop is a warning, not a failure.
 
 **Host hooks.** `on_start` runs after the local node starts and before serve listens, and in a
 [worker over HTTP](#a-worker-over-http) after the worker started leasing; use it to create required actors.
-Errors stop the node. From 0.29.0 it gets the node as an `Arc<dyn ActorApi>` ([ADR
+Errors stop the node. It gets the node as an `Arc<dyn ActorApi>` ([ADR
 0086](../adr/0086-one-actor-api-for-start-up-code.md), see [the actor API](core.md#the-actor-api-of-start-up-code)):
 `system.create(&r, &state).await?` is `true` when it created the actor and `false` when the actor existed, and a refusal
 such as `NoSuchType` is an error, so `?` stops the start on it. Work beyond the trait's calls takes the node from
-`system.store_node()`. `observe`, `node_config`, `version` and `node_help` configure the host; `node_help(text)` (from
-0.32.0) prints a text after the help of `serve` and `worker`, such as where the host's own config comes from (the last
+`system.store_node()`. `observe`, `node_config`, `version` and `node_help` configure the host; `node_help(text)` prints
+a text after the help of `serve` and `worker`, such as where the host's own config comes from (the last
 call wins). Use `run_async` from an async main;
 `run_with` supplies arguments, environment, output and stop handling for tests. Avoid expensive setup for operator
 commands by checking `cicada_app::node_command` before building dependencies.
 
 **Background tasks.** Work that runs next to the node, such as a loop that takes jobs from outside, belongs in
-`App::task` (from 0.22.0, [ADR 0064](../adr/0064-background-tasks-of-an-app.md)), not in a task spawned from
+`App::task` ([ADR 0064](../adr/0064-background-tasks-of-an-app.md)), not in a task spawned from
 `on_start`: nothing watches that one, so a crash leaves the node running with `/ready` at 200. A task starts in `serve`
 and in every worker, after every `on_start`, in the order of the calls, and before serve listens. It gets
 the node as an `Arc<dyn ActorApi>` and a `Stopping`, and must run until the stop: watch `stopping.wait()` and return
@@ -91,7 +91,7 @@ task that ignores `Stopping` is aborted at the end of the grace period; one that
 
 ### Projections in an app
 
-From 0.36.3 `App::new().host(SigridRepoActor).project(CodeFindings)` declares a
+`App::new().host(SigridRepoActor).project(CodeFindings)` declares a
 [projection](core.md#projections-lists-for-a-screen). The node of `serve` and of `worker` on the store runs it, also
 under `--types none` or a `--types` that leaves the source types to other nodes; such a node runs no turns but still
 runs the projections. A worker over HTTP has no store and runs none. Every source a projection names must be a type of
@@ -105,7 +105,7 @@ each projection, the price of having no lease (ADR 0102). Example:
 
 ### Commands of the host
 
-From 0.32.0 a host adds commands of its own with `App::command(name, about, run)`, also in a binary without types: a
+A host adds commands of its own with `App::command(name, about, run)`, also in a binary without types: a
 `run` that starts a run and follows it, for example. A `clap::Args` type parses the command's arguments; `run` is async
 and gets them and a `CommandContext`, which finds the server, token and headers as the operator commands do:
 
@@ -133,7 +133,7 @@ fn main() -> std::process::ExitCode {
 
 - **Exit codes.** `Ok` exits 0; `Err` exits 1, printed as `error: …`; arguments the type refuses are a usage error, 2,
   and `run` is not called. A panic propagates.
-- **An exit code of its own.** From 0.32.1 a command that has printed its outcome and must still exit non-zero returns
+- **An exit code of its own.** A command that has printed its outcome and must still exit non-zero returns
   `cicada_app::Exit(code)`, as `Err(Exit(1).into())` or `Err(Exit(1))?`: the binary exits with that code and prints
   nothing on standard error. `run_with` gives `Err(AppError::Failed(_))` whose `exit_code()` is the code. Only an
   `Exit` returned as it is counts. Under `.context(…)`, in the `source()` chain of another error, wrapped by
@@ -151,10 +151,10 @@ fn main() -> std::process::ExitCode {
   Bearer <token>` and the context's headers, with the timeout on each request. They resolve on each call, so a command
   that never calls them never fails for want of a server. With no server at all they fail with the operator commands'
   hint. The context's `Debug` shows no token and no variable.
-- **Default token.** From 0.32.1 `ctx.default_token(token)` gives the token when no `--token`, `CICADA_TOKEN` or
+- **Default token.** `ctx.default_token(token)` gives the token when no `--token`, `CICADA_TOKEN` or
   context gives one, such as the token of a local node. A context with a server and no token takes it; a context whose
   headers hold `Authorization` keeps that header. It does not change the server. A blank token counts as none, so the
-  requests carry no `Authorization`, and the context's `Debug` shows it as `***`. From 0.33.1 it is trimmed like every
+  requests carry no `Authorization`, and the context's `Debug` shows it as `***`. It is trimmed like every
   other token, so `ctx.default_token(std::fs::read_to_string(path)?)` needs no `trim()`, and a context whose token is
   blank takes it too. The token goes to whatever server resolves, and a flag, a variable or a context can name another
   host than the one it belongs to: check `ctx.server()` first, as in the example below.
@@ -169,7 +169,7 @@ fn main() -> std::process::ExitCode {
     visible), is a reserved flag: `--context`, `--server`, `--token`, `-o`/`--output`, `-h`/`--help` or
     `-V`/`--version`.
 
-  This fails every command line, `serve` included; from 0.32.1 the check covers aliases and subcommand flags. For a
+  This fails every command line, `serve` included; the check covers aliases and subcommand flags. For a
   default server, use `default_server`, not a `--server` of your own. The subcommands of the host's type are not
   checked.
 - **Later versions.** A built-in command or global flag that a later version adds breaks a host that uses its name:
@@ -215,7 +215,7 @@ noticed. A request to a loopback address still goes through a proxy named by `HT
 
 ### Authentication
 
-The API can change and delete everything, so from 0.30.0 `serve` starts only with auth ([ADR
+The API can change and delete everything, so `serve` starts only with auth ([ADR
 0090](../adr/0090-serve-requires-auth.md)). Choose one:
 
 | Choice | Set by | Effect |
@@ -254,7 +254,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
 }
 ```
 
-From 0.32.0 `App::tokens_with(f)` takes the lines from a function that only `serve` calls, so that `worker`, the
+`App::tokens_with(f)` takes the lines from a function that only `serve` calls, so that `worker`, the
 operator commands, the host's commands, the help and the version never read the host's secret store:
 
 ```rust,no_run
@@ -293,7 +293,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   The last call of `App::tokens` or `App::tokens_with` wins. The lines hold unsalted SHA-256 hashes, which are safe
   for random tokens only. The start log says how the API is protected: the token check with its counts, the host, or
   the `--no-auth` warning.
-- **No tokens file.** `--tokens-file` is an unknown flag since 0.30.0, and a non-blank `CICADA_TOKENS_FILE` fails
+- **No tokens file.** `--tokens-file` is an unknown flag, and a non-blank `CICADA_TOKENS_FILE` fails
   `serve` with exit code 2. Move the lines into the host's config, or read the file in the host as above.
 - **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
   old hash and restart again.
@@ -307,7 +307,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   pass both. A request carries one `Authorization` header, so a host layer that also reads it rarely fits next to the
   token check.
 
-**Routes that only loopback may open.** From 0.29.3 `App::http_with` gives the host's function an `HttpContext` as a
+**Routes that only loopback may open.** `App::http_with` gives the host's function an `HttpContext` as a
 third argument: `ctx.listen`, the address `serve` is bound to (the real port when `--listen` asks for port 0), and
 `ctx.token_check`, whether `serve` checks the tokens of `App::tokens`. The token check never covers routes the host
 merges, and a browser page load cannot send a bearer token. So a host that merges routes without a check of its own,
@@ -370,22 +370,21 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 See [configuration defaults](core.md#configuration) and [generated help](../reference/cli.md) for exact options.
 On an unavailable PostgreSQL database, startup retries a second after each attempt, starting no new attempt after
 one minute. Individual attempts can make the total longer. Logs use `tracing` on stdout, with `RUST_LOG`. When it is
-unset, blank or does not parse, the filter is the host's `App::log_default(directives)` (from 0.32.0, the syntax of
-`RUST_LOG`, such as `info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins. From 0.32.1 an empty or
-blank one counts as unset, and so do blank directives of `App::log_default`; before, `RUST_LOG=` silenced `serve` and
-`worker`. For no logs, set `RUST_LOG=off`.
+unset, blank or does not parse, the filter is the host's `App::log_default(directives)` (the syntax of
+`RUST_LOG`, such as `info,myapp=debug`), else `info,sqlx=warn`. A `RUST_LOG` that parses wins. An empty or
+blank one counts as unset, and so do blank directives of `App::log_default`. For no logs, set `RUST_LOG=off`.
 Directives of `App::log_default` that do not parse fail `serve` and `worker` with exit code 2 before the store opens,
 whatever `RUST_LOG` says, and the error names `App::log_default`; other commands do not check them. The target
 `bollard` never logs below `info`, whatever `RUST_LOG` says, as its debug lines hold container secrets;
 `cicada_app::log_filter` is that filter for a host's own subscriber (see [containers](containers.md)).
 
-`serve` writes `Listening on http://<address>` to stdout once it takes requests. From 0.29.3 a closed stdout does not
+`serve` writes `Listening on http://<address>` to stdout once it takes requests. A closed stdout does not
 stop it: with a `| head -1`, a log shipper that restarts or a closed terminal, that line and the log lines written to
 stdout are dropped, a warning `cannot write "Listening on" to the output` is logged, and the node goes on serving. It
 still stops with exit code 0 on SIGTERM. The warning goes through the host's subscriber, so when that writes to the
 same closed stdout, the warning is dropped too. Help and `--version` still fail on a write error.
 
-**Node config from the hosted types.** Use `App::node_config_for` (from 0.25.0) when a node setting depends on the
+**Node config from the hosted types.** Use `App::node_config_for` when a node setting depends on the
 types selected by `--types` or `CICADA_TYPES`, such as loading a placement identity only on runs that host the runner.
 It gets the names in the order of the `App::host` calls, and an empty slice for a serve-only run with `--types none`.
 It runs once for `serve` or `worker`, after the local startup checks and before waiting for the store or the server;
@@ -448,10 +447,10 @@ For HTTP mode, resolve server/context/token as for [operator commands](#command-
 The server owns TTL, heartbeat, claim limit, retention and store configuration: their flags are rejected and their
 variables ignored. Worker id, concurrency, poll interval, maximum turn and grace period still apply.
 An HTTP worker has no node row: `--node-label` is refused, while `CICADA_NODE_LABEL` and the host's label are ignored.
-It does appear by its worker id in `GET /workers` on its server from its first lease request (from 0.28.1), which has
+It does appear by its worker id in `GET /workers` on its server from its first lease request, which has
 no label either.
 
-From 0.29.0 hooks and tasks run over HTTP too ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)).
+Hooks and tasks run over HTTP too ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)).
 The worker waits for the server, registers its contracts and starts leasing, then runs each `on_start` in order and
 then the tasks, with a [`HttpActorApi`](http.md#the-actor-api-over-http) that creates, sends and watches through the
 server. Turns may already run while the hooks run, as on the store. `store_node()` is `None` there, so a hook that
@@ -515,7 +514,7 @@ The wide table shows `PINNED-TO` after `PARENT`; `describe actor` and JSON show 
 shows `Pinned to`. An existing actor keeps its pin. A blank, over-200-character or NUL pin is a usage error (exit 2).
 There is no pin filter: use the state listing and mailbox to [diagnose waiting pinned work](../operations.md#pinned-actors-that-wait).
 
-From 0.34.0, give a new instance [labels](core.md#label-an-actor) and list actors by them:
+Give a new instance [labels](core.md#label-an-actor) and list actors by them:
 
 ```sh
 cicada create actor reports/acme --state '{}' --label repo=monorepo --label workflow=sigrid
@@ -524,11 +523,11 @@ cicada get actors --label repo=monorepo --label workflow=sigrid
 
 Each `--label` is `name=value`, split at the first `=`; repeat it for more. `get actors --label` lists the actors with
 every label, across types, and combines with `--prefix`, `--limit` and `--all`. A bad label or a name given twice is a
-usage error (exit 2) for both commands. Against a server before 0.34.0, `get actors --label` fails (exit 1) rather
-than list every actor. `describe actor`, `get actor ADDR -o json` (or `-o yaml`) and the TUI's describe screen show
-`labels`; the tables and the facts on the TUI's actor screen leave them out.
+usage error (exit 2) for both commands. Against an older server that ignores the filter, `get actors --label` fails
+(exit 1) rather than list every actor. `describe actor`, `get actor ADDR -o json` (or `-o yaml`) and the TUI's describe
+screen show `labels`; the tables and the facts on the TUI's actor screen leave them out.
 
-From 0.36.1, `get tree ADDR` prints an actor and everything under it, children in address order, with the labels each
+`get tree ADDR` prints an actor and everything under it, children in address order, with the labels each
 actor adds to its parent's:
 
 ```text
@@ -549,12 +548,12 @@ An absent actor exits 1.
 
 The tree is read with one request per actor and a children page per actor, so it is a snapshot over many reads, not
 one consistent read: an actor created during the walk may be missing, and one deleted shows as `ADDR (gone)`. It uses
-only the existing actor and children routes, so the server needs no upgrade. The TUI does not show it.
+only the actor and children routes. The TUI does not show it.
 
-From 0.34.0, `get types` has a `VERSION` column after `NAME` (wide adds `HASH`): the type's
-[version](core.md#change-a-type), such as `2`, or `2+1` for a type with a base version.
+`get types` has a `VERSION` column after `NAME` (wide adds `HASH`): the type's [version](core.md#change-a-type), such as
+`2`, or `2+1` for a type with a base version.
 
-From 0.33.0, `describe actor` and `get actor ADDR -o json` (or `-o yaml`) also show `lastTurnAt`, the time of the
+`describe actor` and `get actor ADDR -o json` (or `-o yaml`) also show `lastTurnAt`, the time of the
 actor's [latest turn](core.md#list-actors-with-their-state) (`null` before the first), and so does the TUI's describe
 screen, which shows the whole actor view. The tables and the facts on the TUI's actor screen leave it out.
 
@@ -569,7 +568,7 @@ in passwords, as URLs require.
 
 ### Projections on the command line
 
-From 0.36.3 `get projections` lists the [projections](core.md#projections-lists-for-a-screen) the server declares,
+`get projections` lists the [projections](core.md#projections-lists-for-a-screen) the server declares,
 with their status, and `get rows NAME` reads one's rows:
 
 ```text
@@ -609,7 +608,7 @@ Resolve each field independently:
 | Token | `--token`, `CICADA_TOKEN`, context token |
 | Config path | `CICADA_CONFIG`, `$XDG_CONFIG_HOME/cicada/config.toml`, `~/.config/cicada/config.toml` |
 
-From 0.33.1 every token is trimmed, and a blank one (empty or only whitespace) counts as none, so the next source
+Every token is trimmed, and a blank one (empty or only whitespace) counts as none, so the next source
 applies: `--token "$T"` with `T` unset falls through to `CICADA_TOKEN`, and in `myapp --token X run --token ""` the
 blank flag after the command wins over `X`, so the token comes from `CICADA_TOKEN` or the context. `config set-context`
 stores its token trimmed, and none when it is blank. A blank `CICADA_SERVER` or `CICADA_CONTEXT` counts as unset for
@@ -618,7 +617,7 @@ blank flag fails (`no context ' '`, or an invalid URL). The context's headers ar
 
 In a [command of the host](#commands-of-the-host), `CommandContext::default_server(url)` adds a last source for the
 server: it applies only when neither `--server`, `CICADA_SERVER` nor a context (named, or the config's current one)
-gives one. From 0.32.1 `CommandContext::default_token(token)` likewise adds a last source for the token: it applies
+gives one. `CommandContext::default_token(token)` likewise adds a last source for the token: it applies
 only when neither `--token`, `CICADA_TOKEN` nor the context gives one, and an `Authorization` header of the context
 counts as one. The operator commands have neither default. With no server at all, the context fails with the operator
 commands' hint: ``no server: pass --server, set CICADA_SERVER, or add a context with `myapp config set-context` ``.
@@ -658,11 +657,11 @@ cargo run -p cicada-sample-service -- serve --store actors.db --no-auth
 The default binary, `cicada-sample-service`, creates required singletons and the dead-letters watch for hosted
 types. `GET /` and `/ready` are public. `serve` needs one of three variables: `API_TOKEN` (one bearer token on the
 API, through `App::host_auth()`), `SAMPLE_TOKENS` (scoped tokens, the lines of `App::tokens`) or `CICADA_NO_AUTH=true`.
-`API_TOKEN` with `SAMPLE_TOKENS` is refused. The image no longer starts open: set one of them in `docker run` or
+`API_TOKEN` with `SAMPLE_TOKENS` is refused. The image does not start open: set one of them in `docker run` or
 compose.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry; the protocol must be unset or `http/protobuf`.
 The image defaults to `0.0.0.0:8080`, `/data/actors.db`, and a 3 s shutdown grace period.
-Legacy unprefixed variables are rejected; see the [0.13.0 upgrade](../how-to/upgrading.md).
+Legacy unprefixed variables are rejected; see the [upgrade procedure](../how-to/upgrading.md).
 
 Use the second binary, `cicada-sample-executor`, to run sample types through an existing API:
 
@@ -672,7 +671,7 @@ cargo run -p cicada-sample-service --bin cicada-sample-executor -- worker --serv
 
 It has the same catalog, routes, `API_TOKEN` and `SAMPLE_TOKENS` protection and full App command line, but no bootstrap
 in any mode: it creates no sample singletons or wildcard dead-letter watch. A store-connected sample node hosting the
-needed types, or an API caller, creates what the workload needs; registering contracts creates no actor. From 0.29.0 the
+needed types, or an API caller, creates what the workload needs; registering contracts creates no actor. The
 original binary runs `worker --server` too, with its start hook: the singletons, the dead-letters watch and, over HTTP
 only, the counter `e2e.counter/started-<worker id>` with one step, which exists for E2E.
 
@@ -688,8 +687,8 @@ state on the server. This path opens no store, although the sample package still
 See [image deployment](../operations.md#deploying) for the entrypoint and health-check settings.
 
 The E2E actors record `Turn::node_id()`: the node or worker that ran each turn, never the HTTP server's id for a
-remote turn. App resolves `--node-id`, then `CICADA_NODE_ID`, then a random id. A differing flag now starts and wins
-over the variable. The legacy node-id arguments of `SlowActor::new`, `CounterActor::new`, `RecorderActor::new`,
+remote turn. App resolves `--node-id`, then `CICADA_NODE_ID`, then a random id. A differing flag starts and wins over
+the variable. The legacy node-id arguments of `SlowActor::new`, `CounterActor::new`, `RecorderActor::new`,
 `Catalog::new` and `Catalog::with_fakes` remain accepted but are ignored.
 
 ## Running it

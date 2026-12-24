@@ -2,7 +2,7 @@
   "phases": {"0": "Ground", "1": "Audit fixes", "2": "Start fast", "3": "Flows", "4": "Containers", "5": "Less to write", "6": "TypeScript", "7": "Kept from the old list"},
   "tasks": [
     {"id": "P01", "status": "done", "phase": 0, "touches": ["*"], "after": [], "title": "Open version 0.41.0", "brief": "P01-open-0.41.0.md"},
-    {"id": "P02", "status": "todo", "phase": 0, "touches": ["*"], "after": [], "title": "Guides without \"since 0.x\" notes", "brief": "P02-guides-without-since-notes.md"},
+    {"id": "P02", "status": "done", "phase": 0, "touches": ["*"], "after": [], "title": "Guides without \"since 0.x\" notes", "brief": "P02-guides-without-since-notes.md"},
     {"id": "A13", "status": "todo", "phase": 1, "touches": ["cicada-sandbox"], "after": [], "title": "An agent run checks out of a repository that another user owns", "brief": "A13-checkout-of-a-mount-another-user-owns.md"},
     {"id": "A14", "status": "todo", "phase": 1, "touches": ["cicada-conformance"], "after": [], "title": "The launcher's test holds whatever shell `sh` is", "brief": "A14-launcher-test-on-any-shell.md"},
     {"id": "A01", "status": "todo", "phase": 1, "touches": ["cicada"], "after": [], "title": "Bulk retry never sends a message twice", "brief": "A01-bulk-retry-sends-twice.md"},

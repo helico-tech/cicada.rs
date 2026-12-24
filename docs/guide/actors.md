@@ -39,7 +39,7 @@ Target retries do not pass through a limiter, debouncer or batcher again.
 **Headers of a request.** With a `CopyHeaders` observer on the node, an answer sent in the request's own turn carries
 the request's headers anyway. The permit pool, the placement pool and the job graph also answer in later turns, caused
 by another caller's message: a grant in another session's `Release`, a `gone` from an operator, job B's `JobStart` in
-job A's `Result`. From 0.28.1 they keep the headers and correlation id of the request and put them on their own step
+job A's `Result`. They keep the headers and correlation id of the request and put them on their own step
 message, so the answer carries the requester's work id and correlation id. They keep every header except trace context,
 within 1 KiB; a header that does not fit is skipped with a log line that names it, never its value. A request without
 the header stores none, and its answer then gets the value of the turn that answers it: set the work id on every
@@ -50,11 +50,11 @@ keep a request's headers: put the work id in the payload there.
 **Due time is a lower bound.** Pauses, queueing, outages and slow commits can make delivery late.
 Each turn rewrites the state it changes: keep stored values small or store references to external data.
 
-**Timers leave no outcome when done.** From 0.36.1 the actors' own timers are sent with `Retention::REMOVE_ON_DONE`:
+**Timers leave no outcome when done.** The actors' own timers are sent with `Retention::REMOVE_ON_DONE`:
 the `Tick` of the [scheduler](#scheduler), the `Check` of the [placement pool](#placement-pool) and each member's
 `Offer`, the `Poll` of the [node-down monitor](#node-down-alerts) and the `Poll` of the
-[container actor](containers.md#the-container-actor). One that ends `done` leaves no outcome; a failed one is listed as
-before. What a timer causes stays listed, such as a `Run` of the scheduler or an `Alert` or `Notify` of the pool, but
+[container actor](containers.md#the-container-actor). One that ends `done` leaves no outcome; a failed one is listed.
+What a timer causes stays listed, such as a `Run` of the scheduler or an `Alert` or `Notify` of the pool, but
 `cicada get caused` cannot reach it from its timer. The message a scheduler delivers to its target has no retention of
 its own, so a host's poll sent by a scheduler is still listed
 ([timers without outcomes](../operations.md#timers-without-outcomes)).
@@ -126,7 +126,7 @@ See [the implementation](../../crates/cicada-actors/src/supervisor.rs) for incid
 
 ## Dead letters
 
-Set it up with `DeadLetters::ensure` (from 0.30.1): it creates the actor and watches every actor from it. Both keep
+Set it up with `DeadLetters::ensure`: it creates the actor and watches every actor from it. Both keep
 what exists, so call it at every start. This is the complete setup for a handler-free example host:
 
 <!-- doctest
@@ -191,7 +191,7 @@ Deliveries carry the publication’s correlation id. Per-subscriber publication 
 at the subscriber, is retried: later deliveries can overtake it.
 
 A subscriber whose handler calls something flaky, such as an outside API or a disk that can fill, subscribes with
-`TopicMsg::subscribe_with_retry(subscriber, policy)` (from 0.28.1). Each delivery to it is sent with that policy, read
+`TopicMsg::subscribe_with_retry(subscriber, policy)`. Each delivery to it is sent with that policy, read
 when the delivery runs, so a failed turn is tried again before the message fails into dead letters. Without a policy,
 a failed turn fails the message at once. Subscribing again keeps the subscriber's place and replaces its policy
 (`subscribe` removes it); unsubscribing removes it.
@@ -205,7 +205,7 @@ One turn per subscriber per publication makes large fan-outs expensive.
 ## Scheduler
 
 Build `SchedulerState::new(schedule, &target, message)` and call `Scheduler::named(name).ensure(api, state)` from
-start-up code (from 0.30.1). It creates the scheduler, or sends an existing one an `Update` with the state's schedule,
+start-up code. It creates the scheduler, or sends an existing one an `Update` with the state's schedule,
 target, message and retry policy, then sends `SchedulerMsg::Start`. It is safe at every boot, and a changed
 configuration takes effect. Of an existing scheduler only that configuration changes: its counts stay, and the state's
 `next_run`, `armed_tick`, `runs` and `last_run` are ignored. A state without `retry` turns an old retry policy off.
@@ -235,14 +235,14 @@ sequenceDiagram
 
 Here the configured target message is `WorkerMsg::Note`, as in [the scheduler tests](../../crates/cicada-actors/tests/scheduler.rs).
 Set `state.retry` for failures at the target. Scheduled deliveries carry `cicada-slot` in UTC to the second;
-a manual `Run` has no slot. From 0.32.0 a target reads it with `Scheduler::slot(turn.message())`: the slot of a
+a manual `Run` has no slot. A target reads it with `Scheduler::slot(turn.message())`: the slot of a
 scheduled delivery, or `None` for a manual `Run` and for a header in any form but the one the scheduler writes
 (`2026-11-13T02:00:00Z`; an offset, a fraction, an unpadded form or a leap second gives `None`). `SLOT_HEADER` names the
 header for code that reads it by hand. Key work by the slot, so a delivery that runs twice does the work once. It
 reads only the header, not the sender, so a relay or a test may set it, and a `CopyHeaders` observer that names
 `cicada-slot` carries it to the messages the target sends.
 
-From 0.27.0 each delivery carries the correlation id of the message that last armed the chain: `Start`, or an `Update`
+Each delivery carries the correlation id of the message that last armed the chain: `Start`, or an `Update`
 with a schedule (an `Update` without one does not re-arm); a manual `Run` carries its own, and copied headers from a
 `CopyHeaders` observer follow the same chain. Internal ticks must be self-sent and armed.
 
@@ -454,7 +454,7 @@ capacity of requests hold a permit; the rest wait in FIFO order. Each grant carr
 pool, so the resource you guard can refuse work under an older number ([ADR 0058](../adr/0058-a-ready-made-permit-pool.md)).
 
 1. Host `PermitsActor` (no settings) and set the pool up at every start with
-   `Permits::named("builders").ensure(api, PermitsState::new(capacity, max_waiting)?)` (from 0.32.0), as
+   `Permits::named("builders").ensure(api, PermitsState::new(capacity, max_waiting)?)`, as
    `Scheduler::ensure` does for a scheduler; capacity and `max_waiting` are each 0 through 1,000, and a capacity of 0
    pauses the pool. It creates the pool, or sends an existing one a `Resize` with the state's capacity, and returns
    `true` when it created it. The resize grants to the head of the queue on a growth and revokes nothing on a shrink:
@@ -514,7 +514,7 @@ async fn handle(&self, turn: &mut Turn<Self>, message: BuildMsg) -> HandlerResul
 | `queued` | Wait for `granted`; a repeated `Acquire` keeps the place in the queue |
 | `refused` | The queue was full and nothing was recorded: try later or give up |
 | `check` | An `Audit` asks. Release if the work is confirmed stopped, cancel if you gave up waiting, ignore it while working. Never start work on a `check` |
-| `cancelled` | From 0.31.0, only a flow run gets it, when a `Cancel` took its waiting request out of the queue; see **From a flow** |
+| `cancelled` | Only a flow run gets it, when a `Cancel` took its waiting request out of the queue; see **From a flow** |
 
 3. When the work ends, send `PermitsMsg::Release { request, grant }`. A release with another grant number is ignored,
    so a late release of an earlier grant frees nothing.
@@ -525,13 +525,13 @@ hold than the capacity; a pool set up with `Permits::ensure` gets the nodes' cap
 1). `Audit` sends a `check` to every request of an actor in the books (a flow run gets none) and
 frees nothing; it skips a holder that has not been told of its grant yet.
 
-**From a flow.** From 0.31.0 a [flow](#flows) run takes a permit itself, without an actor that relays the notices
-([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)), and from 0.32.0 with one call,
-`step.take_permit(id, &pool)`: it saves the request `id` and its wait `{id}:wait`, without a deadline, and returns the
-pool's one answer as is: `granted` with the grant number, `refused` when the queue is full, or `cancelled`. It never
-returns `queued` or an audit's `check`. The request ID is the id of the request's own message, unique per run instance
-and attempt and kept by replay, so no step draws one. Give the permit back with `step.release(id)` in the code that
-took it; it saves nothing unless the answer was `granted`, so call it on every path:
+**From a flow.** A [flow](#flows) run takes a permit itself, without an actor that relays the notices
+([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)) with one call, `step.take_permit(id, &pool)`: it saves
+the request `id` and its wait `{id}:wait`, without a deadline, and returns the pool's one answer as is: `granted` with
+the grant number, `refused` when the queue is full, or `cancelled`. It never returns `queued` or an audit's `check`. The
+request ID is the id of the request's own message, unique per run instance and attempt and kept by replay, so no step
+draws one. Give the permit back with `step.release(id)` in the code that took it; it saves nothing unless the answer was
+`granted`, so call it on every path:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -625,15 +625,15 @@ One permit per `Acquire`; there are no priorities, weights or expiry. See the
 ## Placement pool
 
 Work that must run on a particular kind of machine needs to know which nodes offer room. A placement pool,
-`cicada.placement/<pool>` (from 0.24.0, [ADR 0067](../adr/0067-a-placement-pool.md)), keeps what each node offers:
+`cicada.placement/<pool>` ([ADR 0067](../adr/0067-a-placement-pool.md)), keeps what each node offers:
 its labels, such as the processor kind or `docker`, and its number of places, renewed at an interval. A node that stops
 offering is marked silent and gets no new places, and the pool's alert target hears of it once. Work asks the pool for
 a place with its needs, labels a node must have, and gets the node to [pin](core.md#pin-an-actor-to-an-executor) its
 actors to; it releases the place with its grant number when done.
 
 1. Host `PlacementActor` (no settings) and set each pool up at every start with
-   `Placement::named("runners").ensure(api, PlacementState::new(silence, max_nodes, max_waiting, max_holders)?)`
-   (from 0.32.0): silence 1 second through 1 day, 1 through 1,000 nodes; the line holds 0 through 1,000 waiting asks,
+   `Placement::named("runners").ensure(api, PlacementState::new(silence, max_nodes, max_waiting, max_holders)?)`:
+   silence 1 second through 1 day, 1 through 1,000 nodes; the line holds 0 through 1,000 waiting asks,
    the pool 1 through 1,000 holders. It creates the pool, or sends an existing one a `Configure` with the state's four
    settings, and then always sends `Rearm`; it returns `true` when it created the pool. The `Configure` follows its
    rule (see **Changing the settings**). An existing pool keeps its alert target, nodes, holders and line; a state's
@@ -732,7 +732,7 @@ second stopped. A new conflict after that is told again. Fix it by giving each m
 
 Two machines started from a copied identity folder (a copied file, a cloned disk, a restored backup) share the node id
 and the instance, so their offers look like one machine. They also write one node row in turn, so each member reads its
-node's row before every round (from 0.25.0, [ADR 0071](../adr/0071-a-duplicate-node-reported-by-its-member.md)): when
+node's row before every round ([ADR 0071](../adr/0071-a-duplicate-node-reported-by-its-member.md)): when
 its host name differs from the one the node writes (`ActorSystem::hostname()`), the member skips that round's offer,
 logs an error once per run of that duplicate host and sends the pool `Duplicate { node, host }`. The pool marks the node
 `conflict: {instance, at, host}` and tells the alert target once with the kind `conflict`; while the mark has a host,
@@ -754,8 +754,8 @@ of a silent node changes nothing, and one of an unknown node is refused for good
 
 **One resource, two nodes.** Two nodes on one machine, each with its own identity, can share one resource, such as a
 Docker daemon, and so offer its places twice. An offer can name the resource its places belong to with a key, and one
-live node holds a key: the first live node whose offer recorded it (from 0.25.0,
-[ADR 0072](../adr/0072-one-live-holder-per-resource.md)). A second live node that offers the same key is ignored: a new
+live node holds a key: the first live node whose offer recorded it
+([ADR 0072](../adr/0072-one-live-holder-per-resource.md)). A second live node that offers the same key is ignored: a new
 node is not added, and a known one keeps its last entry, so it goes silent if it keeps offering only that key. It is
 listed in the state's `contested` with the key and the time of its last such offer, and the alert target gets one
 `conflict` notice naming the ignored node. The entry goes one silence time after that node's last such offer, so a
@@ -827,7 +827,7 @@ yet, are logged and tried at the next round; only `stop` ends `run`, also while 
 - A corrupt or unreadable identity file stops the start with `InvalidIdentity` (`IdentityErrorKind::Invalid`), which
   names the path; delete the file to take a new identity on purpose (a conflict until the old entry goes silent).
 - The member cannot read the pool's silence: keep the interval below it.
-- For a probe that may hang, set `MemberSettings::with_probe_timeout(timeout)` (from 0.32.0; zero is refused), below
+- For a probe that may hang, set `MemberSettings::with_probe_timeout(timeout)` (zero is refused), below
   the interval. A probe that has not answered in time is dropped and the round sends no offer, not the last answer, so
   a runtime that hangs makes the node go silent at the pool, as one that does not answer; the next round asks again.
   The member logs one warning when probes start to time out and one info line when one answers in time again; a
@@ -846,7 +846,7 @@ at once when that has passed.
 **Alerts.** The target's family takes a variant such as `Placement(PlacementNotice)`, with the kind `silent` once per
 silence, `back` when a silent node offers again, `conflict` once while a node's conflict mark lasts and once per
 contest of a resource key (read `contested` for the key), and `full` once per full period of the pool (see **A full
-pool**). `PlacementNoticeKind` is `#[non_exhaustive]` from 0.25.0, so a `match` on it needs a wildcard arm. Each notice
+pool**). `PlacementNoticeKind` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm. Each notice
 goes out in a turn of the pool's own (`Alert`), so a target that is gone or does not take the message fails only that
 alert; the node stays silent. During a rolling upgrade, a target on an older node that does not know a new kind fails
 that alert for good, and nothing else.
@@ -863,7 +863,7 @@ ask whose target is gone fails and records nothing. A node fits when it is live,
 | `queued` | The ask waits in the line |
 | `refused` | With `reason`: `noNode` (no node of the pool, live or silent, has every need), `lineFull` (it must wait and the line is full) or `poolFull` (a place fits, but the pool holds `maxHolders` and the line is full) |
 | `gone` | Later, with `grant` and `node`: an operator declared the holder's node gone; see below. Match it too if you match the kinds exhaustively |
-| `cancelled` | From 0.31.0, only a flow run gets it, when a `Cancel` took its waiting ask out of the line; see **From a flow** |
+| `cancelled` | Only a flow run gets it, when a `Cancel` took its waiting ask out of the line; see **From a flow** |
 
 A repeated ask of a holder answers `granted` again with the same grant and node, one of a waiting ask `queued`; both
 keep the first ask's needs and target.
@@ -890,11 +890,11 @@ good. The pool keeps at most one watch per distinct target, and only a `Stopped`
 sends changes nothing. Rarely, a target deleted and created again at the same address loses its entries to the old
 actor's `Stopped`, even with a fresh holder id, when that `Stopped` turn is retried after the new actor's ask.
 
-**From a flow.** From 0.31.0 a [flow](#flows) run asks for a place itself
-([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)), and from 0.32.0 with one call,
-`step.take_place(id, &pool, needs)`: as [`take_permit`](#permit-pool), with the request's own message id as the holder
-id and the needs sorted, each once. More than 32 needs, or a need that is empty, over 100 characters or holds a NUL,
-fail the main code before anything is sent, so its cleanup runs:
+**From a flow.** A [flow](#flows) run asks for a place itself
+([ADR 0091](../adr/0091-a-flow-as-the-caller-of-the-pools.md)) with one call, `step.take_place(id, &pool, needs)`: as
+[`take_permit`](#permit-pool), with the request's own message id as the holder id and the needs sorted, each once. More
+than 32 needs, or a need that is empty, over 100 characters or holds a NUL, fail the main code before anything is sent,
+so its cleanup runs:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -975,7 +975,7 @@ this way.
 release; a silent node keeps its holders too.
 
 **Changing the settings.** Send `PlacementMsg::Configure { silence, max_nodes, max_waiting, max_holders }` with the
-fields to change as `Some` and the rest `None` (from 0.25.0); it takes the create's bounds and comes from anyone. A
+fields to change as `Some` and the rest `None`; it takes the create's bounds and comes from anyone. A
 message with no field set, or a value out of bounds, is refused for good and changes nothing. A lower limit removes
 nothing: the nodes, holders, waiting asks and contests stay. Until the count is below the new limit, a new node is
 ignored with the `full` notice, a new contest and an ask that must wait while the line is full are refused, and an ask
@@ -990,15 +990,15 @@ full mark end one new silence time after their last offer or report.
 - A pool set up with `Placement::ensure` gets the nodes' settings back at every node start, so a rolling deploy undoes
   a `Configure`: change the settings in the configuration the nodes start with.
 
-**A full pool.** When the pool knows `maxNodes` nodes or more, an offer from a node it does not know is ignored (from
-0.25.0, [ADR 0075](../adr/0075-a-full-pool-says-so-once.md)): the turn succeeds, the node is not added and no node entry
+**A full pool.** When the pool knows `maxNodes` nodes or more, an offer from a node it does not know is ignored
+([ADR 0075](../adr/0075-a-full-pool-says-so-once.md)): the turn succeeds, the node is not added and no node entry
 changes. The pool marks itself full in the state's `full` (`{node, at}`: the last ignored node and when) and tells the
 alert target once with the kind `full`, naming the first ignored node; further ignored offers, from any new node, only
 move the mark. The mark ends one silence time after the last ignored offer, or as soon as an offer adds a node, so a
 pool that fills up again is told again. To let the node in, raise `maxNodes` with `Configure`
 (`cicada send cicada.placement/runners --type Configure --payload '{"maxNodes": 20}'`) or declare silent nodes `Gone`;
 the node is added at its next offer. A new node offering a resource key another live node holds is a contest first,
-with its `conflict` alert. A known node renews as before, also in a full pool. There is one mark per pool, not per
+with its `conflict` alert. A known node renews also in a full pool. There is one mark per pool, not per
 node: the notice names only the first ignored node of the period, the state the latest, and the pool cannot say how
 many nodes were turned away.
 
@@ -1010,7 +1010,7 @@ an operator's retry or redrive of a `Check` included, and so are a `Notify` and 
 
 The pool answers no query: read its state like any actor's, with `ActorSystem::get_actor`, the operator commands or
 the terminal UI. A message out of bounds is refused for good with the state unchanged; an offer from a new node to a
-full pool is ignored with one `full` notice (see **A full pool**), and a known node's offer is handled as before. Mind
+full pool is ignored with one `full` notice (see **A full pool**), and a known node's offer is handled as usual. Mind
 these limits:
 
 - Do not host the pool only on its member nodes: when they all go quiet, nobody runs the check, so nobody is told.
@@ -1210,19 +1210,19 @@ See the [wire contract](../reference/contracts/cicada.job-graph.json),
 
 Use a `Flow` for a job whose durable progress is an ordered sequence of results.
 Host it with `FlowActor::new(flow)` under the type name chosen by the flow.
-From 0.30.1 start a run with one call: `FlowRun::<F>::named(key).start(api, input).await?` from start-up code or a
+Start a run with one call: `FlowRun::<F>::named(key).start(api, input).await?` from start-up code or a
 client of the node, or `run.start_in(turn, input)?` in an actor's turn. Both create the run and send
 `FlowMsg::Continue`, and both are safe to repeat while the run exists: the create keeps an existing run and its first
 input, and an ended run ignores `Continue`. A `Continue` to a running run re-arms it, though, and counts its failed
 attempts from zero again, so a host that calls `start` at every boot of a crash loop restarts that count each time.
 Once the run is deleted or [removed](#removing-ended-runs), its key starts a new run, whose step keys repeat the old
 ones. `start_in` creates an independent run, not a child: it outlives the actor that starts it, and the turn cannot
-tell whether the run existed. From 0.32.0 `run.start_child_in(turn, input)?` starts the run as a child of the actor
+tell whether the run existed. `run.start_child_in(turn, input)?` starts the run as a child of the actor
 instead, with the actor as its caller: deleting the actor deletes the run, and the run's outcome comes to the actor as
 a message ([waiting for another run](#waiting-for-another-run)). `FlowMsg::start(route)` is the start that also asks
 for the outcome.
 
-From 0.27.0 a flow names its result type with `type Output`: `run` returns it once every step is done, and the run
+A flow names its result type with `type Output`: `run` returns it once every step is done, and the run
 saves it in `FlowState::output`. Use `type Output = ();` for a flow without a result. Where you create a run yourself,
 build its state with `FlowRun::<F>::initial(input)`: the state is typed by the flow, so a wrong output type does not
 compile. `FlowState::<_>::new(input)` also works, but its `<_>` pins the output type to `()` when nothing else does.
@@ -1255,7 +1255,7 @@ The code runs from the top on each execution. Saved results replay without rerun
 step, sleep, send, request or wait runs per turn. **Code outside steps must be deterministic and free of external
 effects**, except a log line under `!step.replaying()`. Put service calls, clocks and randomness inside steps.
 
-Because `run` replays from the top, a log line between steps repeats on every turn. From 0.29.4 `step.replaying()`
+Because `run` replays from the top, a log line between steps repeats on every turn. `step.replaying()`
 tells a replay from the first time this point is reached: it is true while saved entries are ahead, or once a helper
 of this execution has suspended it. Guard a log line with it to write the line once per run. In a real flow the line
 is a `tracing` event, as in the rustdoc of `Step::replaying`:
@@ -1283,7 +1283,7 @@ retryable error or a crash, writes it again in its retry. Never put an effect th
 makes the next replay miss the journal, and the run fails for good. In `on_cancel` it reads the cleanup journal.
 
 Each closure receives `<run address>/<step id>` as an idempotency key. It can run again after an uncommitted turn;
-external effects remain at least once. `step.address()` (from 0.30.1) is the run's address, also in a cleanup: use it
+external effects remain at least once. `step.address()` is the run's address, also in a cleanup: use it
 instead of parsing a key. Never reuse a run key for a different job, even after deletion or removal. A step that finds
 or creates something in another system can ask whether it may have run before: see [find or
 create](#find-or-create-in-another-system).
@@ -1300,28 +1300,26 @@ create](#find-or-create-in-another-system).
 | Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once and a due `Remove` removes the run; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
-| Available in 0.18.5 | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
+| Available | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
 
 Only the armed Continue executes the flow; a public poke first replaces/arms it. Default retry is 7 attempts with
 waits doubling from 1 s. A replay mismatch is permanently refused. A journal supplied at creation is trusted progress.
 Input schema changes affect the contract; step-code changes can break replay **without changing the contract**.
-Drain old runs or use a new flow type. The [0.18.0 upgrade](../how-to/upgrading.md#upgrade-flows-to-0180) changes every
-flow contract. See [the flow source](../../crates/cicada-actors/src/flow.rs) for the journal API.
+Drain old runs or use a new flow type. See [the flow source](../../crates/cicada-actors/src/flow.rs) for the journal
+API.
 
-From 0.34.0 a flow has `const VERSION: u32` (default 1), its type's [version](core.md#change-a-type): raise it when
+A flow has `const VERSION: u32` (default 1), its type's [version](core.md#change-a-type): raise it when
 `Input` or `Output` changes, so a node with the new code takes the type over
 ([ADR 0100](../adr/0100-a-version-per-type.md)). Cicada's own part of the contract, the messages and the journal in
 the state, has its own number, `cicada_actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
-that part changes; a host never does. 0.34.0 kept every flow's hash (`FLOW_VERSION` 0); 0.35.0 raised `FLOW_VERSION`
-to 1 ([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)) and 0.37.0 to 2
-([ADR 0106](../adr/0106-a-flow-run-records-its-end.md)). Each raise changes every flow's hash once, and its contract
+that part changes; a host never does. Each raise changes every flow's hash once, and its contract
 replaces the registration in a rolling upgrade, without a change of the host's `VERSION`. Record flow snapshots again
-after the upgrade: they show `"baseVersion": 2`. The test flow `RaisedSignUpFlow` in
+after such an upgrade: they show `FLOW_VERSION` as `"baseVersion"`, now 2. The test flow `RaisedSignUpFlow` in
 [wire_formats.rs](../../crates/cicada-actors/tests/wire_formats.rs) sets `VERSION`. A version does not help a changed
 step order or id: running runs still fail their replay, so drain them or use a new type name.
 
 Only the flow code's errors end a run. Replay mismatches, values that cannot be saved, failures while applying an
-entry, killed turns and panics fail the turn as before: fix the cause and send a public Continue.
+entry, killed turns and panics fail the turn: fix the cause and send a public Continue.
 
 ### Durable sleep
 
@@ -1336,8 +1334,8 @@ host before starting sleeping runs. Sleep ids share the step namespace/1000-entr
 ### Find or create in another system
 
 A step that finds or creates something in another system, such as a note on a merge request found by a marker, must
-take care when it runs again: the other system may hold the first create while its list does not show it yet. From
-0.32.0 `step.may_have_run()` says when that can be ([ADR 0092](../adr/0092-a-flow-step-knows-it-may-have-run.md)).
+take care when it runs again: the other system may hold the first create while its list does not show it yet.
+`step.may_have_run()` says when that can be ([ADR 0092](../adr/0092-a-flow-step-knows-it-may-have-run.md)).
 Look the thing up by a marker of the run. Each round is a step with its own id, and every round follows one rule:
 read `may_have_run()` before the step; when it is true and nothing is found, save "unsure", sleep the call's request
 timeout plus the other system's list delay, and start the next round. So only a step that runs with `may_have_run()`
@@ -1439,7 +1437,7 @@ The entry saves the destination, generated message id and create kind, not the p
 matches only entry id and kind; it converts/serializes none of the proposed arguments, even if the target changed.
 Argument construction still runs, so keep it deterministic and free of effects.
 
-From 0.31.0, chain `.pinned_to(node)` after `Target::create` or `Target::child` to create the target
+Chain `.pinned_to(node)` after `Target::create` or `Target::child` to create the target
 [pinned](core.md#pin-an-actor-to-an-executor) to a node: only the node or worker with that id runs its turns. The same
 works for `step.request` and `step.request_flow`. A run that got a node from a [placement pool](#placement-pool) pins
 its children there, as in the rustdoc of `Target::pinned_to`:
@@ -1473,7 +1471,7 @@ step.send("start", Target::child(&job, &NoState {}).pinned_to(node), JobMsg::Sta
 - A pin over 200 characters or with a NUL fails the turn permanently, also when the target exists.
 - A pin has no failover: if its node never polls, the actor's messages wait.
 
-From 0.34.0, chain `.label(name, value)` after `Target::create` or `Target::child`, once per label, to create the
+Chain `.label(name, value)` after `Target::create` or `Target::child`, once per label, to create the
 target with [labels](core.md#label-an-actor), such as `Target::child(&job, &NoState {}).label("finding", id)`. A child
 also has the run's labels, its own value winning. Labels follow the rules of the pin above: they are fixed at the
 create, a label on a target the send does not create fails the turn permanently, labels beyond their bounds fail it
@@ -1497,10 +1495,9 @@ with a new message id. [Flow tests](../../crates/cicada-actors/tests/flow.rs) co
 
 `step.request(id, to, build)` sends work carrying a typed `ReplyTo<T>` route; `step.wait(id, &request)` returns its
 reply as `T`. Use `step.wait_timeout` to branch on a reply or timeout. Targets use the same existing/create/child
-choices as `step.send`. A container actor is such a target from 0.29.0: request it with
-`ContainerMsg::StartWithReply` and wait for its `ContainerEnd` ([a flow as the
-caller](containers.md#host-and-start)). This purchase sets a one-week decision deadline, from
-[flow_approval.rs](../../examples/src/flow_approval.rs):
+choices as `step.send`. A container actor is such a target: request it with `ContainerMsg::StartWithReply` and wait for
+its `ContainerEnd` ([a flow as the caller](containers.md#host-and-start)). This purchase sets a one-week decision
+deadline, from [flow_approval.rs](../../examples/src/flow_approval.rs):
 
 <!-- doctest
 # use cicada::HandlerResult;
@@ -1540,7 +1537,7 @@ The request/create/entry/Continue commit together; replay returns the saved requ
 The reply commits with the target's turn, is due now, carries that turn's correlation id and has no retry policy.
 `reply.send` rejects encoding errors, NUL and values deeper than 61 levels with `TurnError::Invalid`.
 
-For a port that serves actors as well as flows, declare `reply: ReplyRoute<T>` in its request (from 0.26.0). A flow's
+For a port that serves actors as well as flows, declare `reply: ReplyRoute<T>` in its request. A flow's
 request builder puts `r.into()` in that field, and `step.wait` returns `T`; an actor puts
 `ReplyRoute::actor(turn.self_address().clone()).correlation(id)` there. The target replies to either with
 `reply.send(turn, &value).await?`. The flow form carries `run` and `request`, the actor form `actor` and an optional
@@ -1642,10 +1639,6 @@ as that target. This checks actor addresses, not human identity; control who can
 | Run paused / continuation lost after closure | Resume to handle replies / send public Continue to replay the saved outcome |
 
 Keep each running wait's helper stable: switching between `wait` and `wait_timeout` permanently fails replay.
-Upgrade every host and worker before enabling [requests](../how-to/upgrading.md#enable-flow-replies-in-0181) or
-[deadlines](../how-to/upgrading.md#enable-flow-wait-deadlines-in-0182), and again before
-[joins](../how-to/upgrading.md#enable-flow-joins-in-0183) or sending
-[Cancel](../how-to/upgrading.md#enable-flow-cancellation-in-0184); equal contract hashes do not prove support.
 
 ### Joins: waiting for several replies
 
@@ -1719,11 +1712,10 @@ a write. Cleanup needs new requests, since no later wait can reuse any of the cl
 | Selected reply does not decode as `T` | Permanent failure names its position; fix code and send public Continue. The saved outcome stays |
 
 A one-request all join replays the matching single wait; a first join stays distinct even with one request.
-See [0.18.3 rollout](../how-to/upgrading.md#enable-flow-joins-in-0183) before enabling joins.
 
 ### Waiting for another run
 
-From 0.27.0 a reusable flow can be started and awaited by flows and by actors
+A reusable flow can be started and awaited by flows and by actors
 ([ADR 0081](../adr/0081-a-flow-run-as-the-target-of-a-request.md)). From a flow, call
 `step.request_flow::<F>(id, Target::child(&run, &FlowState::new(input)))` and wait for the returned request like any
 other: the wait returns a `FlowOutcome<F::Output>`, matched as `FlowDone { output, .. }`, `FlowCancelled { .. }` or
@@ -1731,7 +1723,7 @@ other: the wait returns a `FlowOutcome<F::Output>`, matched as `FlowDone { outpu
 the child; the target's type pins the output, so `FlowState::new` needs no `<_>` here. The rustdoc of
 `Step::request_flow` shows a flow caller.
 
-From an actor, `run.start_child_in(turn, input)?` (from 0.32.0) creates the run as the actor's child and starts it with
+From an actor, `run.start_child_in(turn, input)?` creates the run as the actor's child and starts it with
 the actor as its route, both committed with the actor's turn. The actor's message family holds the three outcome
 variants with the same names and fields, checked when the outcome is sent. The outcome carries no correlation id: tell
 runs apart with `outcome.run()`, the run's address in every variant. These arms of an actor's `handle` start a run
@@ -1798,11 +1790,10 @@ the outcome then carries the route's correlation id. `CallerActor` in
 - A run started by a plain `Continue` sends no outcome; a late `Start` to an ended run without a route gets the
   outcome at once.
 - The outcome wraps the output, which must stay at most 60 levels deep.
-- Hosts and workers of 0.26 or earlier refuse `Start`: upgrade every node of the flow type first.
 
 ### How a run ends
 
-A run's `status` is `running`, `cancelling`, `done`, `cancelled` or, from 0.27.0, `failed`:
+A run's `status` is `running`, `cancelling`, `done`, `cancelled` or `failed`:
 
 | Status | Meaning |
 | --- | --- |
@@ -1815,28 +1806,27 @@ The turn that ends the main code succeeds, so its message ends done; with the de
 one turn later. So a failed main code still frees what the run holds, through `on_cancel`. A run whose flow code fails
 on every attempt does not notify watchers and leaves no dead letter: read its status and reason.
 
-From 0.30.1 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route would get, borrowing the output:
+`state.outcome(&run_address)` gives the `FlowOutcome` a reply route would get, borrowing the output:
 `FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. A client that reads a
 run's state uses it instead of matching on `status`, `output` and `failure`. Read the state as `FlowState<Input,
 Output>` to get a typed output.
 
-From 0.37.0 an ended run's state holds `ended_at` (`endedAt` on the wire), the store time of the turn that ended it
+An ended run's state holds `ended_at` (`endedAt` on the wire), the store time of the turn that ended it
 ([ADR 0106](../adr/0106-a-flow-run-records-its-end.md)): the turn that returned the output for `done`, and the
 cleanup's last turn for `cancelled` and `failed`. It is saved once: a later `Continue`, a late reply, the turn that
 sends the outcome to the caller and the removal leave it, so a list of runs shows each run's end from its state alone.
-It is `None` while the run is running or cancelling, and on a run that ended before 0.37.0. It is not the time the
-caller got the outcome, which goes in a later turn. The tests are `every_end_records_its_time_once` in
+It is `None` while the run is running or cancelling, and on a run that ended before flows recorded it. It is not the
+time the caller got the outcome, which goes in a later turn. The tests are `every_end_records_its_time_once` in
 [flow_keep.rs](../../crates/cicada-actors/tests/flow_keep.rs).
 
-An ended run keeps its state until it is deleted, or, from 0.35.0, until its flow's keep passed
+An ended run keeps its state until it is deleted, or until its flow's keep passed
 ([removing ended runs](#removing-ended-runs)).
 
 ### Removing ended runs
 
-From 0.35.0 a flow can make its ended runs remove themselves
-([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)). `Flow::keep` is `None` by default: an ended run
-stays in the store until it is deleted. It takes `&self`, so read the time from the host's settings. One time holds for
-every end: done, cancelled or failed.
+A flow can make its ended runs remove themselves ([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)).
+`Flow::keep` is `None` by default: an ended run stays in the store until it is deleted. It takes `&self`, so read the
+time from the host's settings. One time holds for every end: done, cancelled or failed.
 
 <!-- doctest
 @@22
@@ -1914,14 +1904,13 @@ A run a flow requested arms nothing because its caller's cleanup may still send 
   still sent. A keep that would end after `MAX_INSTANT` arms nothing.
 - **A lost removal stays lost.** A run whose `Remove` was purged by an operator, or failed for good, keeps its
   `removes_at` and stays until it is deleted: nothing arms it again, as a `Continue` never arms a removal.
-- **Upgrade first.** A host or a worker of 0.34 does not know `Remove`: give a flow a keep only once every node of its
-  type runs 0.35 ([upgrade to 0.35.0](../how-to/upgrading.md#upgrade-to-0350)).
 
-**Delete the runs that will not remove themselves.** Runs that ended before 0.35.0, and runs whose `Remove` was lost,
-stay. Delete them once: list the type's runs with their state, keep those whose `status` is `done`, `cancelled` or
-`failed`, skip every run whose saved `reply` route belongs to a flow (`reply.run` is set), and delete the rest with
-`delete_actor` (or `cicada delete actor`). Never delete a run that a flow requested: its caller's cleanup may still send
-it `Cancel`, and a send to a deleted child fails the caller's commit, so the caller stays cancelling for good.
+**Delete the runs that will not remove themselves.** Runs that ended before their flow had a keep, and runs whose
+`Remove` was lost, stay. Delete them once: list the type's runs with their state, keep those whose `status` is `done`,
+`cancelled` or `failed`, skip every run whose saved `reply` route belongs to a flow (`reply.run` is set), and delete the
+rest with `delete_actor` (or `cicada delete actor`). Never delete a run that a flow requested: its caller's cleanup may
+still send it `Cancel`, and a send to a deleted child fails the caller's commit, so the caller stays cancelling for
+good.
 
 <!-- doctest
 # async fn clean(system: &cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
@@ -1949,7 +1938,7 @@ loop {
 
 ### Read a run's progress
 
-From 0.32.0 each journal entry keeps the time of the turn that saved it
+Each journal entry keeps the time of the turn that saved it
 ([ADR 0093](../adr/0093-a-flow-journal-entry-keeps-its-time.md)), so a host shows a run's progress from its state,
 without steps that only record the clock. This reads a run of [flow_resources.rs](../../examples/src/flow_resources.rs)
 over HTTP:
@@ -1981,7 +1970,7 @@ if let Some(wait) = state.open_wait() {
 
 | Reader | Gives |
 | --- | --- |
-| `state.at(id)` | The time of the main entry `id`, of any kind. `None` for no such entry, or one saved before 0.32.0; `state.journal` tells the two apart |
+| `state.at(id)` | The time of the main entry `id`, of any kind. `None` for no such entry, or an old one saved without a time; `state.journal` tells the two apart |
 | `state.selected_reply::<T>(id)` | The kept reply to the main request `id`, once a closed wait of either journal selected it (a cleanup wait on a main request counts). `Some(Err(..))` when it does not decode as a `T`. `None` for an id that is no main request, and while no closed wait selected it: no wait yet, an open wait, a reply kept before its wait, a first wait's loser, a reply a timed-out wait did not get |
 | `state.open_wait()` | The wait the run is parked in or waits out: the last main entry while running, or the last cleanup entry while cancelling, when it is a wait without an outcome. `None` otherwise, also for the interrupted main wait of a cancelling or ended run. Its `id()` and `at()` say which wait and since when |
 
@@ -1990,8 +1979,8 @@ if let Some(wait) = state.open_wait() {
   The turn that closes a wait sets the wait's time again: an open wait's time says since when the run waits, a closed
   wait's when its answer came. A wait saved closed, as its reply came first, has the time of its one turn. Cleanup
   entries follow the same rules.
-- **Older entries.** An entry saved before 0.32.0 has no time and is written back without one; an old open wait gets a
-  time when it closes. A run created with a journal keeps the times it was given, or none.
+- **Older entries.** An old entry may have been saved without a time and is written back without one; an old open wait
+  gets a time when it closes. A run created with a journal keeps the times it was given, or none.
 - **Order.** A store clock that steps back can give a later entry an earlier time: the journal's order stays the order
   of the run.
 - **Flow code.** Replay never reads the times, and `Step` shows none: flow code still reads clocks only inside steps.
@@ -1999,7 +1988,7 @@ if let Some(wait) = state.open_wait() {
 
 ### List the runs
 
-A run that fails for good tells no watcher and leaves no dead letter: only its state says it. From 0.37.1 the
+A run that fails for good tells no watcher and leaves no dead letter: only its state says it. The
 ready-made projection `FlowRuns`, `cicada.flow-runs` ([projections](core.md#projections-lists-for-a-screen)), lists the
 runs of the flows the host names, so failed runs are one read away without code of the host's. Declare it next to the
 flows, here the build flow of [flow_runs.rs](../../examples/src/flow_runs.rs) (example 23):
@@ -2044,7 +2033,7 @@ and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. 
 | `status` | `running`, `cancelling`, `done`, `cancelled` or `failed` (`FlowRunStatus`) |
 | `failure` | The state's failure, at most 1000 characters; also on a cancelling run whose main code failed |
 | `startedAt` | The run's creation time |
-| `endedAt` | `FlowState::ended_at`; null while running or cancelling, and for a run that ended before 0.37.0 |
+| `endedAt` | `FlowState::ended_at`; null while running or cancelling, and for a run that ended before flows recorded it |
 | `waiting` | The id of `FlowState::open_wait()`; null in a sleep, also one that ended while the next step retries |
 | `parent` | The run's parent, for a child run |
 | `labels` | The run's labels |
@@ -2127,27 +2116,26 @@ status, even when using hints to refresh it.
 | Delete | Removes the run, descendants and mailbox; a queued Cancel never runs |
 | `FlowMsg::Start { reply }` | Starts like Continue and saves the caller's route; the outcome goes there when the run ends |
 | `FlowMsg::Continue` | Recovers the active main/cleanup phase; does nothing to done, cancelled or failed runs, except sending an outcome not sent yet |
-| `FlowMsg::Remove` | From 0.35.0, removes an ended run with its descendants once its saved `removes_at` passed; does nothing otherwise ([removing ended runs](#removing-ended-runs)) |
+| `FlowMsg::Remove` | Removes an ended run with its descendants once its saved `removes_at` passed; does nothing otherwise ([removing ended runs](#removing-ended-runs)) |
 
 A delayed Cancel is an ordinary scheduled message, not a hard deadline; the run may finish before it is handled.
-[Upgrade all hosts and workers](../how-to/upgrading.md#enable-flow-cleanup-in-0185) before relying on cleanup.
 
 ### Cleaning up after a cancel
 
 Implement `Flow::on_cancel(&self, cleanup: &mut Cleanup, input)` to release resources after cancellation.
 It defaults to success without effects and never runs after normal completion. It also runs after the main code failed
-for good (from 0.27.0), and its success then ends the run `failed`, not cancelled. Each cleanup execution receives a
+for good, and its success then ends the run `failed`, not cancelled. Each cleanup execution receives a
 clone of the saved input and replays its own journal. `Cleanup` dereferences to `Step`: the same helpers and replay
 rules apply, one new entry per turn, with a separate 1000-entry limit and ids. Step keys are
 `<run address>/cancel/<id>`; request routes still name the run itself. Only `Ok` after replaying every cleanup entry,
 with no new entry, commits `cancelled` in a separate turn.
 
-From 0.30.1 `cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`.
+`cleanup.failure()` tells the two causes apart: the main code's failure reason, or `None` after a `Cancel`.
 It is the same in every turn of the cleanup. An error of the cleanup itself ends the run at once and is never seen
 through it.
 
 **Cancel a child run.** A parent's `Cancel` stops no child run, and deleting the parent deletes a `Target::child` run
-at once, which then runs no cleanup. From 0.32.0 `cleanup.cancel_flow::<O>(id, timeout)` cancels the child that the
+at once, which then runs no cleanup. `cleanup.cancel_flow::<O>(id, timeout)` cancels the child that the
 main request `id` of `step.request_flow` started, and waits up to `timeout` for its end, deciding by the main journal
 alone:
 
@@ -2243,8 +2231,8 @@ decoding is ordinary replayed code without this protection; `main_key` checks on
 
 A cleanup's last send commits **before** the turn that records `cancelled`. An application notice can therefore
 arrive earlier; reread status to confirm completion. No synthetic `Stopped` or `Failed` notification announces it.
-[Deploy the same cleanup code everywhere](../how-to/upgrading.md#enable-flow-cleanup-in-0185) before cancelling runs
-that need it; equal contract hashes do not prove equal code.
+Deploy the same cleanup code to every host and worker before cancelling runs that need it: equal contract hashes do not
+prove equal code.
 
 ## Event
 
@@ -2273,7 +2261,7 @@ create runs whose keys could collide. `.` and `..` cannot key subscribed runs. U
 An unknown/invalid subscribed target can fail the entire publication: remove stale subscriptions, then retry.
 Registration alone cannot identify a flow; subscribe only flow types. On a non-hosting node, bad input may instead
 create a run that fails its first message as `state`. Watch both events and flow types to see the two failure paths.
-From 0.27.0 a run whose flow code fails on every attempt does not notify watchers: it ends `failed`, and its status and
+A run whose flow code fails on every attempt does not notify watchers: it ends `failed`, and its status and
 reason say why. Watchers of a flow type still see turns that fail for good through a refusal, a killed turn or a panic.
 
 **Recover such a run with Continue, not another publication.** Operator retry/redrive gets a new publication id,
