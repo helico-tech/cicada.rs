@@ -420,3 +420,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   retry policy of its own; a retry policy is made without a `Result`.
 - 2026-12-24, A26. Small leftovers of the flows and the ready-made actors: the handle of a run reads once more at its
   deadline, the guide names what loses a poll, and four behaviours have a test they lacked.
+- 2026-12-24, gate with E2E on `3c2d3a65`: green in 22 minutes, beside three builders: all full checks, and E2E 110
+  passed, 0 failed. It covers D02, A33, A24, A34 and F06.
