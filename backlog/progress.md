@@ -103,6 +103,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   repeated. Refused when the cleanup saved something, since it may have undone earlier steps. Changed by the loop: a
   cancelled run whose cleanup failed is refused too, as main code never resumes after a cancel. The retry of a parent
   whose child failed is F10, to be built before F09 fixes the flow cases.
+- D02 design: go. `myapp dev` starts a node with `./.cicada/dev.db`, no tokens and no setting, and reads no `CICADA_…`
+  variable, so a shell set up for production cannot reach it. It replaces every contract that changed, also after a switch
+  of branches; only the builder's `replace_contracts()` can do that, never `serve`. ADR 0114. The same for a worker over
+  HTTP, which is what a TypeScript developer has, is D04, to be built before S01.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
