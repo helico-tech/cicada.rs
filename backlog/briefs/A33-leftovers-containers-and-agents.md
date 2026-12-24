@@ -1,0 +1,31 @@
+# A33 — Small leftovers: containers and agents
+
+Source: notes of reviewers on `crates/cicada-containers` and `crates/cicada-agents`, since 2026-12-24. Each is small; one
+that turns out to be more than an hour's work goes back to the backlog as a task of its own.
+
+## Points
+
+1. After D01. `crates/cicada-containers/src/actor/mod.rs`, the deletion of stored outputs after `output_retention`: when the
+   store does not answer, the first error is `debug` and the only warning comes at `max_errors`, while the changelog
+   promises a warning at the first. Use `log_retry` there; `docs/guide/containers.md` changes with it.
+2. After D01. `log_retry` and "the container ends failed" print the runtime's error as it is, so an error of Docker with
+   line breaks spans several lines. Fold it as the turn log does (`one_line` in `crates/cicada/src/observer.rs`).
+3. After D01. Two unwrapped lines: `crates/cicada/src/observer.rs:334` (a comment) and `docs/operations.md:267`.
+
+Add what `backlog/progress.md` names under Found since for these two crates.
+
+## Done when
+
+- [ ] Each point is done, or the brief says why not. A change of behaviour has a test.
+
+## Check
+
+```sh
+cargo test -p cicada-containers --all-features
+cargo test -p cicada-agents --all-features
+cargo test -p cicada-examples --test docs
+```
+
+## Out of scope
+
+Anything that changes an API or a wire format.
