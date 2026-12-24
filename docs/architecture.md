@@ -595,8 +595,8 @@ and a node simulation under injected faults.
 ### `cicada-client`
 
 `ActorClient::wait_state` polls an actor's state until a closure answers, asking again while the node is unavailable.
-The client implements `ActorCalls` (create, send, watch, read), as `ActorSystem` does, so `ensure` and `FlowRun::start`
-run with either.
+The client implements `ActorCalls` (create, send, watch, read, delete), as `ActorSystem` does, so `ensure` and
+`FlowRun::start` run with either.
 
 ### `cicada-app`
 
@@ -944,7 +944,9 @@ ones, checked at the create.
   run that is cancelled or fails stops its containers before it ends. When Docker does not answer until the container's
   actor gives up, the run ends while its container may still run, and the actor keeps trying to remove it.
 - `Containers::run` and `run_as`, over any `ActorCalls`, create an independent actor whose state has the goal `run`,
-  arm it with `Check` and read its state until it holds the end.
+  arm it with `Check` and read its state until it holds the end. `run` then waits up to 10 seconds for the removal of
+  the container and deletes the actor. When the container stays, stored outputs wait for their deletion or the delete
+  fails, the actor stays, with a warning that names it. `run_as` always keeps its actor.
 
 #### Container actor
 

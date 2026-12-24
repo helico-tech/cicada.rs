@@ -9,19 +9,22 @@ use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada_actors::{Step, Target};
 use tokio::time::Instant;
 
-use crate::{Container, ContainerEnd, ContainerMsg, ContainerState, GenericJob, Goal, Run};
+use crate::actor::text::one_line;
+use crate::{Container, ContainerEnd, ContainerMsg, ContainerState, FailureKind, GenericJob, Goal, Phase, Run};
 
 /// The longest id of [`ContainerSteps::container`]: 100 characters less its longest suffix, `:cancel`.
 const MAX_ID: usize = 93;
 /// The most characters of the run's key, and of the step's id, in a container's key: with the random part at most 130
 /// of the 200 a name may have, which leaves 70 for the prefix.
 const KEY_PART: usize = 60;
-/// The first pause between two reads of [`Containers::run`].
+/// The first pause between two reads of [`Containers::run`], also of those after the end.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
 /// The longest pause between two reads of [`Containers::run`].
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 /// How long reads that fail with `Unavailable` are tried again.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long [`Containers::run`] waits after the end for the removal of the container: a few tries of the actor.
+const REMOVAL_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Runs containers as steps of a flow: import it, and a [`Step`] has [`container`](Self::container).
 pub trait ContainerSteps {
@@ -131,17 +134,77 @@ impl<'a> Containers<'a> {
         Self { api }
     }
 
-    /// Runs a container, waits for its end and returns it. As in a flow, every end is `Ok`: ask
-    /// [`success`](ContainerEnd::success).
+    /// Runs a container, waits for its end, removes it with its actor and returns the end. As in a flow, every end is
+    /// `Ok`: ask [`success`](ContainerEnd::success).
     ///
     /// Each call runs a new container; [`run_as`](Self::run_as) is safe to repeat. The container's actor does the work,
-    /// so a node that stops, a dropped call and an error of the wait leave the container running to its end: give a run
-    /// that may hang a [`timeout`](Run::timeout). The actor stays in the store with its end until you delete it.
+    /// so a node that stops, a dropped call and an error of the wait leave the container running to its end, and then
+    /// the actor in the store with it: give a run that may hang a [`timeout`](Run::timeout).
+    ///
+    /// The call returns once the container is removed and the actor deleted. The end is returned as well when that does
+    /// not work, and a warning in the log then names the actor that stays in the store, and why:
+    ///
+    /// - the container stays: [`remove_on_end`](crate::ContainerSettings::remove_on_end) is off, or keeps it after such
+    ///   an end, as after `runtimeErrors`; or Docker could not remove it within 10 seconds. The actor is what knows the
+    ///   container;
+    /// - the actor has stored outputs to delete later
+    ///   ([`output_retention`](crate::ContainerSettings::output_retention));
+    /// - the delete failed or was refused, as by a server for a token that may not delete.
     ///
     /// The wait reads the actor's state at once, then after 50 ms, and then with pauses that double up to 1 s. Reads
     /// that fail with [`ActorApiError::Unavailable`] are tried again for a minute; any other error is returned at once.
+    /// Once the end is read, the call returns no error.
     pub async fn run(self, run: Run) -> Result<ContainerEnd, ActorApiError> {
-        self.run_as(format!("run-{}", MessageId::random()), run).await
+        let key = format!("run-{}", MessageId::random());
+        let address = address_of(&Container::named(&key))?;
+        let end = self.run_as(key, run).await?;
+        if let Err(why) = self.clean_up(&address).await {
+            tracing::warn!(actor = %address, "the actor of a container run stays in the store: {}", one_line(&why));
+        }
+        Ok(end)
+    }
+
+    /// Deletes the ended actor at `address` once its container is gone; else says why it stays.
+    async fn clean_up(self, address: &ActorAddress) -> Result<(), String> {
+        let waited = tokio::time::timeout(REMOVAL_PATIENCE, self.gone(address)).await;
+        waited.unwrap_or_else(|_| {
+            Err(format!("its container was not seen removed within {REMOVAL_PATIENCE:?}; the actor keeps trying"))
+        })?;
+        self.api.delete_actor(address).await.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Waits until the ended container of the actor at `address` is gone, or says why the actor has to stay.
+    async fn gone(self, address: &ActorAddress) -> Result<(), String> {
+        let mut pause = FIRST_PAUSE;
+        loop {
+            match self.state(address).await {
+                Ok(None) => return Ok(()),
+                Ok(Some(state)) if state.outputs_until.is_some() => {
+                    return Err("it has yet to delete the stored outputs of its container".to_owned());
+                }
+                Ok(Some(state)) if state.phase == Phase::Removed => return Ok(()),
+                Ok(Some(state)) if state.goal != Some(Goal::Remove) => {
+                    // Removed from outside: the actor asks for no removal, and there is nothing to remove.
+                    if state.end.is_some_and(|end| end.kind == Some(FailureKind::Missing)) {
+                        return Ok(());
+                    }
+                    return Err("its container was left as it is; to be rid of both, send it `Remove` first".to_owned());
+                }
+                // The removal is still to come.
+                Ok(Some(_)) | Err(ActorApiError::Unavailable(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
+    }
+
+    /// The state of the container's actor at `address`; `None` when there is none.
+    async fn state(self, address: &ActorAddress) -> Result<Option<ContainerState<Run>>, ActorApiError> {
+        let Some(state) = self.api.read_state(address).await? else { return Ok(None) };
+        serde_json::from_value(state)
+            .map(Some)
+            .map_err(|e| ActorApiError::Fatal(format!("the state of {address} cannot be read: {e}")))
     }
 
     /// Runs the container `key`, or finds the one that an earlier call started, and returns its end: host code that was
@@ -150,10 +213,11 @@ impl<'a> Containers<'a> {
     ///
     /// A key holds only `A-Za-z0-9_.-` and, with the settings' prefix, at most 200 characters; with another one the
     /// container ends `failed` as `notStarted`. The actor `cicada.container/<key>` stays with its end, which is what
-    /// makes a repeat safe: once you delete it, the key runs a new container.
+    /// makes a repeat safe. Once you delete it, the key runs a new container; delete it only when its phase is
+    /// [`Removed`](Phase::Removed), as nothing else removes its container.
     pub async fn run_as(self, key: impl Into<String>, run: Run) -> Result<ContainerEnd, ActorApiError> {
         let job = Container::<GenericJob>::named(key);
-        let address = job.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        let address = address_of(&job)?;
         let mut initial = ContainerState::new(run);
         initial.goal = Some(Goal::Run);
         self.api.create(&job, &initial).await?;
@@ -162,11 +226,9 @@ impl<'a> Containers<'a> {
         let mut pause = FIRST_PAUSE;
         let mut failing: Option<Instant> = None;
         loop {
-            match self.api.read_state(&address).await {
+            match self.state(&address).await {
                 Ok(Some(state)) => {
                     failing = None;
-                    let state: ContainerState<Run> = serde_json::from_value(state)
-                        .map_err(|e| ActorApiError::Fatal(format!("the state of {address} cannot be read: {e}")))?;
                     if let Some(end) = state.end {
                         return Ok(end);
                     }
@@ -180,6 +242,10 @@ impl<'a> Containers<'a> {
             pause = (pause * 2).min(LONGEST_PAUSE);
         }
     }
+}
+
+fn address_of(job: &Container<GenericJob>) -> Result<ActorAddress, ActorApiError> {
+    job.address().map_err(|e| ActorApiError::Invalid(e.to_string()))
 }
 
 impl fmt::Debug for Containers<'_> {

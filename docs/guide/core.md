@@ -275,8 +275,8 @@ For shutdown deadlines and a cancelled `close()`, see [shutdown guidance](../ope
 Two traits hold the calls that work the same on a node and over HTTP
 ([ADR 0086](../adr/0086-one-actor-api-for-start-up-code.md)):
 
-- `cicada::ActorCalls`: create, send, watch and read. Code of yours that only calls actors takes a `&dyn ActorCalls`;
-  `ActorSystem` and [`ActorClient`](http.md#the-client) implement it.
+- `cicada::ActorCalls`: create, send, watch, read and delete. Code of yours that only calls actors takes a
+  `&dyn ActorCalls`; `ActorSystem` and [`ActorClient`](http.md#the-client) implement it.
 - `cicada::ActorApi`: those calls with the node or worker they run in. Start-up code, [App](app.md#run-it-as-a-binary)'s
   `on_start` hooks and background tasks, gets it as an `Arc<dyn ActorApi>`. `ActorSystem` implements it, and over HTTP
   [`HttpActorApi`](http.md#the-actor-api-over-http). Pass it on as `&*api` where a `&dyn ActorCalls` is asked.
@@ -287,20 +287,21 @@ Two traits hold the calls that work the same on a node and over HTTP
 | `send_message(to, message_type, payload, options)` | A `SendReceipt { id, deliver_at, duplicate }`; a repeated id is `Ok` with `duplicate: true` |
 | `watch(target, watcher)` | `true` when the watch is new |
 | `read_state(address)` | The state as JSON, or `None` when the actor does not exist |
+| `delete_actor(address)` | `true` when it was deleted, with the children its turns created, `false` when it did not exist |
 
 | Added by `ActorApi` | Result |
 | --- | --- |
 | `node_id()`, `hosted_types()` | As on `ActorSystem` |
 | `store_node()` | `Some(ActorSystem)` on a node on the store, otherwise `None` |
 
-The typed `create`, `create_with`, `send` and `send_with` are methods of `dyn ActorCalls` and `dyn ActorApi`
+The typed `create`, `create_with`, `send`, `send_with` and `delete` are methods of `dyn ActorCalls` and `dyn ActorApi`
 themselves, so an `Arc<dyn ActorApi>` needs no import. On the struct, `ActorSystem`'s own methods win and still return
-`CreateActorResult` and `SendResult`; through the traits they return `bool` and `SendReceipt`:
+`CreateActorResult`, `SendResult` and `DeleteResult`; through the traits they return `bool` and `SendReceipt`:
 
 <!-- doctest
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-@@15
+@@16
 # Ok(())
 # }
 -->
@@ -320,6 +321,7 @@ let first = api.send_with(&reports, ReportsMsg::SyncFinished { imported: 5 }, on
 let again = api.send_with(&reports, ReportsMsg::SyncFinished { imported: 5 }, once).await?;
 assert!(!first.duplicate && again.duplicate);
 assert!(api.store_node().is_some()); // a node on the store
+assert!(api.delete(&reports).await?); // deleted; `false` when there is none
 ```
 
 A refusal is an error, `cicada::ActorApiError`, named by what failed:

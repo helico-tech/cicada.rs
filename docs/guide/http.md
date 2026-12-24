@@ -403,15 +403,16 @@ assert!(api.store_node().is_none());
 
 `create_actor_with` is `PUT /actors/{address}` (`201` is `true`, `200` is `false`), `send_message` is
 `POST /actors/{address}/messages` (`200` is a duplicate), and `watch` is `PUT /watches`, also for every type; the
-watcher must exist and take `Failed` and `Stopped`. `read_state` is `GET /actors/{address}`, which a `worker` token does
-not reach: it is `Fatal` with the `403`. `node_id()` and `hosted_types()` are the worker's, without a
-request. Only a send is retried, with the same id, on transport errors and `503` (`send_attempts`, 3 by default).
-Errors follow the response's status, never a problem body's, and each detail names the call:
+watcher must exist and take `Failed` and `Stopped`. `read_state` is `GET /actors/{address}` and `delete_actor` is
+`DELETE /actors/{address}` (`204` is `true`), which a `worker` token does not reach: they are `Fatal` with the `403`.
+`node_id()` and `hosted_types()` are the worker's, without a request. Only a send is retried, with the same id, on
+transport errors and `503` (`send_attempts`, 3 by default). Errors follow the response's status, never a problem body's,
+and each detail names the call:
 
 | Response | `ActorApiError` |
 | --- | --- |
 | 400, 409, 413, 422, a request the client cannot build | `Invalid` |
-| 404 with `urn:cicada:problem:no-such-type` / `no-such-instance` | `NoSuchType` / `NoSuchInstance`; `None` for a read of an actor that does not exist |
+| 404 with `urn:cicada:problem:no-such-type` / `no-such-instance` | `NoSuchType` / `NoSuchInstance`; for an actor that does not exist, a read is `None` and a delete `false` |
 | Any other 404, such as a wrong base URL | `Fatal` |
 | 408, 429, 502, 503, 504, transport failure or timeout | `Unavailable` |
 | 401, 403, 500, any other status, a success whose body does not decode | `Fatal` |

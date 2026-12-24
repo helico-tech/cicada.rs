@@ -7,11 +7,12 @@ Date: 2026-11-29
 Accepted for `actor-system-trait`. Amends [ADR 0064](0064-background-tasks-of-an-app.md) and
 [ADR 0042](0042-app-workers-over-http.md) in the argument of `App::on_start` and `App::task`; a worker over HTTP
 still refuses them until `http-actor-system`. No guarantee or wire format changes.
-Refined on 2026-12-24: the calls on actors (`create_actor_with`, `send_message`, `watch` and a new `read_state`) live
-in the trait `ActorCalls`, which `ActorApi` extends with `node_id`, `hosted_types` and `store_node`. A plain
-`ActorClient` has no node id and hosts no types, so it could not implement `ActorApi`; it implements `ActorCalls`, and
-code that only calls actors, such as `FlowRun::start` and `Permits::ensure`, takes a `&dyn ActorCalls`. Hooks still get
-an `Arc<dyn ActorApi>`. `ActorApiError` has the kind `TimedOut`, for waits built on these calls.
+Refined on 2026-12-24: the calls on actors (`create_actor_with`, `send_message`, `watch` and the new `read_state` and
+`delete_actor`) live in the trait `ActorCalls`, which `ActorApi` extends with `node_id`, `hosted_types` and
+`store_node`. A plain `ActorClient` has no node id and hosts no types, so it could not implement `ActorApi`; it
+implements `ActorCalls`, and code that only calls actors, such as `FlowRun::start` and `Permits::ensure`, takes a
+`&dyn ActorCalls`. Hooks still get an `Arc<dyn ActorApi>`. `ActorApiError` has the kind `TimedOut`, for waits built on these
+calls.
 
 ## Context
 

@@ -10,7 +10,7 @@ use super::results::{CreateActorResult, OpError, SendResult, WatchResult};
 use super::system::ActorSystem;
 use crate::address::{ActorAddress, ActorRef, TypeName};
 use crate::message;
-use crate::store::{MessageId, NodeId, StoreError};
+use crate::store::{DeleteResult, MessageId, NodeId, StoreError};
 use crate::time::Timestamp;
 use crate::turn::{CreateOptions, SendOptions};
 use crate::watch::WatchTarget;
@@ -67,15 +67,15 @@ impl From<OpError> for ActorApiError {
     }
 }
 
-/// Code that only calls actors takes a `&dyn ActorCalls`: it creates, sends, watches and reads, the same on a node on
-/// the store ([`ActorSystem`]) and over HTTP (`ActorClient` of `cicada-client`). Start-up code of an `App` gets an
-/// [`ActorApi`], which has these calls too and converts into `&dyn ActorCalls` by itself.
+/// Code that only calls actors takes a `&dyn ActorCalls`: it creates, sends, watches, reads and deletes, the same on
+/// a node on the store ([`ActorSystem`]) and over HTTP (`ActorClient` of `cicada-client`). Start-up code of an `App`
+/// gets an [`ActorApi`], which has these calls too and converts into `&dyn ActorCalls` by itself.
 ///
-/// Object-safe; the typed `create`, `create_with`, `send` and `send_with` are inherent methods of `dyn ActorCalls` and
-/// need no import. An existing actor, a stored watch and a repeated send id are success; every refusal is an
-/// [`ActorApiError`], so `?` stops on it. The node on the store does not check state and payload against the registered
-/// schema; an HTTP implementation goes through the HTTP door, which does (ADR 0026), so for a type the node does not
-/// host it is stricter.
+/// Object-safe; the typed `create`, `create_with`, `send`, `send_with` and `delete` are inherent methods of
+/// `dyn ActorCalls` and need no import. An existing actor, a stored watch, a repeated send id and a delete of
+/// an actor that is not there are success; every refusal is an [`ActorApiError`], so `?` stops on it. The node on the
+/// store does not check state and payload against the registered schema; an HTTP implementation goes through the HTTP
+/// door, which does (ADR 0026), so for a type the node does not host it is stricter.
 ///
 /// ```
 /// # use cicada::prelude::*;
@@ -121,6 +121,12 @@ pub trait ActorCalls: Send + Sync {
 
     /// The state of the actor at `address` as its last commit left it, or `None` when it does not exist.
     async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError>;
+
+    /// Deletes the actor at `address`, every actor its turns created as a child, theirs, and so on, and purges their
+    /// mailboxes, in one transaction: `true` when it was deleted, `false` when it does not exist. Their watchers get a
+    /// [`Stopped`](crate::Stopped). A running turn of a deleted actor commits nothing, but what it did outside the
+    /// store stays.
+    async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError>;
 }
 
 /// Start-up code of an `App` (`App::on_start` and `App::task` of `cicada-app`) gets an `Arc<dyn ActorApi>`: the calls
@@ -128,9 +134,9 @@ pub trait ActorCalls: Send + Sync {
 /// instead, which `&*api` converts into.
 ///
 /// Object-safe, and the same on a node on the store ([`ActorSystem`]) and in a worker over HTTP. The calls of
-/// [`ActorCalls`], and the typed `create`, `create_with`, `send` and `send_with` (inherent methods of `dyn ActorApi`),
-/// need no import. Work that needs more than these calls takes the node from [`Self::store_node`], which is `None`
-/// where there is no store.
+/// [`ActorCalls`], and the typed `create`, `create_with`, `send`, `send_with` and `delete` (inherent methods of
+/// `dyn ActorApi`), need no import. Work that needs more than these calls takes the node from
+/// [`Self::store_node`], which is `None` where there is no store.
 pub trait ActorApi: ActorCalls {
     /// The id of the node, or of the worker, that runs the start-up code.
     fn node_id(&self) -> &NodeId;
@@ -185,6 +191,12 @@ impl dyn ActorCalls + '_ {
         let encoded = message::encode(&msg.into()).map_err(|e| ActorApiError::Invalid(e.to_string()))?;
         self.send_message(&address, &encoded.message_type, encoded.payload, options).await
     }
+
+    /// Deletes `r`; see [`ActorCalls::delete_actor`]. A ref that cannot be encoded is `Invalid`.
+    pub async fn delete<R: ActorRef>(&self, r: &R) -> Result<bool, ActorApiError> {
+        let address = r.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        self.delete_actor(&address).await
+    }
 }
 
 impl dyn ActorApi + '_ {
@@ -224,13 +236,19 @@ impl dyn ActorApi + '_ {
         self.calls().send_with(to, msg, options).await
     }
 
+    /// Deletes `r`; see [`ActorCalls::delete_actor`]. A ref that cannot be encoded is `Invalid`.
+    pub async fn delete<R: ActorRef>(&self, r: &R) -> Result<bool, ActorApiError> {
+        self.calls().delete(r).await
+    }
+
     fn calls(&self) -> &(dyn ActorCalls + '_) {
         self
     }
 }
 
 /// The node on the store: the unchecked [`ActorSystem::create_actor_with`], [`ActorSystem::send_message`] and
-/// [`ActorSystem::watch`], their refusals as errors, and the state of [`ActorSystem::get_actor`].
+/// [`ActorSystem::watch`], their refusals as errors, the state of [`ActorSystem::get_actor`], and
+/// [`ActorSystem::delete_actor`].
 #[async_trait]
 impl ActorCalls for ActorSystem {
     async fn create_actor_with(
@@ -286,6 +304,10 @@ impl ActorCalls for ActorSystem {
 
     async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
         Ok(ActorSystem::get_actor(self, address).await?.map(|actor| actor.state))
+    }
+
+    async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
+        Ok(matches!(ActorSystem::delete_actor(self, address).await?, DeleteResult::Deleted { .. }))
     }
 }
 

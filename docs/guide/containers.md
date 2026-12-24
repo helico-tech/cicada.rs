@@ -142,14 +142,47 @@ println!("{:?}: {}", end.code, end.logs);
 let end = containers.run_as("report-2026-12-24", Run::image("report:1")).await?;
 ```
 
-- `run` runs a new container at each call. When your code stops or drops the call, the container goes on to its end:
-  give it a `timeout` when it may hang.
+- `run` runs a new container at each call and leaves nothing behind: it returns once the container is removed and its
+  actor deleted. When your code stops or drops the call, the container goes on to its end, and the actor stays: give
+  the container a `timeout` when it may hang.
 - `run_as(key, run)` runs the container of that key once. Call it again with the same key, such as after a crash of
   your code, and it waits for the same container or returns its saved end; the `Run` of a later call is ignored. The
   key has only `A-Za-z0-9_.-`.
 
-The actor `cicada.container/<key>` stays in the store with its end. That makes `run_as` safe to repeat. Delete it when
-you no longer need that, such as with `system.delete_actor(&address)`: the key then runs a new container.
+**When `run` cannot clean up**, it still returns the end, and a warning in the log names the actor that stays and says
+why:
+
+- The container stays. `remove_on_end` is off, the container had an end [that keeps it](#removal-at-the-end), such as
+  `runtimeErrors`, or Docker could not remove it within 10 seconds. The actor is then what knows the container. For the
+  first two, look at the container, send the actor `Remove` and delete it later.
+- The actor has an [`output_retention`](#retention) and still has stored outputs to delete.
+- The server refused the delete. A `worker` token does not cover it, nor the reads that `run` needs: use an
+  [operator token](app.md#authentication).
+
+**The actor of `run_as` stays**, as `cicada.container/<key>` with its end. That makes the call safe to repeat. When you
+no longer need that, delete it, and the key runs a new container. Do it some time after the call, once the actor's
+phase is `removed`: a container that is not removed yet would stay in Docker.
+
+<!-- doctest
+# use cicada_test::TestActors;
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let test = TestActors::builder().build().await?;
+# let system = test.system().clone();
+@@7
+# assert!(!forget(&system, "report-2026-12-24").await?);
+# Ok(())
+# }
+-->
+```rust
+use cicada::{ActorApiError, ActorCalls};
+use cicada_containers::{Container, GenericJob};
+
+/// `false` when there is no such actor.
+async fn forget(actors: &dyn ActorCalls, key: &str) -> Result<bool, ActorApiError> {
+    actors.delete(&Container::<GenericJob>::named(key)).await
+}
+```
 
 ### Choose what may run
 

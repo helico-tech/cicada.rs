@@ -5,7 +5,7 @@
 //! turn. A turn that is cut off at its time limit does fail, and the poll's retry policy runs it again; the last
 //! attempt makes no call and ends the job or arms a new poll, as a poll that failed for good would be lost.
 
-mod text;
+pub(crate) mod text;
 mod wire;
 
 use std::fmt;

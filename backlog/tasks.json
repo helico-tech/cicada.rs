@@ -56,7 +56,7 @@
     {"id": "C01", "status": "done", "phase": 4, "touches": ["cicada-containers"], "after": [], "title": "Docker that cannot stop a start; containers removed at their end; a turn that survives a pull", "brief": "C01-docker-lazy-remove-on-end.md"},
     {"id": "C02", "status": "done", "phase": 4, "touches": ["cicada-containers"], "after": ["C01", "F06"], "title": "Run a container in one call", "brief": "C02-container-in-one-call.md", "design": true},
     {"id": "C03", "status": "done", "phase": 4, "touches": ["cicada-containers"], "after": ["C01"], "title": "A container job ends when its polls run out", "brief": "C03-a-job-ends-when-its-polls-run-out.md"},
-    {"id": "C04", "status": "doing", "phase": 4, "touches": ["cicada", "cicada-client", "cicada-containers"], "after": ["C02"], "title": "`containers.run` leaves no actor behind", "brief": "C04-run-leaves-no-actor.md"},
+    {"id": "C04", "status": "done", "phase": 4, "touches": ["cicada", "cicada-client", "cicada-containers"], "after": ["C02"], "title": "`containers.run` leaves no actor behind", "brief": "C04-run-leaves-no-actor.md"},
     {"id": "K01", "status": "todo", "phase": 5, "touches": ["cicada", "cicada-axum", "cicada-client"], "after": [], "title": "A send can create its actor", "brief": "K01-send-can-create.md", "design": true},
     {"id": "K02", "status": "todo", "phase": 5, "touches": ["cicada", "cicada-client"], "after": [], "title": "Wait for an outcome or a state from host code", "brief": "K02-wait-from-host-code.md"},
     {"id": "K03", "status": "todo", "phase": 5, "touches": ["cicada"], "after": [], "title": "A type's default retry policy", "brief": "K03-default-retry-per-type.md", "design": true},

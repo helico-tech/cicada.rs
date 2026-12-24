@@ -23,8 +23,8 @@ use super::{
 /// Its calls, their errors and their retries are those of [`ActorCalls`] on `ActorClient`; code without a worker uses
 /// the client itself. [`node_id`](ActorApi::node_id) and [`hosted_types`](ActorApi::hosted_types) are the worker's and
 /// make no request; [`store_node`](ActorApi::store_node) is `None`. The `worker` scope of `serve`'s `App::tokens`
-/// covers create, send and watch, but not [`read_state`](ActorCalls::read_state), which is `Fatal` with the server's
-/// `403`.
+/// covers create, send and watch, but not [`read_state`](ActorCalls::read_state) and
+/// [`delete_actor`](ActorCalls::delete_actor), which are `Fatal` with the server's `403`.
 ///
 /// ```no_run
 /// # async fn example(worker: cicada::runtime::Worker) -> Result<(), Box<dyn std::error::Error>> {
@@ -113,7 +113,8 @@ fn decoded<T: DeserializeOwned>(what: &str, answer: &Answer) -> Result<T, ActorA
 /// Each call is one request on a route of the API: [`create_actor_with`](ActorCalls::create_actor_with) is `PUT
 /// /actors/{address}` (`201` created, `200` existed), [`send_message`](ActorCalls::send_message) is `POST
 /// /actors/{address}/messages` (`202`, or `200` for a repeated id), [`watch`](ActorCalls::watch) is `PUT /watches`
-/// (`201` new, `200` stored already) and [`read_state`](ActorCalls::read_state) is `GET /actors/{address}`. The server
+/// (`201` new, `200` stored already), [`read_state`](ActorCalls::read_state) is `GET /actors/{address}` and
+/// [`delete_actor`](ActorCalls::delete_actor) is `DELETE /actors/{address}` (`204`). The server
 /// checks state and payload against the registered schema (ADR 0026). Called on the client itself, a method of the same
 /// name is the client's own, with a [`ClientError`]; these are the ones of a `&dyn ActorCalls`.
 ///
@@ -124,11 +125,11 @@ fn decoded<T: DeserializeOwned>(what: &str, answer: &Answer) -> Result<T, ActorA
 /// **Errors**, by the HTTP status of the response, never by the status a problem body claims: `400`, `409`, `413` and
 /// `422` are [`Invalid`](ActorApiError::Invalid), as is a request this client cannot build; a `404` of `no-such-type`
 /// is [`NoSuchType`](ActorApiError::NoSuchType), of `no-such-instance`
-/// [`NoSuchInstance`](ActorApiError::NoSuchInstance), or `None` for a read, any other `404` (a wrong base URL) `Fatal`;
-/// `408`, `429`, `502`, `503`, `504`, a transport failure and a timeout of the [`reqwest::Client`] are
-/// [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, any other status and a success whose body cannot
-/// be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has the failures as `actorApi`. Each detail
-/// names the call and keeps the problem's detail.
+/// [`NoSuchInstance`](ActorApiError::NoSuchInstance), or `None` for a read and `false` for a delete, any other `404`
+/// (a wrong base URL) `Fatal`; `408`, `429`, `502`, `503`, `504`, a transport failure and a timeout of the
+/// [`reqwest::Client`] are [`Unavailable`](ActorApiError::Unavailable); `401`, `403`, `500`, any other status
+/// and a success whose body cannot be read are [`Fatal`](ActorApiError::Fatal). `fixtures/status.json` has the failures
+/// as `actorApi`. Each detail names the call and keeps the problem's detail.
 ///
 /// **The HTTP client.** The [`reqwest::Client`] keeps its authentication, TLS, timeouts, redirects and retries, as for
 /// the [turn source](crate::turns). A redirect is `Fatal` only with a client that does not follow redirects, as
@@ -198,6 +199,19 @@ impl ActorCalls for ActorClient {
             Err(e) => Err(client_error(&what, e)),
         }
     }
+
+    async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
+        let what = format!("Deleting {address}");
+        let url = http_path(address).and_then(|p| self.url(&p, &[])).map_err(|e| client_error(&what, e))?;
+        let answer = self.call(Method::DELETE, url, None).await.map_err(|e| client_error(&what, e))?;
+        match answer.status {
+            StatusCode::NO_CONTENT => Ok(true),
+            _ => match unexpected(&what, &answer) {
+                ActorApiError::NoSuchInstance(_) => Ok(false),
+                e => Err(e),
+            },
+        }
+    }
 }
 
 /// The calls of the client.
@@ -228,6 +242,10 @@ impl ActorCalls for HttpActorApi {
 
     async fn read_state(&self, address: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
         self.client.read_state(address).await
+    }
+
+    async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
+        ActorCalls::delete_actor(&self.client, address).await
     }
 }
 

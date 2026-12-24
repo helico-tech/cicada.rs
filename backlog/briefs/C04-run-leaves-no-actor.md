@@ -22,11 +22,11 @@ container per request fills its store. It cannot delete the actor, because `Acto
 
 ## Done when
 
-- [ ] A test: after `containers.run` the store has no actor and `FakeRuntime` no container.
-- [ ] A test: Docker cannot remove the container; the call returns the end, the actor stays, and a warning names it.
-- [ ] A test of `delete_actor` on each implementation, over HTTP too, with an actor that is not there.
-- [ ] A refused delete (a token that may not delete) is a warning; the call still returns the end.
-- [ ] `docs/guide/containers.md`, the doc of `ActorCalls` and the changelog say it.
+- [x] A test: after `containers.run` the store has no actor and `FakeRuntime` no container.
+- [x] A test: Docker cannot remove the container; the call returns the end, the actor stays, and a warning names it.
+- [x] A test of `delete_actor` on each implementation, over HTTP too, with an actor that is not there.
+- [x] A refused delete (a token that may not delete) is a warning; the call still returns the end.
+- [x] `docs/guide/containers.md`, the doc of `ActorCalls` and the changelog say it.
 
 ## Check
 

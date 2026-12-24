@@ -1,5 +1,5 @@
 //! The warnings of the container actor when its output store or a network removal keeps failing, when a job's tries run
-//! out, and when a job's outputs have no store, in a test binary of their own: tracing caches whether a log line is
+//! out, and when a job's outputs have no store, and that of `Containers::run` when its actor stays, in a test binary of their own: tracing caches whether a log line is
 //! wanted per call site, so another test that logs the same line without a subscriber at the same time could hide it
 //! here.
 
@@ -11,10 +11,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use cicada::prelude::*;
+use cicada::runtime::{ActorApiError, ActorCalls, SendReceipt};
 use cicada_containers::{
-    Container, ContainerActor, ContainerJob, ContainerMsg, ContainerSettings, ContainerSpec, ContainerState,
-    ContainerStatus, CopyFile, ErrorKind, FailureKind, FakeRuntime, LogCursor, LogEnd, LogPage, MemoryOutputStore,
-    Method, NetworkSpec, OutputError, OutputErrorKind, OutputStore, Outputs, Phase, StoredFile, StoredLine,
+    Container, ContainerActor, ContainerEnd, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings,
+    ContainerSpec, ContainerState, ContainerStatus, Containers, CopyFile, ErrorKind, FailureKind, FakeRuntime,
+    GenericJob, Label, LogCursor, LogEnd, LogPage, MemoryOutputStore, Method, NetworkSpec, OutputError,
+    OutputErrorKind, OutputStore, Outputs, PREFIX_LABEL, Phase, StoredFile, StoredLine,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -495,5 +497,110 @@ async fn outputs_without_a_store_log_one_warning() {
         }
         test.run_until_idle().await;
         assert_eq!(log.warnings("the job declares outputs, but its actor has no output store"), warnings);
+    }
+}
+
+/// A node whose deletes a server refuses, as for a token that may not delete.
+struct NoDelete(ActorSystem);
+
+#[async_trait]
+impl ActorCalls for NoDelete {
+    async fn create_actor_with(
+        &self,
+        address: &ActorAddress,
+        state: serde_json::Value,
+        options: CreateOptions,
+    ) -> Result<bool, ActorApiError> {
+        ActorCalls::create_actor_with(&self.0, address, state, options).await
+    }
+
+    async fn send_message(
+        &self,
+        to: &ActorAddress,
+        message_type: &str,
+        payload: serde_json::Value,
+        options: SendOptions,
+    ) -> Result<SendReceipt, ActorApiError> {
+        ActorCalls::send_message(&self.0, to, message_type, payload, options).await
+    }
+
+    async fn watch(&self, target: &cicada::WatchTarget, watcher: &ActorAddress) -> Result<bool, ActorApiError> {
+        ActorCalls::watch(&self.0, target, watcher).await
+    }
+
+    async fn read_state(&self, address: &ActorAddress) -> Result<Option<serde_json::Value>, ActorApiError> {
+        self.0.read_state(address).await
+    }
+
+    async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
+        Err(ActorApiError::Fatal(format!("Deleting {address}: HTTP 403 Forbidden:\n  the token may not delete")))
+    }
+}
+
+/// `Containers::run` over `api` on the node of `test`, whose one container in `fake` exits with 0 after a second.
+async fn run_once(test: &TestActors, fake: &FakeRuntime, api: &dyn ActorCalls) -> ContainerEnd {
+    let node = async {
+        tokio::task::yield_now().await;
+        test.run_until_idle().await;
+        let names = fake.list(&Label::new(PREFIX_LABEL, "job-")).await.unwrap();
+        fake.exit_with(&names[0].name, ContainerStatus::Exited { code: 0 });
+        test.advance_time_by(Duration::from_secs(60)).await;
+    };
+    tokio::join!(Containers::new(api).run(cicada_containers::Run::image("alpine:3")), node).0.unwrap()
+}
+
+/// What makes `Containers::run` leave its actor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stays {
+    /// Docker cannot remove the container.
+    RemoveFails,
+    /// `remove_on_end` is off.
+    RemoveOff,
+    /// The actor still has stored outputs to delete.
+    Retention,
+    /// The delete is refused.
+    DeleteRefused,
+}
+
+/// `Containers::run` returns the end also when its actor has to stay, and one warning names the actor and the reason.
+#[tokio::test(start_paused = true)]
+async fn a_run_in_one_call_whose_actor_stays_logs_one_warning_that_names_it() {
+    for (stays, reason, phase) in [
+        (Stays::RemoveFails, "its container was not seen removed within 10s; the actor keeps trying", Phase::Ended),
+        (Stays::RemoveOff, "its container was left as it is", Phase::Ended),
+        (Stays::Retention, "it has yet to delete the stored outputs", Phase::Removed),
+        (Stays::DeleteRefused, "HTTP 403 Forbidden: the token may not delete", Phase::Removed),
+    ] {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+
+        let fake = FakeRuntime::new();
+        let mut settings = ContainerSettings::new("job-").unwrap();
+        settings.remove_on_end = stays != Stays::RemoveOff;
+        settings.output_retention = (stays == Stays::Retention).then_some(Duration::from_secs(3600));
+        let mut actor = ContainerActor::generic(fake.clone(), settings);
+        if stays == Stays::Retention {
+            actor = actor.with_store(Arc::new(MemoryOutputStore::default()));
+        }
+        if stays == Stays::RemoveFails {
+            fake.fail_always(Method::Remove, ErrorKind::DaemonUnavailable);
+        }
+        let test = TestActors::builder().with(move |node| node.host(actor)).build().await.unwrap();
+        let refusing = NoDelete(test.system().clone());
+        let api: &dyn ActorCalls = if stays == Stays::DeleteRefused { &refusing } else { test.system() };
+
+        assert!(run_once(&test, &fake, api).await.success(), "{stays:?}");
+        let actors = test.list("cicada.container/").await;
+        assert_eq!(actors.len(), 1, "{stays:?}");
+        let warned = "the actor of a container run stays in the store";
+        assert_eq!(log.warnings(warned), 1, "{stays:?}");
+        let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        let line = text.lines().find(|line| line.contains(warned)).unwrap();
+        assert!(line.contains(&actors[0].to_string()) && line.contains(reason), "{stays:?}: {line}");
+        let job = Container::<GenericJob>::named(actors[0].key().to_string());
+        let state: ContainerState<cicada_containers::Run> = test.state(&job).await;
+        assert_eq!(state.phase, phase, "{stays:?}");
     }
 }

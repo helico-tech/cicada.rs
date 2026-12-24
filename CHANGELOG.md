@@ -14,8 +14,9 @@ moves: a correction is a new version.
 - `cicada-containers` — Run a container in one call. Host `ContainerActor::generic(DockerRuntime::new(), settings)`,
   then write `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"])).await?` in a flow, or
   `Containers::new(&system).run(run).await?` in host code. Both wait for the end and return it, and the container is
-  removed. A run that is cancelled, or fails, stops its container before it ends. The ready-made job, of the type
-  `cicada.container`, runs any image until you list them with `images` ([run a container in one
+  removed. `containers.run` also deletes the container's actor, or says in the log why it stays. A run that is
+  cancelled, or fails, stops its container before it ends. The ready-made job, of the type `cicada.container`, runs any
+  image until you list them with `images` ([run a container in one
   call](docs/guide/containers.md#run-a-container-in-one-call)).
 - `cicada-actors` — `Target::on_cancel(message)` says with a request which message stops its work:
   `Target::child(&job, &initial).on_cancel(JobMsg::Stop)`. A run that is cancelled, or fails, sends it once to each such
@@ -78,10 +79,9 @@ moves: a correction is a new version.
   gives its output, `run.cancel()` stops it and `run.status()` reads it. `FlowRun::handle(&api)` gives one for a run
   that somebody else started. It works with an `ActorSystem` and with an `ActorClient` alone
   ([start a run and await its result](docs/guide/actors.md#start-a-run-and-await-its-result)).
-- `cicada`, `cicada-client` — The trait `ActorCalls`: create, send, watch and `read_state`, on `ActorSystem`,
+- `cicada`, `cicada-client` — The trait `ActorCalls`: create, send, watch, `read_state` and `delete`, on `ActorSystem`,
   `ActorClient` and `HttpActorApi`. The `ensure` of the dead letters, scheduler, permits and placement takes it, so a
-  set-up script needs only an `ActorClient`
-  ([the actor API](docs/guide/core.md#the-actor-api-of-start-up-code)).
+  set-up script needs only an `ActorClient` ([the actor API](docs/guide/core.md#the-actor-api-of-start-up-code)).
 - `cicada` — `ActorApiError::TimedOut`: the time given to a wait, such as the result of a flow run, ran out.
 - `cicada-actors` — `FlowRuns::named("flows.onboarding")` and `.flow_named(…)` list the runs of flows by type name, for
   flows your host has no Rust type of, such as those of a worker in another language. They mix with `of` and `flow`
@@ -174,8 +174,8 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-actors` — `FlowRun::start` returns a `FlowHandle` instead of a `bool`. Where you used the `bool`,
   add `.created()`.
 - **BREAKING** `cicada`, `cicada-client` — `ActorApi` extends the new trait `ActorCalls`, which has `create_actor_with`,
-  `send_message`, `watch` and the new `read_state`. Split your own `impl ActorApi` in two. Code that makes one of these
-  calls on an `HttpActorApi` itself adds `use cicada::ActorCalls;`. Hooks stay as they are. See
+  `send_message`, `watch` and the new `read_state` and `delete_actor`. Split your own `impl ActorApi` in two. Code that
+  makes one of these calls on an `HttpActorApi` itself adds `use cicada::ActorCalls;`. Hooks stay as they are. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-app` — A node with `--no-auth` answers `403` to a request that may come from a web page: a `Host`
   such as `node.example.com`, an `Origin` that is not the node, or a cross-site `Sec-Fetch-Site`. `localhost`, IP

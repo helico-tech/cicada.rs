@@ -293,7 +293,23 @@ async fn host_code_runs_a_container_and_gets_its_end() {
     assert_eq!((end.outcome, end.code), (Outcome::Exited, Some(2)), "a second container");
     assert_eq!(made(&fake), (2, 2));
     assert!(names(&fake).await.is_empty(), "both are removed");
+    assert!(test.list("cicada.container/").await.is_empty(), "and their actors are deleted");
     assert!(test.failures().await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_container_is_gone_leaves_no_actor() {
+    let fake = FakeRuntime::new();
+    let test = node(actor(&fake)).await;
+    let node = async {
+        tokio::task::yield_now().await;
+        test.run_until_idle().await;
+        fake.remove(&only(&fake).await).await.unwrap();
+        test.advance_time_by(2 * SECOND).await;
+    };
+    let (end, ()) = tokio::join!(Containers::new(test.system()).run(echo()), node);
+    assert_eq!(end.unwrap().kind, Some(FailureKind::Missing));
+    assert!(test.list("cicada.container/").await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -347,6 +363,10 @@ impl ActorCalls for Flaky {
             return Err(ActorApiError::Unavailable("the node restarts".to_owned()));
         }
         self.node.read_state(address).await
+    }
+
+    async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
+        ActorCalls::delete_actor(&self.node, address).await
     }
 }
 

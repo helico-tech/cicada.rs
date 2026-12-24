@@ -32,6 +32,9 @@ start with a reply route and a wait. Everything but the image and the command wa
   started again under its key does not adopt the container of its former life.
 - `Containers::run` and `run_as` do it from host code over any `ActorCalls`. They need no new message: the actor is
   created with the goal `run`, and they read its state until it holds the end.
+- `Containers::run` deletes its actor once the container is removed, as nobody knows its random key. It keeps the actor,
+  and logs a warning that names it, when the container stays or stored outputs wait for their deletion, as only the
+  actor would still act on them. `run_as` keeps its actor, which makes it safe to repeat.
 - Every end is a value, also a failed one. `ContainerEnd` is `#[must_use]`, and `into_success()` makes an error of
   everything but exit code 0.
 - `images` limits what the node runs, by the text of the request. Without it any image runs, and the guide says what
@@ -40,7 +43,7 @@ start with a reply route and a wait. Everything but the image and the command wa
 ### Consequences
 
 - Whoever may create a `cicada.container` actor on a node without `images` runs any program on its Docker machine.
-- The actor stays in the store with its end until it is deleted, or its run is.
+- The actor of `run_as` and of `step.container` stays in the store with its end until it is deleted, or its run is.
 
 ### Rejected
 

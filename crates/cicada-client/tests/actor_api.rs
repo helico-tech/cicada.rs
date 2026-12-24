@@ -13,7 +13,7 @@ use cicada::api::problem_types as pt;
 use cicada::prelude::*;
 use cicada::runtime::{Worker, WorkerConfig};
 use cicada::store::NodeId;
-use cicada::{ActorApi, ActorApiError, WatchTarget};
+use cicada::{ActorApi, ActorApiError, ActorCalls, WatchTarget};
 use cicada_axum::actor_api;
 use cicada_client::{ActorClient, HttpActorApi};
 use cicada_test::TestActors;
@@ -92,6 +92,25 @@ async fn create_send_and_watch_answer_as_on_the_store() {
     assert!(!api.watch(&WatchTarget::Every, &watcher).await.unwrap(), "stored already");
 }
 
+/// A delete through the client and through the worker's actor API: `true` once, then `false`, as on the store.
+#[tokio::test]
+async fn a_delete_is_true_once_and_false_for_an_absent_actor() {
+    let test = TestActors::builder().with(|node| node.host(AccountActor)).build().await.unwrap();
+    let client = client(&serve(actor_api(test.system().clone())).await);
+    let http = api_of(client.clone());
+    for calls in [&client as &dyn ActorCalls, &http as &dyn ActorCalls] {
+        let acme = account("acme", 7);
+        calls.create(&acme, &AccountState::default()).await.unwrap();
+        assert!(calls.delete(&acme).await.unwrap());
+        assert!(!test.exists(&acme).await);
+        assert!(!calls.delete(&acme).await.unwrap(), "it is gone");
+        assert!(
+            !calls.delete_actor(&ActorAddress::parse("nowhere/x").unwrap()).await.unwrap(),
+            "nor of an unknown type"
+        );
+    }
+}
+
 /// remote-turn-http, Scenario: Identity without a request.
 #[tokio::test]
 async fn identity_is_the_worker_s_and_there_is_no_store_node() {
@@ -165,6 +184,8 @@ async fn statuses_of_a_fake_server_have_their_kinds() {
         assert_eq!(kind(&watch), expected, "watch, HTTP {status}: {watch:?}");
         let read = api.read_state(&address).await;
         assert_eq!(kind(&read), expected, "read, HTTP {status}: {read:?}");
+        let delete = api.delete_actor(&address).await;
+        assert_eq!(kind(&delete), expected, "delete, HTTP {status}: {delete:?}");
         if let Err(e) = &create {
             assert!(e.to_string().contains("Creating account/acme:7"), "the detail names the call: {e}");
         }
@@ -174,6 +195,7 @@ async fn statuses_of_a_fake_server_have_their_kinds() {
     assert_eq!(kind(&api.create(&acme, &AccountState::default()).await), "unavailable", "a closed port");
     assert_eq!(kind(&api.send(&acme, AccountMsg::Deposit { amount: 1 }).await), "unavailable");
     assert_eq!(kind(&api.read_state(&address).await), "unavailable");
+    assert_eq!(kind(&api.delete(&acme).await), "unavailable");
 }
 
 /// An unreadable success body is fatal.

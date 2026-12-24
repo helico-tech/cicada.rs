@@ -190,6 +190,10 @@ impl ActorCalls for Reads {
         unreachable!()
     }
 
+    async fn delete_actor(&self, _: &ActorAddress) -> Result<bool, ActorApiError> {
+        unreachable!()
+    }
+
     async fn read_state(&self, _: &ActorAddress) -> Result<Option<Value>, ActorApiError> {
         tokio::time::sleep(self.pause).await;
         let answer = {

@@ -386,8 +386,8 @@ or a literal of `JournalEntry::Send` that names every field needs `on_cancel`.
 - `FlowRun::start` returns a [`FlowHandle`](../guide/actors.md#start-a-run-and-await-its-result) instead of a `bool`.
   Where you used the `bool`, add `.created()`: `if run.start(api, input).await?.created()`.
 - Your own `ActorApi`, such as a fake in a test, becomes two impls: `create_actor_with`, `send_message` and `watch` move
-  to `impl ActorCalls`, with the new `read_state`; `node_id`, `hosted_types` and `store_node` stay in `impl ActorApi`,
-  which needs no `#[async_trait]`.
+  to `impl ActorCalls`, with the new `read_state` and `delete_actor`; `node_id`, `hosted_types` and `store_node` stay in
+  `impl ActorApi`, which needs no `#[async_trait]`.
 - Code that calls `create_actor_with`, `send_message` or `watch` on an `HttpActorApi` itself adds
   `use cicada::ActorCalls;`. A hook with its `Arc<dyn ActorApi>` stays as it is.
 

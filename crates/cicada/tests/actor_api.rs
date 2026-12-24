@@ -143,6 +143,21 @@ async fn the_state_reads_as_the_last_commit_left_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_delete_is_true_once_and_false_for_an_absent_actor() {
+    let test = node().await;
+    let api = api(&test);
+    api.create(&counter("c1"), &CounterState::default()).await.unwrap();
+    api.create(&counter("c2"), &CounterState::default()).await.unwrap();
+    assert!(api.delete(&counter("c1")).await.unwrap());
+    assert!(!test.exists(&counter("c1")).await);
+    assert!(!api.delete(&counter("c1")).await.unwrap(), "it is gone");
+    let calls: &dyn ActorCalls = api;
+    assert!(calls.delete(&counter("c2")).await.unwrap());
+    assert!(!calls.delete_actor(&address("counter/c2")).await.unwrap());
+    assert!(!calls.delete_actor(&address("nowhere/x")).await.unwrap(), "nor of a type without a registration");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_send_gives_a_receipt_and_the_same_id_again_is_a_duplicate() {
     let test = node().await;
     let api = api(&test);
@@ -247,6 +262,8 @@ async fn a_closed_store_is_unavailable() {
     let api: &dyn ActorApi = &system;
     let create = api.create(&counter("c1"), &CounterState::default()).await;
     assert!(matches!(create, Err(ActorApiError::Unavailable(_))), "{create:?}");
+    let delete = api.delete(&counter("c1")).await;
+    assert!(matches!(delete, Err(ActorApiError::Unavailable(_))), "{delete:?}");
 }
 
 #[tokio::test(start_paused = true)]
