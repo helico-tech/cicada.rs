@@ -1,0 +1,67 @@
+# A19 — Small leftovers of the reviews of phase 1
+
+Source: the notes of the reviewers, 2026-12-24. Each is a sentence or a comment, none was worth a review round of its
+own. Line numbers are those of the day: search for the text.
+
+## Change
+
+Prose that promises too much or contradicts itself:
+
+1. `docs/operations.md:449`: after a store outage, a node can still be reported when its heartbeat misses the monitor's
+   next sample. "that heartbeat again before the next sample".
+2. `docs/operations.md:30` says to use `--no-auth` never beyond loopback; `docs/guide/app.md:332` allows it on a trusted
+   network, and its example does. The rule: on a trusted network, never where others can reach it.
+3. `docs/operations.md:487`: a 403 can now also mean a name that `--allowed-hosts` lacks.
+4. `docs/operations.md:341`: after `docker image prune -a`, an image built only on the host cannot start with the pull
+   policy `ifMissing` either.
+5. `docs/guide/app.md:356` and the help of `--max-body`: the limit covers the API's routes, not one a host adds with
+   `App::http`. Regenerate `docs/reference/cli.md`.
+6. `docs/guide/agents.md:162`: a program that clones a work-tree mount itself also needs `<mount>/.git` in
+   `safe.directory`.
+7. `docs/guide/agents.md`: the door's 512 MiB hold with the few worker threads its CPU limit gives; a host that sets a
+   high `cpuMillis` may need more.
+8. `docs/guide/containers.md`: "A job without a `VERSION` keeps its hash" holds while `CONTAINER_VERSION` stays as it is.
+9. `docs/how-to/upgrading.md`, 0.41.0: `SELECT count(*) FROM outcomes` needs the schema in front when
+   `PostgresOptions::schema` is set.
+10. ADR 0058 says a grant notice that fails before its delivery frees the permit; A05 changed that. Give it the note
+    that ADR 0103 and ADR 0054 got.
+11. The changelog entry of A11: a host that colours its own error text now sees the codes.
+12. The doc comment of `Publish` in `crates/cicada-actors/src/topic.rs`: it sets the topic's watch on itself too.
+    Regenerate the contract descriptions.
+
+Comments that are wrong or unreadable:
+
+13. `crates/cicada-app/src/node.rs`, `routes`: 202 columns and garbled.
+14. `crates/cicada-sandbox/src/changes.rs:4` and `:38`: `HOME` is not empty after `clone`.
+15. `crates/cicada/src/store/postgres/store.rs`, `TREE_PART`: it bounds the actors of a part, not their messages.
+16. `crates/cicada-containers/src/actor/mod.rs:59` and `:65`: version notes (0.22.1, 0.34.0) in doc comments.
+17. Lines over 120 columns that rustfmt leaves: `crates/cicada-actors/src/flow.rs:3914`, `topic.rs:176`,
+    `tests/node_down.rs:2`, `examples/src/node_down.rs:5`, `crates/cicada/src/tests/postgres/store.rs:490`,
+    `docs/guide/http.md:251`, `scripts/release-check.sh`.
+
+Small code:
+
+18. `crates/cicada-sandbox/src/changes.rs:102`: a trust file that cannot be written ends the checkout `badInput`; the
+    guide's table gives the runner's own faults `runnerFailed`.
+19. `crates/cicada-conformance/tests/interrupt.rs`: `& wait`, as A14 did in `launcher.rs`, so that the shell stays the
+    parent on every `sh`.
+20. `.gitignore`: the `.tgz` that `npm pack` leaves in `typescript/`.
+
+Add what `backlog/progress.md` names under Found since, when it is of this size.
+
+## Done when
+
+- [ ] Each point is done, or the report says why not.
+- [ ] A test for 18; the others change no behaviour.
+
+## Check
+
+```sh
+cargo test -p cicada-examples --test docs --test skill
+cargo test -p cicada-sandbox --all-features
+cargo test -p cicada-conformance
+```
+
+## Out of scope
+
+Anything that needs a design or changes a contract hash.
