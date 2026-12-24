@@ -74,6 +74,8 @@ Small code:
     if it meant the handled error.
 35. A test: a step's error with a NUL or over 1,000 characters is cleaned and cut in the journal.
 36. The changelog entry of A03: on SQLite a `failed` listing still goes by status across all actors.
+37. `scripts/test_gate_evidence.py:509`: `time.sleep(0.3)` assumes that the orphan has closed the lock by then. Wait for
+    it instead.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
