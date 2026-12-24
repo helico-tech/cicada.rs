@@ -21,6 +21,15 @@ An end like this keeps its container and its networks until `Remove`, by the rul
 
 Look for the same hole in the other phases: a cut-off inspect, stop, collect or remove.
 
+With it, three texts that the last review of C01 named:
+
+- Without a store, a job that declares `outputs` loses its folder at the end, as only the log's tail is kept. The section
+  "Removal at the end" of `docs/guide/containers.md`, the doc of `remove_on_end` and the changelog say that the outputs
+  are safe. Say it there in one sentence, and look whether a job that declares outputs without a store should warn once.
+- `docs/guide/containers.md`, "Without a store nothing changes", reads oddly now that the container goes right after.
+- The contract's description of `pending` (`RawState`) does not say that `pending.outputs.error` holds a marker while an
+  unread log is collected; `ContainerState::pending` does.
+
 ## Done when
 
 - [ ] A test on virtual time: a `create` that never returns ends the job `failed` with that reason, once, after the last
