@@ -48,6 +48,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   correlation id now sends a changed schedule, with its assertions as they were.
 - 2026-12-24, A15. Added after the gate on `a2003ab5` and placed right after A01, which has the same file in work. The
   gate's one failure is in `crates/cicada`, which that batch did not change, so landing goes on.
+- 2026-12-24, A16. Added from what A05 found, after A06: a run could stay `cancelling` for ever.
+- 2026-12-24, A07. Only a `Remove` cuts the collection of a container's outputs short; the brief also named `Stop`. A
+  `Stop` just before the end keeps the outputs, so one just after it must too, and the cap bounds what is left.
 
 ## For the owner
 
