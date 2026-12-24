@@ -69,7 +69,14 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
-- Nothing waits.
+- A07, blocked on 2026-12-24 after three review rounds, the most the loop may spend. What works: the cap on the stored
+  log, the bound on what a collection reads, `Remove` during it, a store that hangs. What does not: with a `LogArchiver`
+  at work on the same log and a store that drops lines (the setup of the agents guide), each lost append makes the
+  collection read on past its cap. The reviewer saw 65 turns where ADR 0110 promises 11. The fix is known and small:
+  at the cap, read no more and go on to the files, even if the cut mark meets a conflict; and a test with an archiver
+  at work. The branch is `task/A07` at `31f0b858`, its worktree is kept, and the reviewer's test is in it as
+  `target/review-3-race.rs`. The question: a fourth round for that fix (recommended), or land it as it is, with the
+  race as a task of its own? A07 holds the ADR number 0110.
 
 ## Machine
 
@@ -156,6 +163,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A15. `s6_pending_lists_the_mailbox_in_delivery_order_across_pages` on PostgreSQL failed once in three
   runs beside a build and passed alone: it needs its sends to land within 400 ms. A gate can fail on it when the
   machine is busy.
+- 2026-12-24, A10. The door's `/mcp` still reads bodies of up to 4 MiB before it takes a place
+  (`crates/cicada-sandbox/src/door/tools.rs:393`), and a half-sent body holds a place of the LLM requests without a time
+  limit. A body of tiny JSON values can parse to several times its size. Each hurts only the run whose agent does it.
 
 ## Log
 
