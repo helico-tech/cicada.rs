@@ -76,6 +76,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   is saved, only the rest is tried again, and the first failed call in the list is the step's error. At most 100 calls.
   Against the letter of the brief: a node that dies in the middle of that turn calls all of them again, with the same
   keys. To save each result as it comes would need a commit in the middle of a turn, which changes a guarantee.
+- The gate under load (2026-12-24): since `84c3bbbb` every gate was red on one test, each time another one, none of them
+  a fault of a landed task. So no new builder starts while a gate is due and none is green: the ones at work finish,
+  A22 lands, then the gate runs on a quiet machine. Reviewed work still lands, and that gate covers it.
 
 ## For the owner
 
@@ -276,3 +279,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   became ready". The script tests, the format check, clippy and the tests of the crates before `cicada-sandbox` pass;
   what comes after it did not run. The likely cause is a race for a free port in a test helper older than the batch
   (A22). Nothing lands until a gate is green or that is proven.
+- 2026-12-24, gate with E2E on `6d673d69` (the same twelve tasks): red on one of the 2,024 tests of `cicada`,
+  `control_a_pause_a_resume_and_a_purge_by_a_commit_…` on PostgreSQL: "unexpected response from SSLRequest: 0x00" when it
+  connected. PostgreSQL's log has nothing at that time and 13 of 500 connections were in use, so the port that Colima
+  forwards is the likely cause. The script tests, the format check and clippy pass; the rest did not run.
