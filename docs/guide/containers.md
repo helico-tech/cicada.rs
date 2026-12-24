@@ -28,14 +28,18 @@ The trait is an `async_trait` and works as `Arc<dyn ContainerRuntime>`. No publi
 
 ### Connect to Docker
 
-`DockerRuntime::connect()` uses the Docker the `docker` CLI uses, in this order: `DOCKER_HOST` (`unix://`, `tcp://` or
+`DockerRuntime::new()` uses the Docker the `docker` CLI uses, in this order: `DOCKER_HOST` (`unix://`, `tcp://` or
 `http://`); else the context `DOCKER_CONTEXT` names; else `/var/run/docker.sock` when it exists; else the CLI's current
 context (`docker context use`). So on a Mac with OrbStack, Colima or Docker Desktop it works without a link at
 `/var/run/docker.sock`.
 
-`connect()` does not contact the daemon: the API version is agreed on the first call, so a host starts while Docker is
-down and its calls fail with the retryable `DaemonUnavailable` until it is up. It needs Docker 25 or later and the
-host's Tokio runtime. For a setup `connect()` does not take, such as an endpoint the host knows, use `connect_to`:
+`new()` never fails: it looks for Docker at the first call. So your host starts, and every command of its binary works,
+while Docker is stopped. Until Docker is up, calls fail with the retryable `DaemonUnavailable`, and each call looks
+again. It needs Docker 25 or later and the host's Tokio runtime. Two other constructors return an error instead:
+
+- `connect()` looks for Docker at once, for a host that must not start without it. A socket that does not exist is an
+  error then; a daemon that does not answer still shows at the first call.
+- `connect_to(host)` takes an endpoint you know, for a setup the CLI's settings do not name.
 
 <!-- doctest
 @@5
@@ -44,9 +48,9 @@ host's Tokio runtime. For a setup `connect()` does not take, such as an endpoint
 ```rust,no_run
 use cicada_containers::DockerRuntime;
 
-let local = DockerRuntime::connect()?; // as the docker CLI finds it
+let local = DockerRuntime::new(); // as the docker CLI finds it, at the first call
 let remote = DockerRuntime::connect_to("tcp://build-host:2375")?; // an endpoint you give
-let service = DockerRuntime::connect()?.docker_config("/srv/ci/.docker"); // the logins of a service user
+let service = DockerRuntime::new().docker_config("/srv/ci/.docker"); // the logins of a service user
 ```
 
 - A machine with a working local socket keeps using it whatever the current context is; only `DOCKER_CONTEXT` or
@@ -54,8 +58,8 @@ let service = DockerRuntime::connect()?.docker_config("/srv/ci/.docker"); // the
 - There is no TLS. A TLS context, an `https://` or `ssh://` endpoint and a context that cannot be read fail with
   `Other`, naming the context; nothing falls back to the socket. Set `DOCKER_HOST` to a plain endpoint, or use
   `connect_to`. A context whose socket is missing is `DaemonUnavailable`.
-- The context is read once, at `connect()`: switching contexts later does not move a runtime. `docker_config(dir)`
-  sets only where pulls find logins, not where `connect()` finds contexts.
+- The context is read until a call reached Docker, or once with `connect()`: switching contexts later does not move a
+  runtime. `docker_config(dir)` sets only where pulls find logins, not where contexts are found.
 
 **Keep secrets out of logs.** bollard logs request bodies, secret environment included, at `debug` under the target
 `bollard`. The logging of `App::run` (`serve`, `worker`) caps that target at `info`, whatever `RUST_LOG`
@@ -84,8 +88,8 @@ container you do not trust.
 
 `create` pulls a missing image with the machine's `docker login`, so `docker login <registry>` on the machine is
 enough. At each pull it reads `config.json`, as the Docker CLI does, from the folder set with
-`DockerRuntime::connect()?.docker_config(dir)`, else `DOCKER_CONFIG`, else `$HOME/.docker`; a login made after
-`connect` counts. For the image's registry it takes the helper that `credHelpers` names, else the `credsStore` helper
+`DockerRuntime::new().docker_config(dir)`, else `DOCKER_CONFIG`, else `$HOME/.docker`; a login made while the host
+runs counts. For the image's registry it takes the helper that `credHelpers` names, else the `credsStore` helper
 (Docker Desktop and OrbStack keep logins there), else the `auths` entry. A helper runs as
 `docker-credential-<name> get` from `PATH` and is killed after 10 seconds.
 
@@ -464,7 +468,9 @@ cursor after January 2038 is `Other` on Docker.
 ### Copy files out
 
 `copy_out(name, path, limits)` returns the regular files at or below `path` of a created, running or ended container,
-until `remove`. Collect a run's artifacts after its end and before you send `Remove`. Each `CopyFile` is whole, with
+until `remove`. The container actor removes a container at its end: give the actor a store to
+[keep its outputs](#outputs-at-the-end), or turn [`remove_on_end`](#removal-at-the-end) off and collect them before you
+send `Remove`. Each `CopyFile` is whole, with
 its absolute path, contents and mode, ready for `copy_in` of another container.
 
 `CopyLimits::new(max_files, max_bytes)` bounds memory whatever the folder holds. A file larger than the bytes left goes
@@ -525,36 +531,34 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   files, mode `0o644`. The actor reads each with `read_file` before it pulls, ensures or creates anything. A file gone,
   one of another size than `bytes`, a read the store refuses (`Invalid`) and an actor without a store end the container
   `failed` as `notStarted`, naming the file; another store error counts and backs off as a runtime error does.
-- `networks(request)`, optional, names the networks the actor owns for the container, none by default;
-  the job's `spec` attaches the container to them (`Networking::Attach`). The create step ensures each after it built
-  the spec and the inputs and before the create, again when the step runs again. `Unsupported` (such as Docker before
-  28 for an isolated network), `InvalidSpec` and `Conflict` (other flags under that name, used-up address pools) end the
-  container `failed` as `notStarted` at once, with the runtime's message, and nothing is created; another error counts
-  and backs off. After `Remove` removed the container, the actor removes each network: `InUse` and `Absent` are no
-  errors, so when containers share a network, the last one removes it. Once the container is gone, a network's removal
-  counts its errors from 0 and, at `max_errors`, logs a warning naming the network and ends `Removed`, leaving the
-  network to the operator. The networks come from the request, so `CONTAINER_VERSION` stays; a host that adds networks
-  to a request raises its own `VERSION`.
+- `networks(request)`, optional, names the networks the actor owns for the container, none by default; the job's `spec`
+  attaches the container to them (`Networking::Attach`). The create step ensures each after it built the spec and the
+  inputs and before the create, again when the step runs again. `Unsupported` (such as Docker before 28 for an isolated
+  network), `InvalidSpec` and `Conflict` (other flags under that name, used-up address pools) end the container `failed`
+  as `notStarted` at once, with the runtime's message, and nothing is created; another error counts and backs off. After
+  the actor [removed the container](#removal-at-the-end), it removes each network: `InUse` and `Absent` are no errors,
+  so when containers share a network, the last one removes it. Once the container is gone, a network's removal counts
+  its errors from 0 and, at `max_errors`, logs a warning naming the network and ends `Removed`, leaving the network to
+  the operator. The networks come from the request, so `CONTAINER_VERSION` stays; a host that adds networks to a request
+  raises its own `VERSION`.
 - `timeout(request, settings)`, optional, returns the request's time limit; the default returns the settings'
   `timeout`, and `None` is no limit.
 - `outputs(request)`, optional, names the output folder the actor keeps at the end; see
   [Outputs at the end](#outputs-at-the-end).
-- `const MAX_TURN: Option<Duration>`, optional, is the turn limit of its actors; `None` keeps the node's
-  default. Set it above the two long turns: the create step (a pull of a missing image, the create, the folders and
-  the copies) and a stop, which waits up to `stop_grace`; with [outputs](#outputs-at-the-end), the copy at the end is a
-  third. It wins over `--max-turn` and `CICADA_MAX_TURN`, so an
-  operator cannot lower it, and zero is refused at registration. It is not part of the contract.
+- `const MAX_TURN: Option<Duration>`, optional, is the turn limit of its actors: one hour by default, so the first run
+  of a large image needs no setting. `None` keeps the node's default. If you set it, stay above the long turns: the
+  create step (a pull of a missing image, the create, the folders and the copies) and a stop, which waits up to
+  `stop_grace`; with [outputs](#outputs-at-the-end), the copy at the end is a third. It wins over `--max-turn` and
+  `CICADA_MAX_TURN`, so an operator cannot lower it, and zero is refused at registration. It is not part of the
+  contract.
 
 `spec` and `inputs` are sync and run at each create; their results are never stored. **Put secrets there, never in the
 request**: the request is in the state. Put secret `files` on the container's own file system, not on a volume, as
-`Remove` deletes the container's files while a named volume outlives it; for a hardened container, use `secret_files`.
+they go with the container while a named volume outlives it; for a hardened container, use `secret_files`.
 
-A job that runs a commit's tests, gives the program a writable `/out` and the commit as a file, and lets a slow pull
-fit one turn:
+A job that runs a commit's tests and gives the program a writable `/out` and the commit as a file:
 
 ```rust
-use std::time::Duration;
-
 use cicada::prelude::*;
 use cicada_containers::{ContainerJob, ContainerSpec, CopyDir, CopyFile, Inputs, Outputs};
 use serde::{Deserialize, Serialize};
@@ -572,7 +576,6 @@ struct Tests {
 
 impl ContainerJob for Tests {
     const TYPE: &'static str = "ci.tests";
-    const MAX_TURN: Option<Duration> = Some(Duration::from_secs(35 * 60)); // a slow pull fits one turn
     type Request = Test;
 
     fn spec(&self, name: &str, test: &Test) -> Result<ContainerSpec, String> {
@@ -606,12 +609,12 @@ impl ContainerJob for Tests {
 3. Send `ContainerMsg::start(&target, "Ended")?`. The target's family takes `Ended(ContainerEnded)`. Or send
    `ContainerMsg::start_with_progress(&target, "Ended", "Progress")?` to get [progress](#progress) too; the family then
    also takes `Progress(ContainerProgress)`.
-4. Later send `ContainerMsg::Stop` to stop it early, and `ContainerMsg::Remove` to remove the container.
+4. Later, if you like, send `ContainerMsg::Stop` to stop it early. After its end, the actor
+   [removes the container](#removal-at-the-end) unless something of it would be lost.
 
 **A flow as the caller.** A flow can run a container job itself, without an actor that passes the end on
 ([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)). Request the container as the run's child
-with `ContainerMsg::StartWithReply`; the wait returns the `ContainerEnd`. This flow runs one scan per repository and
-removes the container when it ends:
+with `ContainerMsg::StartWithReply`; the wait returns the `ContainerEnd`. This flow runs one scan per repository:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -627,7 +630,7 @@ removes the container when it ends:
 #         Ok(ContainerSpec::new(name, "scanner:1"))
 #     }
 # }
-@@20
+@@18
 -->
 ```rust
 use cicada_actors::{Flow, Step, Target};
@@ -645,17 +648,16 @@ impl Flow for Scanner {
         let initial = ContainerState::new(scan);
         let child = Target::child(&job, &initial);
         let request = step.request("scan", child, |reply| ContainerMsg::StartWithReply { reply }).await?;
-        let end: ContainerEnd = step.wait("scanned", &request).await?;
-        step.send("remove", &job, ContainerMsg::Remove).await?;
-        Ok(end)
+        step.wait("scanned", &request).await
     }
 }
 ```
 
 `StartWithReply` acts as `Start` in every other way: it moves the goal to run and arms a poll. No progress is read for
 a route, and `CICADA_PROGRESS_FILE` is not set: use an actor target with `start_with_progress` for progress. Register
-the flow's type where the container actor runs, or the end is saved as `undelivered`. The compiled source is the
-`Caller` flow of [actor.rs](../../crates/cicada-containers/tests/actor.rs).
+the flow's type where the container actor runs, or the end is saved as `undelivered`. A container that
+[stays after its end](#removal-at-the-end), such as after `runtimeErrors`, waits for a `Remove` from the flow or from
+you. A tested flow like it is `Caller` of [actor.rs](../../crates/cicada-containers/tests/actor.rs).
 
 `Start`, `Stop` and `Remove` only move the goal forward (run, then stop, then remove). `Check` brings back a lost poll;
 a repeated goal does the same. The settings are `non_exhaustive`, with public fields to set on the binding:
@@ -669,6 +671,8 @@ a repeated goal does the same. The settings are `non_exhaustive`, with public fi
 | `timeout` | none | How long a container may run before it is stopped and ends `timedOut` |
 | `stop_grace` | 10 s | The grace period of a stop |
 | `log_lines`, `log_bytes` | 200, 16 KiB | The tail of the log kept in the end |
+| `output_retention` | none | How long [stored outputs](#retention) stay after the removal |
+| `remove_on_end` | on | Whether the container is [removed at its end](#removal-at-the-end), when nothing of it is lost |
 
 The deadline is asked once, when the container starts, and saved; it never moves when settings or code change. Each
 running container costs one turn per `poll_interval`.
@@ -712,13 +716,51 @@ target can get the same end more than once. Keep the first end per key.
 Runtime errors never fail a turn: they count, and the next poll waits `min(poll_interval × 2^errors, max_backoff)`. A
 start refused with `InvalidSpec` ends the container as `notStarted` at once; another refused start shows on Docker as
 `Failed` and ends it `runtimeEnded`. A log read the runtime answers with `Unsupported` does not count: the end is
-recorded at once with the logs `(no logs: …)` and the runtime's message. A container that ended after its create
-stays until `Remove`.
+recorded at once with the logs `(no logs: …)` and the runtime's message.
 
 A replayed create step first inspects the container. One without the actor's prefix label is [another
 job's](#rules-for-hosts) and ends this one `notStarted`. One past `Created`, started by a step whose commit was lost, is
 adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still `Created`
 gets its inputs again, which is safe.
+
+### Removal at the end
+
+You need no `Remove` for most containers: once the end is recorded and sent, the actor removes the container and its
+job's networks, and its phase becomes `removed`. It does so after two kinds of end:
+
+- **The container ran, and nothing of it is lost.** The tail of its log is in the end. With a
+  [store](#outputs-at-the-end), the rest of the log and the outputs folder are in the store, and `outputs.error` is
+  `null`. A log that `logs` can never read (`Unsupported`) is no loss: it goes with the container. A runtime without
+  `logs_since` puts no log in the store, and the tail in the end is then all that is kept.
+- **The container never started** (`notStarted`), and the job had got its networks or has none.
+
+After any other end the container stays until `Remove`, as it may hold the only copy of its log and files. These are
+`runtimeErrors`, `missing`, an `outputs.error`, and a log that could not be read (`(no logs: …)` after `max_errors`
+tries) and is not in a store either. After `runtimeErrors` it may still run: look at it, then send `Remove`.
+
+A job that did not get its networks, such as after a `Conflict`, leaves them alone, as they can be another owner's. A
+job stopped before its container was created leaves its networks too, also when an earlier try had made them: send
+`Remove` to remove them.
+
+A `Remove` sent after the removal changes nothing, and one sent before the end stops the container, records its end and
+removes it. Files that a collection skipped go with the container.
+
+To look into ended containers by hand, or when something else reads them after the end, turn the setting
+`remove_on_end` off. Every container then stays until `Remove`:
+
+<!-- doctest
+@@4
+# Ok::<(), Box<dyn std::error::Error>>(())
+-->
+```rust
+use cicada_containers::ContainerSettings;
+
+let mut settings = ContainerSettings::new("ci-")?;
+settings.remove_on_end = false; // `docker logs ci-build-7` works after the end; send `Remove` when done
+```
+
+A `LogArchiver` alone may miss the last lines, as the container goes before its next round. Give the actor the same
+store, or turn `remove_on_end` off. A removal that fails is tried again with the backoff, without limit.
 
 ### Progress
 
@@ -831,11 +873,12 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   [another job took](#rules-for-hosts) end the collection at once with the error; a runtime without `logs_since` skips
   the log. What was stored before an error stays stored.
 - **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` stops nothing
-  more. A `Remove` removes the container after the end is sent.
+  more. A `Remove` waits until the end is sent.
 - **Next to a `LogArchiver`.** Give both the same store: the guarded append stores each line once, and the actor
   stores the lines the archiver had not read when the container ended.
-- **Turn limit and memory.** The copy runs in one turn: set the job's `MAX_TURN` above the time a copy of the read
-  limit takes (`max_read`, four times the byte limit by default; `Outputs::new` reads at most 256 MiB). A collecting container holds up to its byte limit in memory: size the limits against the node's
+- **Turn limit and memory.** The copy runs in one turn, one hour at most by default: a job's own `MAX_TURN` must be
+  above the time a copy of the read limit takes (`max_read`, four times the byte limit by default; `Outputs::new` reads
+  at most 256 MiB). A collecting container holds up to its byte limit in memory: size the limits against the node's
   concurrency. Each actor collects in its own turns, so a slow copy holds up only its own container.
 
 The store is yours: the actor deletes stored outputs only with a [retention](#retention).
@@ -872,10 +915,11 @@ settings.output_retention = Some(Duration::from_secs(7 * 24 * 3600)); // keep a 
 let actor = ContainerActor::new(Tests, runtime, settings).with_store(store);
 ```
 
-- **When.** The clock starts at the container's removal (`Remove`), not at its end, so a container its owner keeps
-  keeps its outputs. The removal saves the due time in the state (`outputsUntil`), and a poll then calls
-  `OutputStore::remove` for the container's name. Zero deletes in the poll right after the removal. The container is
-  removed from the runtime first, so a `LogArchiver` does not store its log again.
+- **When.** The clock starts at the container's removal: right after its end, or at the `Remove` for
+  a container that [stayed](#removal-at-the-end), so a container its owner keeps keeps its outputs. The removal saves
+  the due time in the state (`outputsUntil`), and a poll then calls `OutputStore::remove` for the container's name. Zero
+  deletes in the poll right after the removal. The container is removed from the runtime first, so a `LogArchiver` does
+  not store its log again.
 - **The saved time decides.** A retention changed or unset after the removal does not move it; a restart keeps it.
   `Check` brings back a lost poll at the saved time, or at once when that passed.
 - **Errors.** A store that is `Unavailable` or fails with `Other` is tried again with the backoff, without limit; when
@@ -966,22 +1010,25 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
 - **Never reuse a key**, also after a delete: a new actor under an old key adopts the old container and reports its
   old end. This holds for a flow run's key too: once a run [removed itself](actors.md#removing-ended-runs), its key
   starts a new run, whose child keys repeat the old ones.
-- **Send `Remove` before you delete the actor**, or the container stays. Use the spec's labels and `sweep` for
-  leftovers. With a store, also remove its stored outputs, or wait for its [retention](#retention) first.
+- **Send `Remove` before you delete an actor whose container is not removed yet**, or the container stays. Use the
+  spec's labels and `sweep` for leftovers. With a store, also remove its stored outputs, or wait for its
+  [retention](#retention) first.
 - **Keep the target until the end.** A target deleted before it makes the poll's commit fail, which blocks the actor
   until the target exists again. A target whose type is not registered does not block: the end is `undelivered`.
 - **One caller.** A container has a target or a route, never both. Once a `StartWithReply` named a route, another
   route and a `Start` fail for good and change nothing; a `StartWithReply` after a target `Start` fails the same way.
   Their error says "one caller".
-- **Keep the flow run until its container is removed.** A reply to a deleted run rejects every commit that records
-  the end, so the container's end is blocked for good. Create the container with `Target::child`, so the run outlives
-  it, and send `ContainerMsg::Remove` from the flow, also from its `on_cancel`. A run deleted before that `Remove`, or
-  one that ends without it and [removes itself](actors.md#removing-ended-runs) after its keep, deletes the child actor
-  with it and leaves the Docker container behind; the [orphan watch](#find-containers-without-their-actor) finds it.
-- **Set the job's `MAX_TURN` above an image pull and the stop grace**, which run inside one turn; without it the
-  node's default applies. A step past the limit ends `failed` (`timeout`) and does not count as a runtime error: the
-  poll's retry policy runs it again up to 7 times (1 to 32 s apart), finding by name what the cut-off step made. Then
-  the container waits for the next `Check`, `Start`, `Stop` or `Remove`.
+- **Keep the flow run until its container is removed.** A reply to a deleted run rejects every commit that records the
+  end, so the container's end is blocked for good. Create the container with `Target::child`, so the run outlives it,
+  and send `ContainerMsg::Remove` where the flow stops waiting for the end, such as in its `on_cancel`. A run deleted
+  before the container is removed, or one that [removes itself](actors.md#removing-ended-runs) before then, deletes the
+  child actor with it and leaves the Docker container behind: give a flow a keep of some minutes, not zero. The [orphan
+  watch](#find-containers-without-their-actor) finds such containers.
+- **An image pull and the stop grace run inside one turn**, which may take one hour, whatever the node's limit is. For a
+  pull that takes longer, raise the job's `MAX_TURN`: a pull that is cut off starts again. A `Stop` waits until the pull
+  is done, and the pull keeps one of the node's turns busy. A step past the limit ends `failed` (`timeout`) and does not
+  count as a runtime error: the poll's retry policy runs it again up to 7 times (1 to 32 s apart), finding by name what
+  the cut-off step made. Then the container waits for the next `Check`, `Start`, `Stop` or `Remove`.
 - **Every node that can claim the actors must reach the same Docker.** See
   [Operations](../operations.md#containers-and-docker-placement).
 - **Stop before start creates nothing.** A `Stop` before any `Start` makes the container `stopped`; a later `Start`
@@ -1270,7 +1317,7 @@ use cicada_app::App;
 use cicada_containers::{ArchiveSettings, ContainerRuntime, DockerRuntime, LogArchiver, OutputStore};
 
 fn app(store: Arc<dyn OutputStore>) -> Result<App, Box<dyn std::error::Error>> {
-    let runtime: Arc<dyn ContainerRuntime> = Arc::new(DockerRuntime::connect()?); // also given to ContainerActor
+    let runtime: Arc<dyn ContainerRuntime> = Arc::new(DockerRuntime::new()); // also given to ContainerActor
     let archiver = LogArchiver::new(runtime, store, "ci-", ArchiveSettings::new())?;
     Ok(App::new().task("logs", move |_system, stopping| async move {
         archiver.run(async move { stopping.wait().await }).await;
@@ -1329,7 +1376,8 @@ assert_eq!(store.read_logs("ci-1", 0, 10).await?[1].line.text, "world");
 outside 1 to `LOG_PAGE_MAX`, a zero `interval` and a zero `max_parallel` with `InvalidArchive`. Mind these limits:
 
 - A container without the prefix label is not archived.
-- Lines a container writes after the last read are lost when the container is removed before the next round.
+- Lines a container writes after the last read are lost when the container is removed before the next round, as its
+  actor does [at the end](#removal-at-the-end): give the actor the same store, and it stores them itself.
 - Do not `remove` a container's outputs while the container exists: its cursor would be `None` again, and the archiver
   would store the log from the start once more.
 

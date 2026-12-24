@@ -33,14 +33,14 @@ container actor that covers a pull, or a pull that goes on across turns. Write t
 
 ## Done when
 
-- [ ] A test: `DockerRuntime::new()` with a socket path that does not exist returns a runtime, and its first call
+- [x] A test: `DockerRuntime::new()` with a socket path that does not exist returns a runtime, and its first call
       returns `DaemonUnavailable`.
-- [ ] A test with `FakeRuntime`: a job ends; after its end is reported the container is gone; a `Remove` sent
+- [x] A test with `FakeRuntime`: a job ends; after its end is reported the container is gone; a `Remove` sent
       afterwards changes nothing and fails nothing.
-- [ ] A test: with `remove_on_end` off, the container stays until `Remove`, as today.
-- [ ] A test with `FakeRuntime`: a pull that takes longer than the node's turn limit still ends in a running
+- [x] A test: with `remove_on_end` off, the container stays until `Remove`, as today.
+- [x] A test with `FakeRuntime`: a pull that takes longer than the node's turn limit still ends in a running
       container, without a second pull from the start.
-- [ ] `docs/guide/containers.md` is updated for all three.
+- [x] `docs/guide/containers.md` is updated for all three.
 
 ## Check
 

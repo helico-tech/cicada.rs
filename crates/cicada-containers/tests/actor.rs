@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
+use cicada::runtime::NodeConfig;
 use cicada::time::{self, MAX_INSTANT, Timestamp};
 use cicada_actors::{Flow, FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, ReplyTo, Step, Target};
 use cicada_axum::{assert_message_sample, assert_state_sample};
@@ -156,7 +157,15 @@ impl Actor for WatcherActor {
 
 type State = ContainerState<Run>;
 
+/// The settings of most tests: ended containers stay until `Remove`, so a test can look at them.
 fn settings() -> ContainerSettings {
+    let mut settings = defaults();
+    settings.remove_on_end = false;
+    settings
+}
+
+/// The default settings, which remove a container at its end.
+fn defaults() -> ContainerSettings {
     ContainerSettings::new("app-").unwrap()
 }
 
@@ -283,6 +292,174 @@ async fn the_spec_is_built_at_the_create_and_an_exit_is_reported_with_its_logs()
     assert_eq!(state.armed, None, "no work left");
     assert!(test.pending(&job).await.is_empty());
     assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: A container is removed at its end: the end is sent first, and a later `Remove` changes nothing.
+#[tokio::test(start_paused = true)]
+async fn an_ended_container_is_removed_and_a_later_remove_changes_nothing() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, defaults()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    fake.set_logs("app-j1", "done");
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing, "removed without a `Remove`");
+    let sent = ends(&test).await;
+    assert_eq!((sent.len(), sent[0].end.code, sent[0].end.logs.as_str()), (1, Some(0), "done\n"));
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.end.as_ref()), (Phase::Removed, Some(&sent[0].end)));
+    assert!(test.pending(&job).await.is_empty(), "no poll left");
+
+    let calls = methods(&fake).len();
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await, state);
+    assert_eq!(methods(&fake).len(), calls, "the runtime is not asked");
+    assert_eq!(ends(&test).await.len(), 1, "no second end");
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: `remove_on_end` off: the container stays until `Remove`.
+#[tokio::test(start_paused = true)]
+async fn with_remove_on_end_off_an_ended_container_stays_until_remove() {
+    let fake = FakeRuntime::new();
+    let mut settings = defaults();
+    settings.remove_on_end = false;
+    let test = networked(&fake, settings).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(3600 * SECOND).await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Exited { code: 0 });
+    assert!(has_network(&fake).await);
+    let state: State = test.state(&job).await;
+    assert_eq!((state.goal, state.phase, state.armed), (Some(Goal::Run), Phase::Ended, None));
+
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing);
+    assert!(!has_network(&fake).await);
+}
+
+/// Scenario: A container that never started is removed at its end too, with the network its job got.
+#[tokio::test(start_paused = true)]
+async fn a_container_that_never_started_is_removed_with_its_network() {
+    let fake = FakeRuntime::new();
+    let test = networked(&fake, defaults()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    fake.fail_next(Method::Start, ErrorKind::InvalidSpec);
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.end.unwrap().kind), (Phase::Removed, Some(FailureKind::NotStarted)));
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing);
+    assert!(!has_network(&fake).await);
+}
+
+/// Checks that `app-j1` is there with `status` after an hour, its job ended with `kind`, and that `Remove` removes it.
+async fn assert_stays_until_remove(
+    test: &TestActors,
+    fake: &FakeRuntime,
+    job: &Container<TestJob>,
+    kind: Option<FailureKind>,
+    status: ContainerStatus,
+) {
+    test.advance_time_by(3600 * SECOND).await;
+    let state: State = test.state(job).await;
+    assert_eq!((state.phase, state.armed, state.end.unwrap().kind), (Phase::Ended, None, kind));
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), status);
+    test.send(job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(ends(test).await.len(), 1, "one end");
+}
+
+/// Scenario: Docker is gone for some minutes and the job ends `runtimeErrors`, with or without a store. The container
+/// goes on and exits: it has the only copy of its log and files, so it stays until `Remove`.
+#[tokio::test(start_paused = true)]
+async fn a_container_that_ended_with_runtime_errors_stays_until_remove() {
+    for store in [None, Some(MemoryOutputStore::new())] {
+        let fake = FakeRuntime::new();
+        let runtime = Arc::new(fake.clone());
+        let test = TestActors::builder()
+            .with(move |node| {
+                let actor = ContainerActor::new(TestJob::plain(), runtime, defaults());
+                let actor = match store {
+                    Some(store) => actor.with_store(Arc::new(store)),
+                    None => actor,
+                };
+                node.host(actor).host(WatcherActor)
+            })
+            .build()
+            .await
+            .unwrap();
+        test.create(&Watcher, &Ends::default()).await;
+        let job = container(&test, "j1", "alpine:3").await;
+        test.send(&job, start()).await;
+        test.run_until_idle().await;
+        for method in [Method::Inspect, Method::List, Method::Logs] {
+            fake.fail_always(method, ErrorKind::DaemonUnavailable);
+        }
+        test.advance_time_by(600 * SECOND).await;
+        assert_eq!(ends(&test).await.len(), 1);
+        fake.clear_failures();
+        let exited = ContainerStatus::Exited { code: 0 };
+        fake.exit_with("app-j1", exited.clone());
+        assert_stays_until_remove(&test, &fake, &job, Some(FailureKind::RuntimeErrors), exited).await;
+    }
+}
+
+/// Scenario: The log cannot be read, however often it is tried: the container, which has it, stays until `Remove`. A
+/// log the runtime can never read is no reason to keep it.
+#[tokio::test(start_paused = true)]
+async fn a_container_whose_log_was_not_read_stays_until_remove() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, defaults()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    fake.fail_always(Method::Logs, ErrorKind::Other);
+    let exited = ContainerStatus::Exited { code: 0 };
+    fake.exit_with("app-j1", exited.clone());
+    test.advance_time_by(600 * SECOND).await;
+    let logs = ends(&test).await[0].end.logs.clone();
+    assert!(logs.starts_with("(no logs: "), "{logs}");
+    assert_stays_until_remove(&test, &fake, &job, None, exited).await;
+
+    fake.clear_failures();
+    fake.fail_always(Method::Logs, ErrorKind::Unsupported);
+    let never = container(&test, "j2", "alpine:3").await;
+    test.send(&never, start()).await;
+    test.run_until_idle().await;
+    fake.exit_with("app-j2", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    assert_eq!(fake.inspect("app-j2").await.unwrap(), ContainerStatus::Missing);
+}
+
+/// Scenario: The network of that name is another owner's. A job that did not get it leaves it at its end: the network
+/// has other flags, the job's spec was refused, the container's name was taken, or the job was stopped first.
+#[tokio::test(start_paused = true)]
+async fn an_end_leaves_a_network_the_job_did_not_get() {
+    for case in ["flags", "spec", "taken", "stopped"] {
+        let fake = FakeRuntime::new();
+        let there = if case == "flags" { NetworkSpec::new("app-net") } else { run_network() };
+        fake.ensure_network(&there).await.unwrap();
+        if case == "taken" {
+            fake.create(&labelled("app-j1", "alpine:3", "other-")).await.unwrap();
+        }
+        let test = networked(&fake, defaults()).await;
+        let job = container(&test, "j1", if case == "spec" { "" } else { "alpine:3" }).await;
+        test.send(&job, if case == "stopped" { ContainerMsg::Stop } else { start() }).await;
+        test.advance_time_by(3600 * SECOND).await;
+        let end = test.state::<_, State>(&job).await.end.expect(case);
+        assert_eq!(end.outcome, if case == "stopped" { Outcome::Stopped } else { Outcome::Failed }, "{case}");
+        assert!(has_network(&fake).await, "{case}");
+        assert!(!methods(&fake).contains(&"remove_network"), "{case}: {:?}", methods(&fake));
+    }
 }
 
 /// The message types of the outcomes listed under `prefix`, in the order they finished.
@@ -2785,6 +2962,52 @@ async fn a_create_step_past_the_jobs_turn_limit_times_out_and_its_retry_makes_no
     assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
     assert_eq!(fake.list(&Label::new("made", "actor")).await.unwrap().len(), 1, "no second container");
     assert!(test.failures().await.is_empty(), "the retry ended done");
+}
+
+/// The fake with a registry: a create pulls for `pull` before the container is made, and a create that is cut off
+/// loses its pull.
+struct Registry {
+    fake: FakeRuntime,
+    pull: Duration,
+    pulls: AtomicUsize,
+}
+
+wrapper!(Registry {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        self.pulls.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(self.pull).await;
+        self.fake.create(spec).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.fake.inspect(name).await
+    }
+});
+
+/// Scenario: The first run of a large image: a job without a `MAX_TURN` pulls for 50 minutes on a node whose turns may
+/// take one.
+#[tokio::test(start_paused = true)]
+async fn a_pull_longer_than_the_nodes_turn_limit_is_made_once_without_a_setting() {
+    let fake = FakeRuntime::new();
+    let runtime =
+        Arc::new(Registry { fake: fake.clone(), pull: Duration::from_secs(50 * 60), pulls: AtomicUsize::new(0) });
+    let registry = Arc::clone(&runtime);
+    let test = TestActors::builder()
+        .with(move |node| {
+            node.config(NodeConfig { default_max_turn: Duration::from_secs(60), ..NodeConfig::default() })
+                .host(ContainerActor::new(TestJob::plain(), runtime, settings()))
+                .host(WatcherActor)
+        })
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &Ends::default()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+    assert_eq!(registry.pulls.load(Ordering::SeqCst), 1, "one pull");
+    assert!(test.failures().await.is_empty(), "no turn fails");
 }
 
 /// Scenario: A zero limit is refused at registration.

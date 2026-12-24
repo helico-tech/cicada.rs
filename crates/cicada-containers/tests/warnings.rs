@@ -195,6 +195,7 @@ async fn a_network_removal_that_keeps_failing_logs_one_warning_naming_it() {
     let fake = FakeRuntime::new();
     let mut settings = ContainerSettings::new("app-").unwrap();
     settings.max_errors = 3;
+    settings.remove_on_end = false; // the removal starts once the network's calls fail
     let runtime = Arc::new(fake.clone());
     let test = TestActors::builder()
         .with(move |node| node.host(ContainerActor::new(Networked, runtime, settings)).host(WatcherActor))

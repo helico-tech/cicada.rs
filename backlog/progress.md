@@ -347,3 +347,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   and with only the HTTP client.
 - 2026-12-24, A30. One broken answer when a test connects to PostgreSQL no longer fails the run: the tests of the core
   connect again, a wrong password still fails at once.
+- 2026-12-24, C01. `DockerRuntime::new()` never fails, so a node starts without Docker; an ended container goes by
+  itself once its log and outputs are safe; a long pull no longer hangs the job.

@@ -65,11 +65,25 @@ moves: a correction is a new version.
   ([projections in an app](docs/guide/app.md#projections-in-an-app)).
 - `cicada-sandbox` — `cicada-sandbox door` says on stderr where it listens, so `--listen 127.0.0.1:0` can take a free
   port and you can read which one it got.
+- `cicada-containers` — `DockerRuntime::new()` never fails: it looks for Docker at its first call. A host that builds it
+  in `main` starts while Docker is stopped, and its other commands work. `connect()` still fails at once
+  ([connect to Docker](docs/guide/containers.md#connect-to-docker)).
 - `cicada-containers` — `ContainerRuntime::has_label(name, &label)` says whether a container carries a label, or `None`
   when it is missing. The default asks `list` and `inspect`.
 
 ### Changed
 
+- **BREAKING** `cicada-containers` — The container actor removes a container and its job's networks at its end, when the
+  container never started or its log and outputs are safe in the end and the store. It used to stay until `Remove`. To
+  keep every ended container, add `settings.remove_on_end = false;`. After an end that may lose something, such as
+  `runtimeErrors` or outputs that could not be collected, the container still stays until `Remove`
+  ([removal at the end](docs/guide/containers.md#removal-at-the-end),
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
+- **BREAKING** `cicada-containers` — A turn of a container actor may take one hour by default, whatever the node's
+  `--max-turn` is, so the first run of a large image works without a setting. A pull that took longer than a turn was
+  started again up to 7 times, and then the job hung without an end. If your `--max-turn` is above one hour, set the
+  job's `MAX_TURN` to it; `const MAX_TURN: Option<Duration> = None;` keeps the node's limit
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-containers` — The container actor checks its prefix label before it adopts, starts, reads, stops
   or removes a container, and leaves one without it alone. A `ContainerRuntime` of your own must keep a spec's labels,
   and find containers by them in `list` or implement `has_label`. Containers made before 0.22.1 carry no label: remove

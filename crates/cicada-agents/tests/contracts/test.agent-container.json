@@ -16,7 +16,7 @@
     },
     "Remove": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Stops the container if needed, records its end, then removes it. Send it before deleting the actor, or the\ncontainer stays. With a store and an output retention, the actor deletes the stored outputs that long after the\nremoval; deleting the actor before then leaves them in the store.",
+      "description": "Stops the container if needed, records its end, then removes it. Most ended containers are removed without it:\nthe setting `remove_on_end` says which. On a removed one it changes nothing. Send it before deleting the actor,\nor a container that is not removed yet stays. With a store and an output retention, the actor deletes the\nstored outputs that long after the removal; deleting the actor before then leaves them in the store.",
       "properties": {},
       "title": "Remove",
       "type": "object"
@@ -77,7 +77,7 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Runs the container until it ends, as `Start` does, and sends the end through `reply` to the flow run that asked,\nin the commit that records it: a flow's `Step::request` builds it, and its wait returns the [`ContainerEnd`].\nNo progress is read. A container with a route has one caller: the first `StartWithReply` saves its route; the\nsame route again only re-arms, and on an ended container sends the saved end again. Another route, or a route\non a container whose first `Start` named a target, is refused for good, and nothing is saved.\n\nKeep the run until the container is removed, as a reply to a deleted run rejects every commit that records the\nend: create the container as the run's child (`Target::child`), and send it `Remove` from the flow.",
+      "description": "Runs the container until it ends, as `Start` does, and sends the end through `reply` to the flow run that asked,\nin the commit that records it: a flow's `Step::request` builds it, and its wait returns the [`ContainerEnd`].\nNo progress is read. A container with a route has one caller: the first `StartWithReply` saves its route; the\nsame route again only re-arms, and on an ended container sends the saved end again. Another route, or a route\non a container whose first `Start` named a target, is refused for good, and nothing is saved.\n\nKeep the run until the container is removed, as a reply to a deleted run rejects every commit that records the\nend: create the container as the run's child (`Target::child`), and send it `Remove` where the flow stops\nwaiting for the end, such as in its `on_cancel`.",
       "properties": {
         "reply": {
           "$ref": "#/$defs/ReplyTo",
@@ -906,7 +906,7 @@
                 "type": "null"
               }
             ],
-            "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`). A `command` spec with an egress profile needs one too, for\nits door's image, egress network and limits only (`egress.door`, `llm.invalid`): its door has no LLM. Dropped\nby the run for a `command` spec without a profile. Build it with [`ResolvedLlm::new`]. None in a run checked\nbefore 0.37.0, whose run file names the spec's model."
+            "description": "The LLM of a `claudeCode` spec, which its run's door gives it: required for one, as the run refuses it without\n(`llm.missing`) and checks it again (`llm.invalid`). A `command` spec with an egress profile needs one too, for\nits door's image, egress network and limits only (`egress.door`, `llm.invalid`): its door has no LLM. Dropped\nby the run for a `command` spec without a profile. Build it with [`ResolvedLlm::new`], or for a `command` spec\nwith [`ResolvedLlm::door_only`]. None in a run checked before 0.37.0, whose run file names the spec's model."
           },
           "marks": {
             "$ref": "#/$defs/Marks",
@@ -999,7 +999,7 @@
         "type": "object"
       },
       "ResolvedLlm": {
-        "description": "What a Claude Code run gets of the catalog's LLM section: the door's image, the upstream, the key's secret and its\nkind, the egress network, the prices of every model of the section (the door lets through only priced models, and a\nsubagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the model\nthe agent runs, and the server tools the door lets through. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in\nthe run's journal, so a run keeps the section it started with.\n\nBuilt checked by [`ResolvedLlm::new`]; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a\nhost's policy may read one from elsewhere.",
+        "description": "What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret\nand its kind, the egress network, the prices of every model of the section (the door lets through only priced models,\nand a subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the\nmodel the agent runs, and the server tools the door lets through. Carried in\n[`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run keeps the sections it started with.\n\nBuilt checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which\nleaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's\npolicy may read one from elsewhere.",
         "properties": {
           "betas": {
             "description": "The `anthropic-beta` names the run may send.",
@@ -1052,7 +1052,7 @@
             "type": "array"
           },
           "upstream": {
-            "description": "The LLM's base URL.",
+            "description": "The LLM's base URL; empty with the door's settings alone ([`ResolvedLlm::door_only`]).",
             "type": "string"
           }
         },
@@ -1172,7 +1172,7 @@
             "description": "The Git commit to check out from one of the mounts."
           },
           "egress": {
-            "description": "The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog\nlists, through the run's door. None for no host. A `command` run with one gets a door without the LLM, which\nneeds the policy's LLM section for its settings.",
+            "description": "The egress profile, by its name in the catalog: the hosts the run may reach besides the LLM, which the catalog\nlists, through the run's door. None for no host. A `command` run with one gets a door without the LLM, which\nneeds the catalog's door section for its settings.",
             "type": [
               "string",
               "null"

@@ -46,11 +46,11 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 
 /// A [`ContainerRuntime`] over the Docker Engine API, by [bollard](https://docs.rs/bollard), without TLS.
 ///
-/// [`connect`](Self::connect) finds the daemon as the `docker` CLI does, in this order: `DOCKER_HOST`; else the CLI
-/// context `DOCKER_CONTEXT` names; else the local socket `/var/run/docker.sock` when it exists; else the
+/// [`new`](Self::new) finds the daemon at its first call, as the `docker` CLI does, in this order: `DOCKER_HOST`; else
+/// the CLI context `DOCKER_CONTEXT` names; else the local socket `/var/run/docker.sock` when it exists; else the
 /// `currentContext` of the CLI's `config.json`. A context's endpoint must be `unix://`, `tcp://` or `http://` without
-/// TLS; other setups use [`connect_to`](Self::connect_to). It needs Docker 25 or later (API 1.44) and the host's Tokio
-/// runtime.
+/// TLS; other setups use [`connect_to`](Self::connect_to). [`connect`](Self::connect) finds it at once and fails when
+/// there is none. It needs Docker 25 or later (API 1.44) and the host's Tokio runtime.
 ///
 /// - Containers are found by their exact name: Docker would also take an ID prefix, so every call inspects first,
 ///   treats another name as missing and acts on the full ID it found.
@@ -101,7 +101,8 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 ///   value. The backend logs nothing; bollard logs request bodies at `debug` under the target `bollard`, so keep that
 ///   target at `info` or above.
 pub struct DockerRuntime {
-    client: Docker,
+    /// The client of a daemon found by a constructor; `None` with [`new`](Self::new), where the first call finds it.
+    client: Option<Docker>,
     negotiated: OnceCell<Docker>,
     docker_config: Option<PathBuf>,
 }
@@ -112,8 +113,32 @@ impl fmt::Debug for DockerRuntime {
     }
 }
 
+impl Default for DockerRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DockerRuntime {
-    /// A runtime for the daemon the `docker` CLI would use, found in this order:
+    /// A runtime that finds its daemon at its first call, in the order of [`connect`](Self::connect). It never fails,
+    /// so a host builds it in `main` and every command of its binary works without Docker.
+    ///
+    /// What `connect` refuses, such as a socket that does not exist, is the error of the call instead, and the next
+    /// call looks again: a Docker started later is found. Once a call reached a daemon, the runtime stays with it. The
+    /// container actor counts these errors and backs off, as for any runtime error.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use cicada_containers::{ContainerRuntime, DockerRuntime};
+    ///
+    /// let runtime: Arc<dyn ContainerRuntime> = Arc::new(DockerRuntime::new()); // no `?`, also while Docker is stopped
+    /// ```
+    pub fn new() -> Self {
+        Self { client: None, negotiated: OnceCell::new(), docker_config: None }
+    }
+
+    /// A runtime for the daemon the `docker` CLI would use, for a host that must not start without one; any other uses
+    /// [`new`](Self::new). The daemon is found in this order:
     ///
     /// 1. `DOCKER_HOST`, when it is set.
     /// 2. The context `DOCKER_CONTEXT` names, when it is set and not empty, even when the local socket exists; the
@@ -134,9 +159,14 @@ impl DockerRuntime {
     /// `unix`, `tcp` and `http`. It never falls back to the local socket then; set `DOCKER_HOST` or use
     /// [`connect_to`](Self::connect_to).
     pub fn connect() -> Result<Self, ContainerError> {
+        Self::find_daemon().map(Self::with_client)
+    }
+
+    /// The client of the daemon [`connect`](Self::connect) describes, not yet contacted.
+    fn find_daemon() -> Result<Docker, ContainerError> {
         let docker_context = std::env::var("DOCKER_CONTEXT").ok();
         let config_dir = auth::config_dir(None);
-        Self::connect_from(&context::Inputs {
+        Self::client_from(&context::Inputs {
             docker_host: std::env::var("DOCKER_HOST").is_ok(),
             docker_context: docker_context.as_deref(),
             config_dir: config_dir.as_deref(),
@@ -144,15 +174,14 @@ impl DockerRuntime {
         })
     }
 
-    /// [`connect`](Self::connect) with what it reads from the process given as values.
-    fn connect_from(inputs: &context::Inputs<'_>) -> Result<Self, ContainerError> {
+    /// [`find_daemon`](Self::find_daemon) with what it reads from the process given as values.
+    fn client_from(inputs: &context::Inputs<'_>) -> Result<Docker, ContainerError> {
         match context::resolve(inputs)? {
             context::Endpoint::Defaults => {
-                let client = Docker::connect_with_defaults().map_err(|e| fail("connect to", "docker", &e))?;
-                Ok(Self::with_client(client))
+                Docker::connect_with_defaults().map_err(|e| fail("connect to", "docker", &e))
             }
             context::Endpoint::Context(context) => {
-                Self::connect_host(&context.host, &format!("{} of {context}", context.host))
+                Self::client_of(&context.host, &format!("{} of {context}", context.host))
             }
         }
     }
@@ -161,17 +190,16 @@ impl DockerRuntime {
     /// `tcp://host:port` or `http://host:port`. For a host that finds its daemon in a way [`connect`](Self::connect)
     /// does not, such as a TLS or `ssh` context; otherwise as `connect`, which it does not change.
     pub fn connect_to(host: &str) -> Result<Self, ContainerError> {
-        Self::connect_host(host, host)
+        Self::client_of(host, host).map(Self::with_client)
     }
 
-    /// A runtime for the daemon at `host`, whose errors name `label`.
-    fn connect_host(host: &str, label: &str) -> Result<Self, ContainerError> {
-        let client = Docker::connect_with_host(host).map_err(|e| fail("connect to", label, &e))?;
-        Ok(Self::with_client(client))
+    /// The client of the daemon at `host`, whose errors name `label`.
+    fn client_of(host: &str, label: &str) -> Result<Docker, ContainerError> {
+        Docker::connect_with_host(host).map_err(|e| fail("connect to", label, &e))
     }
 
     fn with_client(client: Docker) -> Self {
-        Self { client, negotiated: OnceCell::new(), docker_config: None }
+        Self { client: Some(client), ..Self::new() }
     }
 
     /// Reads Docker's `config.json` for a pull from `dir` instead of `DOCKER_CONFIG` or `$HOME/.docker`: for a host
@@ -181,12 +209,13 @@ impl DockerRuntime {
         self
     }
 
-    /// The client at the agreed API version; a failed agreement is not kept, so the next call tries again.
+    /// The client at the agreed API version, of the daemon found now when no constructor did; a failure is not kept, so
+    /// the next call tries again.
     async fn docker(&self) -> Result<&Docker, ContainerError> {
         self.negotiated
             .get_or_try_init(|| async {
-                let docker =
-                    self.client.clone().negotiate_version().await.map_err(|e| fail("connect to", "docker", &e))?;
+                let client = self.client.clone().map_or_else(Self::find_daemon, Ok)?;
+                let docker = client.negotiate_version().await.map_err(|e| fail("connect to", "docker", &e))?;
                 let version = docker.client_version();
                 if version < API_FLOOR {
                     return Err(ContainerError::new(
@@ -812,7 +841,7 @@ mod tests {
             config_dir: Some(dir.path()),
             socket_exists: true,
         };
-        let error = DockerRuntime::connect_from(&inputs).unwrap_err();
+        let error = DockerRuntime::client_from(&inputs).unwrap_err();
         assert_eq!(error.kind, ErrorKind::DaemonUnavailable, "{error}");
         assert!(
             error.message.starts_with(&format!("connect to {host} of context orbstack from DOCKER_CONTEXT: ")),
@@ -837,7 +866,7 @@ mod tests {
             config_dir: Some(dir.path()),
             socket_exists: false,
         };
-        let runtime = DockerRuntime::connect_from(&inputs).unwrap();
+        let runtime = DockerRuntime::with_client(DockerRuntime::client_from(&inputs).unwrap());
         let error = runtime.info().await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::DaemonUnavailable, "{error}");
         std::fs::remove_file(path).unwrap();
@@ -855,6 +884,30 @@ mod tests {
         let error = runtime.sweep(&Label::new("run", "a")).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::DaemonUnavailable);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Scenario: Docker is stopped, so its socket is gone: `new` gives a runtime, whose calls say so, where `connect`
+    /// fails. The test runs itself again with `DOCKER_HOST` set, as setting it here would need `unsafe`.
+    #[tokio::test]
+    async fn new_without_a_socket_gives_a_runtime_whose_calls_are_daemon_unavailable() {
+        let host = "unix:///nonexistent/cicada-no-docker.sock";
+        if std::env::var("DOCKER_HOST").as_deref() != Ok(host) {
+            let name = "docker::tests::new_without_a_socket_gives_a_runtime_whose_calls_are_daemon_unavailable";
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env("DOCKER_HOST", host)
+                .output()
+                .unwrap();
+            let shown = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && shown.contains("1 passed"), "{shown}");
+            return;
+        }
+        assert_eq!(DockerRuntime::connect().unwrap_err().kind, ErrorKind::DaemonUnavailable);
+        let runtime = DockerRuntime::new();
+        for _ in 0..2 {
+            let error = runtime.info().await.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::DaemonUnavailable, "{error}");
+        }
     }
 
     #[tokio::test]

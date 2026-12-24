@@ -812,7 +812,7 @@ use cicada_containers::{ContainerRuntime, DockerRuntime};
 fn app() -> Result<App, Box<dyn std::error::Error>> {
     let id = NodeIdentity::load_or_create("/var/lib/factory/placement")?;
     let config = NodeConfig { node_id: id.node_id(), ..NodeConfig::default() };
-    let runtime = Arc::new(DockerRuntime::connect()?);
+    let runtime = Arc::new(DockerRuntime::new());
     let member = PlacementMember::new(Placement::named("runners"), id, MemberSettings::new(), move || {
         let runtime = runtime.clone();
         async move {

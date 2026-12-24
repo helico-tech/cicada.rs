@@ -257,13 +257,16 @@ by several nodes is not supported ([keep outputs in a folder](guide/containers.m
 `ObjectOutputStore` on an object store that every node reaches has no such limit
 ([share outputs between nodes](guide/containers.md#share-outputs-between-nodes)).
 
-An image pull and the stop grace run inside one turn: set the job's `ContainerJob::MAX_TURN` above both. Once a job sets
-one, the node's `--max-turn` does not change that type's limit. Keep the log target
+An image pull and the stop grace run inside one turn, which may take one hour: the default of `ContainerJob::MAX_TURN`.
+The node's `--max-turn` does not change it, unless the job sets `None`. Keep the log target
 `bollard` at `info` or above, as it logs request bodies with secret environment at `debug`. The logging of
 `App` caps it there, whatever `RUST_LOG` says; an embedded host with its own subscriber puts `cicada_app::log_filter`
-on each layer that writes ([containers](guide/containers.md)). A container actor that
-ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that node. Send `Remove`
-before deleting a container actor; leftovers carry the spec's labels, so `sweep` with a label removes them, and an
+on each layer that writes ([containers](guide/containers.md)).
+
+A container actor that ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that
+node. Its container stays, and may still run, until you send `Remove`; the actor [removes most other ended
+containers](guide/containers.md#removal-at-the-end) itself. Send `Remove` before deleting an actor whose container is
+not removed yet; leftovers carry the spec's labels, so `sweep` with a label removes them, and an
 [`OrphanWatch`](guide/containers.md#find-containers-without-their-actor) reports containers whose actor is gone.
 
 A node that serves the [transcripts](guide/agents.md#reading-a-transcript) of agent runs on its own Docker holds one
@@ -278,12 +281,12 @@ egress profile, whose door is only a proxy.
 
 - **Docker 28** or later on every daemon that runs agent containers (isolated networks); the container runtime alone
   needs 25. On an older Docker a run ends `notStarted` with Docker's message.
-- **Address pools.** Each run in progress holds one network, from its create until its `Remove`, the read of `/out`
-  included. Docker's default address pools give about 30 (31 /16 and /20 subnets, minus the networks the daemon already
-  has), so they bound the runs one daemon has in progress at once; a run past them ends `notStarted` at once with
-  Docker's "all predefined address pools have been fully subnetted". Widen them with `default-address-pools` in the
-  daemon's `daemon.json`: `{"base": "10.200.0.0/16", "size": 24}` gives 256 networks, as a run needs only a few
-  addresses.
+- **Address pools.** Each run in progress holds one network, from its create until its last container is removed at its
+  end, after the read of `/out`. Docker's default address pools give about 30 (31 /16 and /20 subnets, minus the
+  networks the daemon already has), so they bound the runs one daemon has in progress at once; a run past them ends
+  `notStarted` at once with Docker's "all predefined address pools have been fully subnetted". Widen them with
+  `default-address-pools` in the daemon's `daemon.json`: `{"base": "10.200.0.0/16", "size": 24}` gives 256 networks, as
+  a run needs only a few addresses.
 - **Left networks.** A network whose removal kept failing is logged as a warning naming it and left: `docker network
   prune --filter label=cicada.agent-run` removes those no container uses.
 - **The secret store.** Every node that hosts the run type or the door type gets the same `SecretStore`, such as

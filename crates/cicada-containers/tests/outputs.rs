@@ -129,7 +129,15 @@ impl Actor for WatcherActor {
 
 type State = ContainerState<Run>;
 
+/// The settings of most tests: ended containers stay until `Remove`, so a test can look at them.
 fn settings() -> ContainerSettings {
+    let mut settings = defaults();
+    settings.remove_on_end = false;
+    settings
+}
+
+/// The default settings, which remove a container at its end.
+fn defaults() -> ContainerSettings {
     ContainerSettings::new("app-").unwrap()
 }
 
@@ -156,7 +164,7 @@ async fn harness_on(
     test
 }
 
-/// A node with `job` on `fake` and `store`, with the default settings.
+/// A node with `job` on `fake` and `store`, with [`settings`].
 async fn harness(fake: &FakeRuntime, store: &MemoryOutputStore, job: Job) -> TestActors {
     harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), settings(), job).await
 }
@@ -604,6 +612,106 @@ async fn too_many_errors_while_collecting_deliver_the_end_with_its_outcome_and_t
     assert_eq!((outputs.stored, outputs.skipped), (0, 0));
     assert_eq!(copy_outs(&fake), 3);
     assert_eq!(stored_log(&store, NAME).await, ["kept"], "the log stored before the errors stays");
+}
+
+/// Scenario: The container is removed at its end once its log and outputs are in the store, and a retention counts from
+/// there.
+#[tokio::test(start_paused = true)]
+async fn a_container_is_removed_at_its_end_after_its_log_and_outputs_are_stored() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let mut settings = defaults();
+    settings.output_retention = Some(DAY);
+    let test = harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), settings, Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.set_logs(NAME, "one\ntwo");
+    write(&fake, "/work/out/a", "abc");
+    exit(&test, &fake).await;
+
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(the_end(&test).await.1, report(1, 3, &[], None));
+    assert_eq!(stored_files(&store, NAME).await, ["/work/out/a"]);
+    assert_eq!(stored_log(&store, NAME).await, ["one", "two"]);
+    let until = cicada::time::add(test.now(), DAY).unwrap();
+    assert_eq!(test.state::<_, State>(&job).await.outputs_until, Some(until));
+
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(DAY - SECOND).await;
+    assert!(kept(&store).await, "a later `Remove` does not move it");
+    test.advance_time_by(SECOND).await;
+    assert!(!kept(&store).await);
+    assert_eq!(ends(&test).await.len(), 1);
+    assert!(test.failures().await.is_empty());
+}
+
+/// Scenario: The outputs could not be collected: the container, which holds the only copy, stays until `Remove`.
+#[tokio::test(start_paused = true)]
+async fn a_container_whose_outputs_were_not_collected_stays_until_remove() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let mut settings = defaults();
+    settings.max_errors = 2;
+    let test = harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), settings, Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.fail_always(Method::CopyOut, ErrorKind::DaemonUnavailable);
+    exit(&test, &fake).await;
+    test.advance_time_by(3600 * SECOND).await;
+    assert!(the_end(&test).await.1.error.is_some());
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Exited { code: 0 });
+
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing);
+}
+
+/// Scenario: The tail could not be read and the runtime has no `logs_since`: nobody has the log, so the container stays
+/// until `Remove`, also when the end keeps no log at all.
+#[tokio::test(start_paused = true)]
+async fn a_container_whose_log_was_neither_read_nor_stored_stays_until_remove() {
+    for log_bytes in [defaults().log_bytes, 0] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let mut settings = defaults();
+        (settings.max_errors, settings.log_bytes) = (2, log_bytes);
+        let test = harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), settings, Job::out()).await;
+        let job = started(&test, "j1").await;
+        fake.set_logs(NAME, "the only copy");
+        fake.fail_always(Method::Logs, ErrorKind::Other);
+        fake.fail_always(Method::LogsSince, ErrorKind::Unsupported);
+        exit(&test, &fake).await;
+        test.advance_time_by(3600 * SECOND).await;
+        let (ended, outputs) = the_end(&test).await;
+        assert_eq!(ended.end.logs.starts_with("(no logs: error"), log_bytes > 0, "{}", ended.end.logs);
+        assert_eq!(outputs, report(0, 0, &[], None), "the outputs themselves were collected");
+        assert!(stored_log(&store, NAME).await.is_empty());
+        assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Exited { code: 0 }, "log_bytes {log_bytes}");
+
+        test.send(&job, ContainerMsg::Remove).await;
+        test.run_until_idle().await;
+        assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing);
+    }
+}
+
+/// Scenario: An unread tail is no loss when the whole log is in the store, nor is a log the runtime can never read:
+/// the container goes at its end.
+#[tokio::test(start_paused = true)]
+async fn a_container_whose_log_is_stored_or_can_never_be_read_is_removed_at_its_end() {
+    for (logs, logs_since, stored) in [
+        (Some(ErrorKind::Other), None, vec!["a line"]),
+        (Some(ErrorKind::Unsupported), Some(ErrorKind::Unsupported), Vec::new()),
+        (None, Some(ErrorKind::Unsupported), Vec::new()),
+    ] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let mut settings = defaults();
+        settings.max_errors = 2;
+        let test = harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), settings, Job::out()).await;
+        started(&test, "j1").await;
+        fake.set_logs(NAME, "a line");
+        logs.into_iter().for_each(|kind| fake.fail_always(Method::Logs, kind));
+        logs_since.into_iter().for_each(|kind| fake.fail_always(Method::LogsSince, kind));
+        exit(&test, &fake).await;
+        test.advance_time_by(3600 * SECOND).await;
+        assert_eq!(the_end(&test).await.1, report(0, 0, &[], None));
+        assert_eq!(stored_log(&store, NAME).await, stored);
+        assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing, "{logs:?}, {logs_since:?}");
+    }
 }
 
 /// Scenario: A bad outputs path. And a runtime without `copy_out` ends the collection at once; one without

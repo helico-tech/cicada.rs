@@ -384,6 +384,36 @@ labelled every container it makes since 0.22.1, so most hosts have nothing to do
 - A container made before 0.22.1 carries no label, so its job ends in the same way, and no message removes the
   container. Send its actor `Remove` before you upgrade, or remove it by hand afterwards with `docker rm -f NAME`.
 
+**The container actor removes a container at its end**
+when nothing of it is lost by that ([removal at the end](../guide/containers.md#removal-at-the-end) says which ends).
+Before, every ended container stayed until `Remove`. To keep that, add one line where you build the settings:
+
+<!-- doctest
+@@4
+# Ok::<(), Box<dyn std::error::Error>>(())
+-->
+```rust
+use cicada_containers::ContainerSettings;
+
+let mut settings = ContainerSettings::new("ci-")?;
+settings.remove_on_end = false;
+```
+
+- Add it when your code reads a container after its end, such as with `copy_out` or `logs`, or give the actor a store
+  that [keeps its outputs](../guide/containers.md#outputs-at-the-end). A `LogArchiver` needs one of the two as well: it
+  may miss the last lines of a container that is removed at once.
+- Keep the `Remove` your code sends after the end: it changes nothing for a removed container, and removes one that
+  stayed, such as after `runtimeErrors`.
+- With an `output_retention`, the clock now starts at the end, as that is when the container is removed.
+- A container that ended before the upgrade stays until its actor gets a `Remove`.
+
+**A turn of a container actor may take one hour**, whatever the node's `--max-turn` is, when its job sets no `MAX_TURN`.
+So the pull of a large image fits, where the node's limit held before (15 minutes by default). Two cases need work:
+
+- With a `--max-turn` above one hour, such as `3h`, a longer pull or output copy is now cut off after one hour, and
+  starts again. Put your limit in the job: `const MAX_TURN: Option<Duration> = Some(Duration::from_secs(3 * 3600));`.
+- To keep the node's limit for a job, write `const MAX_TURN: Option<Duration> = None;` in it.
+
 **A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A
 request whose `Host` is a name with a dot, such as `node.example.com` or `mac.local`, gets `403`; IP addresses,
 `localhost`, the names of Compose services and names under `.internal` pass. If clients, workers or the door of an

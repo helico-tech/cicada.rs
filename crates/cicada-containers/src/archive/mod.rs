@@ -100,7 +100,8 @@ pub struct InvalidArchive(String);
 ///
 /// **Limits.** A container made before the label existed is not followed. Lines a container writes after the last
 /// read, when it is removed before the next round, are not stored, unless its actor has the store and collects them
-/// at the end.
+/// at the end: by default the actor removes a container right after its end
+/// ([`remove_on_end`](crate::ContainerSettings::remove_on_end)), so give it the store.
 ///
 /// ```
 /// use std::sync::Arc;

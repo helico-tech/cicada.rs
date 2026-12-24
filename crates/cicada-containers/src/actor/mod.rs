@@ -118,13 +118,14 @@ pub trait ContainerJob: Send + Sync + 'static {
     const VERSION: u32 = 1;
     /// The request of one container, fixed at its create and kept in its state; its schema is part of the contract.
     type Request: Serialize + DeserializeOwned + JsonSchema + Send + Sync + 'static;
-    /// The maximum duration of one turn of these actors, their [`Actor::MAX_TURN`]: it wins over the node's default
-    /// and over `--max-turn`; `None`, the default, keeps the node's default. Zero is refused when the type is
-    /// registered.
+    /// The maximum duration of one turn of these actors, their [`Actor::MAX_TURN`]: one hour by default, so that the
+    /// pull of a large image fits. It wins over the node's default and over `--max-turn`; `None` keeps the node's
+    /// default. Zero is refused when the type is registered.
     ///
     /// Two turns are long. The create step pulls a missing image, creates the container, makes its folders and copies
-    /// its inputs in, all in one turn; a stop waits up to the settings'
-    /// [`stop_grace`](ContainerSettings::stop_grace) in one turn. Set the limit above both, or stops time out too.
+    /// its inputs in, all in one turn, so a `Stop` waits until the pull is done; a stop waits up to the settings'
+    /// [`stop_grace`](ContainerSettings::stop_grace) in one turn. A limit of your own must be above both: a pull that
+    /// is cut off starts again.
     ///
     /// With a store ([`ContainerActor::with_store`]), one turn at the end copies the job's
     /// [`outputs`](Self::outputs) folder out and into the store, and each turn before it stores up to 10 000 log
@@ -150,7 +151,7 @@ pub trait ContainerJob: Send + Sync + 'static {
     ///
     /// impl ContainerJob for Tests {
     ///     const TYPE: &'static str = "ci.tests";
-    ///     const MAX_TURN: Option<Duration> = Some(Duration::from_secs(35 * 60)); // a slow pull fits one turn
+    ///     const MAX_TURN: Option<Duration> = Some(Duration::from_secs(3 * 3600)); // 80 GB over a slow line
     ///     type Request = Test;
     ///
     ///     fn spec(&self, name: &str, _: &Test) -> Result<ContainerSpec, String> {
@@ -158,9 +159,9 @@ pub trait ContainerJob: Send + Sync + 'static {
     ///     }
     /// }
     ///
-    /// assert_eq!(<ContainerActor<Tests> as Actor>::MAX_TURN, Some(Duration::from_secs(35 * 60)));
+    /// assert_eq!(<ContainerActor<Tests> as Actor>::MAX_TURN, Some(Duration::from_secs(3 * 3600)));
     /// ```
-    const MAX_TURN: Option<Duration> = None;
+    const MAX_TURN: Option<Duration> = Some(Duration::from_secs(60 * 60));
 
     /// The absolute path of the progress file in the container; `/tmp/cicada-progress` by default. When the container's
     /// `Start` names a `progressType`, the actor sets `CICADA_PROGRESS_FILE` to it in the spec, after the job's
@@ -242,8 +243,9 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// (dirs `/a/b`, file `/a`), as writing it would replace the folder and what is in it. Paths are compared without
     /// empty and `.` parts, so `/out/.` and `/out` are one. It ends so too when the runtime refuses an input
     /// (`InvalidSpec`), finds a file where a folder is asked (`Conflict` while the container is still `Created`), or
-    /// has no `make_dirs` (`Unsupported`); the created container then stays until `Remove`. Any other runtime error,
-    /// `Other` too, counts and backs off, and the next poll puts the inputs in again.
+    /// has no `make_dirs` (`Unsupported`); the created container is then
+    /// [removed](ContainerSettings::remove_on_end). Any other runtime error, `Other` too, counts and backs off, and the
+    /// next poll puts the inputs in again.
     ///
     /// Files of the actor's output store, such as an earlier container's outputs, go into [`Inputs::stored`]: the
     /// actor reads each with [`read_file`](OutputStore::read_file) after the spec and the inputs are built and before
@@ -252,8 +254,8 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// actor without a store end the container `failed` as `notStarted`, naming the file (and both sizes); any other
     /// store error counts as a runtime error and backs off. The files pass through the node's memory at each create.
     ///
-    /// Put files on the container's own file system, not on a volume: `Remove` deletes the container with its files,
-    /// while a named volume outlives it. A tmpfs is refused, as it is mounted only at start.
+    /// Put files on the container's own file system, not on a volume: they go when the container is removed, while a
+    /// named volume outlives it. A tmpfs is refused, as it is mounted only at start.
     ///
     /// Secret files that must never land on disk go into [`Inputs::secret_files`] instead: with any, the actor sets
     /// [`secret_files`](ContainerSpec::secret_files) on the job's spec and starts the container with
@@ -319,7 +321,7 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// network of that name with other flags; Docker's address pools used up) ends the container `failed` as
     /// `notStarted` at once with the runtime's message, and nothing is created; any other error counts and backs off.
     ///
-    /// After `Remove` removed the container, the actor removes each
+    /// After the actor removed the container, at its end or for a `Remove`, it removes each
     /// ([`remove_network`](ContainerRuntime::remove_network)). Several containers may share one, such as the
     /// containers of one run: a network another of them still runs on stays (`InUse`), and one already gone is
     /// `Absent`, neither an error, so the last of them removes it. The container's own removal keeps trying; once it is
@@ -329,9 +331,10 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// first to reach the maximum gets one try, and a warning when it fails. (An agent run's container and its door own
     /// one network each.)
     ///
-    /// After an `ensure_network` that answered `Conflict`, a network of that name with other flags, `Remove` still
-    /// tries to remove that network, and removes it when no running container uses it: name each network uniquely per
-    /// owner, such as after its run, so the name is never another's.
+    /// A job that ends before it got all its networks, such as after an `ensure_network` that answered `Conflict` (a
+    /// network of that name with other flags), leaves them alone at its end. A `Remove` you send still removes each
+    /// network of these names that no running container uses: name each network uniquely per owner, such as after its
+    /// run, so the name is never another's.
     ///
     /// The networks come from the request, so they are the host's part of the contract: a host that adds them to a
     /// request raises its own [`VERSION`](Self::VERSION), as for any change of its request, and [`CONTAINER_VERSION`]
@@ -537,6 +540,22 @@ pub struct ContainerSettings {
     /// as what the store holds under that name can be the other job's. A name taken after the end was recorded, or
     /// after the last failed try of a collection, is in neither: the deletion then takes the other job's outputs too.
     pub output_retention: Option<Duration>,
+    /// Whether the actor removes a container and its job's [`networks`](ContainerJob::networks) at its end, without a
+    /// `Remove`; on. A later `Remove` changes nothing. These ends remove it, once they are recorded and sent:
+    ///
+    /// - the container ran, and nothing of it is lost: the tail of its log is in the end, and with a store
+    ///   ([`ContainerActor::with_store`]) the rest of the log and the job's [`outputs`](ContainerJob::outputs) are in
+    ///   it, so [`OutputsReport::error`] is none. A log that [`logs`](ContainerRuntime::logs) can never read
+    ///   (`Unsupported`) is no loss, and of a runtime without [`logs_since`](ContainerRuntime::logs_since) the tail is
+    ///   enough;
+    /// - the container never started (`notStarted`), and the job had got its networks or has none.
+    ///
+    /// After any other end it stays until `Remove`, with its networks: `runtimeErrors`, where it may still run,
+    /// `missing`, a log that could be neither read nor stored, and outputs that were not all collected. So do the
+    /// networks of a job that was stopped before its container was created, also when an earlier try had made them.
+    /// Files the collection skipped go with the container. Turn the setting off to inspect ended containers by hand, or
+    /// when something else reads them after the end: every container then stays until `Remove`.
+    pub remove_on_end: bool,
 }
 
 impl ContainerSettings {
@@ -559,6 +578,7 @@ impl ContainerSettings {
             log_lines: 200,
             log_bytes: 16 * 1024,
             output_retention: None,
+            remove_on_end: true,
         })
     }
 
@@ -604,8 +624,9 @@ fn retry_policy() -> RetryPolicy {
 /// given the job's inputs and started, while a container of that name without the actor's [`PREFIX_LABEL`] is
 /// another's, never adopted, stopped or removed, and ends this one `failed` with the kind `notStarted`; a started one
 /// is inspected until it ends (started again while created, stopped at its deadline); for stop or remove before the
-/// end, it is stopped and inspected, and ends `stopped`, or `timedOut` past its deadline; for remove after the end, it
-/// is removed, and then its job's networks. `ImageNotFound` and `InvalidSpec` from `create`, `InvalidSpec` from
+/// end, it is stopped and inspected, and ends `stopped`, or `timedOut` past its deadline; for remove after the end,
+/// which the settings' [`remove_on_end`](ContainerSettings::remove_on_end) asks for by itself, it is removed, and then
+/// its job's networks. `ImageNotFound` and `InvalidSpec` from `create`, `InvalidSpec` from
 /// `start`, `InvalidSpec` or `Unsupported` from `start_with_files` (secret files, [`Inputs::secret_files`]), and
 /// `Unsupported`, `InvalidSpec` or `Conflict` from `ensure_network` end it `failed` at once, with the kind
 /// `notStarted`. Any other runtime error counts in a row and delays the next poll by the interval doubled per error, up
@@ -889,7 +910,7 @@ impl<J: ContainerJob> ContainerActor<J> {
             Err(reason) if phase == Phase::Collecting => {
                 return self.record_pending(turn, OutputsReport::failed(&reason)).await;
             }
-            Err(reason) => return self.refuse(turn, reason).await,
+            Err(reason) => return self.refuse(turn, reason, Log::unseen(phase)).await,
         };
         match (goal, phase) {
             (_, Phase::Collecting) => self.collect(turn, &name).await,
@@ -935,12 +956,12 @@ impl<J: ContainerJob> ContainerActor<J> {
         });
         let (mut spec, mut inputs) = match built {
             Ok(built) => built,
-            Err(reason) => return self.refuse(turn, reason).await,
+            Err(reason) => return self.refuse(turn, reason, Log::Nothing).await,
         };
         // Before anything is made, so a stored file that is gone pulls and makes nothing.
         match self.read_stored(&inputs.stored).await {
             Ok(files) => inputs.files.extend(files),
-            Err(Unread::Refused(reason)) => return self.refuse(turn, reason).await,
+            Err(Unread::Refused(reason)) => return self.refuse(turn, reason, Log::Nothing).await,
             Err(Unread::Store(error)) => return self.count(turn, "the output store", &error).await,
         }
         spec.name = name.to_owned();
@@ -958,17 +979,17 @@ impl<J: ContainerJob> ContainerActor<J> {
             if let Err(e) = self.runtime.ensure_network(network).await {
                 // A runtime without isolated networks, other flags under that name, or used-up address pools.
                 if matches!(e.kind, ErrorKind::Unsupported | ErrorKind::InvalidSpec | ErrorKind::Conflict) {
-                    return self.refuse(turn, e.to_string()).await;
+                    return self.refuse(turn, e.to_string(), Log::Nothing).await;
                 }
                 return self.error(turn, e).await;
             }
         }
         if let Err(e) = self.runtime.create(&spec).await {
             return match e.kind {
-                ErrorKind::ImageNotFound | ErrorKind::InvalidSpec => self.refuse(turn, e.to_string()).await,
+                ErrorKind::ImageNotFound | ErrorKind::InvalidSpec => self.refuse(turn, e.to_string(), Log::Never).await,
                 // Another job made a container of this name since the inspect; any other conflict is tried again.
                 ErrorKind::Conflict => match self.owns(name).await {
-                    Ok(Some(false)) => self.taken(turn, name).await,
+                    Ok(Some(false)) => self.refuse(turn, name_taken(name, &self.settings.prefix), Log::Never).await,
                     _ => self.error(turn, e).await,
                 },
                 _ => self.error(turn, e).await,
@@ -1051,7 +1072,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         with_files: bool,
     ) -> HandlerResult {
         if error.kind == ErrorKind::InvalidSpec || (with_files && error.kind == ErrorKind::Unsupported) {
-            return self.refuse(turn, error.to_string()).await;
+            return self.refuse(turn, error.to_string(), Log::Never).await;
         }
         self.error(turn, error).await
     }
@@ -1085,7 +1106,7 @@ impl<J: ContainerJob> ContainerActor<J> {
                     });
                     let secret_files = match inputs {
                         Ok(inputs) => inputs.secret_files,
-                        Err(reason) => return self.refuse(turn, reason).await,
+                        Err(reason) => return self.refuse(turn, reason, Log::Never).await,
                     };
                     if let Err(e) = self.start(name, &secret_files).await {
                         return self.start_failed(turn, e, !secret_files.is_empty()).await;
@@ -1103,19 +1124,19 @@ impl<J: ContainerJob> ContainerActor<J> {
                 arm_after(turn, self.settings.poll_interval)
             }
             ContainerStatus::Exited { code } => {
-                let Some(logs) = self.logs(turn, name).await? else { return Ok(()) };
+                let Some(log) = self.logs(turn, name).await? else { return Ok(()) };
                 self.last_progress(turn, name).await?;
                 let reason = format!("exited with code {code}");
-                self.end(turn, Outcome::Exited, None, Some(code), reason, logs, true).await
+                self.end(turn, Outcome::Exited, None, Some(code), reason, log).await
             }
             ContainerStatus::Failed { code, reason } => {
-                let Some(logs) = self.logs(turn, name).await? else { return Ok(()) };
+                let Some(log) = self.logs(turn, name).await? else { return Ok(()) };
                 self.last_progress(turn, name).await?;
                 let kind = if reason == OUT_OF_MEMORY { FailureKind::OutOfMemory } else { FailureKind::RuntimeEnded };
-                self.fail(turn, kind, code, reason, logs).await
+                self.fail(turn, kind, code, reason, log).await
             }
             ContainerStatus::Missing => {
-                self.fail(turn, FailureKind::Missing, None, WENT_MISSING.to_owned(), String::new()).await
+                self.fail(turn, FailureKind::Missing, None, WENT_MISSING.to_owned(), Log::Lost).await
             }
         }
     }
@@ -1139,9 +1160,10 @@ impl<J: ContainerJob> ContainerActor<J> {
         };
         if status == ContainerStatus::Missing {
             let reason = "stopped; no container was found".to_owned();
-            return self.end(turn, Outcome::Stopped, None, None, reason, String::new(), false).await;
+            let log = Log::unseen(turn.state().phase);
+            return self.end(turn, Outcome::Stopped, None, None, reason, log).await;
         }
-        let Some(logs) = self.logs(turn, name).await? else { return Ok(()) };
+        let Some(log) = self.logs(turn, name).await? else { return Ok(()) };
         self.last_progress(turn, name).await?;
         let now = turn.current_time();
         let (outcome, reason) = match turn.state().deadline {
@@ -1150,7 +1172,7 @@ impl<J: ContainerJob> ContainerActor<J> {
             }
             _ => (Outcome::Stopped, "stopped".to_owned()),
         };
-        self.end(turn, outcome, None, exit_code(&status), reason, logs, true).await
+        self.end(turn, outcome, None, exit_code(&status), reason, log).await
     }
 
     /// Removes an ended container if it is the actor's own, then its job's networks; with a store and an output
@@ -1248,7 +1270,7 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// The container's logs as stored, or `None` when they could not be read and the next poll is armed. A failure
     /// counts like any runtime error; at the maximum in a row the end gets `(no logs: …)` instead. `Unsupported` (a
     /// log the runtime can never read) gets `(no logs: …)` at once, not counted, as a retry cannot help.
-    async fn logs(&self, turn: &mut ContainerTurn<J>, name: &str) -> Result<Option<String>, HandlerError> {
+    async fn logs(&self, turn: &mut ContainerTurn<J>, name: &str) -> Result<Option<Log>, HandlerError> {
         let text = match self.runtime.logs(name, self.settings.log_lines).await {
             Ok(text) => text,
             Err(e) if e.kind == ErrorKind::Unsupported => format!("(no logs: {e})"),
@@ -1260,10 +1282,15 @@ impl<J: ContainerJob> ContainerActor<J> {
                     arm_after(turn, wait)?;
                     return Ok(None);
                 }
-                format!("(no logs: {e})")
+                return Ok(Some(Log::Unread(self.tail(&format!("(no logs: {e})")))));
             }
         };
-        Ok(Some(text::logs(&text, self.settings.log_lines, self.settings.log_bytes)))
+        Ok(Some(Log::Read(self.tail(&text))))
+    }
+
+    /// The end of `text` as an end keeps it: within the settings' lines and bytes.
+    fn tail(&self, text: &str) -> String {
+        text::logs(text, self.settings.log_lines, self.settings.log_bytes)
     }
 
     /// Reads the progress file once more in the turn that records an end, without a store; with one, the turn that
@@ -1330,7 +1357,7 @@ impl<J: ContainerJob> ContainerActor<J> {
             _ => false,
         };
         if refused {
-            return self.refuse(turn, error.to_string()).await;
+            return self.refuse(turn, error.to_string(), Log::Never).await;
         }
         self.error(turn, error).await
     }
@@ -1348,7 +1375,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         let errors = state.errors;
         if errors >= self.settings.max_errors && state.end.is_none() {
             let reason = format!("{what} failed {errors} times in a row: {error}");
-            return self.fail(turn, FailureKind::RuntimeErrors, None, reason, String::new()).await;
+            return self.fail(turn, FailureKind::RuntimeErrors, None, reason, Log::Lost).await;
         }
         arm_after(turn, self.settings.backoff(errors))
     }
@@ -1358,32 +1385,32 @@ impl<J: ContainerJob> ContainerActor<J> {
     async fn taken(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let reason = name_taken(name, &self.settings.prefix);
         if turn.state().phase == Phase::New {
-            return self.refuse(turn, reason).await;
+            return self.refuse(turn, reason, Log::Nothing).await;
         }
-        self.fail(turn, FailureKind::Missing, None, format!("{WENT_MISSING}: {reason}"), String::new()).await
+        self.fail(turn, FailureKind::Missing, None, format!("{WENT_MISSING}: {reason}"), Log::Lost).await
     }
 
-    /// Ends the container `failed` as `notStarted` for `reason`, without code or logs: it never ran.
-    async fn refuse(&self, turn: &mut ContainerTurn<J>, reason: String) -> HandlerResult {
-        self.fail(turn, FailureKind::NotStarted, None, reason, String::new()).await
+    /// Ends the container `failed` as `notStarted` for `reason`, without code or logs: it never ran. `log` says whether
+    /// the job had got its networks: `Never`, or `Nothing` before that.
+    async fn refuse(&self, turn: &mut ContainerTurn<J>, reason: String, log: Log) -> HandlerResult {
+        self.fail(turn, FailureKind::NotStarted, None, reason, log).await
     }
 
-    /// Ends the container `failed` with `kind`; it ran for `outOfMemory` and `runtimeEnded`.
+    /// Ends the container `failed` with `kind`.
     async fn fail(
         &self,
         turn: &mut ContainerTurn<J>,
         kind: FailureKind,
         code: Option<i64>,
         reason: String,
-        logs: String,
+        log: Log,
     ) -> HandlerResult {
-        let ran = matches!(kind, FailureKind::OutOfMemory | FailureKind::RuntimeEnded);
-        self.end(turn, Outcome::Failed, Some(kind), code, reason, logs, ran).await
+        self.end(turn, Outcome::Failed, Some(kind), code, reason, log).await
     }
 
-    /// Ends the container. `kind` is set exactly for `failed`. With a store and an end the container `ran` for, the end
-    /// is held as pending in the phase `Collecting` and a poll is armed at once; else it is recorded and sent now.
-    #[allow(clippy::too_many_arguments)]
+    /// Ends the container. `kind` is set exactly for `failed`. With a store and an end the container ran for, the end
+    /// is held as pending in the phase `Collecting` and a poll is armed at once; else it is recorded and sent now, and
+    /// `log` says whether it removes the container.
     async fn end(
         &self,
         turn: &mut ContainerTurn<J>,
@@ -1391,10 +1418,24 @@ impl<J: ContainerJob> ContainerActor<J> {
         kind: Option<FailureKind>,
         code: Option<i64>,
         reason: String,
-        logs: String,
-        ran: bool,
+        log: Log,
     ) -> HandlerResult {
-        let end = ContainerEnd { outcome, code, kind, reason: text::reason(&reason), logs, outputs: None };
+        let (ran, remove) = match &log {
+            Log::Read(_) => (true, true),
+            Log::Unread(_) => (true, false),
+            Log::Never => (false, true),
+            // Its networks, if any, are not this job's.
+            Log::Nothing => (false, self.job.networks(&turn.state().request).is_empty()),
+            Log::Lost => (false, false),
+        };
+        // The report of a pending end says that its log was not read, until the log is in the store.
+        let unread = matches!(log, Log::Unread(_)) && self.store.is_some();
+        let outputs = unread.then(|| OutputsReport::failed("the log was not read, and is not stored yet"));
+        let logs = match log {
+            Log::Read(tail) | Log::Unread(tail) => tail,
+            Log::Never | Log::Nothing | Log::Lost => String::new(),
+        };
+        let end = ContainerEnd { outcome, code, kind, reason: text::reason(&reason), logs, outputs };
         if ran && self.store.is_some() {
             let state = turn.state_mut();
             state.pending = Some(end);
@@ -1403,13 +1444,16 @@ impl<J: ContainerJob> ContainerActor<J> {
             let now = turn.current_time();
             return arm(turn, now);
         }
-        self.record(turn, end).await
+        self.record(turn, end, remove).await
     }
 
     /// Records `end`, sends it to the target or through the route in the same commit, and arms the removal when that is
-    /// the goal.
-    async fn record(&self, turn: &mut ContainerTurn<J>, end: ContainerEnd) -> HandlerResult {
+    /// the goal: `remove` makes it so, under the settings' `remove_on_end`.
+    async fn record(&self, turn: &mut ContainerTurn<J>, end: ContainerEnd, remove: bool) -> HandlerResult {
         let state = turn.state_mut();
+        if remove && self.settings.remove_on_end {
+            state.goal = Some(Goal::Remove);
+        }
         state.pending = None;
         state.end = Some(end.clone());
         state.phase = Phase::Ended;
@@ -1449,8 +1493,14 @@ impl<J: ContainerJob> ContainerActor<J> {
             Err(e) => Err(Halt::runtime(e)),
         };
         let collected = match drained {
-            Ok(true) => self.copy(turn, &*store, name).await,
-            Ok(false) => {
+            Ok(Drained::Stored) => {
+                if let Some(pending) = &mut turn.state_mut().pending {
+                    pending.outputs = None;
+                }
+                self.copy(turn, &*store, name).await
+            }
+            Ok(Drained::Skipped) => self.copy(turn, &*store, name).await,
+            Ok(Drained::More) => {
                 turn.state_mut().errors = 0;
                 let now = turn.current_time();
                 return arm(turn, now);
@@ -1477,14 +1527,14 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// Stores up to [`LOG_PAGES_PER_TURN`] pages of the log of `name` after the stored cursor with the guarded append;
-    /// true once a short page shows it drained, or when the runtime cannot read the log (`Unsupported`), which skips
-    /// it. Another writer of the same store, such as a log archiver, moves the cursor: its `Conflict` reads it again.
-    async fn drain(&self, store: &dyn OutputStore, name: &str) -> Result<bool, Halt> {
+    /// a short page shows it drained. Another writer of the same store, such as a log archiver, moves the cursor: its
+    /// `Conflict` reads it again.
+    async fn drain(&self, store: &dyn OutputStore, name: &str) -> Result<Drained, Halt> {
         let mut cursor: Option<LogCursor> = store.log_end(name).await.map_err(Halt::store)?.cursor;
         for _ in 0..LOG_PAGES_PER_TURN {
             let page = match self.runtime.logs_since(name, cursor, LOG_PAGE_LINES).await {
                 Ok(page) => page,
-                Err(e) if e.kind == ErrorKind::Unsupported => return Ok(true),
+                Err(e) if e.kind == ErrorKind::Unsupported => return Ok(Drained::Skipped),
                 Err(e) => return Err(Halt::runtime(e)),
             };
             // An empty page leaves the cursor where it was: nothing to write.
@@ -1500,10 +1550,10 @@ impl<J: ContainerJob> ContainerActor<J> {
             }
             cursor = Some(page.next);
             if page.lines.len() < LOG_PAGE_LINES as usize {
-                return Ok(true);
+                return Ok(Drained::Stored);
             }
         }
-        Ok(false)
+        Ok(Drained::More)
     }
 
     /// Copies the job's outputs of `name` out and puts each file into the store, in one turn; a file the store
@@ -1564,11 +1614,35 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.record_pending(turn, outputs).await
     }
 
-    /// Records the pending end with `outputs` and sends it.
+    /// Records the pending end with `outputs` and sends it. It removes the container when everything was collected:
+    /// not when its log was neither read nor stored.
     async fn record_pending(&self, turn: &mut ContainerTurn<J>, outputs: OutputsReport) -> HandlerResult {
         let Some(mut end) = turn.state_mut().pending.take() else { return Ok(()) };
+        let collected = outputs.error.is_none() && end.outputs.is_none();
         end.outputs = Some(outputs);
-        self.record(turn, end).await
+        self.record(turn, end, collected).await
+    }
+}
+
+/// What an end knows of the container's log, which decides whether the end is collected into a store first and whether
+/// it removes the container ([`remove_on_end`](ContainerSettings::remove_on_end)).
+enum Log {
+    /// The container ran, and this is the tail of its log, or `(no logs: …)` for a log the runtime can never read.
+    Read(String),
+    /// It ran, and its log could not be read: `(no logs: …)`. It stays, unless the collection stores the log.
+    Unread(String),
+    /// It never started, and the job had got its networks.
+    Never,
+    /// It never started, and the job may not have got its networks.
+    Nothing,
+    /// It may have run, and the runtime did not say or has it no more.
+    Lost,
+}
+
+impl Log {
+    /// The log of a container that was not found, or not looked for, in `phase`.
+    fn unseen(phase: Phase) -> Self {
+        if phase == Phase::New { Self::Nothing } else { Self::Lost }
     }
 }
 
@@ -1578,6 +1652,16 @@ enum Unread {
     Refused(String),
     /// The store failed: it counts as a runtime error.
     Store(OutputError),
+}
+
+/// How far a collecting step got with the log.
+enum Drained {
+    /// More pages are left for the next step.
+    More,
+    /// The store has all of it.
+    Stored,
+    /// The runtime cannot read it in pages (`Unsupported`).
+    Skipped,
 }
 
 /// Why a collecting step stopped early.
@@ -1640,7 +1724,7 @@ mod tests {
     #[test]
     fn the_actors_turn_limit_is_the_jobs() {
         assert_eq!(<ContainerActor<Slow> as Actor>::MAX_TURN, Some(Duration::from_secs(35 * 60)));
-        assert_eq!(<ContainerActor<Plain> as Actor>::MAX_TURN, None);
+        assert_eq!(<ContainerActor<Plain> as Actor>::MAX_TURN, Some(Duration::from_secs(60 * 60)), "a pull fits");
     }
 
     #[test]
@@ -1662,6 +1746,7 @@ mod tests {
         assert_eq!((settings.timeout, settings.stop_grace), (None, 10 * second));
         assert_eq!((settings.log_lines, settings.log_bytes), (200, 16 * 1024));
         assert_eq!(settings.output_retention, None, "kept until the host deletes them");
+        assert!(settings.remove_on_end);
     }
 
     #[test]

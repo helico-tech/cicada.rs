@@ -53,16 +53,18 @@ pub enum ContainerMsg {
     /// on a container whose first `Start` named a target, is refused for good, and nothing is saved.
     ///
     /// Keep the run until the container is removed, as a reply to a deleted run rejects every commit that records the
-    /// end: create the container as the run's child (`Target::child`), and send it `Remove` from the flow.
+    /// end: create the container as the run's child (`Target::child`), and send it `Remove` where the flow stops
+    /// waiting for the end, such as in its `on_cancel`.
     StartWithReply {
         /// The route of the end: the flow run that waits and the id of its request.
         reply: ReplyTo<ContainerEnd>,
     },
     /// Stops the container and ends it `stopped`, or `timedOut` past its deadline; one never started is never created.
     Stop,
-    /// Stops the container if needed, records its end, then removes it. Send it before deleting the actor, or the
-    /// container stays. With a store and an output retention, the actor deletes the stored outputs that long after the
-    /// removal; deleting the actor before then leaves them in the store.
+    /// Stops the container if needed, records its end, then removes it. Most ended containers are removed without it:
+    /// the setting `remove_on_end` says which. On a removed one it changes nothing. Send it before deleting the actor,
+    /// or a container that is not removed yet stays. With a store and an output retention, the actor deletes the
+    /// stored outputs that long after the removal; deleting the actor before then leaves them in the store.
     Remove,
     /// Arms a fresh poll when one was lost: due when the armed one was, or at once when that passed. Does nothing with
     /// no work left; a removed container whose stored outputs wait for their deletion has work left.
@@ -362,7 +364,8 @@ pub struct ContainerState<R> {
     pub deadline: Option<Timestamp>,
     /// The end, once recorded.
     pub end: Option<ContainerEnd>,
-    /// The end held while the container is collecting, recorded with its outputs when that is done.
+    /// The end held while the container is collecting, recorded with its outputs when that is done. Until then its
+    /// `outputs` are absent, or say that its log was neither read nor stored yet.
     pub pending: Option<ContainerEnd>,
     /// Why the end could not be sent to the target: its type is not registered or does not take the message.
     pub undelivered: Option<String>,

@@ -531,7 +531,7 @@ impl Runs for FactoryRuns {
 
 let runs = AgentRuns::<FactoryRuns>::new(
     Arc::new(Catalog::new(config)?),
-    Arc::new(DockerRuntime::connect()?),
+    Arc::new(DockerRuntime::new()),
     ContainerSettings::new("agent-")?,
     Arc::new(FolderOutputStore::new("/var/lib/factory/outputs")),
 )
@@ -631,9 +631,10 @@ actor makes it before it creates the container and removes it after it, at the r
 
 - Agent runs need Docker 28 or later (isolated networks), where the container runtime alone needs 25. On an older
   Docker the run ends `notStarted` with Docker's message.
-- Each run in progress holds one bridge network, from its create until its `Remove`, and Docker's default address
-  pools give about 30. A run past them ends `notStarted` at once with Docker's "all predefined address pools have been
-  fully subnetted" ([operations](../operations.md#containers-and-docker-placement) says how to widen them).
+- Each run in progress holds one bridge network, from its create until its last container is removed at its end, and
+  Docker's default address pools give about 30. A run past them ends `notStarted` at once with Docker's "all predefined
+  address pools have been fully subnetted" ([operations](../operations.md#containers-and-docker-placement) says how to
+  widen them).
 - A network left behind (its removal failed `max_errors` times in a row, with a warning naming it) is the operator's:
   `docker network prune --filter label=cicada.agent-run` removes those no container uses.
 
