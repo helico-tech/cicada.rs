@@ -15,6 +15,10 @@ moves: a correction is a new version.
   no client yet and is not attached to a release; [the guide](docs/guide/typescript.md) says how to try it.
 - `cicada-agents` — `Transcript::oversized_file` and `MAX_TRANSCRIPT_BYTES`: whether a run's transcript came from the
   stored log because its file was too large. Over HTTP a `notice` event says it.
+- `cicada-actors` — `PermitsMsg::Withdraw` and `PlacementMsg::Withdraw` end the request of a flow run wherever it is,
+  and are always answered. `Step::reply_to(&request)` gives the route they take. Code that uses `acquire_with` or
+  `ask_with` should send `Withdraw` where its cleanup sends `Cancel`
+  ([ADR 0111](docs/adr/0111-a-flow-withdraws-its-request-from-a-pool.md)).
 - `cicada-app` — `serve --max-body BYTES` (`CICADA_MAX_BODY`) sets the largest request body, 1 MiB by default. Raise it
   when workers over HTTP report large turns: a report over the limit gets a 413, and its message fails after five tries.
 - `cicada-app` — `HttpContext::refuse_web_pages(router)` keeps web pages out of the routes a host merges on a node with
@@ -30,6 +34,9 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-actors` — An `Update` of a scheduler with the schedule it already has leaves the armed tick
   alone. It no longer repairs a chain whose tick was purged or cancelled, and the deliveries keep their correlation id.
   Send `Start` for either; `Scheduler::ensure` does.
+- **BREAKING** `cicada-actors` — The contracts of `cicada.permits` and `cicada.placement` change, to version 2: once a
+  new node has started, older nodes claim no turns of the pools. An exhaustive `match` on `PermitsMsg` or `PlacementMsg`
+  needs an arm for `Withdraw`. See [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-agents`: `Transcript` is a struct that implements `Stream`, not an alias of a boxed stream.
   Reading it is unchanged. Code that names `Pin<Box<dyn Stream<…>>>` for it writes `Transcript`, or boxes it with
   `Box::pin`; code that made a `Transcript` of its own, as in a test, takes any `Stream` of the same items instead.
@@ -60,6 +67,10 @@ moves: a correction is a new version.
   target is gone, frees it as before.
 - `cicada-actors` — A flow run that gets a grant of a pool for a request it did not make gives it back. The request of a
   deleted run could be granted to a new run at the same address, and the pool then kept a holder that never released.
+- `cicada-actors` — A run cancelled while its request for a permit or a place waits at the pool for a retry, or after
+  the request failed for good, ends at once. It used to stay `cancelling` until the pool granted the request: for ever with
+  a paused pool or a failed request. [Upgrading](docs/how-to/upgrading.md#upgrade-to-0410) says how to end a run that
+  hangs there already.
 - `cicada-actors` — The node-down monitor no longer reports every healthy node after a store outage of two minutes or
   more. A node is reported once two good samples in a row found it silent, so about ten seconds later than before. The
   first sample of a new monitor, and the first after a gap of two minutes, reports nothing.

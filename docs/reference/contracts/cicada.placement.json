@@ -137,7 +137,7 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Asks a place for `holder` for a flow run (ADR 0091), which acts as `Ask` with the run of `reply` as the target,\nexcept as said here. Build it with [`PlacementMsg::ask_with`]. The run gets exactly one answer, as the `Reply`\nto its request: `granted` with the grant number and the node, in this commit or later from the line; `refused`\nwith its reason, in this commit; `cancelled`, when a `Cancel` takes the waiting ask out of the line; or `gone`,\nwhen its node is declared gone before it was told of its grant. It never gets `queued`, nor `gone` after its\n`granted`. A route whose run is the pool itself is refused for good; so is an ask out of bounds, built by hand:\nits run then never hears. The pool watches the run, and its deletion frees its places and takes its ask out of\nthe line. A repeat keeps the first target: a holder is answered `granted` again through it, a waiting route\ngets nothing.",
+      "description": "Asks a place for `holder` for a flow run (ADR 0091), which acts as `Ask` with the run of `reply` as the target,\nexcept as said here. Build it with [`PlacementMsg::ask_with`]. The run gets exactly one answer, as the `Reply`\nto its request: `granted` with the grant number and the node, in this commit or later from the line; `refused`\nwith its reason, in this commit; `cancelled`, when a `Withdraw` or a `Cancel` ends the ask first; or `gone`,\nwhen its node is declared gone before it was told of its grant. It never gets `queued`, nor `gone` after its\n`granted`. A route whose run is the pool itself is refused for good; so is an ask out of bounds, built by hand:\nits run then never hears. The pool watches the run, and its deletion frees its places and takes its ask out of\nthe line. A repeat keeps the first target: a holder is answered `granted` again through it, a waiting route\ngets nothing.",
       "properties": {
         "holder": {
           "description": "The holder: names this attempt, unique among the holders and waiting asks of the pool.",
@@ -170,7 +170,7 @@
     },
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead. A\nwaiting ask of a flow run is answered `cancelled` in this commit, with the headers and the correlation id of its\nask; if the run is gone, this commit is rejected and the run's deletion frees the ask.",
+      "description": "Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead, and for\nan ask the pool does not know, also one that still waits for its retry. For the ask of an actor, which needs no\nanswer; a flow run, which waits for one, sends `Withdraw`. A waiting ask of a flow run is answered `cancelled`\nin this commit, with the headers and the correlation id of its ask; if the run is gone, this commit is rejected\nand the run's deletion frees the ask.",
       "properties": {
         "holder": {
           "description": "The holder of the waiting ask.",
@@ -613,6 +613,50 @@
         "node"
       ],
       "title": "Undrain",
+      "type": "object"
+    },
+    "Withdraw": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Ends the ask of a flow run wherever it is, and always answers it (ADR 0111). In this commit, a waiting ask\nleaves the line and is answered `cancelled`; a holder is answered `granted` with its number and node, also when\nit was told before; and for an ask the pool does not know, its message is cancelled when it still waits in the\npool's mailbox, as for its retry, and the run is answered `cancelled`, so nothing is granted later. The pool\nfinds the ask by `reply`, so a run that repeated the holder id of another gets `cancelled`, never the other's\nplace. A route to the pool itself is refused for good; if the run is gone, this commit is rejected.",
+      "properties": {
+        "holder": {
+          "description": "The holder id of the ask, which the answer to an unknown one names.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The route of its `AskWithReply`: [`Step::reply_to`](crate::Step::reply_to) of the request."
+        }
+      },
+      "required": [
+        "holder",
+        "reply"
+      ],
+      "title": "Withdraw",
       "type": "object"
     }
   },
@@ -1067,5 +1111,6 @@
     "title": "PlacementState",
     "type": "object"
   },
-  "type": "cicada.placement"
+  "type": "cicada.placement",
+  "version": 2
 }

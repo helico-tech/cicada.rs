@@ -185,7 +185,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Flow join has only some replies | Open wait names several requests; `replies` holds a subset | Find the missing targets; a timed join keeps partial results when its timeout decision commits. Replies to closed joins are ignored |
 | Flow wait past deadline | Paused run or cancelled/purged/failed deadline Continue | Resume / send public Continue to decide timeout; a reply handled first can still win |
 | Flow Cancel/cleanup message failed | Older-host refusal or known rejected commit | Reread status. Upgrade all hosts/workers; resend Cancel to a running run, Continue to resume cleanup. A refused cleanup reply needs its target to resend |
-| Flow stuck in cancelling | Failed/purged/exhausted cleanup Continue, or an open cleanup wait | Fix the cause and send public Continue to replay cleanup. Another Cancel does nothing; a parked cleanup needs its reply |
+| Flow stuck in cancelling | Failed/purged/exhausted cleanup Continue, or an open cleanup wait | Fix the cause and send public Continue to replay cleanup. Another Cancel does nothing; a parked cleanup needs its reply. One that waits for a permit or a place, under `{id}:wait`: resume the pool's mailbox when it is paused, or retry the failed `Withdraw`; for a run cancelled before 0.41.0 see [upgrading](how-to/upgrading.md#upgrade-to-0410) |
 | Supervisor gave up | Child entry, state, restart limit | Correct the entry/deployment; send Start |
 | HTTP worker stops | `stopped()` error; auth, route versions, response format | Fix fatal source/protocol problem before restarting |
 

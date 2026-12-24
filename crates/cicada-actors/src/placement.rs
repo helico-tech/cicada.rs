@@ -241,7 +241,7 @@ pub enum PlacementMsg {
     /// Asks a place for `holder` for a flow run (ADR 0091), which acts as `Ask` with the run of `reply` as the target,
     /// except as said here. Build it with [`PlacementMsg::ask_with`]. The run gets exactly one answer, as the `Reply`
     /// to its request: `granted` with the grant number and the node, in this commit or later from the line; `refused`
-    /// with its reason, in this commit; `cancelled`, when a `Cancel` takes the waiting ask out of the line; or `gone`,
+    /// with its reason, in this commit; `cancelled`, when a `Withdraw` or a `Cancel` ends the ask first; or `gone`,
     /// when its node is declared gone before it was told of its grant. It never gets `queued`, nor `gone` after its
     /// `granted`. A route whose run is the pool itself is refused for good; so is an ask out of bounds, built by hand:
     /// its run then never hears. The pool watches the run, and its deletion frees its places and takes its ask out of
@@ -266,13 +266,28 @@ pub enum PlacementMsg {
         /// The grant number it releases.
         grant: u64,
     },
-    /// Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead. A
-    /// waiting ask of a flow run is answered `cancelled` in this commit, with the headers and the correlation id of its
-    /// ask; if the run is gone, this commit is rejected and the run's deletion frees the ask.
+    /// Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead, and for
+    /// an ask the pool does not know, also one that still waits for its retry. For the ask of an actor, which needs no
+    /// answer; a flow run, which waits for one, sends `Withdraw`. A waiting ask of a flow run is answered `cancelled`
+    /// in this commit, with the headers and the correlation id of its ask; if the run is gone, this commit is rejected
+    /// and the run's deletion frees the ask.
     Cancel {
         /// The holder of the waiting ask.
         #[schemars(length(min = 1, max = 200))]
         holder: String,
+    },
+    /// Ends the ask of a flow run wherever it is, and always answers it (ADR 0111). In this commit, a waiting ask
+    /// leaves the line and is answered `cancelled`; a holder is answered `granted` with its number and node, also when
+    /// it was told before; and for an ask the pool does not know, its message is cancelled when it still waits in the
+    /// pool's mailbox, as for its retry, and the run is answered `cancelled`, so nothing is granted later. The pool
+    /// finds the ask by `reply`, so a run that repeated the holder id of another gets `cancelled`, never the other's
+    /// place. A route to the pool itself is refused for good; if the run is gone, this commit is rejected.
+    Withdraw {
+        /// The holder id of the ask, which the answer to an unknown one names.
+        #[schemars(length(min = 1, max = 200))]
+        holder: String,
+        /// The route of its `AskWithReply`: [`Step::reply_to`](crate::Step::reply_to) of the request.
+        reply: ReplyTo<PlacementAnswer>,
     },
     /// Sends `holder` its `granted` answer when it still holds a place, and marks it as told; nothing otherwise. Sent
     /// by the pool to itself for a grant from the line, in a turn of its own, with a retry policy.
@@ -433,10 +448,12 @@ impl PlacementMsg {
     /// The run gets exactly one answer: `granted` with the node to pin its work to, `refused` with the reason,
     /// `cancelled`, or `gone` when the node is declared gone before the run was told of its grant. Wait for it without
     /// a deadline: a wait closed by a deadline, or lost in a join of the first, drops a later `granted`, and the run
-    /// then holds that place until it is deleted. To stop waiting, send `Cancel` and wait on the same request. In the
-    /// cleanup, ask [`Cleanup::main_reply`](crate::Cleanup::main_reply): `Open` means send `Cancel`, then wait, which
-    /// ends with `cancelled`, or with `granted` when the grant crossed the cancel; `granted` means `Release`; the other
-    /// kinds leave nothing to do. A run told of its grant hears nothing when its node is declared gone later: the pool
+    /// then holds that place until it is deleted. To stop waiting, send `Withdraw` with the request's route, which
+    /// [`Step::reply_to`](crate::Step::reply_to) gives, and wait on the same request: the pool always answers it, also
+    /// when the ask itself never reached it. In the cleanup, ask
+    /// [`Cleanup::main_reply`](crate::Cleanup::main_reply): `Open` means send `Withdraw`, then wait, which ends with
+    /// `cancelled`, or with `granted` when the grant crossed the cancel; `granted` means `Release`; the other kinds
+    /// leave nothing to do. A run told of its grant hears nothing when its node is declared gone later: the pool
     /// frees the place.
     ///
     /// Use one holder id per run instance and attempt: an ask that repeats an id in the books keeps the first target,
@@ -450,7 +467,7 @@ impl PlacementMsg {
     ///
     /// ```
     /// use cicada::prelude::*;
-    /// use cicada_actors::{Placement, PlacementAnswer, PlacementAnswerKind, PlacementMsg, Step};
+    /// use cicada_actors::{Cleanup, MainReply, Placement, PlacementAnswer, PlacementAnswerKind, PlacementMsg, Step};
     ///
     /// async fn place(step: &mut Step, id: &str) -> Result<Option<String>, HandlerError> {
     ///     let pool = Placement::named("docker");
@@ -458,6 +475,24 @@ impl PlacementMsg {
     ///     let place = step.request("place", &pool, build).await?;
     ///     let answer: PlacementAnswer = step.wait("placed", &place).await?;
     ///     Ok(answer.node.filter(|_| answer.kind == PlacementAnswerKind::Granted))
+    /// }
+    ///
+    /// async fn give_back(cleanup: &mut Cleanup, id: &str) -> HandlerResult {
+    ///     let pool = Placement::named("docker");
+    ///     let Some(place) = cleanup.main_request::<PlacementAnswer>("place")? else { return Ok(()) };
+    ///     let answer = match cleanup.main_reply(&place)? {
+    ///         MainReply::Open => {
+    ///             let reply = cleanup.reply_to(&place);
+    ///             cleanup.send("withdraw", &pool, PlacementMsg::Withdraw { holder: id.into(), reply }).await?;
+    ///             cleanup.wait("withdrawn", &place).await?
+    ///         }
+    ///         MainReply::Replied(answer) => answer,
+    ///         MainReply::Closed => return Ok(()),
+    ///     };
+    ///     if let (PlacementAnswerKind::Granted, Some(grant)) = (answer.kind, answer.grant) {
+    ///         cleanup.send("release", &pool, PlacementMsg::Release { holder: id.into(), grant }).await?;
+    ///     }
+    ///     Ok(())
     /// }
     ///
     /// assert!(PlacementMsg::ask_with("run-17", (0..33).map(|i| format!("need-{i}"))).is_err());
@@ -478,7 +513,8 @@ impl PlacementMsg {
         Ok(PlacementMsg::Release { holder, grant })
     }
 
-    /// A `Cancel` of the waiting ask of `holder`. Fails for a holder id out of bounds.
+    /// A `Cancel` of the waiting ask of `holder`, for the ask of an actor; a flow run sends `Withdraw`. Fails for a
+    /// holder id out of bounds.
     pub fn cancel(holder: impl Into<String>) -> Result<Self, InvalidPlacement> {
         let holder = holder.into();
         check_holder(&holder)?;
@@ -529,7 +565,8 @@ pub enum PlacementAnswerKind {
     /// The node of the holder's place was declared gone, with the grant number and the node: the place is no longer
     /// counted, and what ran there may still run.
     Gone,
-    /// A `Cancel` took the waiting ask of a flow run out of the line: it is never granted. Only a flow run gets it.
+    /// A `Withdraw` or a `Cancel` ended the ask of a flow run before its grant: it is never granted. Only a flow run
+    /// gets it.
     Cancelled,
 }
 
@@ -1386,6 +1423,8 @@ pub struct PlacementActor;
 impl Actor for PlacementActor {
     type Ref = Placement;
     type State = PlacementState;
+    /// 2: `Withdraw`.
+    const VERSION: u32 = 2;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: PlacementMsg) -> HandlerResult {
         let before = targets(turn.state());
@@ -1456,6 +1495,13 @@ impl Actor for PlacementActor {
                         tell(turn, &target, cancelled).await?;
                     }
                 }
+            }
+            PlacementMsg::Withdraw { holder, reply } => {
+                check_holder(&holder).map_err(HandlerError::permanent)?;
+                if &reply.run == turn.self_address() {
+                    return Err(HandlerError::permanent("a reply route's run cannot be the pool itself"));
+                }
+                withdraw(turn, holder, reply).await?;
             }
             PlacementMsg::Notify { holder } => {
                 check_holder(&holder).map_err(HandlerError::permanent)?;
@@ -1742,6 +1788,37 @@ async fn ask(
         None => refuse(turn, &ask, PlacementRefusal::LineFull).await?,
     }
     Ok(())
+}
+
+/// Ends the ask of the route `reply` and answers it in this commit: `cancelled` for a waiting one and for one not in
+/// the books, whose message is cancelled when it is still in the pool's mailbox; `granted` for a holder.
+async fn withdraw(turn: &mut Turn<PlacementActor>, holder: String, reply: ReplyTo<PlacementAnswer>) -> HandlerResult {
+    let asked =
+        |to: &ActorAddress, message: &Option<MessageId>| *to == reply.run && *message == Some(reply.request.clone());
+    let state = turn.state();
+    if let Some(i) = state.waiting.iter().position(|w| asked(&w.to, &w.reply_request)) {
+        let waiting = turn.state_mut().waiting.remove(i);
+        let cancelled = answer(turn, &waiting.holder, PlacementAnswerKind::Cancelled);
+        return tell(turn, &waiting.target(), cancelled).await;
+    }
+    if let Some(i) = state.holders.iter().position(|h| asked(&h.to, &h.reply_request)) {
+        let h = &state.holders[i];
+        let (target, answer) = (h.target(), granted(turn, &h.holder, h.grant, h.node.clone()));
+        tell(turn, &target, answer).await?;
+        turn.state_mut().holders[i].notified = true;
+        return Ok(());
+    }
+    // The pool runs one turn at a time, so an ask not in the books was handled, failed, or waits in the mailbox.
+    turn.cancel(&reply.request).map_err(HandlerError::permanent_from)?;
+    let target = AnswerTarget {
+        to: reply.run,
+        message_type: None,
+        reply_request: Some(reply.request),
+        headers: headers::kept(&turn.message().headers, turn.self_address()),
+        correlation_id: turn.message().correlation_id.clone(),
+    };
+    let cancelled = answer(turn, &holder, PlacementAnswerKind::Cancelled);
+    tell(turn, &target, cancelled).await
 }
 
 /// The grant number after `grant`; refused for good when the numbers are used up.

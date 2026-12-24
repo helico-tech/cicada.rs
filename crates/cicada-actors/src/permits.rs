@@ -91,7 +91,7 @@ pub enum PermitsMsg {
     /// Asks one permit for `request` for a flow run (ADR 0091), which acts as `Acquire` with the run of `reply` as the
     /// target, except as said here. Build it with [`PermitsMsg::acquire_with`]. The run gets exactly one answer, as
     /// the `Reply` to its request: `granted` with the grant number, in this commit or later from the queue; `refused`,
-    /// in this commit; or `cancelled`, when a `Cancel` takes the waiting request out of the queue. It never gets
+    /// in this commit; or `cancelled`, when a `Withdraw` or a `Cancel` ends the request before its grant. It never gets
     /// `queued` nor a `check`. A request whose run is the pool itself is refused for good; so is one out of bounds,
     /// built by hand: its run then never hears. The pool watches the run, and its deletion frees its permit or takes
     /// its request out of the queue. A repeat keeps the first target: a holder is answered `granted` again through it,
@@ -112,13 +112,28 @@ pub enum PermitsMsg {
         /// The grant number it releases.
         grant: u64,
     },
-    /// Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead.
-    /// A waiting request of a flow run is answered `cancelled` in this commit, with the headers and the correlation id
-    /// of its request; if the run is gone, this commit is rejected and the run's deletion frees the request.
+    /// Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead,
+    /// and for a request the pool does not know, also one that still waits for its retry. For the request of an actor,
+    /// which needs no answer; a flow run, which waits for one, sends `Withdraw`. A waiting request of a flow run is
+    /// answered `cancelled` in this commit, with the headers and the correlation id of its request; if the run is
+    /// gone, this commit is rejected and the run's deletion frees the request.
     Cancel {
         /// The request.
         #[schemars(length(min = 1, max = 200))]
         request: String,
+    },
+    /// Ends the request of a flow run wherever it is, and always answers it (ADR 0111). In this commit, a waiting
+    /// request leaves the queue and is answered `cancelled`; a holder is answered `granted` with its number, also when
+    /// it was told before; and for a request the pool does not know, its message is cancelled when it still waits in
+    /// the pool's mailbox, as for its retry, and the run is answered `cancelled`, so nothing is granted later. The
+    /// pool finds the request by `reply`, so a run that repeated the request ID of another gets `cancelled`, never the
+    /// other's grant. A route to the pool itself is refused for good; if the run is gone, this commit is rejected.
+    Withdraw {
+        /// The request, which the answer to an unknown one names.
+        #[schemars(length(min = 1, max = 200))]
+        request: String,
+        /// The route of its `AcquireWithReply`: [`Step::reply_to`](crate::Step::reply_to) of the request.
+        reply: ReplyTo<PermitNotice>,
     },
     /// Sets the capacity, 0 through 1,000; 0 pauses the pool. A growth grants to the head of the queue; a shrink
     /// revokes nothing, and new grants wait until fewer hold than the capacity.
@@ -198,8 +213,10 @@ impl PermitsMsg {
     ///
     /// The run gets exactly one answer: `granted`, `refused` or `cancelled`. Wait for it without a deadline: a wait
     /// closed by a deadline, or lost in a join of the first, drops a later `granted`, and the run then holds that
-    /// permit until it is deleted. To stop waiting, send `Cancel` and wait on the same request. In the cleanup, ask
-    /// [`Cleanup::main_reply`](crate::Cleanup::main_reply): `Open` means send `Cancel`, then wait, which ends with
+    /// permit until it is deleted. To stop waiting, send `Withdraw` with the request's route, which
+    /// [`Step::reply_to`](crate::Step::reply_to) gives, and wait on the same request: the pool always answers it, also
+    /// when the request itself never reached it. In the cleanup, ask
+    /// [`Cleanup::main_reply`](crate::Cleanup::main_reply): `Open` means send `Withdraw`, then wait, which ends with
     /// `cancelled`, or with `granted` when the grant crossed the cancel; `granted` means `Release`; `refused` and
     /// `cancelled` leave nothing to do.
     ///
@@ -232,7 +249,8 @@ impl PermitsMsg {
     ///     let Some(permit) = cleanup.main_request::<PermitNotice>("permit")? else { return Ok(()) };
     ///     let notice = match cleanup.main_reply(&permit)? {
     ///         MainReply::Open => {
-    ///             cleanup.send("withdraw", &pool, PermitsMsg::Cancel { request: id.into() }).await?;
+    ///             let reply = cleanup.reply_to(&permit);
+    ///             cleanup.send("withdraw", &pool, PermitsMsg::Withdraw { request: id.into(), reply }).await?;
     ///             cleanup.wait("withdrawn", &permit).await?
     ///         }
     ///         MainReply::Replied(notice) => notice,
@@ -268,8 +286,8 @@ pub enum PermitNoticeKind {
     /// An audit asks the request to check in: a holder whose work is confirmed stopped releases, a waiting request
     /// that gave up cancels, one still working ignores it.
     Check,
-    /// A `Cancel` took the waiting request of a flow run out of the queue: it is never granted. Only a flow run gets
-    /// it.
+    /// A `Withdraw` or a `Cancel` ended the request of a flow run before its grant: it is never granted. Only a flow
+    /// run gets it.
     Cancelled,
 }
 
@@ -542,8 +560,9 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPermits> {
 ///
 /// A flow run acquires with `AcquireWithReply` (ADR 0091): its request acts as an actor's, with the run as the target,
 /// and gets exactly one answer as the run's `Reply`, with the request's headers and correlation id: `granted`, in its
-/// commit or later through a `Notify`; `refused`; or `cancelled` in the commit of the `Cancel` that takes it out of the
-/// queue. It never gets `queued` nor a `check`. The pool watches the run of each such request with
+/// commit or later through a `Notify`; `refused`; or `cancelled` in the commit of the `Withdraw` or `Cancel` that ends
+/// it. A `Withdraw` also ends a request that still waits in the pool's mailbox for its retry (ADR 0111). The run never
+/// gets `queued` nor a `check`. The pool watches the run of each such request with
 /// [`Turn::watch_existing`](cicada::Turn::watch_existing) from the commit that first records it, and unwatches it at
 /// the end of the turn after which the run holds and waits for nothing. Its deletion frees the run's permits and takes its
 /// requests out of the queue, also when work the run started still runs; an actor's request stays unwatched. Rarely,
@@ -559,6 +578,8 @@ pub struct PermitsActor;
 impl Actor for PermitsActor {
     type Ref = Permits;
     type State = PermitsState;
+    /// 2: `Withdraw`.
+    const VERSION: u32 = 2;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: PermitsMsg) -> HandlerResult {
         let before = runs(turn.state());
@@ -590,6 +611,13 @@ impl Actor for PermitsActor {
                         tell(turn, &answer, &request, PermitNoticeKind::Cancelled, None).await?;
                     }
                 }
+            }
+            PermitsMsg::Withdraw { request, reply } => {
+                check_request(&request).map_err(HandlerError::permanent)?;
+                if &reply.run == turn.self_address() {
+                    return Err(HandlerError::permanent("a reply route's run cannot be the pool itself"));
+                }
+                withdraw(turn, request, reply).await?;
             }
             PermitsMsg::Resize { capacity } => {
                 check_capacity(capacity).map_err(HandlerError::permanent)?;
@@ -751,6 +779,35 @@ async fn acquire(
         tell(turn, &answer, &asked.request, PermitNoticeKind::Refused, None).await?;
     }
     Ok(())
+}
+
+/// Ends the request of the route `reply` and answers it in this commit: `cancelled` for a waiting one and for one not
+/// in the books, whose message is cancelled when it is still in the pool's mailbox; `granted` for a holder.
+async fn withdraw(turn: &mut Turn<PermitsActor>, request: String, reply: ReplyTo<PermitNotice>) -> HandlerResult {
+    let asked =
+        |to: &ActorAddress, message: &Option<MessageId>| *to == reply.run && *message == Some(reply.request.clone());
+    let state = turn.state();
+    if let Some(i) = state.waiting.iter().position(|w| asked(&w.to, &w.reply_request)) {
+        let waiting = turn.state_mut().waiting.remove(i);
+        return tell(turn, &waiting.answer(), &waiting.request, PermitNoticeKind::Cancelled, None).await;
+    }
+    if let Some(i) = state.holders.iter().position(|h| asked(&h.to, &h.reply_request)) {
+        let holder = &state.holders[i];
+        let (answer, request, grant) = (holder.answer(), holder.request.clone(), holder.grant);
+        tell(turn, &answer, &request, PermitNoticeKind::Granted, Some(grant)).await?;
+        turn.state_mut().holders[i].notified = true;
+        return Ok(());
+    }
+    // The pool runs one turn at a time, so a request not in the books was handled, failed, or waits in the mailbox.
+    turn.cancel(&reply.request).map_err(HandlerError::permanent_from)?;
+    let answer = Answer {
+        to: reply.run,
+        message_type: None,
+        reply_request: Some(reply.request),
+        headers: headers::kept(&turn.message().headers, turn.self_address()),
+        correlation_id: turn.message().correlation_id.clone(),
+    };
+    tell(turn, &answer, &request, PermitNoticeKind::Cancelled, None).await
 }
 
 /// The grant number after `grant`; refused for good when the numbers are used up.

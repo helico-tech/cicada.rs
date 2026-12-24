@@ -34,12 +34,12 @@ impl Pool {
         }
     }
 
-    /// The `Cancel` of the waiting request whose ID is the request message `request`.
-    fn cancel(self, request: &MessageId) -> Result<EncodedMessage, String> {
-        let request = request.to_string();
+    /// The `Withdraw` of the request message `request` of `run`, whose id is its request ID too (ADR 0111).
+    fn withdraw(self, run: &ActorAddress, request: &MessageId) -> Result<EncodedMessage, String> {
+        let (id, run, message) = (request.to_string(), run.clone(), request.clone());
         match self {
-            Pool::Permits => encode(&PermitsMsg::Cancel { request }),
-            Pool::Placement => encode(&PlacementMsg::Cancel { holder: request }),
+            Pool::Permits => encode(&PermitsMsg::Withdraw { request: id, reply: ReplyTo::new(run, message) }),
+            Pool::Placement => encode(&PlacementMsg::Withdraw { holder: id, reply: ReplyTo::new(run, message) }),
         }
     }
 
@@ -63,9 +63,21 @@ impl Pool {
     }
 }
 
-/// Gives back the grant in the reply `value` to a request the run of this turn did not make: a `Release` to the pool
-/// that sent it. The pool answered a run that was deleted, and this one took its address. Nothing for a reply of
-/// another actor and for an answer without a grant.
+/// Whether `value`, the kept reply of `target`, is a pool's `cancelled`: a later grant for that request goes back.
+pub(super) fn is_cancelled(target: &ActorAddress, value: &Value) -> bool {
+    match Pool::of(target) {
+        Some(Pool::Permits) => decode::<PermitNotice>(value).is_ok_and(|n| n.kind == PermitNoticeKind::Cancelled),
+        Some(Pool::Placement) => {
+            decode::<PlacementAnswer>(value).is_ok_and(|a| a.kind == PlacementAnswerKind::Cancelled)
+        }
+        None => false,
+    }
+}
+
+/// Gives back the grant in the reply `value`, which the run of this turn has no use for: a `Release` to the pool that
+/// sent it. Either the run did not make the request, as the pool answered a run that was deleted and this one took its
+/// address; or the request was answered `cancelled` and an operator retried it. Nothing for a reply of another actor
+/// and for an answer without a grant.
 pub(super) async fn return_grant<F: Flow>(turn: &mut Turn<FlowActor<F>>, value: &Value) -> HandlerResult {
     let Some(from) = turn.message().from.clone() else {
         return Ok(());
@@ -91,8 +103,8 @@ impl Step {
     /// Takes a permit of `pool` for this run in one call (ADR 0091): the request `id`, an `AcquireWithReply` whose
     /// request ID is the id of the request's own message, then the wait `{id}:wait` for its answer, without a
     /// deadline. It returns the pool's one answer as is, data to branch on: `granted` with its grant number, `refused`
-    /// when the queue is full, or `cancelled` when a `Cancel` took the waiting request out of the queue. It never
-    /// returns `queued` nor `check`. Pass its error on with `?`: the run parks until the answer comes.
+    /// when the queue is full, or `cancelled` when a `Withdraw` or a `Cancel` ended the request before its grant. It
+    /// never returns `queued` nor `check`. Pass its error on with `?`: the run parks until the answer comes.
     ///
     /// The request, and the messages of [`Step::release`] and [`Cleanup::give_back`], have a retry policy: a turn of
     /// the pool that fails, such as on a read of the store, runs again, up to 7 attempts over 63 seconds.
@@ -263,10 +275,11 @@ impl Cleanup {
     ///   nothing;
     /// - an answer of the main code's wait: `granted` sends a `Release` with the answer's ID and grant under
     ///   `{id}:release`; `refused`, `cancelled` and `gone` send nothing;
-    /// - no answer yet (the wait not saved, open, or its answer kept before it): a `Cancel` with the request's message
-    ///   id under `{id}:cancel`, then a wait on the main request without a deadline under `{id}:wait`, which ends with
-    ///   `cancelled`, or with `granted` when the grant crossed the cancel, or with an answer kept already; a `granted`
-    ///   one is then released under `{id}:release`;
+    /// - no answer yet (the wait not saved, open, or its answer kept before it): a `Withdraw` of the request under
+    ///   `{id}:cancel`, then a wait on the main request without a deadline under `{id}:wait`. The pool always answers
+    ///   it, also when it never handled the request (ADR 0111): the wait ends with `cancelled`, or with `granted` when
+    ///   the grant crossed the cancel, or with an answer kept already; a `granted` one is then released under
+    ///   `{id}:release`;
     /// - a closed main wait without an answer, which a take never saves: nothing.
     ///
     /// It pairs only with a `take_*` step of the same `id`. A main entry `id` that is no request to a permit or
@@ -299,7 +312,9 @@ impl Cleanup {
             MainReply::Replied(answer) => answer,
             MainReply::Closed => return Ok(()),
             MainReply::Open => {
-                self.step.send_to(&format!("{id}:cancel"), &to, Some(retry_policy()), || pool.cancel(&message))?;
+                let run = self.step.address.clone();
+                let withdraw = || pool.withdraw(&run, &message);
+                self.step.send_to(&format!("{id}:cancel"), &to, Some(retry_policy()), withdraw)?;
                 self.step.wait(&format!("{id}:wait"), &request).await?
             }
         };

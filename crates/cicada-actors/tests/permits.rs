@@ -1,15 +1,16 @@
 //! The permit pool, on virtual time with `TestActors` (ADR 0058): grants in FIFO order with fenced numbers, answers in
 //! the commit of each `Acquire`, a full queue, releases and cancels, resizes, audits, the undelivered grant that comes
 //! back, and the refusals for good. And a flow run as the caller (ADR 0091): one answer per route, no `queued` and no
-//! `check`, `cancelled` in the commit of a `Cancel`, a grant that crossed the cancel, and a deleted run that frees what
-//! it holds. And the pool steps of a flow: `Step::take_permit`, `Step::release` and `Cleanup::give_back`.
+//! `check`, `cancelled` in the commit of a `Cancel` or a `Withdraw`, a grant that crossed the cancel, and a deleted run
+//! that frees what it holds. A `Withdraw` ends a request wherever it is (ADR 0111). And the pool steps of a flow:
+//! `Step::take_permit`, `Step::release` and `Cleanup::give_back`.
 
 mod common;
 
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::runtime::ActorApi;
-use cicada::store::OutcomeStatus;
+use cicada::store::{Message, OutcomeStatus};
 use cicada::{FailureCause, WatchTarget};
 use cicada::{StopCause, Stopped};
 use cicada_actors::{
@@ -696,7 +697,7 @@ struct Need {
 }
 
 /// `agent/{run}`: a flow that acquires a permit with a reply route and returns the answer. Its cleanup withdraws an
-/// open request with `Cancel` and waits on it, and releases a grant.
+/// open request with `Withdraw` and waits on it, and releases a grant.
 struct Agent;
 
 impl Flow for Agent {
@@ -718,7 +719,10 @@ impl Flow for Agent {
         let Some(permit) = cleanup.main_request::<PermitNotice>("permit")? else { return Ok(()) };
         let notice = match cleanup.main_reply(&permit)? {
             MainReply::Open => {
-                cleanup.send("withdraw", &pool(), PermitsMsg::Cancel { request: need.request.clone() }).await?;
+                let reply = cleanup.reply_to(&permit);
+                cleanup
+                    .send("withdraw", &pool(), PermitsMsg::Withdraw { request: need.request.clone(), reply })
+                    .await?;
                 cleanup.wait("withdrawn", &permit).await?
             }
             MainReply::Replied(notice) => notice,
@@ -750,7 +754,7 @@ async fn run_state(test: &TestActors, run: &str) -> FlowState<Need, PermitNotice
 /// The kinds of every notice sent to `agent/{run}` as a `Reply`, handled or pending.
 async fn replies(test: &TestActors, run: &str) -> Vec<PermitNoticeKind> {
     let handled = test.system().outcomes(None, &format!("agent/{run}"), None, None, 500).await.unwrap().items;
-    let mut messages: Vec<cicada::store::Message> = handled.into_iter().map(|o| o.envelope).collect();
+    let mut messages: Vec<Message> = handled.into_iter().map(|o| o.envelope).collect();
     messages.extend(test.pending(&agent(run)).await);
     messages
         .into_iter()
@@ -886,7 +890,7 @@ async fn a_route_to_the_pool_itself_is_refused() {
     assert_eq!((state(&test).await, test.version(&pool()).await), (before, version));
 }
 
-/// Scenario: A cleanup withdraws. The run's `Cancel` takes its waiting request out; the cleanup's wait ends with
+/// Scenario: A cleanup withdraws. The run's `Withdraw` takes its waiting request out; the cleanup's wait ends with
 /// `cancelled`, and a later release grants it nothing.
 #[tokio::test(start_paused = true)]
 async fn a_cleanup_withdraws_a_waiting_request_and_its_wait_ends_cancelled() {
@@ -904,7 +908,8 @@ async fn a_cleanup_withdraws_a_waiting_request_and_its_wait_ends_cancelled() {
 }
 
 /// Scenario: The grant crossed the cancel. The run's `Cancel` is ahead of its grant in its mailbox: the cleanup finds
-/// the request open, its `Cancel` finds a holder, and its wait ends with `granted`, which it releases.
+/// the request open, its `Withdraw` finds a holder, and its wait ends with `granted`, which it releases. The pool
+/// answers the `Withdraw` with the same grant again, which the run ignores.
 #[tokio::test(start_paused = true)]
 async fn a_grant_that_crossed_the_cancel_reaches_the_cleanup_and_its_release_frees_it() {
     let test = node(1, 10).await;
@@ -921,7 +926,7 @@ async fn a_grant_that_crossed_the_cancel_reaches_the_cleanup_and_its_release_fre
     let closed = |e: &JournalEntry| matches!(e, JournalEntry::Wait { outcome: Some(_), .. });
     assert!(!cancelled.journal.iter().any(closed), "the main wait never closed");
     assert!(cancelled.cleanup.iter().any(closed), "the cleanup's wait took the grant");
-    assert_eq!(replies(&test, "r2").await, [Granted]);
+    assert_eq!(replies(&test, "r2").await, [Granted, Granted]);
     assert!(holders(&test).await.is_empty(), "the cleanup released grant 2");
     assert!(watched_runs(&test).await.is_empty());
 }
@@ -961,6 +966,72 @@ async fn a_cancel_of_an_actor_request_or_a_holder_sends_nothing() {
     assert_eq!(replies(&test, "r1").await, [Granted]);
     assert_eq!(notices(&test, "b").await, [(Queued, None)]);
     assert_eq!((holders(&test).await, waiting(&test).await), (vec![("r1".to_owned(), 1)], vec![]));
+}
+
+/// A `Withdraw` finds the request by its route, not by its ID: a run that repeated the ID of another run's request is
+/// answered `cancelled`, and the holder keeps its permit and hears nothing.
+#[tokio::test(start_paused = true)]
+async fn a_withdraw_leaves_the_same_request_id_of_another_run_alone() {
+    let test = node(1, 10).await;
+    start(&test, "r1", true).await;
+    let need = Need { request: "r1".into(), hold: false };
+    test.create(&agent("r2"), &FlowRun::<Agent>::initial(need)).await;
+    test.send(&agent("r2"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!(run_state(&test, "r2").await.status, FlowStatus::Running, "never answered");
+    test.send(&agent("r2"), FlowMsg::Cancel).await;
+    test.run_until_idle().await;
+    assert_eq!(run_state(&test, "r2").await.status, FlowStatus::Cancelled);
+    assert_eq!(replies(&test, "r2").await, [PermitNoticeKind::Cancelled]);
+    assert_eq!(holders(&test).await, [("r1".to_owned(), 1)]);
+    assert_eq!(replies(&test, "r1").await, [Granted, Granted], "the second for the repeat of the ID");
+}
+
+/// A `Withdraw` of a grant from the queue whose `Notify` was lost tells the run its grant and marks it as told. The
+/// answer to a request the pool does not know carries the headers and the correlation id of the `Withdraw`.
+#[tokio::test(start_paused = true)]
+async fn a_withdraw_is_always_answered() {
+    let test = node_observed(1, 10, Some(CopyHeaders::new(["work-id"]).unwrap())).await;
+    ask(&test, "a").await;
+    parked(&test, "r3").await;
+    test.send(&pool(), PermitsMsg::acquire_with("b").unwrap()(route("r3", "m1"))).await;
+    test.run_until_idle().await;
+    test.send(&pool(), PermitsMsg::Release { request: "a".into(), grant: 1 }).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the release");
+    let notify = test.pending(&pool()).await.remove(0);
+    assert_eq!(notify.message_type, "Notify");
+    test.system().cancel(&notify.id).await.unwrap();
+    assert!(!state(&test).await.holders[0].notified);
+    let withdraw =
+        |request: &str, message: &str| PermitsMsg::Withdraw { request: request.into(), reply: route("r3", message) };
+    test.send(&pool(), withdraw("b", "m1")).await;
+    let options = SendOptions::new().correlation_id("c-x").header("work-id", "x");
+    test.send_with(&pool(), withdraw("c", "m2"), options).await;
+    test.run_until_idle().await;
+    assert!(state(&test).await.holders[0].notified);
+    let pending = test.pending(&agent("r3")).await;
+    let answer = |m: &Message| {
+        let value = &m.payload["value"];
+        (m.payload["request"].clone(), value["request"].clone(), value["kind"].clone(), value["grant"].clone())
+    };
+    assert_eq!(answer(&pending[0]), ("m1".into(), "b".into(), "granted".into(), 2.into()));
+    let unknown = pending.last().unwrap();
+    assert_eq!(answer(unknown), ("m2".into(), "c".into(), "cancelled".into(), serde_json::Value::Null));
+    assert_eq!(unknown.headers.get("work-id").map(String::as_str), Some("x"));
+    assert_eq!(unknown.correlation_id.as_deref(), Some("c-x"));
+    assert!(unknown.retry.is_some(), "with the shared retry policy");
+}
+
+/// A `Withdraw` with a bad request ID, a route to the pool itself or its own message as the request is refused.
+#[tokio::test(start_paused = true)]
+async fn a_withdraw_out_of_bounds_is_refused_for_good() {
+    let test = node(1, 10).await;
+    parked(&test, "r1").await;
+    assert_refused(&test, PermitsMsg::Withdraw { request: "".into(), reply: route("r1", "m1") }).await;
+    let itself = serde_json::json!({"run": addr(&pool()), "request": "m1"});
+    let reply = serde_json::from_value(itself).unwrap();
+    assert_refused(&test, PermitsMsg::Withdraw { request: "b".into(), reply }).await;
+    assert!(test.pending(&agent("r1")).await.is_empty());
 }
 
 /// Scenario: A run deleted while it holds a permit.
@@ -1288,7 +1359,7 @@ async fn give_back_releases_a_grant_that_crossed_the_cancel() {
     assert!(holders(&test).await.is_empty(), "the cleanup released grant 2");
 }
 
-/// A run cancelled while it holds its permit releases it, with no `Cancel`.
+/// A run cancelled while it holds its permit releases it, with no `Withdraw`.
 #[tokio::test(start_paused = true)]
 async fn give_back_of_a_held_permit_releases_it_without_a_cancel() {
     let test = node(1, 10).await;
@@ -1297,7 +1368,7 @@ async fn give_back_of_a_held_permit_releases_it_without_a_cancel() {
     let cancelled = taker_state(&test, "t1").await;
     assert_eq!((cancelled.status, ids(&cancelled.cleanup)), (FlowStatus::Cancelled, vec!["permit:release"]));
     assert!(holders(&test).await.is_empty());
-    assert!(!pool_handled(&test).await.contains(&"Cancel".to_owned()));
+    assert!(!pool_handled(&test).await.contains(&"Withdraw".to_owned()));
 }
 
 /// Scenario: Released already. The main code released before the cancel: `give_back` sends nothing.
@@ -1355,6 +1426,20 @@ async fn take_unanswered(test: &TestActors, run: &str, plan: Plan) {
     test.system().resume_mailbox(&addr(&pool())).await.unwrap();
 }
 
+/// Creates the run `taker/{run}` whose request fails at the pool on every attempt; returns the request.
+async fn take_failed(test: &TestActors, run: &str) -> Message {
+    take_unanswered(test, run, Plan::default()).await;
+    let m1 = fail_next_turn::<Permits>(test, FailureCause::Node, true).await;
+    for failures in 1..7 {
+        test.system().pause_mailbox(&addr(&pool())).await.unwrap();
+        test.advance_time_by(secs(1 << (failures - 1))).await;
+        test.system().resume_mailbox(&addr(&pool())).await.unwrap();
+        assert_eq!(fail_next_turn::<Permits>(test, FailureCause::Node, true).await.id, m1.id);
+    }
+    assert_eq!(status(test, &m1).await, Some(OutcomeStatus::Failed));
+    m1
+}
+
 /// The pool's turn fails once with a store error while a flow takes a permit: the request's retry grants it.
 #[tokio::test(start_paused = true)]
 async fn take_permit_gets_its_permit_after_a_store_error_in_the_pools_turn() {
@@ -1370,21 +1455,113 @@ async fn take_permit_gets_its_permit_after_a_store_error_in_the_pools_turn() {
     assert_eq!(holders(&test).await, [(request.id.to_string(), 1)]);
 }
 
-/// The same failure, then the run is cancelled before the retry, so its `Cancel` finds no request at the pool: the
-/// cleanup's wait gets the grant of the retry and releases it.
-#[tokio::test(start_paused = true)]
-async fn give_back_of_a_permit_completes_after_a_store_error_in_the_pools_turn() {
-    let test = node(1, 10).await;
-    take_unanswered(&test, "t1", Plan::default()).await;
-    fail_next_turn::<Permits>(&test, FailureCause::Node, true).await;
-    cancel_taker(&test, "t1").await;
-    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Cancelling);
-    test.advance_time_by(secs(1)).await;
-    assert_eq!(taker_state(&test, "t1").await.status, FlowStatus::Cancelled);
-    assert!(holders(&test).await.is_empty() && waiting(&test).await.is_empty());
+/// The capacity of a pool that is free, full with the request `a`, or paused, and the pool itself.
+async fn free_full_and_paused() -> [(u32, TestActors); 3] {
+    let full = node(1, 10).await;
+    ask(&full, "a").await;
+    [(2, node(2, 10).await), (1, full), (0, node(0, 10).await)]
 }
 
-/// The `Release` of the main code, and the `Cancel` and the `Release` of the cleanup, are tried again after a store
+/// Lets every attempt of the request `m1` of `taker/{run}` pass, and checks that it ended as `ended`, that the pool
+/// has nothing for the run and that it granted nothing meanwhile, also with room for one more.
+async fn assert_withdrawn(test: &TestActors, run: &str, m1: &Message, ended: OutcomeStatus, capacity: u32) {
+    let cancelled = taker_state(test, run).await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled, "capacity {capacity}, without waiting for the retry");
+    assert_eq!(ids(&cancelled.cleanup), ["permit:cancel", "permit:wait"], "nothing to release");
+    let grants = state(test).await.next_grant;
+    test.send(&pool(), PermitsMsg::Resize { capacity: capacity + 1 }).await;
+    test.advance_time_by(secs(100)).await;
+    assert_eq!(status(test, m1).await, Some(ended), "capacity {capacity}: it can no longer be claimed");
+    assert!(test.pending(&pool()).await.is_empty() && waiting(test).await.is_empty(), "capacity {capacity}");
+    assert!(state(test).await.holders.iter().all(|h| h.request == "a"), "capacity {capacity}");
+    assert_eq!(state(test).await.next_grant, grants, "capacity {capacity}: never granted");
+    assert_eq!(taker_state(test, run).await.status, FlowStatus::Cancelled);
+}
+
+/// The run is cancelled while its request waits at the pool for its retry after a store error. The `Withdraw` ends the
+/// request, so the run ends at once and nothing is granted to it later, with a free, a full and a paused pool.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_request_that_waits_for_its_retry_ends_at_once() {
+    for (capacity, test) in free_full_and_paused().await {
+        take_unanswered(&test, "t1", Plan::default()).await;
+        let m1 = fail_next_turn::<Permits>(&test, FailureCause::Node, true).await;
+        assert_eq!(status(&test, &m1).await, None, "pending again");
+        cancel_taker(&test, "t1").await;
+        assert_withdrawn(&test, "t1", &m1, OutcomeStatus::Cancelled, capacity).await;
+    }
+}
+
+/// The run is cancelled after its request failed on all 7 attempts, so the pool never answers it: the run ends too.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_request_that_failed_on_every_attempt_ends_at_once() {
+    for (capacity, test) in free_full_and_paused().await {
+        let m1 = take_failed(&test, "t1").await;
+        cancel_taker(&test, "t1").await;
+        assert_withdrawn(&test, "t1", &m1, OutcomeStatus::Failed, capacity).await;
+    }
+}
+
+/// An operator retries the failed request of a run that has ended since: the run made that request, and got
+/// `cancelled` for it, so it gives the grant of the copy back.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_gives_back_a_grant_for_the_request_it_withdrew() {
+    let test = node(1, 10).await;
+    let m1 = take_failed(&test, "t1").await;
+    cancel_taker(&test, "t1").await;
+    let version = test.version(&taker("t1")).await;
+    test.system().retry_message(&m1.id).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(state(&test).await.next_grant, 2, "the copy was granted");
+    assert!(holders(&test).await.is_empty());
+    assert_eq!(test.version(&taker("t1")).await, version, "the run is unchanged");
+
+    // From the queue.
+    let m2 = take_failed(&test, "t2").await;
+    cancel_taker(&test, "t2").await;
+    ask(&test, "a").await;
+    test.system().retry_message(&m2.id).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(waiting(&test).await, [m2.id.to_string()]);
+    release(&test, "a", 2).await;
+    assert_eq!(state(&test).await.next_grant, 4, "the copy was granted from the queue");
+    assert!(holders(&test).await.is_empty());
+}
+
+/// A run of the release before, cancelled while its request waits at the pool: its cleanup saved a `Cancel` under
+/// `permit:cancel`, which found no request. The cleanup replays and waits, and the `Withdraw` of the upgrade guide,
+/// which an operator sends, ends it.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_journal_from_before_withdraw_replays_and_an_operators_withdraw_ends_it() {
+    let test = node(0, 10).await;
+    let old: FlowState<Plan, Option<PermitNotice>> = serde_json::from_value(serde_json::json!({
+        "input": {}, "status": "cancelling",
+        "journal": [
+            {"kind": "send", "id": "permit", "to": "cicada.permits/builds", "message": "m1", "reply": true},
+            {"kind": "wait", "id": "permit:wait", "requests": ["m1"], "mode": "all"}],
+        "cleanup": [{"kind": "send", "id": "permit:cancel", "to": "cicada.permits/builds", "message": "m2"}]
+    }))
+    .unwrap();
+    test.create(&taker("t1"), &old).await;
+    test.send(&taker("t1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let replayed = taker_state(&test, "t1").await;
+    assert_eq!(
+        (replayed.status, ids(&replayed.cleanup)),
+        (FlowStatus::Cancelling, vec!["permit:cancel", "permit:wait"])
+    );
+
+    let withdraw =
+        serde_json::json!({"type": "Withdraw", "request": "m1", "reply": {"run": "taker/t1", "request": "m1"}});
+    test.send(&pool(), serde_json::from_value::<PermitsMsg>(withdraw).unwrap()).await;
+    test.run_until_idle().await;
+    let cancelled = taker_state(&test, "t1").await;
+    assert_eq!(
+        (cancelled.status, ids(&cancelled.cleanup)),
+        (FlowStatus::Cancelled, vec!["permit:cancel", "permit:wait"])
+    );
+}
+
+/// The `Release` of the main code, and the `Withdraw` and the `Release` of the cleanup, are tried again after a store
 /// error in the pool's turn.
 #[tokio::test(start_paused = true)]
 async fn release_and_give_back_of_a_permit_survive_a_store_error_in_the_pools_turn() {
@@ -1397,7 +1574,7 @@ async fn release_and_give_back_of_a_permit_survive_a_store_error_in_the_pools_tu
     system.pause_mailbox(&paused).await.unwrap();
     cancel_taker(&test, "t2").await;
     system.resume_mailbox(&paused).await.unwrap();
-    assert_eq!(fail_next_turn::<Permits>(&test, FailureCause::Node, true).await.message_type, "Cancel");
+    assert_eq!(fail_next_turn::<Permits>(&test, FailureCause::Node, true).await.message_type, "Withdraw");
     test.advance_time_by(secs(1)).await;
     assert_eq!(taker_state(&test, "t2").await.status, FlowStatus::Cancelled);
     assert!(waiting(&test).await.is_empty());

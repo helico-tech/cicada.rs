@@ -237,11 +237,13 @@ fn a_changed_reference_at_the_same_version_fails_with_update_and_stays() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
-/// The ready-made actors keep version 1 and base version 0 until their contract changes.
+/// The ready-made actors have version 1 and base version 0, and both pools version 2, for `Withdraw` (ADR 0111).
 #[test]
-fn the_ready_made_actors_have_version_1() {
+fn the_ready_made_actors_have_version_1_and_the_pools_version_2() {
     for contract in the_thirteen_contracts() {
-        assert_eq!((contract.version(), contract.base_version()), (1, 0), "{}", contract.type_name());
+        let name = contract.type_name().as_str();
+        let version = if matches!(name, "cicada.permits" | "cicada.placement") { 2 } else { 1 };
+        assert_eq!((contract.version(), contract.base_version()), (version, 0), "{name}");
     }
 }
 
@@ -548,6 +550,10 @@ fn the_permit_messages_and_notices_are_written_in_camel_case_and_pass_their_samp
             PermitsMsg::acquire_with("r1-1").unwrap()(route("agent/r1", "m1")),
             json!({"type": "AcquireWithReply", "request": "r1-1", "reply": {"run": "agent/r1", "request": "m1"}}),
         ),
+        (
+            PermitsMsg::Withdraw { request: "r1-1".into(), reply: route("agent/r1", "m1") },
+            json!({"type": "Withdraw", "request": "r1-1", "reply": {"run": "agent/r1", "request": "m1"}}),
+        ),
     ];
     for (message, written) in permits {
         assert_eq!(json_of(&message), written);
@@ -567,6 +573,7 @@ fn the_permit_messages_and_notices_are_written_in_camel_case_and_pass_their_samp
         ("AcquireWithReply", json!({"request": "r1-1"})),
         ("AcquireWithReply", json!({"request": "r1-1", "reply": {"run": "agent/r1"}})),
         ("AcquireWithReply", json!({"reply": {"run": "agent/r1", "request": "m1"}})),
+        ("Withdraw", json!({"request": "r1-1"})),
     ] {
         assert!(cicada::message::decode::<PermitsMsg>(message_type, &invalid).is_err(), "{message_type} {invalid}");
     }
@@ -787,6 +794,10 @@ fn the_placement_messages_and_notices_are_written_in_camel_case_and_pass_their_s
             json!({"type": "AskWithReply", "holder": "run-17", "needs": ["arm64", "docker"],
                 "reply": {"run": "seeker/r1", "request": "m1"}}),
         ),
+        (
+            PlacementMsg::Withdraw { holder: "run-17".into(), reply: route("seeker/r1", "m1") },
+            json!({"type": "Withdraw", "holder": "run-17", "reply": {"run": "seeker/r1", "request": "m1"}}),
+        ),
     ];
     for (message, written) in placement {
         assert_eq!(json_of(&message), written);
@@ -830,6 +841,7 @@ fn the_placement_messages_and_notices_are_written_in_camel_case_and_pass_their_s
         ("AskWithReply", json!({"holder": "run-17", "needs": []})),
         ("AskWithReply", json!({"holder": "run-17", "needs": [], "reply": {"request": "m1"}})),
         ("AskWithReply", json!({"needs": [], "reply": {"run": "seeker/r1", "request": "m1"}})),
+        ("Withdraw", json!({"holder": "run-17"})),
     ] {
         assert!(cicada::message::decode::<PlacementMsg>(message_type, &invalid).is_err(), "{message_type} {invalid}");
     }

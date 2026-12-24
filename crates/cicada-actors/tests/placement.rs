@@ -2183,7 +2183,7 @@ struct Want {
 }
 
 /// `seeker/{run}`: a flow that asks the pool for a place with a reply route and returns the answer. Its cleanup
-/// withdraws an open ask with `Cancel` and waits on it, and releases a grant.
+/// withdraws an open ask with `Withdraw` and waits on it, and releases a grant.
 struct Seeker;
 
 impl Flow for Seeker {
@@ -2205,7 +2205,9 @@ impl Flow for Seeker {
         let Some(place) = cleanup.main_request::<PlacementAnswer>("place")? else { return Ok(()) };
         let answer = match cleanup.main_reply(&place)? {
             MainReply::Open => {
-                cleanup.send("withdraw", &pool(), PlacementMsg::cancel(&want.holder)?).await?;
+                let reply = cleanup.reply_to(&place);
+                let withdraw = PlacementMsg::Withdraw { holder: want.holder.clone(), reply };
+                cleanup.send("withdraw", &pool(), withdraw).await?;
                 cleanup.wait("withdrawn", &place).await?
             }
             MainReply::Replied(answer) => answer,
@@ -2386,8 +2388,32 @@ async fn a_place_granted_across_the_cancel_reaches_the_cleanup_and_its_release_f
     test.system().resume_mailbox(&addr(&seeker("s2"))).await.unwrap();
     test.run_until_idle().await;
     assert_eq!(seeker_state(&test, "s2").await.status, FlowStatus::Cancelled);
-    assert_eq!(route_answers(&test, "s2").await, [granted(2, "mac-1")]);
+    let twice = [granted(2, "mac-1"), granted(2, "mac-1")];
+    assert_eq!(route_answers(&test, "s2").await, twice, "the second answers the `Withdraw`; the run ignores it");
     assert!(holders(&test).await.is_empty(), "the cleanup released grant 2");
+}
+
+/// A `Withdraw` finds the ask by its route, not by its holder id: a run that repeated the id of another run's ask is
+/// answered `cancelled`, and the holder keeps its place. One out of bounds or with a route to the pool is refused.
+#[tokio::test(start_paused = true)]
+async fn a_withdraw_leaves_the_same_holder_id_of_another_run_alone() {
+    let test = node().await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    seek(&test, "s1", &["arm64"], true).await;
+    parked_seeker(&test, "s2").await;
+    test.send(&pool(), PlacementMsg::Withdraw { holder: "s1".into(), reply: seeker_route("s2", "m1") }).await;
+    test.run_until_idle().await;
+    assert_eq!(route_answers(&test, "s2").await, [CANCELLED]);
+    assert_eq!(holders(&test).await, [holder("s1", 1, "mac-1")]);
+
+    let (before, version) = (held(&test).await, test.version(&pool()).await);
+    let itself = serde_json::from_value(json!({"run": addr(&pool()), "request": "m1"})).unwrap();
+    for (holder, reply) in [("", seeker_route("s2", "m1")), ("s3", itself)] {
+        test.send(&pool(), PlacementMsg::Withdraw { holder: holder.into(), reply }).await;
+        test.run_until_idle().await;
+        assert_eq!(failed(&test).await.last(), Some(&("Withdraw".to_owned(), FailureCause::Refused)));
+    }
+    assert_eq!((held(&test).await, test.version(&pool()).await), (before, version));
 }
 
 /// Scenario: A cancelled route (a place). The answer carries the ask's headers and correlation id, not the `Cancel`'s.
@@ -2627,7 +2653,7 @@ async fn release_of_a_place_frees_it_for_the_line() {
     assert_eq!(holders(&test).await, [holder("r2", 2, "mac-1")]);
 }
 
-/// Scenario: Held when cancelled. The place is released, and no `Cancel` is sent.
+/// Scenario: Held when cancelled. The place is released, and no `Withdraw` is sent.
 #[tokio::test(start_paused = true)]
 async fn give_back_of_a_held_place_releases_it_without_a_cancel() {
     let test = node().await;
@@ -2638,7 +2664,7 @@ async fn give_back_of_a_held_place_releases_it_without_a_cancel() {
     let cancelled = placer_state(&test, "p1").await;
     assert_eq!((cancelled.status, entry_ids(&cancelled.cleanup)), (FlowStatus::Cancelled, vec!["place:release"]));
     assert!(holders(&test).await.is_empty());
-    assert!(!pool_handled(&test).await.contains(&"Cancel".to_owned()));
+    assert!(!pool_handled(&test).await.contains(&"Withdraw".to_owned()));
 }
 
 /// Scenario: A gone place. `take_place` returned `gone`; the cancelled run's `give_back` sends nothing.
@@ -2751,21 +2777,124 @@ async fn take_place_gets_its_place_after_a_store_error_in_the_pools_turn() {
     assert_eq!(holders(&test).await, [holder(ask.id.as_str(), 1, "mac-1")]);
 }
 
-/// The same failure, then the run is cancelled before the retry, so its `Cancel` finds no ask at the pool: the
-/// cleanup's wait gets the grant of the retry and releases it.
-#[tokio::test(start_paused = true)]
-async fn give_back_of_a_place_completes_after_a_store_error_in_the_pools_turn() {
-    let test = one_place().await;
-    place_unanswered(&test, "p1", spot(&["arm64"], 0, false)).await;
-    fail_next_turn::<Placement>(&test, FailureCause::Node, true).await;
-    cancel_placer(&test, "p1").await;
-    assert_eq!(placer_state(&test, "p1").await.status, FlowStatus::Cancelling);
-    test.advance_time_by(secs(1)).await;
-    assert_eq!(placer_state(&test, "p1").await.status, FlowStatus::Cancelled);
-    assert!(holders(&test).await.is_empty() && line(&test).await.is_empty());
+/// A pool with a free place, one whose place `r1` holds, and one that places nothing, its only node draining.
+async fn free_full_and_paused() -> [(&'static str, TestActors); 3] {
+    let (free, full, paused) = (one_place().await, one_place().await, one_place().await);
+    ask(&full, "r1", &["arm64"]).await;
+    paused.send(&pool(), PlacementMsg::drain("mac-1").unwrap()).await;
+    paused.run_until_idle().await;
+    [("free", free), ("full", full), ("paused", paused)]
 }
 
-/// The `Release` of the main code, and the `Cancel` and the `Release` of the cleanup, are tried again after a store
+/// Creates the run `placer/{run}` whose ask fails at the pool on every attempt; returns the ask.
+async fn place_failed(test: &TestActors, run: &str) -> Message {
+    place_unanswered(test, run, spot(&["arm64"], 0, false)).await;
+    let m1 = fail_next_turn::<Placement>(test, FailureCause::Node, true).await;
+    for failures in 1..7 {
+        test.system().pause_mailbox(&addr(&pool())).await.unwrap();
+        test.advance_time_by(secs(1 << (failures - 1))).await;
+        test.system().resume_mailbox(&addr(&pool())).await.unwrap();
+        assert_eq!(fail_next_turn::<Placement>(test, FailureCause::Node, true).await.id, m1.id);
+    }
+    assert_eq!(status(test, &m1).await, Some(OutcomeStatus::Failed));
+    m1
+}
+
+/// Lets every attempt of the ask `m1` of `placer/{run}` pass, and checks that it ended as `ended`, that the pool has
+/// nothing for the run and that it granted nothing meanwhile, also with room for more.
+async fn assert_withdrawn(test: &TestActors, run: &str, m1: &Message, ended: OutcomeStatus, what: &str) {
+    let cancelled = placer_state(test, run).await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled, "{what}, without waiting for the retry");
+    assert_eq!(entry_ids(&cancelled.cleanup), ["place:cancel", "place:wait"], "nothing to release");
+    let grants = held(test).await.next_grant;
+    offer(test, "mac-2", &["arm64"], 2).await;
+    test.advance_time_by(secs(100)).await;
+    assert_eq!(status(test, m1).await, Some(ended), "{what}: it can no longer be claimed");
+    let asks = test.pending(&pool()).await.into_iter().filter(|m| m.message_type != "Check").count();
+    assert_eq!((asks, line(test).await.len()), (0, 0), "{what}");
+    assert!(held(test).await.holders.iter().all(|h| h.holder == "r1"), "{what}");
+    assert_eq!(held(test).await.next_grant, grants, "{what}: never granted");
+    assert_eq!(placer_state(test, run).await.status, FlowStatus::Cancelled);
+}
+
+/// The run is cancelled while its ask waits at the pool for its retry after a store error. The `Withdraw` ends the
+/// ask, so the run ends at once and nothing is granted to it later, with a free, a full and a paused pool.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_an_ask_that_waits_for_its_retry_ends_at_once() {
+    for (what, test) in free_full_and_paused().await {
+        place_unanswered(&test, "p1", spot(&["arm64"], 0, false)).await;
+        let m1 = fail_next_turn::<Placement>(&test, FailureCause::Node, true).await;
+        assert_eq!(status(&test, &m1).await, None, "pending again");
+        cancel_placer(&test, "p1").await;
+        assert_withdrawn(&test, "p1", &m1, OutcomeStatus::Cancelled, what).await;
+    }
+}
+
+/// The run is cancelled after its ask failed on all 7 attempts, so the pool never answers it: the run ends too.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_an_ask_that_failed_on_every_attempt_ends_at_once() {
+    for (what, test) in free_full_and_paused().await {
+        let m1 = place_failed(&test, "p1").await;
+        cancel_placer(&test, "p1").await;
+        assert_withdrawn(&test, "p1", &m1, OutcomeStatus::Failed, what).await;
+    }
+}
+
+/// `give_back` of an ask in the line takes it out, and its wait ends `cancelled`.
+#[tokio::test(start_paused = true)]
+async fn give_back_of_a_waiting_ask_cancels_it_and_releases_nothing() {
+    let test = one_place().await;
+    ask(&test, "r1", &["arm64"]).await;
+    place(&test, "p1", spot(&["arm64"], 0, false)).await;
+    cancel_placer(&test, "p1").await;
+    let cancelled = placer_state(&test, "p1").await;
+    assert_eq!(cancelled.status, FlowStatus::Cancelled);
+    assert_eq!(entry_ids(&cancelled.cleanup), ["place:cancel", "place:wait"]);
+    release(&test, "r1", 1).await;
+    assert!(holders(&test).await.is_empty() && line(&test).await.is_empty(), "never granted");
+}
+
+/// An operator retries the failed ask of a run that has ended since: the run got `cancelled` for it, so it gives the
+/// grant of the copy back.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_gives_back_a_place_for_the_ask_it_withdrew() {
+    let test = one_place().await;
+    let m1 = place_failed(&test, "p1").await;
+    cancel_placer(&test, "p1").await;
+    test.system().retry_message(&m1.id).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(held(&test).await.next_grant, 2, "the copy was granted");
+    assert!(holders(&test).await.is_empty());
+}
+
+/// A run of the release before, whose cleanup saved a `Cancel` under `place:cancel` that found no ask: the cleanup
+/// replays and waits, and the `Withdraw` of the upgrade guide, which an operator sends, ends it.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_journal_from_before_withdraw_replays_and_an_operators_withdraw_ends_it() {
+    let test = one_place().await;
+    let old: FlowState<Spot, PlacementAnswer> = serde_json::from_value(json!({
+        "input": {}, "status": "cancelling",
+        "journal": [
+            {"kind": "send", "id": "place", "to": "cicada.placement/runners", "message": "m1", "reply": true},
+            {"kind": "wait", "id": "place:wait", "requests": ["m1"], "mode": "all"}],
+        "cleanup": [{"kind": "send", "id": "place:cancel", "to": "cicada.placement/runners", "message": "m2"}]
+    }))
+    .unwrap();
+    test.create(&placer("p1"), &old).await;
+    test.send(&placer("p1"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    let replayed = placer_state(&test, "p1").await;
+    let both = vec!["place:cancel", "place:wait"];
+    assert_eq!((replayed.status, entry_ids(&replayed.cleanup)), (FlowStatus::Cancelling, both.clone()));
+
+    let withdraw = json!({"type": "Withdraw", "holder": "m1", "reply": {"run": "placer/p1", "request": "m1"}});
+    test.send(&pool(), serde_json::from_value::<PlacementMsg>(withdraw).unwrap()).await;
+    test.run_until_idle().await;
+    let cancelled = placer_state(&test, "p1").await;
+    assert_eq!((cancelled.status, entry_ids(&cancelled.cleanup)), (FlowStatus::Cancelled, both));
+}
+
+/// The `Release` of the main code, and the `Withdraw` and the `Release` of the cleanup, are tried again after a store
 /// error in the pool's turn.
 #[tokio::test(start_paused = true)]
 async fn release_and_give_back_of_a_place_survive_a_store_error_in_the_pools_turn() {
@@ -2778,7 +2907,7 @@ async fn release_and_give_back_of_a_place_survive_a_store_error_in_the_pools_tur
     system.pause_mailbox(&paused).await.unwrap();
     cancel_placer(&test, "p2").await;
     system.resume_mailbox(&paused).await.unwrap();
-    assert_eq!(fail_next_turn::<Placement>(&test, FailureCause::Node, true).await.message_type, "Cancel");
+    assert_eq!(fail_next_turn::<Placement>(&test, FailureCause::Node, true).await.message_type, "Withdraw");
     test.advance_time_by(secs(1)).await;
     assert_eq!(placer_state(&test, "p2").await.status, FlowStatus::Cancelled);
     assert!(line(&test).await.is_empty());

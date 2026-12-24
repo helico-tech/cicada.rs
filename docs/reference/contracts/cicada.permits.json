@@ -54,7 +54,7 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Asks one permit for `request` for a flow run (ADR 0091), which acts as `Acquire` with the run of `reply` as the\ntarget, except as said here. Build it with [`PermitsMsg::acquire_with`]. The run gets exactly one answer, as\nthe `Reply` to its request: `granted` with the grant number, in this commit or later from the queue; `refused`,\nin this commit; or `cancelled`, when a `Cancel` takes the waiting request out of the queue. It never gets\n`queued` nor a `check`. A request whose run is the pool itself is refused for good; so is one out of bounds,\nbuilt by hand: its run then never hears. The pool watches the run, and its deletion frees its permit or takes\nits request out of the queue. A repeat keeps the first target: a holder is answered `granted` again through it,\na waiting route gets nothing.",
+      "description": "Asks one permit for `request` for a flow run (ADR 0091), which acts as `Acquire` with the run of `reply` as the\ntarget, except as said here. Build it with [`PermitsMsg::acquire_with`]. The run gets exactly one answer, as\nthe `Reply` to its request: `granted` with the grant number, in this commit or later from the queue; `refused`,\nin this commit; or `cancelled`, when a `Withdraw` or a `Cancel` ends the request before its grant. It never gets\n`queued` nor a `check`. A request whose run is the pool itself is refused for good; so is one out of bounds,\nbuilt by hand: its run then never hears. The pool watches the run, and its deletion frees its permit or takes\nits request out of the queue. A repeat keeps the first target: a holder is answered `granted` again through it,\na waiting route gets nothing.",
       "properties": {
         "reply": {
           "$ref": "#/$defs/ReplyTo",
@@ -83,7 +83,7 @@
     },
     "Cancel": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead.\nA waiting request of a flow run is answered `cancelled` in this commit, with the headers and the correlation id\nof its request; if the run is gone, this commit is rejected and the run's deletion frees the request.",
+      "description": "Takes a waiting request out of the queue; ignored for a holder, which releases with its grant number instead,\nand for a request the pool does not know, also one that still waits for its retry. For the request of an actor,\nwhich needs no answer; a flow run, which waits for one, sends `Withdraw`. A waiting request of a flow run is\nanswered `cancelled` in this commit, with the headers and the correlation id of its request; if the run is\ngone, this commit is rejected and the run's deletion frees the request.",
       "properties": {
         "request": {
           "description": "The request.",
@@ -310,6 +310,50 @@
       ],
       "title": "Stopped",
       "type": "object"
+    },
+    "Withdraw": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Ends the request of a flow run wherever it is, and always answers it (ADR 0111). In this commit, a waiting\nrequest leaves the queue and is answered `cancelled`; a holder is answered `granted` with its number, also when\nit was told before; and for a request the pool does not know, its message is cancelled when it still waits in\nthe pool's mailbox, as for its retry, and the run is answered `cancelled`, so nothing is granted later. The\npool finds the request by `reply`, so a run that repeated the request ID of another gets `cancelled`, never the\nother's grant. A route to the pool itself is refused for good; if the run is gone, this commit is rejected.",
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The route of its `AcquireWithReply`: [`Step::reply_to`](crate::Step::reply_to) of the request."
+        },
+        "request": {
+          "description": "The request, which the answer to an unknown one names.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "reply"
+      ],
+      "title": "Withdraw",
+      "type": "object"
     }
   },
   "state": {
@@ -479,5 +523,6 @@
     "title": "PermitsState",
     "type": "object"
   },
-  "type": "cicada.permits"
+  "type": "cicada.permits",
+  "version": 2
 }

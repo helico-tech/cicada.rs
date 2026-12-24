@@ -325,6 +325,37 @@ longer call the node.
 loopback puts them behind it, `router.merge(ctx.refuse_web_pages(dashboard()))`: on a node with tokens a web page still
 reaches them otherwise. See [web pages](../guide/app.md#web-pages-and-a-node-without-auth).
 
+**The permit and the placement pool have a new contract, version 2** (`cicada.permits` and `cicada.placement`,
+[ADR 0111](../adr/0111-a-flow-withdraws-its-request-from-a-pool.md)). The first new node replaces the registration, and
+nodes of 0.40.2 then claim no turns of the pools; saved pools and runs stay as they are. If only some nodes host the
+pools, upgrade those first: until then the `Withdraw` of a cleanup on a new node is refused. Code with an exhaustive
+`match` on `PermitsMsg` or `PlacementMsg` needs an arm for `Withdraw`. A flow that asks with `acquire_with` or
+`ask_with` and cancels by hand should send `Withdraw` instead of `Cancel`, as the rustdoc of both shows. Keep the step
+ids, so that its saved runs replay.
+
+A run cancelled before the upgrade may still wait in its cleanup for a pool that will never answer. To end it:
+
+1. Read the run with `cicada get actor build/b1 -o json`. It is `cancelling`, and the last entry of its `cleanup` is the
+   open wait `{id}:wait`, where `{id}` is the id the code gave `take_permit` or `take_place`.
+2. In its `journal`, find the entry whose `id` is `{id}`. Its `to` is the pool and its `message` is the id of the
+   request, such as `0198c2`.
+3. Send the pool a `Withdraw`, for a permit:
+
+   ```sh
+   cicada send cicada.permits/agent-runs --type Withdraw \
+     --payload '{"request": "0198c2", "reply": {"run": "build/b1", "request": "0198c2"}}'
+   ```
+
+   or for a place:
+
+   ```sh
+   cicada send cicada.placement/runners --type Withdraw \
+     --payload '{"holder": "0198c2", "reply": {"run": "build/b1", "request": "0198c2"}}'
+   ```
+
+The pool answers, the cleanup goes on and the run ends `cancelled`. Code that used `acquire_with` or `ask_with` puts its
+own request ID or holder id in the first field; `reply.request` stays the message id.
+
 ## Upgrade to 0.40.1
 
 Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The

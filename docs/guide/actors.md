@@ -525,7 +525,7 @@ async fn handle(&self, turn: &mut Turn<Self>, message: BuildMsg) -> HandlerResul
 | `queued` | Wait for `granted`; a repeated `Acquire` keeps the place in the queue |
 | `refused` | The queue was full and nothing was recorded: try later or give up |
 | `check` | An `Audit` asks. Release if the work is confirmed stopped, cancel if you gave up waiting, ignore it while working. Never start work on a `check` |
-| `cancelled` | Only a flow run gets it, when a `Cancel` took its waiting request out of the queue; see **From a flow** |
+| `cancelled` | Only a flow run gets it, when a `Withdraw` or a `Cancel` ended its request before a grant; see **From a flow** |
 
 3. When the work ends, send `PermitsMsg::Release { request, grant }`. A release with another grant number is ignored,
    so a late release of an earlier grant frees nothing.
@@ -562,9 +562,9 @@ step.release("permit").await?;
 
 In the [cleanup](#cleaning-up-after-a-cancel), `cleanup.give_back(id)` gives back what the main code took, deciding by
 the main journal alone. It does nothing when the run was cancelled before the take or the main code released, and
-sends a `Release` for a main grant. When the main code had no answer yet, it sends a `Cancel` under `{id}:cancel` and
-waits under `{id}:wait`: a `Cancel` answers a waiting request `cancelled` in its own commit, so the wait ends with
-`cancelled`, or with `granted` when the grant crossed the cancel, and then it releases:
+sends a `Release` for a main grant. When the main code had no answer yet, it sends a `Withdraw` under `{id}:cancel` and
+waits under `{id}:wait`. The pool always answers a `Withdraw`, so the wait ends with `cancelled`, or with `granted` when
+the grant crossed the cancel, and then it releases:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -592,8 +592,8 @@ async fn on_cancel(&self, cleanup: &mut Cleanup, _task: String) -> HandlerResult
   which a running run cannot replay: drain its running runs, or give the flow a new type name.
 - **A pool that fails.** A turn of the pool that fails, such as on a read of the store, is tried again: the messages of
   the helpers have a retry policy of 7 attempts over 63 seconds. A run cancelled while its request waits for such a
-  retry ends its cleanup when the pool answers that request: at once when a permit is free, else when its place in the
-  queue comes up. A request whose last attempt fails is never answered: delete the run.
+  retry ends at once: the `Withdraw` ends the request too, so nothing is granted later. A request whose last attempt
+  fails is never answered: cancel the run.
 - **Reading the answer.** `state.selected_reply::<PermitNotice>("permit")` reads the answer and
   `state.at("permit:wait")` its time ([a run's progress](#read-a-runs-progress)).
 
@@ -605,14 +605,17 @@ than being retried. The helpers keep the first two rules below by construction; 
 third holds for both:
 
 - Wait without a deadline. A wait closed by a deadline, or lost in a join of the first, drops a later `granted`, and
-  the run then holds that permit until it is deleted. To stop waiting, send `Cancel` and wait on the same request.
+  the run then holds that permit until it is deleted. To stop waiting, send
+  `PermitsMsg::Withdraw { request, reply: cleanup.reply_to(&permit) }` and wait on the same request. A `Cancel` is for
+  an actor that is no flow run: it does not answer when the request has not reached the pool's queue.
 - Use one request ID per run instance and attempt. A request that repeats an ID in the books keeps the first target,
   so a second run never hears; so does a run created again at the same address whose request reaches the pool before
   the pool handled the old run's deletion.
 - An operator's `Release` of a grant whose run was not told yet leaves the run's wait open: cancel the run instead.
 
 A run may be deleted while its request is still on its way to the pool, and a new run may start at the same address. The
-grant of the old request then reaches the new run, which did not ask for it and sends the permit back by itself.
+grant of the old request then reaches the new run, which did not ask for it and sends the permit back by itself. So
+does a run that withdrew its request, when an operator retries that request later.
 
 **What frees a permit.** Only a `Release` with the current grant number, or a grant notice that was refused or whose
 target was gone before it ever reached its holder. A grant notice that fails for another cause, such as a read of the
@@ -882,7 +885,7 @@ ask whose target is gone fails and records nothing. A node fits when it is live,
 | `queued` | The ask waits in the line |
 | `refused` | With `reason`: `noNode` (no node of the pool, live or silent, has every need), `lineFull` (it must wait and the line is full) or `poolFull` (a place fits, but the pool holds `maxHolders` and the line is full) |
 | `gone` | Later, with `grant` and `node`: an operator declared the holder's node gone; see below. Match it too if you match the kinds exhaustively |
-| `cancelled` | Only a flow run gets it, when a `Cancel` took its waiting ask out of the line; see **From a flow** |
+| `cancelled` | Only a flow run gets it, when a `Withdraw` or a `Cancel` ended its ask before a grant; see **From a flow** |
 
 A repeated ask of a holder answers `granted` again with the same grant and node, one of a waiting ask `queued`; both
 keep the first ask's needs and target.
@@ -896,8 +899,8 @@ held and the answer is sent again. A waiting ask stays until it is granted or ca
 any more, as a node may come back; there is no time limit, so send `Cancel` yourself when you need one.
 
 **Releasing.** `PlacementMsg::release(holder, grant)` frees the place only when holder and grant match, so a late
-release of an older grant frees nothing. `PlacementMsg::cancel(holder)` withdraws a waiting ask and does nothing for a
-holder.
+release of an older grant frees nothing. `PlacementMsg::cancel(holder)` takes an actor's waiting ask out of the line and
+does nothing for a holder; a flow run sends `Withdraw` (**From a flow** below).
 
 **A deleted holder.** The pool watches the target of each holder and waiting ask with
 [`watch_existing`](core.md#watches) while it holds or waits. When that actor is deleted, also before the pool recorded
@@ -943,9 +946,10 @@ same rules on ids hold, and moving from a hand-written ask to the helpers change
 
 For a holder id of its own, a flow requests with `PlacementMsg::ask_with(&id, needs)` and
 `.map_err(HandlerError::permanent)`, and waits once, as the flow `Seeker` in the same file does; its cleanup uses
-`PlacementMsg::cancel(holder)` and `PlacementMsg::release(holder, grant)`. The cautions of the permit pool hold for it:
-no deadline on the wait, `Cancel` and then wait on the same request in the cleanup, one holder id per run instance and
-attempt, and cancel the run rather than `Release` a grant it was not told of.
+`PlacementMsg::Withdraw { holder, reply: cleanup.reply_to(&place) }` and `PlacementMsg::release(holder, grant)`. The
+cautions of the permit pool hold for it: no deadline on the wait, `Withdraw` and then wait on the same request in the
+cleanup, one holder id per run instance and attempt, and cancel the run rather than `Release` a grant it was not told
+of.
 
 **Taking a node out of service.** Send `PlacementMsg::drain("factory-mac-1")?` to stop new places on a node while its
 running work finishes. A draining node keeps its holders and its offers, and its own offers do not clear the drain, so
@@ -1318,7 +1322,7 @@ create](#find-or-create-in-another-system).
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests and waits; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
+| Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for, or withdrew its request for, goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
 | Available | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |

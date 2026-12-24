@@ -507,7 +507,8 @@ pub enum FlowMsg {
     /// The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the
     /// request's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait
     /// with it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run
-    /// at the same address, is given back to the pool with a `Release`, also by an ended run.
+    /// at the same address, or that the pool answered `cancelled` before, is given back to the pool with a `Release`,
+    /// also by an ended run.
     Reply {
         /// The id of the request's message, saved with its send entry.
         request: MessageId,
@@ -1865,6 +1866,13 @@ impl Step {
     /// ```
     pub fn address(&self) -> &ActorAddress {
         &self.address
+    }
+
+    /// The route a target answers `request` through, as [`Step::request`] gave it to the message it built: for a later
+    /// message about the same request, such as the `Withdraw` of a pool
+    /// ([`PermitsMsg::acquire_with`](crate::PermitsMsg::acquire_with) shows one).
+    pub fn reply_to<T>(&self, request: &Request<T>) -> ReplyTo<T> {
+        ReplyTo::new(self.address.clone(), request.id.clone())
     }
 
     /// The step `id`. When the journal holds its result, returns it decoded as a `T` without calling `call`.
@@ -3423,8 +3431,9 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// 0093). It cancels the armed continuation, if any (a deadline's), and arms a fresh one due now with `F::retry()` and
 /// the reply's correlation id; otherwise `armed` stays, also for a partial reply of a join. A done, cancelled or failed
 /// run ignores every `Reply`. One exception holds for a run in any status: a `granted` answer of a permit or placement
-/// pool to a request the run did not make, such as one of a deleted run at the same address, is answered with a
-/// `Release` of that grant, which the pool would otherwise keep for a run that never uses it.
+/// pool to a request the run did not make, such as one of a deleted run at the same address, or that the pool answered
+/// `cancelled` before, is answered with a `Release` of that grant, which the pool would otherwise keep for a run that
+/// never uses it.
 ///
 /// A `Cancel` runs no flow code either. To a running run it cancels the armed continuation, unless that is the `Cancel`
 /// itself, marks the run cancelling and arms a cleanup `Continue` due now with `F::retry()` and its own correlation id,
@@ -3492,7 +3501,7 @@ impl<F: Flow> Actor for FlowActor<F> {
                     FlowMsg::Continue => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Remove => remove(turn),
-                    FlowMsg::Reply { request, value } if asked(turn.state(), &request).is_none() => {
+                    FlowMsg::Reply { request, value } if unwanted(turn.state(), &request) => {
                         pools::return_grant(turn, &value).await
                     }
                     _ => Ok(()),
@@ -3797,10 +3806,18 @@ fn asked<'s, I, O>(state: &'s FlowState<I, O>, request: &MessageId) -> Option<&'
     })
 }
 
+/// Whether the run has no use for a reply to `request`, so that a pool's grant in it goes back: it did not make the
+/// request, or it keeps the pool's `cancelled` for it, and an operator retried the request since (ADR 0111).
+fn unwanted<I, O>(state: &FlowState<I, O>, request: &MessageId) -> bool {
+    asked(state, request).is_none_or(|target| {
+        state.replies.iter().any(|r| r.request == *request && pools::is_cancelled(target, &r.value))
+    })
+}
+
 /// Handles a `Reply` to a running or cancelling run, without flow code (ADR 0044): the checks that ignore it come before
 /// the check of its value, closed waits of both journals included, and nothing is written unless it is kept. Only the
-/// open wait at the end of the journal of `phase` can close. A pool's grant for a request the run did not make goes
-/// back to the pool.
+/// open wait at the end of the journal of `phase` can close. A pool's grant for a request the run did not make, or got
+/// `cancelled` for, goes back to the pool.
 async fn accept<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
     phase: Phase,
@@ -3808,7 +3825,7 @@ async fn accept<F: Flow>(
     value: Value,
 ) -> HandlerResult {
     let state = turn.state();
-    let Some(target) = asked(state, &request) else {
+    let Some(target) = asked(state, &request).filter(|_| !unwanted(state, &request)) else {
         return pools::return_grant(turn, &value).await;
     };
     if turn.message().from.as_ref() != Some(target) || state.replies.iter().any(|r| r.request == request) {

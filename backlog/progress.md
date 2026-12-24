@@ -172,6 +172,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A12. From reading, not run: on a node with tokens whose host merges `refuse_web_pages(dashboard())`, a
   path without a route may answer 403 with the hint on `--allowed-hosts` when it is called by a public name; axum
   merges the two default fallbacks. The API's routes are not affected.
+- 2026-12-24, A16. A hand-written `Withdraw` with a wrong message id in its reply route can cancel another run's
+  pending request in the pool; the helpers and `Step::reply_to` cannot.
 
 ## Log
 
@@ -214,3 +216,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   routes.
 - 2026-12-24, A02. A node sweeps old records when it starts; a turn whose task panics stops renewing its lease, so
   another node takes the actor; a test may advance the time by days with a ticking actor.
+- 2026-12-24, A16. A cancelled flow run ends even when its pool has not handled its request yet, with the pool full or
+  paused: the cleanup sends the new `Withdraw`, which is always answered. Both pool contracts are version 2.
