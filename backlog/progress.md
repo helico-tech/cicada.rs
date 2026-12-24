@@ -242,6 +242,9 @@ Problems seen outside the task at hand that did not become a task.
   not name the `ResponseError` of a stream that is not UTF-8. `worker.ts`, `#lease`: the worker waits for the release
   of leases that came too late before it asks for turns again (A31).
 - 2026-12-24, A27. `crates/cicada-agents/src/run.rs:556` is one column too long (A27).
+- 2026-12-24, F07. An agent run whose container was asked for always saves entries in its cleanup
+  (`crates/cicada-agents/src/run.rs:1114`), so such a failed run cannot be retried. That is right, as its container is
+  gone; `docs/guide/agents.md` could say in one sentence to start a new run.
 
 ## Log
 
