@@ -92,6 +92,13 @@ const first = await findings.page();
 const second = first.next && (await findings.page(first.next));
 ```
 
+Outcomes and rows come in the order `asc`, the oldest first for outcomes; `order: "desc"` turns it around. These are the
+last ten messages that ended:
+
+```ts
+const latest = await cicada.outcomes({ prefix: "counter/", order: "desc", limit: 10 }).page();
+```
+
 `limit` is the size of a page, not the number of items a loop sees. The pages are not one snapshot: a message that is
 rescheduled in between can show up twice.
 

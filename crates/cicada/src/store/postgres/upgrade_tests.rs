@@ -868,7 +868,8 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
             r#"INSERT INTO {s}.outcomes (message_id, actor_address, status, finished_at, envelope)
                 SELECT id, actor, 'done', now() - n * interval '1 second', jsonb_build_object('id', id, 'to', actor,
                        'type', 'Note', 'payload', '{}'::jsonb, 'deliverAt', '2026-01-01T00:00:00Z', 'seq', 1)
-                FROM (SELECT n, 'm' || n AS id, CASE WHEN n % 10000 = 0 THEN 'notes/quiet' ELSE 'notes/' || n % 50 END
+                FROM (SELECT n, 'm' || n AS id, CASE WHEN n % 10000 = 0 THEN 'notes/quiet'
+                       WHEN n % 40 = 0 THEN 'notes/busy' ELSE 'notes/' || n % 50 END
                       FROM generate_series(1, 20000) AS n) AS o (n, id, actor)"#,
         )
         .await
@@ -889,20 +890,26 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
             .await
             .unwrap();
         let now = chrono::Utc::now();
-        let plan: Vec<String> =
-            sqlx::query_scalar(AssertSqlSafe(format!("EXPLAIN {}", outcome_page_sql(false, false, false))))
+        for (actor, newest_first) in [("quiet", false), ("quiet", true), ("busy", false), ("busy", true)] {
+            let prefix = format!("notes/{actor}");
+            let sql = outcome_page_sql(true, false, false, false, newest_first);
+            let plan: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!("EXPLAIN (ANALYZE, COSTS OFF) {sql}")))
                 .bind(since)
                 .bind(now - chrono::TimeDelta::days(7))
                 .bind(now)
-                .bind("notes/quiet")
-                .bind(format!("notes/quiet{}", char::MAX))
-                .bind("notes/quiet")
-                .bind(201_i64)
+                .bind(&prefix)
+                .bind(format!("{prefix}{}", char::MAX))
+                .bind(&prefix)
+                .bind(11_i64)
                 .fetch_all(&mut c)
                 .await
                 .unwrap();
+            // The busy actor's page comes from the index in order: nothing reads its other rows to sort them.
+            let rows = if actor == "busy" { "rows=11" } else { "rows=2" };
+            let read = plan.iter().find(|step| step.contains("outcomes_by_actor"));
+            assert!(read.is_some_and(|step| step.contains(rows)), "{actor} {newest_first}: {plan:#?}");
+        }
         c.close().await.unwrap();
-        assert!(plan.iter().any(|step| step.contains("outcomes_by_actor")), "{plan:#?}");
     })
     .await;
 }

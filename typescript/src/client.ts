@@ -106,6 +106,8 @@ export interface OutcomeFilter extends MessageFilter {
   status?: Outcome["status"];
   /** Only messages that ended at or after this time. */
   since?: Date | string;
+  /** `asc`, the oldest first, by default; `desc` for the newest first. */
+  order?: "asc" | "desc";
 }
 
 /** Which rows of a projection to read. */
@@ -315,8 +317,8 @@ export class Cicada {
   }
 
   /** The messages that ended and whose record is still kept. */
-  outcomes({ prefix, status, since, limit }: OutcomeFilter = {}): Listing<wire.OutcomeView> {
-    return this.#list("/outcomes", { prefix, status, since: since && instant(since), limit });
+  outcomes({ prefix, status, since, order, limit }: OutcomeFilter = {}): Listing<wire.OutcomeView> {
+    return this.#list("/outcomes", { prefix, status, since: since && instant(since), order, limit });
   }
 
   /**

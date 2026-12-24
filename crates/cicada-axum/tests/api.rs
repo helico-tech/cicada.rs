@@ -892,6 +892,34 @@ async fn outcomes_list_finished_messages_with_envelope_and_error() {
     assert_problem(&get(&app, "/outcomes?status=").await, 400, pt::BAD_REQUEST);
 }
 
+/// `order=desc` lists the newest first, and its cursor goes on in that order.
+#[tokio::test(start_paused = true)]
+async fn outcomes_are_listed_newest_first_with_order_desc() {
+    let app = app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        let id = send_id(&app, "/actors/counter/a/messages", r#"{"type": "Add", "payload": {"n": 1}}"#).await;
+        eventually(async || get_json(&app, &format!("/messages/{id}")).await["status"] == "done").await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sent.push(id);
+    }
+    let ids = |page: &Value| items(page).iter().map(|o| o["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    for oldest_first in ["/outcomes", "/outcomes?order=asc"] {
+        assert_eq!(ids(&get_json(&app, oldest_first).await), sent, "{oldest_first}");
+    }
+    let first = get_json(&app, "/outcomes?order=desc&prefix=counter/a&limit=2").await;
+    assert_eq!(ids(&first), [sent[2].clone(), sent[1].clone()]);
+    let next = first["next"].as_str().unwrap();
+    let second = get_json(&app, &format!("/outcomes?order=desc&prefix=counter/a&limit=2&cursor={next}")).await;
+    assert_eq!((ids(&second), &second["next"]), (vec![sent[0].clone()], &Value::Null));
+
+    for bad in ["newest", "DESC", ""] {
+        assert_problem(&get(&app, &format!("/outcomes?order={bad}")).await, 400, pt::BAD_REQUEST);
+    }
+}
+
 /// Scenario: The failed outcomes, and Scenario: The old route. Failed messages are the outcomes of status `failed`;
 /// there is no route of their own.
 #[tokio::test(start_paused = true)]

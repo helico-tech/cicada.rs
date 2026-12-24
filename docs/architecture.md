@@ -208,9 +208,10 @@ id of the latest copy an operator's retry sent (ADR 0015). The store sets it in 
 so it lives as long as the outcome, and a bulk retry with a filter reads only `failed` outcomes without it. The
 migration marks the failed and cancelled outcomes whose copy the store still holds. It is additive, but a retry through
 a running schema-14 node sets no mark. Migration 16 adds the index `outcomes_by_actor` on `(actor_address, finished_at,
-message_id)`, for the listing of one actor's outcomes. On PostgreSQL the planner chooses it. SQLite reads the
-actor at the very address in order through it, and sorts the outcomes of the longer addresses that a prefix matches when
-they are at most 10,000; with more it goes by time. With a status the actor's own outcomes count too, and a listing of
+message_id)`, for the listing of one actor's outcomes, from either end. Both stores read the actor at the very address
+apart from the longer addresses that a prefix matches, and in order through this index, so without a status its first
+page reads a page of rows and not all of them. On PostgreSQL the planner chooses the index. SQLite sorts the outcomes of
+the longer addresses when they are at most 10,000; with more it goes by time. With a status the actor's own outcomes count too, and a listing of
 the failed ones always reads the index by status. The migration is additive. Migration 17 replaces the index
 `outcomes_visible_until` by `outcomes_to_strip`, on the `visible_until` of the outcomes that have one and are not
 stripped yet, so a sweep does not read again what it stripped before. It is additive: the sweep of a running schema-14
@@ -1184,6 +1185,11 @@ returns the stored JSON without an actor or a schema, and one row that does not 
 listing without labels (ADR 0098). `GET /actors` and `GET /actors/states` take `label=name=value`, repeated and split
 at the first `=`, and answer with the header `Cicada-Label-Filter: applied` when they applied one; a client that sent
 labels treats a `200` without it as an error, as an older server ignores the parameter.
+
+`GET /outcomes` and `ActorSystem::outcomes` list the retained, visible outcomes by `(finishedAt, id)`, the oldest first;
+`order=desc` and `ActorSystem::outcomes_newest_first` give the exact reverse
+([ADR 0115](adr/0115-outcomes-newest-first.md)). A cursor is a place in that order and does not hold the direction, so
+every page of a listing is asked for with the same `order`. Another value than `asc` or `desc` is `400`.
 
 `GET /changes?prefix=` (ADR 0035) serves the change hints below as Server-Sent Events on both routers: `changed` with
 `{"address":"<canonical>"}` and `resync` with `{}`, no `id` or `retry` field and no replay (`Last-Event-ID` is

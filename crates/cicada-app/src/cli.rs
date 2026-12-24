@@ -200,6 +200,9 @@ pub enum Get {
         /// Only outcomes from this instant on (ISO-8601).
         #[arg(long, value_parser = instant)]
         since: Option<Timestamp>,
+        /// The newest first, instead of the oldest.
+        #[arg(long)]
+        desc: bool,
         /// Paging.
         #[command(flatten)]
         page: Page,

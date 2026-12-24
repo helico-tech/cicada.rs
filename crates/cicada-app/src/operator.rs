@@ -384,10 +384,15 @@ async fn get_command(
             });
             list(out, format, &items.await?)
         }
-        Get::Outcomes { status, prefix, since, page } => {
+        Get::Outcomes { status, prefix, since, desc, page } => {
             let prefix = &prefix;
             let items = pages(page, |c| async move {
-                Ok(client.outcomes(status, prefix, since, c.as_deref(), Some(page.limit)).await?)
+                let (cursor, limit) = (c.as_deref(), Some(page.limit));
+                Ok(if desc {
+                    client.outcomes_newest_first(status, prefix, since, cursor, limit).await?
+                } else {
+                    client.outcomes(status, prefix, since, cursor, limit).await?
+                })
             });
             list(out, format, &items.await?)
         }

@@ -652,7 +652,8 @@ impl ActorClient {
     }
 
     /// Finished messages with envelope and error (`GET /outcomes`), of one `status` or all, optionally limited to a
-    /// URI `prefix` and to those that finished at or after `since`.
+    /// URI `prefix` and to those that finished at or after `since`; the oldest first. [`Self::outcomes_newest_first`]
+    /// gives the latest.
     pub async fn outcomes(
         &self,
         status: Option<OutcomeStatus>,
@@ -661,7 +662,31 @@ impl ActorClient {
         cursor: Option<&str>,
         limit: Option<usize>,
     ) -> ClientResult<PageView<OutcomeView>> {
+        self.outcome_listing(status, listing(prefix, since, cursor, limit)).await
+    }
+
+    /// [`Self::outcomes`] with the newest first (`GET /outcomes?order=desc`): the last ten outcomes under `counter/a`
+    /// are `outcomes_newest_first(None, "counter/a", None, None, Some(10))`. Pass a page's cursor to this method again:
+    /// the other one would go back from there. A server older than 0.41.0 ignores the order and answers the oldest
+    /// first.
+    pub async fn outcomes_newest_first(
+        &self,
+        status: Option<OutcomeStatus>,
+        prefix: &str,
+        since: Option<Timestamp>,
+        cursor: Option<&str>,
+        limit: Option<usize>,
+    ) -> ClientResult<PageView<OutcomeView>> {
         let mut query = listing(prefix, since, cursor, limit);
+        query.push(("order", "desc".to_owned()));
+        self.outcome_listing(status, query).await
+    }
+
+    async fn outcome_listing(
+        &self,
+        status: Option<OutcomeStatus>,
+        mut query: Vec<(&'static str, String)>,
+    ) -> ClientResult<PageView<OutcomeView>> {
         if let Some(status) = status {
             query.push(("status", status.wire_name().to_owned()));
         }

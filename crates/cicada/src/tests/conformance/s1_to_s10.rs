@@ -1894,7 +1894,7 @@ pub async fn s10_a_message_id_can_be_reused_once_its_outcome_expired<B: FixtureF
 }
 
 /// All outcomes of `status` and `prefix` since `since`, following pages of 2; asserts the `(finished_at, message_id)`
-/// order.
+/// order, and that newest first gives the same outcomes in reverse.
 async fn collect_outcomes(
     store: &dyn Backend,
     status: Option<OutcomeStatus>,
@@ -1914,6 +1914,19 @@ async fn collect_outcomes(
     let mut sorted = out.clone();
     sorted.sort_by(|a, b| (a.finished_at, a.message_id.as_str()).cmp(&(b.finished_at, b.message_id.as_str())));
     assert_eq!(sorted, out, "outcomes are ordered by (finishedAt, messageId)");
+    let mut newest: Vec<OutcomeRecord> = Vec::new();
+    let mut cursor: Option<PageCursor> = None;
+    loop {
+        let page = store.outcomes_newest_first(status, prefix, since, cursor.as_ref(), 2).await.unwrap();
+        assert!(page.items.len() == 2 || page.next.is_none(), "only the last page is short");
+        newest.extend(page.items);
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    newest.reverse();
+    assert_eq!(newest, out, "newest first is the reverse, each outcome once");
     out
 }
 
@@ -2052,6 +2065,39 @@ pub async fn s10_the_outcomes_of_one_address_are_listed_in_order_with_those_of_l
         }
         let after_all = store.now().await.unwrap() + chrono::TimeDelta::microseconds(1);
         assert!(collect_outcomes(&*store, None, "conformance/7", after_all).await.is_empty(), "since");
+    })
+    .await
+}
+
+/// S10 - outcomes are listed newest first over several pages, also with several outcomes at one time
+pub async fn s10_outcomes_are_listed_newest_first_with_paging_also_several_of_one_time<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let start = store.now().await.unwrap();
+        let a = t.new_actor_named(&TYPE, "7", json!({})).await;
+        let longer = t.new_actor_named(&TYPE, "71", json!({})).await;
+        // A purge ends all of a mailbox at one time.
+        for _ in 0..3 {
+            for actor in [&a, &longer] {
+                for _ in 0..5 {
+                    t.send(actor).await;
+                }
+                assert_eq!(store.purge(actor).await.unwrap(), Some(5));
+                t.advance_ticks(1).await;
+            }
+        }
+        let last = t.send(&a).await;
+        t.commit_ok(done(&t.claim_one().await)).await;
+
+        for prefix in ["conformance/7", "conformance/", ""] {
+            // `collect_outcomes` reads both orders in pages of 2 and compares them.
+            let listed = collect_outcomes(&*store, None, prefix, start).await;
+            assert_eq!(listed.len(), 31, "{prefix}");
+            assert_eq!(listed.iter().map(|o| o.finished_at).collect::<HashSet<_>>().len(), 7, "{prefix}");
+            assert_eq!(collect_outcomes(&*store, Some(OutcomeStatus::Purged), prefix, start).await.len(), 30);
+            let newest = store.outcomes_newest_first(None, prefix, start, None, 1).await.unwrap();
+            assert_eq!(newest.items[0].message_id, last.id, "{prefix}");
+        }
     })
     .await
 }

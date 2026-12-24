@@ -496,6 +496,10 @@ async fn failed_messages_are_listed_and_retried() {
     let failed = cicada(&s, &["get", "outcomes", "--status", "failed"]).await;
     assert_eq!(rows(&failed).len(), 3);
     assert!(failed.contains("boom"), "{failed}");
+    for (extra, ids) in [(&["--desc"][..], &["e3", "e2", "e1"][..]), (&["--desc", "--limit", "1"], &["e3"])] {
+        let listed = json(&s, &[&["get", "outcomes", "--status", "failed"], extra].concat()).await;
+        assert_eq!(listed.as_array().unwrap().iter().map(|o| &o["id"]).collect::<Vec<_>>(), ids, "{extra:?}");
+    }
     for (since, count) in [("2000-01-01T00:00:00Z", 3), ("2999-01-01T00:00:00Z", 0)] {
         let outcomes = cicada(&s, &["get", "outcomes", "--status", "failed", "--since", since]).await;
         assert_eq!(rows(&outcomes).len(), count, "since {since}");

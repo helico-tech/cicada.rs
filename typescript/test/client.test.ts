@@ -156,8 +156,8 @@ const calls: {
   },
   {
     name: "outcomes",
-    call: c => read(c.outcomes({ status: "failed", since: new Date(0), limit: 9 })),
-    request: "GET /outcomes?status=failed&since=1970-01-01T00%3A00%3A00.000Z&limit=9",
+    call: c => read(c.outcomes({ status: "failed", since: new Date(0), order: "desc", limit: 9 })),
+    request: "GET /outcomes?status=failed&since=1970-01-01T00%3A00%3A00.000Z&order=desc&limit=9",
     reply: json({ items: [] }),
     gives: [],
   },

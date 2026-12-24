@@ -263,6 +263,7 @@ pub enum Op {
         id: usize,
     },
     Outcomes {
+        newest_first: bool,
         status: Option<OutcomeStatus>,
         prefix: usize,
         since_back: Option<Duration>,
@@ -579,6 +580,7 @@ pub fn op() -> BoxedStrategy<Op> {
         1 => address().prop_map(|to| Op::Purge { to }),
         3 => recent().prop_map(|id| Op::Status { id }),
         2 => (
+            any::<bool>(),
             prop::option::of(prop_oneof![
                 Just(OutcomeStatus::Done),
                 Just(OutcomeStatus::Failed),
@@ -589,7 +591,13 @@ pub fn op() -> BoxedStrategy<Op> {
             prop::option::of(step()),
             limit(),
         )
-            .prop_map(|(status, prefix, since_back, limit)| Op::Outcomes { status, prefix, since_back, limit }),
+            .prop_map(|(newest_first, status, prefix, since_back, limit)| Op::Outcomes {
+                newest_first,
+                status,
+                prefix,
+                since_back,
+                limit,
+            }),
         1 => (recent(), limit()).prop_map(|(id, limit)| Op::CausedBy { id, limit }),
         1 => prefix().prop_map(|prefix| Op::Stats { prefix }),
         2 => Just(Op::SweepExpired),
@@ -1181,7 +1189,7 @@ impl Side {
                 Ok(None) => Value::Null,
                 Err(error) => json!({"error": error_kind(&error)}),
             },
-            Op::Outcomes { status, prefix, since_back, limit } => {
+            Op::Outcomes { newest_first, status, prefix, since_back, limit } => {
                 let store_ref = store;
                 let prefix = PREFIXES[*prefix];
                 let since = since_back.map_or(time::from_micros(0), |back| time::sub(now, back));
@@ -1190,7 +1198,11 @@ impl Side {
                     this,
                     None,
                     |c: Option<PageCursor>| async move {
-                        store_ref.outcomes(*status, prefix, since, c.as_ref(), *limit).await
+                        if *newest_first {
+                            store_ref.outcomes_newest_first(*status, prefix, since, c.as_ref(), *limit).await
+                        } else {
+                            store_ref.outcomes(*status, prefix, since, c.as_ref(), *limit).await
+                        }
                     },
                     |s: &mut Side, o: &OutcomeRecord| s.outcome(o)
                 )
@@ -1323,7 +1335,7 @@ impl Side {
             ("types", Op::ListTypes),
             ("actors", Op::List { prefix: 0, limit: 2 }),
             ("pending", Op::ListPending { prefix: 0, limit: 2 }),
-            ("outcomes", Op::Outcomes { status: None, prefix: 0, since_back: None, limit: 2 }),
+            ("outcomes", Op::Outcomes { newest_first: false, status: None, prefix: 0, since_back: None, limit: 2 }),
             ("stats", Op::Stats { prefix: 0 }),
             ("nextDue", Op::NextDueAt { types: vec![0, 1, 2], node: 0 }),
             ("running", Op::RunningTurns { node: None, prefix: 0, limit: 2 }),

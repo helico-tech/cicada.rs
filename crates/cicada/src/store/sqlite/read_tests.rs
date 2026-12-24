@@ -78,16 +78,28 @@ async fn add_outcomes(db: &TempDb, key: &str, count: i64) {
     .await;
 }
 
-/// The steps of the plan that read `outcomes`, for a page of the outcomes of `prefix`.
+/// The steps of the plan that read `outcomes`, for a page of the outcomes of `prefix`. Newest first has the same plan.
 async fn plan(store: &SqliteStore, prefix: &str, status: Option<OutcomeStatus>) -> Vec<String> {
     let mut tx = store.read().await.unwrap();
     let by_actor = lists_by_actor(tx.conn(), prefix, status).await.unwrap();
     let unretried = status == Some(OutcomeStatus::Failed);
-    let sql = format!("EXPLAIN QUERY PLAN {}", outcome_page_sql(by_actor, status.is_some(), unretried));
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(tx.conn()).await.unwrap();
+    let mut plans = Vec::new();
+    for newest_first in [false, true] {
+        let sql = outcome_page_sql(by_actor, status.is_some(), unretried, newest_first);
+        let explain = sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}"));
+        let rows = sqlx::query(explain).fetch_all(tx.conn()).await.unwrap();
+        let steps: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+        let sorts = steps.iter().filter(|step| step.contains("TEMP B-TREE")).count();
+        assert_eq!(sorts, usize::from(by_actor), "only the longer addresses are sorted: {steps:?}");
+        plans.push(steps.into_iter().filter(|s| s.starts_with("SEARCH") || s.starts_with("SCAN")).collect::<Vec<_>>());
+    }
     tx.end(Ok(())).await.unwrap();
-    let steps = rows.iter().map(|row| row.get::<String, _>("detail"));
-    steps.filter(|step| step.starts_with("SEARCH") || step.starts_with("SCAN")).collect()
+    let [oldest, newest] = plans.try_into().unwrap();
+    // Newest first reads the same index, and starts a later page at its place in it.
+    let bounded: Vec<String> =
+        oldest.iter().map(|step| step.replace("finished_at>?", "finished_at>? AND finished_at<?")).collect();
+    assert_eq!(newest, bounded);
+    oldest
 }
 
 const BY_ACTOR: [&str; 2] = [

@@ -1558,29 +1558,44 @@ async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>,
 /// The statement of [`PostgresStore::outcome_page`]. Its parameters: since, cutoff, now, the prefix, its upper bound and
 /// the prefix again, then the status when there is one, the time and the id after which the page starts when it is not
 /// the first, and the limit.
-pub(crate) fn outcome_page_sql(status: bool, unretried: bool, after: bool) -> String {
+///
+/// With `by_actor`, for a prefix that can be an address, the actor at that very address is read apart from those whose
+/// address is longer (`order/71` for `order/7`): `outcomes_by_actor` gives its rows in order, so a page of them reads
+/// no more than a page. For the others the planner chooses.
+pub(crate) fn outcome_page_sql(
+    by_actor: bool,
+    status: bool,
+    unretried: bool,
+    after: bool,
+    newest_first: bool,
+) -> String {
+    let (beyond, desc) = if newest_first { ("<", " DESC") } else { (">", "") };
     // Without a status the condition is left out (a null status parameter would hide the partial index).
-    let base = concat!(
-        "SELECT ",
-        outcome_columns!(),
-        " FROM outcomes
-         WHERE finished_at >= $1 AND ",
-        visible!(2, 3),
-        " AND actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)"
-    );
     let status_filter = if status { " AND status = $7" } else { "" };
     let retry_filter = if unretried { " AND retried_by IS NULL" } else { "" };
     let n = 6 + usize::from(status);
-    if after {
-        format!(
-            "{base}{status_filter}{retry_filter} AND (finished_at, message_id) > (${}, ${}) \
-             ORDER BY finished_at, message_id LIMIT ${}",
-            n + 1,
-            n + 2,
-            n + 3
-        )
+    let (after_filter, limit) = if after {
+        (format!(" AND (finished_at, message_id) {beyond} (${}, ${})", n + 1, n + 2), n + 3)
     } else {
-        format!("{base}{status_filter}{retry_filter} ORDER BY finished_at, message_id LIMIT ${}", n + 1)
+        (String::new(), n + 1)
+    };
+    let order = format!("ORDER BY finished_at{desc}, message_id{desc} LIMIT ${limit}");
+    let page = |actors: &str| {
+        let base = concat!(
+            "SELECT ",
+            outcome_columns!(),
+            " FROM outcomes
+             WHERE finished_at >= $1 AND ",
+            visible!(2, 3),
+        );
+        format!("{base} AND {actors}{status_filter}{retry_filter}{after_filter} {order}")
+    };
+    if by_actor {
+        let this = page("actor_address = $4");
+        let longer = page("actor_address > $4 AND actor_address < $5 AND starts_with(actor_address, $6)");
+        format!("({this}) UNION ALL ({longer}) {order}")
+    } else {
+        page("actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)")
     }
 }
 
@@ -1590,12 +1605,14 @@ fn commit<T>(value: T) -> TxResult<T> {
 
 impl PostgresStore {
     /// A page of the visible outcomes: of one `status` or all, and only those no retry marked when `unretried`.
+    #[allow(clippy::too_many_arguments)]
     async fn outcome_page(
         &self,
         status: Option<OutcomeStatus>,
         unretried: bool,
         prefix: &str,
         since: Timestamp,
+        newest_first: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
@@ -1604,7 +1621,8 @@ impl PostgresStore {
         let since = lower_bound(time::truncate(since));
         transaction!(self, true, |tx| -> Page<OutcomeRecord> {
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
-            let sql = outcome_page_sql(status.is_some(), unretried, after.is_some());
+            let by_actor = ActorAddress::parse(prefix).is_ok();
+            let sql = outcome_page_sql(by_actor, status.is_some(), unretried, after.is_some(), newest_first);
             let mut query = sqlx::query(AssertSqlSafe(sql))
                 .bind(since)
                 .bind(cutoff)
@@ -2269,7 +2287,18 @@ impl Backend for PostgresStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(status, false, prefix, since, cursor, limit).await
+        self.outcome_page(status, false, prefix, since, false, cursor, limit).await
+    }
+
+    async fn outcomes_newest_first(
+        &self,
+        status: Option<OutcomeStatus>,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(status, false, prefix, since, true, cursor, limit).await
     }
 
     async fn unretried_failures(
@@ -2278,7 +2307,7 @@ impl Backend for PostgresStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, cursor, limit).await
+        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, false, cursor, limit).await
     }
 
     async fn caused_by(

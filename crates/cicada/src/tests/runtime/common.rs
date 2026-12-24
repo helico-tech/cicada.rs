@@ -852,6 +852,17 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.outcomes(status, prefix, since, cursor, limit).await
     }
 
+    async fn outcomes_newest_first(
+        &self,
+        status: Option<OutcomeStatus>,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.inner.outcomes_newest_first(status, prefix, since, cursor, limit).await
+    }
+
     async fn unretried_failures(
         &self,
         prefix: &str,

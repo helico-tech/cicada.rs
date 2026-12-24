@@ -8,7 +8,7 @@ use cicada::api::{
 };
 use cicada::store::RemoveTypeResult;
 use cicada::time::{Timestamp, format_instant};
-use cicada_client::{ActorClient, CancelOutcome};
+use cicada_client::{ActorClient, CancelOutcome, ClientResult};
 use serde_json::{Value, json};
 
 use super::app::{Action, Fact, Item, Kind, Overview, ScreenData, Summary, Target};
@@ -18,6 +18,10 @@ use crate::output::{Columns, age, escaped, wire};
 
 /// Rows per listing.
 const LIMIT: usize = 1000;
+
+/// The most pages read for the outcomes of one actor. One is enough, unless many outcomes are of longer addresses that
+/// start with its own (`order/71` for `order/7`).
+const OUTCOME_PAGES: usize = 10;
 
 /// The rows of `items`, narrow and wide, each cell escaped as in a table of the command line.
 pub fn rows<T: Columns>(items: &[T], finished: bool, item: impl Fn(&T) -> Item) -> Rows {
@@ -44,10 +48,8 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
                 rows(&client.list_pending(prefix, None, limit).await?.items, false, |m| Item::Message(m.id.clone()))
             }
             Kind::Outcomes => {
-                // Oldest first from the API; newest first on screen.
-                let mut items = client.outcomes(*status, prefix, None, None, limit).await?.items;
-                items.reverse();
-                rows(&items, true, |o| Item::Message(o.id.clone()))
+                let page = client.outcomes_newest_first(*status, prefix, None, None, limit).await?;
+                Rows { more: page.next.is_some(), ..rows(&page.items, true, |o| Item::Message(o.id.clone())) }
             }
             Kind::Turns => {
                 rows(&client.turns(None, prefix, None, limit).await?.items, false, |t| Item::Turn(t.actor.clone()))
@@ -186,31 +188,49 @@ pub fn watch_rows(page: PageView<WatchView>, prefix: &str) -> Rows {
     Rows { more: page.next.is_some(), ..rows(&watches, false, |w| Item::Actor(w.watcher.clone())) }
 }
 
+/// The newest outcomes of `actor`, the newest first and at most [`LIMIT`], and whether there may be more.
+async fn newest_outcomes(client: &ActorClient, actor: &ActorAddress) -> ClientResult<(Vec<OutcomeView>, bool)> {
+    let mut own: Vec<OutcomeView> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..OUTCOME_PAGES {
+        let page = client.outcomes_newest_first(None, actor.as_str(), None, cursor.as_deref(), Some(LIMIT)).await?;
+        // The prefix also matches longer addresses.
+        own.extend(page.items.into_iter().filter(|o| o.actor == *actor));
+        cursor = page.next;
+        if cursor.is_none() || own.len() >= LIMIT {
+            break;
+        }
+    }
+    let more = cursor.is_some() || own.len() > LIMIT;
+    own.truncate(LIMIT);
+    Ok((own, more))
+}
+
 async fn actor_overview(client: &ActorClient, actor: &cicada::ActorAddress) -> anyhow::Result<ScreenData> {
     let limit = Some(LIMIT);
-    let (view, turn, mailbox, outcomes, children) = tokio::try_join!(
+    let (view, turn, mailbox, (outcomes, more_outcomes), children) = tokio::try_join!(
         client.get_actor(actor),
         client.turn(actor),
         client.mailbox(actor, None, limit),
-        client.outcomes(None, actor.as_str(), None, None, limit),
+        newest_outcomes(client, actor),
         client.children(actor, None, limit),
     )?;
     let view = view.ok_or_else(|| anyhow!("actor {actor} not found"))?;
     let mailbox = mailbox.map(|p| p.items).unwrap_or_default();
-    // The prefix also matches longer addresses; keep this actor's, newest first.
-    let outcomes: Vec<OutcomeView> = outcomes.items.into_iter().rev().filter(|o| o.actor == *actor).collect();
     let more_children = children.as_ref().is_some_and(|p| p.next.is_some());
     let children = children.map(|p| p.items).unwrap_or_default();
-    Ok(actor_screen(&view, turn.as_ref(), &mailbox, &outcomes, &children, more_children))
+    Ok(actor_screen(&view, turn.as_ref(), &mailbox, &outcomes, more_outcomes, &children, more_children))
 }
 
 /// The screen of an actor: its facts (the parent among them) and state, and the tabs `mailbox`, `outcomes` and
-/// `children`, from what the API answered. `more_children` says that the actor has more children than `children`.
+/// `children`, from what the API answered. `more_outcomes` and `more_children` say that the actor has more of them than
+/// `outcomes` and `children`.
 pub fn actor_screen(
     view: &ActorView,
     turn: Option<&RunningTurnView>,
     mailbox: &[MailboxMessageView],
     outcomes: &[OutcomeView],
+    more_outcomes: bool,
     children: &[ActorAddress],
     more_children: bool,
 ) -> ScreenData {
@@ -254,7 +274,7 @@ pub fn actor_screen(
     };
     let tabs = vec![
         rows(mailbox, false, |m| Item::Message(m.message.id.clone())),
-        rows(outcomes, true, |o| Item::Message(o.id.clone())),
+        Rows { more: more_outcomes, ..rows(outcomes, true, |o| Item::Message(o.id.clone())) },
         Rows { more: more_children, ..rows(children, false, |a| Item::Actor(a.clone())) },
     ];
     ScreenData::Overview(overview, tabs)
@@ -329,4 +349,93 @@ fn when(instant: Timestamp) -> String {
     let short = age(instant, Utc::now());
     let short = if short.starts_with("in ") { short } else { format!("{short} ago") };
     format!("{short} · {}", format_instant(instant))
+}
+
+#[cfg(test)]
+mod tests {
+    use cicada::contract::Contract;
+    use cicada::runtime::SendResult;
+    use cicada::store::MessageId;
+    use cicada::{ActorSystem, SendOptions, Store};
+
+    use super::*;
+
+    /// A node that hosts nothing, with the type `order` registered, and a client of its API: messages wait until the
+    /// test ends them.
+    async fn node() -> (ActorSystem, ActorClient) {
+        let system = ActorSystem::builder(Store::memory()).build();
+        let messages = [("Note".to_owned(), json!({}))].into();
+        system.register_contract(&Contract::new("order".parse().unwrap(), json!({}), messages)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ActorClient::new(format!("http://{}", listener.local_addr().unwrap()));
+        let router = cicada_axum::actor_api(system.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (system, client)
+    }
+
+    async fn order(system: &ActorSystem, key: &str) -> ActorAddress {
+        let address = ActorAddress::parse(&format!("order/{key}")).unwrap();
+        system.create_actor(&address, json!({})).await.unwrap();
+        address
+    }
+
+    async fn send(system: &ActorSystem, to: &ActorAddress) -> MessageId {
+        match system.send_message(to, "Note", json!({}), SendOptions::new()).await.unwrap() {
+            SendResult::Accepted(receipt) => receipt.id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Gives `actor` `count` outcomes at one time.
+    async fn purge(system: &ActorSystem, actor: &ActorAddress, count: usize) {
+        for _ in 0..count {
+            send(system, actor).await;
+        }
+        assert_eq!(system.purge_mailbox(actor).await.unwrap(), Some(count as u64));
+    }
+
+    /// Gives `actor` an outcome of its own time.
+    async fn cancel(system: &ActorSystem, actor: &ActorAddress) -> Item {
+        let id = send(system, actor).await;
+        system.cancel(&id).await.unwrap();
+        Item::Message(id)
+    }
+
+    async fn outcomes_tab(client: &ActorClient, actor: &ActorAddress) -> Rows {
+        match screen(client, &Target::Actor(actor.clone())).await.unwrap() {
+            ScreenData::Overview(_, mut tabs) => tabs.remove(1),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_actor_with_more_outcomes_than_a_page_shows_its_newest_at_the_top() {
+        let (system, client) = node().await;
+        let busy = order(&system, "7").await;
+        purge(&system, &busy, LIMIT).await;
+        let newest = cancel(&system, &busy).await;
+
+        let shown = outcomes_tab(&client, &busy).await;
+        assert_eq!((shown.rows.len(), shown.more), (LIMIT, true));
+        assert_eq!(shown.rows[0].item, newest);
+
+        let all = Target::List { kind: Kind::Outcomes, prefix: String::new(), status: None };
+        let ScreenData::Grid(list) = screen(&client, &all).await.unwrap() else { panic!("a list") };
+        assert_eq!((list.rows.len(), list.more), (LIMIT, true));
+        assert_eq!(list.rows[0].item, newest);
+    }
+
+    /// The API lists by prefix, so newer outcomes of `order/71` come before those of `order/7`.
+    #[tokio::test]
+    async fn the_outcomes_of_a_longer_address_do_not_push_out_those_of_the_actor() {
+        let (system, client) = node().await;
+        let (quiet, longer) = (order(&system, "7").await, order(&system, "71").await);
+        let first = cancel(&system, &quiet).await;
+        let second = cancel(&system, &quiet).await;
+        purge(&system, &longer, LIMIT + 1).await;
+
+        let shown = outcomes_tab(&client, &quiet).await;
+        assert_eq!(shown.rows.iter().map(|row| &row.item).collect::<Vec<_>>(), [&second, &first]);
+        assert!(!shown.more);
+    }
 }

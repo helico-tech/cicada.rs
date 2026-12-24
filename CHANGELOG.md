@@ -92,6 +92,10 @@ moves: a correction is a new version.
 - `cicada-app` — `HttpContext::dev` tells a host that the node runs as `dev`, so that it can leave its own login out.
 - `cicada` — `ActorSystemBuilder::replace_contracts()` lets a node start with a contract that conflicts with the
   registered one. Use it only on a store without data to keep.
+- Outcomes with the newest first: `GET /outcomes?order=desc`, `outcomes_newest_first` on `ActorSystem` and `ActorClient`,
+  `order: "desc"` in the TypeScript client and `cicada get outcomes --desc`. "The last ten outcomes of this actor" is one
+  page now. The default stays the oldest first ([list outcomes](docs/guide/http.md#list-outcomes),
+  [ADR 0115](docs/adr/0115-outcomes-newest-first.md)).
 
 ### Changed
 
@@ -284,6 +288,9 @@ moves: a correction is a new version.
   once. It used to stay open until its connection was used again, and the write-ahead log grew until then.
 - `cicada-test` — `TestActors::advance_time_by` runs more than 10,000 turns in one call. The limit that finds an actor
   sending to itself without a delay now counts per due time, not over the whole call.
+- `cicada-app` — The terminal UI shows the newest outcomes of an actor, and in `:outcomes`. With more than 1,000 it showed
+  the oldest 1,000, without a word. A `+` after the count, as in `outcomes[1000+]`, says that there are more.
+- `cicada` — On PostgreSQL the first page of one actor's outcomes reads a page of rows, not all of that actor's.
 
 ## 0.40.2 — 2026-12-14
 

@@ -245,12 +245,19 @@ const SORTED_OUTCOMES: i64 = 10_000;
 ///
 /// `by_actor` reads `outcomes_by_actor`: the actor at the address `prefix` in order, merged with those whose address
 /// is longer (`order/71` for `order/7`), whose rows are all read and sorted. Otherwise the page goes by time, through
-/// `outcomes_finished`, or through `outcomes_failures` with a status, until it is full.
-fn outcome_page_sql(by_actor: bool, status: bool, unretried: bool) -> String {
+/// `outcomes_finished`, or through `outcomes_failures` with a status, until it is full. `newest_first` reads the same
+/// index from its other end.
+fn outcome_page_sql(by_actor: bool, status: bool, unretried: bool, newest_first: bool) -> String {
+    let (after, order) = if newest_first {
+        // The first condition says nothing new: it lets a later page start at its place in the index.
+        ("finished_at <= ?4 AND (finished_at < ?4 OR (finished_at = ?4 AND message_id < ?5))", " DESC")
+    } else {
+        ("(finished_at > ?4 OR (finished_at = ?4 AND message_id > ?5))", "")
+    };
     let page = |index: &str, actors: &str| {
         format!(
             "SELECT {} FROM outcomes {index} WHERE {}{}finished_at >= ?1 AND {}
-               AND (finished_at > ?4 OR (finished_at = ?4 AND message_id > ?5))
+               AND {after}
                AND substr(actor_address, 1, ?6) = ?7{actors}",
             outcome_columns!(),
             // Without a status the condition is left out, so that `outcomes_finished` serves the order.
@@ -267,7 +274,7 @@ fn outcome_page_sql(by_actor: bool, status: bool, unretried: bool) -> String {
     } else {
         page("", "")
     };
-    format!("{rows} ORDER BY finished_at, message_id LIMIT ?8")
+    format!("{rows} ORDER BY finished_at{order}, message_id{order} LIMIT ?8")
 }
 
 /// Whether a page of the outcomes for `prefix` goes through `outcomes_by_actor` (see [`outcome_page_sql`]). SQLite keeps
@@ -1136,23 +1143,27 @@ impl SqliteStore {
     }
 
     /// A page of the visible outcomes: of one `status` or all, and only those no retry marked when `unretried`.
+    #[allow(clippy::too_many_arguments)]
     async fn outcome_page(
         &self,
         status: Option<OutcomeStatus>,
         unretried: bool,
         prefix: &str,
         since: Timestamp,
+        newest_first: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
         check_limit(limit)?;
+        let start = if newest_first { i64::MAX } else { i64::MIN };
         let (after_at, after_id) =
-            cursor.map(support::decode_outcome_cursor).transpose()?.unwrap_or((i64::MIN, String::new()));
+            cursor.map(support::decode_outcome_cursor).transpose()?.unwrap_or((start, String::new()));
         let mut tx = self.read().await?;
         let now = tx.now;
         let result = async {
             let by_actor = lists_by_actor(tx.conn(), prefix, status).await?;
-            let mut query = sqlx::query(AssertSqlSafe(outcome_page_sql(by_actor, status.is_some(), unretried)))
+            let sql = outcome_page_sql(by_actor, status.is_some(), unretried, newest_first);
+            let mut query = sqlx::query(AssertSqlSafe(sql))
                 .bind(micros(since))
                 .bind(self.cutoff(now))
                 .bind(micros(now))
@@ -2184,7 +2195,18 @@ impl Backend for SqliteStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(status, false, prefix, since, cursor, limit).await
+        self.outcome_page(status, false, prefix, since, false, cursor, limit).await
+    }
+
+    async fn outcomes_newest_first(
+        &self,
+        status: Option<OutcomeStatus>,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(status, false, prefix, since, true, cursor, limit).await
     }
 
     async fn unretried_failures(
@@ -2193,7 +2215,7 @@ impl Backend for SqliteStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, cursor, limit).await
+        self.outcome_page(Some(OutcomeStatus::Failed), true, prefix, Timestamp::MIN_UTC, false, cursor, limit).await
     }
 
     async fn caused_by(

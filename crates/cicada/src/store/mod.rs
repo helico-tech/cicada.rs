@@ -338,6 +338,17 @@ pub(crate) trait Backend: Send + Sync + 'static {
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>>;
 
+    /// [`Self::outcomes`] in the reverse order: the newest first. A cursor holds a place and no order: a listing reads
+    /// all its pages with the method that gave the first.
+    async fn outcomes_newest_first(
+        &self,
+        status: Option<OutcomeStatus>,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>>;
+
     /// The `failed` outcomes [`Self::outcomes`] lists under `prefix`, without those [`Self::enqueue_retry`] marked.
     async fn unretried_failures(
         &self,

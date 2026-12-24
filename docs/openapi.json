@@ -1064,7 +1064,7 @@
     },
     "/outcomes": {
       "get": {
-        "summary": "Finished messages with envelope and error, by status.",
+        "summary": "Finished messages with envelope and error, by status, from old to new or the newest first.",
         "operationId": "listOutcomes",
         "parameters": [
           {
@@ -1099,10 +1099,20 @@
           },
           {
             "in": "query",
-            "name": "cursor",
-            "description": "The `next` of the previous page.",
+            "name": "order",
+            "description": "`asc` (by default) for the oldest first, or `desc` for the newest first.",
             "schema": {
-              "description": "The `next` of the previous page.",
+              "description": "`asc` (by default) for the oldest first, or `desc` for the newest first.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "The `next` of the previous page, read with the same filters and order.",
+            "schema": {
+              "description": "The `next` of the previous page, read with the same filters and order.",
               "type": "string"
             },
             "style": "form"
@@ -4705,8 +4715,15 @@
               "null"
             ]
           },
+          "order": {
+            "description": "`asc` (by default) for the oldest first, or `desc` for the newest first.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cursor": {
-            "description": "The `next` of the previous page.",
+            "description": "The `next` of the previous page, read with the same filters and order.",
             "type": [
               "string",
               "null"

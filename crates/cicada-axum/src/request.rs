@@ -135,6 +135,15 @@ impl Params {
         })
     }
 
+    /// Whether `order` asks for the reverse order: `desc`, against `asc` or none.
+    pub fn descending(&self) -> Result<bool, ApiProblem> {
+        match self.get("order") {
+            None | Some("asc") => Ok(false),
+            Some("desc") => Ok(true),
+            Some(other) => Err(ApiProblem::bad_request(format!("order must be asc or desc: '{other}'"))),
+        }
+    }
+
     /// `since`, within the range every backend stores.
     pub fn since(&self) -> Result<Option<Timestamp>, ApiProblem> {
         let Some(raw) = self.get("since") else {

@@ -494,6 +494,9 @@ Options:
       --since <SINCE>
           Only outcomes from this instant on (ISO-8601)
 
+      --desc
+          The newest first, instead of the oldest
+
       --limit <LIMIT>
           Items per page (1..1000)
           

@@ -24,11 +24,11 @@ A user of the API has the same trouble: "the last ten outcomes of this actor" ta
 
 ## Done when
 
-- [ ] Conformance tests on every store: newest first over several pages gives every outcome once, in reverse order of the
+- [x] Conformance tests on every store: newest first over several pages gives every outcome once, in reverse order of the
       default, also with several outcomes at one time.
-- [ ] A test: an actor with 1,001 outcomes shows its newest one at the top of its screen.
-- [ ] A test over HTTP for the parameter, and a bad value answers 400.
-- [ ] `docs/openapi.json`, `typescript/src/wire.gen.ts` and `docs/reference/cli.md` are regenerated; the HTTP, app and
+- [x] A test: an actor with 1,001 outcomes shows its newest one at the top of its screen.
+- [x] A test over HTTP for the parameter, and a bad value answers 400.
+- [x] `docs/openapi.json`, `typescript/src/wire.gen.ts` and `docs/reference/cli.md` are regenerated; the HTTP, app and
       TypeScript guides name it.
 
 ## Check

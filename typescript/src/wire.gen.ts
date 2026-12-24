@@ -183,7 +183,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Finished messages with envelope and error, by status. */
+        /** Finished messages with envelope and error, by status, from old to new or the newest first. */
         get: operations["listOutcomes"];
         put?: never;
         post?: never;
@@ -1338,7 +1338,9 @@ export interface components {
             prefix?: string | null;
             /** @description Only messages that finished at or after this instant. */
             since?: string | null;
-            /** @description The `next` of the previous page. */
+            /** @description `asc` (by default) for the oldest first, or `desc` for the newest first. */
+            order?: string | null;
+            /** @description The `next` of the previous page, read with the same filters and order. */
             cursor?: string | null;
             /**
              * Format: uint32
@@ -2912,7 +2914,9 @@ export interface operations {
                 prefix?: string;
                 /** @description Only messages that finished at or after this instant. */
                 since?: string;
-                /** @description The `next` of the previous page. */
+                /** @description `asc` (by default) for the oldest first, or `desc` for the newest first. */
+                order?: string;
+                /** @description The `next` of the previous page, read with the same filters and order. */
                 cursor?: string;
                 /** @description Items per page, 1 to 1000; 100 by default. */
                 limit?: number;

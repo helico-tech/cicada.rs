@@ -786,7 +786,7 @@ mod tests {
         let effects = app.on_key(key(KeyCode::Enter));
         let seq = effects.iter().find_map(|e| if let Effect::Fetch { seq, .. } = e { Some(*seq) } else { None });
         let children: Vec<ActorAddress> = children.iter().map(|c| ActorAddress::parse(c).unwrap()).collect();
-        let data = fetch::actor_screen(view, None, &[], &[], &children, more);
+        let data = fetch::actor_screen(view, None, &[], &[], false, &children, more);
         app.on_result(Fetched::Screen { seq: seq.expect("a fetch"), data });
         app
     }

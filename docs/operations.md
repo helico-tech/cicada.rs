@@ -173,7 +173,8 @@ and GitHub Release. Pushes and tags start no automatic Actions; Linux CI is avai
 
 ## On call
 
-Start with `health`, `get nodes`, `get turns`, `get outcomes --status failed`, and `stats --prefix TYPE/`.
+Start with `health`, `get nodes`, `get turns`, `get outcomes --status failed --desc` for the latest failures,
+and `stats --prefix TYPE/`.
 Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores. The ready-made actors' own
 timers leave no outcome when they end `done` ([timers without outcomes](#timers-without-outcomes)).
 

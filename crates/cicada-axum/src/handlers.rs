@@ -384,8 +384,12 @@ pub(crate) async fn outcomes(State(api): Shared, req: Request) -> Response {
     run(instance, async move {
         let params = Params::of(req.uri())?;
         let (status, since) = (params.status()?, params.since()?);
-        let page =
-            api.system.outcomes(status, &params.prefix(), since, params.cursor().as_ref(), params.limit()?).await?;
+        let (prefix, cursor, limit) = (params.prefix(), params.cursor(), params.limit()?);
+        let page = if params.descending()? {
+            api.system.outcomes_newest_first(status, &prefix, since, cursor.as_ref(), limit).await?
+        } else {
+            api.system.outcomes(status, &prefix, since, cursor.as_ref(), limit).await?
+        };
         Ok(json(StatusCode::OK, &PageView::of(page, OutcomeView::from)))
     })
     .await
@@ -648,10 +652,8 @@ pub(crate) async fn projection_rows(State(api): Shared, Path(name): Path<String>
         for (field, value) in params.projection_filters()? {
             query = query.filter(field, value);
         }
-        match params.get("order") {
-            None | Some("asc") => {}
-            Some("desc") => query = query.descending(),
-            Some(other) => return Err(ApiProblem::bad_request(format!("order must be asc or desc: '{other}'")).into()),
+        if params.descending()? {
+            query = query.descending();
         }
         if let Some(cursor) = params.cursor() {
             query = query.after(cursor);

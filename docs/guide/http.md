@@ -182,7 +182,7 @@ Use `{type}/{key}` from the canonical address, preserving its percent-encoded ke
 | Send | `POST /actors/{type}/{key}/messages` |
 | Inspect/control mailbox | `GET /actors/{type}/{key}/mailbox`; `POST …/mailbox/pause`, `resume`, `purge` |
 | Inspect/cancel running turn | `GET /actors/{type}/{key}/turn`; `POST …/turn/cancel` |
-| List messages or outcomes | `GET /messages`, `GET /outcomes`, `GET /turns` |
+| List messages, [outcomes](#list-outcomes) or turns | `GET /messages`, `GET /outcomes`, `GET /turns` |
 | Inspect message/cause chain | `GET /messages/{id}`, `GET /messages/{id}/caused` |
 | Control a message | `POST /messages/{id}/cancel`, `retry`, `deliver-now` |
 | Bulk cancel/retry | `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` |
@@ -210,13 +210,27 @@ counts across all addresses. A failure stays visible as long as its message's ke
 retention, keeps it, so the count can go down. The server includes `failed` also when it is zero; `ActorClient`
 reads a missing field from an older server as `None`.
 
+### List outcomes
+
+`GET /outcomes` lists the messages that ended, the oldest first. Add `order=desc` for the newest first. These are the
+last ten that ended under `counter/a`, one page:
+
+```sh
+curl 'http://localhost:8080/outcomes?prefix=counter/a&order=desc&limit=10'
+```
+
+`next` in the answer is the `cursor` of the page after it. Send the same `order` and filters with it: a cursor is only a
+place in the list, so without `order=desc` the next page goes back to newer outcomes. A prefix also matches longer
+addresses, such as `counter/ab`. In Rust, `outcomes` of `ActorClient` and `ActorSystem` gives the oldest first and
+`outcomes_newest_first` the newest first.
+
 ### Errors and limits
 
 Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<slug>`.
 
 | Status | Meaning |
 | --- | --- |
-| 400 | Invalid envelope, query, path or cursor; unknown request keys; invalid policy; NUL or excessive depth |
+| 400 | Invalid envelope, query, path, order or cursor; unknown request keys; invalid policy; NUL or excessive depth |
 | 404 | No such actor, message, type, node or running turn |
 | 409 | An id belongs to another target/type, a contract the [version rule](#register-a-type-over-http) refuses, or operation cannot apply now |
 | 413 | Body exceeds the configured byte limit |

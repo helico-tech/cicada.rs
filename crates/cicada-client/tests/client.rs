@@ -744,6 +744,10 @@ async fn outcomes_and_types() {
         done.items.iter().any(|o| o.id == deposit.id)
     })
     .await;
+    let newest = actors.outcomes_newest_first(None, "account/acme:", None, None, Some(1)).await.unwrap();
+    assert_eq!(newest.items[0].id, deposit.id);
+    let before = actors.outcomes_newest_first(None, "account/acme:", None, newest.next.as_deref(), None).await.unwrap();
+    assert_eq!((before.items.len(), &before.items[0].id, before.next), (1, &boom.id, None));
     let everything = actors.outcomes(None, "", None, None, None).await.unwrap();
     assert!(everything.items.iter().any(|o| o.id == deposit.id) && everything.items.iter().any(|o| o.id == boom.id));
     assert_eq!(actors.outcomes(Some(OutcomeStatus::Failed), "", None, None, None).await.unwrap().items.len(), 2);

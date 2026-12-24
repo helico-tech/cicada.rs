@@ -302,7 +302,9 @@ struct OutcomesQuery {
     prefix: Option<String>,
     /// Only messages that finished at or after this instant.
     since: Option<String>,
-    /// The `next` of the previous page.
+    /// `asc` (by default) for the oldest first, or `desc` for the newest first.
+    order: Option<String>,
+    /// The `next` of the previous page, read with the same filters and order.
     cursor: Option<String>,
     /// Items per page, 1 to 1000; 100 by default.
     limit: Option<u32>,
@@ -521,9 +523,13 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/outcomes",
             get_with(handlers::outcomes, |op| {
-                described(op, "listOutcomes", "Finished messages with envelope and error, by status.")
-                    .input::<Query<OutcomesQuery>>()
-                    .response::<200, Json<PageView<OutcomeView>>>()
+                described(
+                    op,
+                    "listOutcomes",
+                    "Finished messages with envelope and error, by status, from old to new or the newest first.",
+                )
+                .input::<Query<OutcomesQuery>>()
+                .response::<200, Json<PageView<OutcomeView>>>()
             }),
         )
         .api_route(

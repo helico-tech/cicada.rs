@@ -276,6 +276,8 @@ Problems seen outside the task at hand that did not become a task.
   s for a timeout of 5 s, so its name no longer fits. `docs/guide/design.md`, "Two things can still lose the poll": an
   operator's purge or cancel does too. Many comment lines in `crates/cicada-actors` are over 120 columns, which no
   check sees.
+- 2026-12-24, A21. A21. The lists of actors, messages, turns and the mailbox in the terminal UI stop at 1,000 rows
+  without saying so (`crates/cicada-app/src/tui/fetch.rs`, `screen`).
 
 ## Log
 
@@ -422,3 +424,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   deadline, the guide names what loses a poll, and four behaviours have a test they lacked.
 - 2026-12-24, gate with E2E on `3c2d3a65`: green in 22 minutes, beside three builders: all full checks, and E2E 110
   passed, 0 failed. It covers D02, A33, A24, A34 and F06.
+- 2026-12-24, A21. The newest outcomes come first on request: `order=desc` over HTTP, `--desc` on the command line,
+  `outcomes_newest_first` in Rust; the terminal UI shows the latest outcomes of a busy actor, not its oldest thousand
+  (ADR 0115).

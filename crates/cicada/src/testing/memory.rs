@@ -284,31 +284,30 @@ impl InMemoryStore {
         Ok(EnqueueResult::Enqueued(self.insert(s, message, now, false)?))
     }
 
-    /// The visible outcomes `keep` takes, a page after `cursor` in the order of the outcomes listing.
+    /// The visible outcomes `keep` takes, a page after `cursor` in the order of the outcomes listing, or in its reverse.
     fn outcome_page(
         &self,
+        newest_first: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
         keep: impl Fn(&OutcomeRow) -> bool,
     ) -> StoreResult<Page<OutcomeRecord>> {
         check_limit(limit)?;
         let after = cursor.map(support::decode_outcome_cursor).transpose()?;
+        let in_order = |a: (i64, &str), b: (i64, &str)| if newest_first { b.cmp(&a) } else { a.cmp(&b) };
+        fn place(r: &OutcomeRecord) -> (i64, &str) {
+            (time::to_micros(r.finished_at), r.message_id.as_str())
+        }
         self.locked(|s, now| {
             let mut items: Vec<OutcomeRecord> = s
                 .outcomes
                 .values()
                 .filter(|r| self.is_visible(r, now) && keep(r))
                 .map(|r| &r.record)
-                .filter(|r| match &after {
-                    None => true,
-                    Some((at, id)) => {
-                        let f = time::to_micros(r.finished_at);
-                        f > *at || (f == *at && r.message_id.as_str() > id.as_str())
-                    }
-                })
+                .filter(|r| after.as_ref().is_none_or(|(at, id)| in_order(place(r), (*at, id)).is_gt()))
                 .cloned()
                 .collect();
-            items.sort_by(|a, b| (a.finished_at, a.message_id.as_str()).cmp(&(b.finished_at, b.message_id.as_str())));
+            items.sort_by(|a, b| in_order(place(a), place(b)));
             items.truncate(limit + 1);
             Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
         })
@@ -982,7 +981,22 @@ impl Backend for InMemoryStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(cursor, limit, |r| {
+        self.outcome_page(false, cursor, limit, |r| {
+            status.is_none_or(|status| r.record.status == status)
+                && r.record.actor.has_prefix(prefix)
+                && r.record.finished_at >= since
+        })
+    }
+
+    async fn outcomes_newest_first(
+        &self,
+        status: Option<OutcomeStatus>,
+        prefix: &str,
+        since: Timestamp,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<OutcomeRecord>> {
+        self.outcome_page(true, cursor, limit, |r| {
             status.is_none_or(|status| r.record.status == status)
                 && r.record.actor.has_prefix(prefix)
                 && r.record.finished_at >= since
@@ -995,7 +1009,7 @@ impl Backend for InMemoryStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(cursor, limit, |r| {
+        self.outcome_page(false, cursor, limit, |r| {
             r.record.status == OutcomeStatus::Failed && r.retried_by.is_none() && r.record.actor.has_prefix(prefix)
         })
     }
