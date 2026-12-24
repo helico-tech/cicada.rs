@@ -60,6 +60,8 @@ Small code:
     `docs/operations.md:294`, `e2e/tests/suite/agent_run_docker.rs:101` and `:517`.
 27. Two warnings of cargo: `cicada-agents` belongs under `dev-dependencies` in `e2e/Cargo.toml:22`, and
     `workspace.package.repository` (`Cargo.toml:26`) is used by no crate.
+28. `.claude/agents/builder.md` and `reviewer.md`: all agents of a session share one scratch folder. Each uses a folder
+    of its own in it, named after its task, and for a node by hand a free port, checking that its own node has started.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
