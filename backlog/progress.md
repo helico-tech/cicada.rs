@@ -88,6 +88,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   `Projection` gets a provided method that names the sources another program hosts, empty by default; `FlowRuns` gives
   the ones added by name, and `App` skips those and still refuses a mistyped source of any other projection. It touches
   `cicada`, so its builder goes on when A23 has landed.
+- T05 design: go. A handler changes `turn.state` in place and `setState` goes; a definition with `t` gives schema, check
+  and type; unknown fields are accepted and dropped, as serde does; a 64-bit field is a `bigint` in a turn; `testTurn`
+  rejects when the turn fails. Settled by the loop: the state counts as changed against what `parse` gave, so a worker
+  that only reads never drops a field it does not know.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 
 ## For the owner
