@@ -97,6 +97,10 @@ Small code:
     fatal error, such as a refused token, `run` says nothing until the running turns have ended, up to 45 s later: log it
     at once, as the Rust worker does. The guide: a handler that ignores its signal after a lost lease can still run when
     the same worker starts the actor's next turn.
+44. Containers, after A08 (`crates/cicada-containers/src/actor/mod.rs`): when another job takes the name after this job's
+    end was recorded, the output retention can still delete the other job's stored outputs; one sentence in "Rules for
+    hosts" of `docs/guide/containers.md` says so. `give_up` checks no label, so its report can count the other job's
+    files; the doc comment of `output_retention` ("before its outputs were collected") is too broad there.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
