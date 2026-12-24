@@ -158,6 +158,9 @@ before the policy, and `llm.missing`, `llm.invalid`, `egress.invalid`, `egress.d
   stored input.
 - `Catalog::new` refuses a mount target that is, holds or lies in `/in`, `/out`, `/work`, `/tmp` or another mount's
   target, with a `CatalogError` that names the entry. A mount that a spec names twice is mounted once.
+- A mounted repository may belong to any user, as long as the run's user can read it. The runner tells git to trust it
+  for its own clones of it, and trusts no other repository. The agent's program gets no such trust: to
+  use git on the mount itself, it adds the mount to `safe.directory` in its global git config.
 
 ### The LLM section
 
@@ -1434,7 +1437,8 @@ against the checked-out commit ([ADR 0105](../adr/0105-changes-come-back-as-one-
   stays.
 - It is built in a fresh bare clone of the read-only mirror, with `/work` as its work tree and an index of its own. So
   it runs nothing the agent's repository configures (no hook, filter, diff driver or fsmonitor) and uses none of its
-  index. Each git it runs has an empty `HOME`, the runner's `PATH`, no global or system config and no hooks.
+  index. Each git it runs has a private `HOME`, the runner's `PATH`, no system config and no hooks. The clone alone
+  has a global config, which holds only the trust in the mirror.
 - A folder below `/work` with its own `.git` that is not ignored is in the patch as a gitlink (git's rule), not as its
   files; one whose repository has no commit fails the step with an `error`.
 - The step has 60 seconds, out of the run's time limit; past them its git is killed and the step records an `error`.

@@ -30,7 +30,7 @@ use jsonschema::Validator;
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::changes::{self, Git, cut, safe_directory};
+use crate::changes::{self, Git, cut};
 use crate::ready::READY_LIMIT;
 use crate::{
     AgentEvent, ChangesEnd, ClaudeCode, Command, DoorAccess, Draft, EventBody, EventSink, Harness, HarnessError,
@@ -448,22 +448,8 @@ async fn check_out(from: &Path, commit: &str, work: &Path, sink: &mut RunnerSink
     sink.emit(Draft::new(EventBody::Progress { text, stream: Stream::Out }))
         .map_err(|error| Failure::Runner(error.to_string()))?;
     let git = Git::new().map_err(|error| Failure::Runner(format!("cannot create git's home: {error}")))?;
-    // The mount may belong to another user: trust it for the clone only.
-    let (trust, trust_git) = (safe_directory(from), safe_directory(&from.join(".git")));
-    let clone: [&OsStr; 10] = [
-        "-c".as_ref(),
-        trust.as_ref(),
-        "-c".as_ref(),
-        trust_git.as_ref(),
-        "clone".as_ref(),
-        "--quiet".as_ref(),
-        "--no-hardlinks".as_ref(),
-        "--".as_ref(),
-        from.as_os_str(),
-        work.as_os_str(),
-    ];
     let cannot_clone = |why: String| Failure::BadInput(format!("cannot clone {}: {}", from.display(), cut(&why)));
-    git.run(&clone).await.map_err(cannot_clone)?;
+    git.clone(&["--no-hardlinks"], from, work).await.map_err(cannot_clone)?;
     let cannot_check_out = |why: String| Failure::BadInput(format!("cannot check out {commit}: {}", cut(&why)));
     // The full id, before the program: the step's clone of the mirror has its branches, so a short id or a branch with
     // a hex name could name another commit there.

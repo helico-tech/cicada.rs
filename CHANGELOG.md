@@ -24,6 +24,10 @@ moves: a correction is a new version.
   next one follows the current schedule.
 - `cicada-actors` — A supervisor whose restart window is too long to add to a time, such as `Duration::MAX`, gives a
   child up at its limit. It used to count no restart and restart the child for ever.
+- `cicada-sandbox` — An agent run checks out of, and gives its changes back against, a mounted repository that another
+  user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
+  bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild
+  your agent images to get the fix, as the runner is in them.
 
 ## 0.40.2 — 2026-12-14
 

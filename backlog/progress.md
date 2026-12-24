@@ -93,6 +93,12 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A04. A due slot is still skipped when its tick waits for a retry, or was moved with `deliver_now`, and a
   `Start` or a changed `Update` comes after the slot: a turn cannot tell such a tick from a purged one. No task: it is
   rare and as before. The guide's "an armed tick that is already due runs first" is slightly too strong for it.
+- 2026-12-24, A13. Small leftovers in `crates/cicada-sandbox/src/changes.rs`: the comments at `:4` and `:38` still
+  call `HOME` empty, and a trust file that cannot be written ends the checkout `badInput` where the guide's table says
+  `runnerFailed`. A program that clones a work-tree mount itself also needs `<mount>/.git` in `safe.directory`, which
+  `docs/guide/agents.md:162` does not say.
+- 2026-12-24, A13. `docs/how-to/upgrading.md` has no 0.41.0 section yet; the release needs one that names the rebuild
+  of the agent images.
 
 ## Log
 
@@ -106,3 +112,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, A14. The launcher's test passes whatever shell `sh` is, bash 5.3 from nix included; users see no change.
 - 2026-12-24, A04. A `Start` or `Update` at boot no longer skips a slot that is due; a supervisor's window of any
   length counts its restarts.
+- 2026-12-24, A13. An agent run checks out of a mounted repository that another user owns, as on Colima; users rebuild
+  their agent images.

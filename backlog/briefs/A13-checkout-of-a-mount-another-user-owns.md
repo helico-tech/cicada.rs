@@ -58,16 +58,16 @@ Check the other calls that read the mount, if any, the same way.
 
 ## Done when
 
-- [ ] A test in `crates/cicada-sandbox` that fails today: a run checks out of a bare mirror while git treats every
+- [x] A test in `crates/cicada-sandbox` that fails today: a run checks out of a bare mirror while git treats every
       owner as foreign (`GIT_TEST_ASSUME_DIFFERENT_OWNER=true`), and completes with the commit as its result. The
       runner clears git's environment, so decide how the switch reaches git in the test alone, and say it in your
       report. No test may need root or Docker.
-- [ ] The same for a work tree, and for the clone of the changes step: a run with `"changes": true` gives back its
+- [x] The same for a work tree, and for the clone of the changes step: a run with `"changes": true` gives back its
       patch from a mount that another user owns.
-- [ ] A test: the trust covers the mount alone. A second repository that another user owns, not the mount, is
+- [x] A test: the trust covers the mount alone. A second repository that another user owns, not the mount, is
       still refused in the same run.
-- [ ] `docs/guide/agents.md` says in its section on mounts that a mounted repository may belong to any user.
-- [ ] The changelog names the fix under Fixed.
+- [x] `docs/guide/agents.md` says in its section on mounts that a mounted repository may belong to any user.
+- [x] The changelog names the fix under Fixed.
 
 ## Check
 

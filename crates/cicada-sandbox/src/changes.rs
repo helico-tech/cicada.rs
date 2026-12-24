@@ -3,12 +3,14 @@
 //!
 //! Each git gets `HOME` an empty folder of its own, the runner's `PATH`, no global or system config and no hooks, so
 //! it reads no config of the image's, the user's or the agent's: the checkout writes the files as they are stored,
-//! and the step reads them as they are. Its process group is killed once it has ended, past the step's 60 seconds,
-//! and when its future is dropped, as on a stop.
+//! and the step reads them as they are. Only a clone of the mount gets a global config, the runner's own file, which
+//! trusts that one repository whoever owns it. A git's process group is killed once it has ended, past the step's 60
+//! seconds, and when its future is dropped, as on a stop.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -90,6 +92,18 @@ impl Git {
     /// Runs git with `args`; `Err` with its stderr on one line, cut at 1 KiB, when it fails.
     pub(crate) async fn run(&self, args: &[&OsStr]) -> Result<(), String> {
         self.call(args, &[], Stdout::Memory(0)).await.map(|_| ())
+    }
+
+    /// Clones the repository at `from`, which may belong to another user, into `to` with `options`. Git trusts `from`
+    /// for this clone alone, by a global config file in the private `HOME`: a clone reads the repository in a child
+    /// process, which gets no config of the command line's.
+    pub(crate) async fn clone(&self, options: &[&str], from: &Path, to: &Path) -> Result<(), String> {
+        let trust = self.home.path().join("trust.gitconfig");
+        fs::write(&trust, trust_config(from)).map_err(|error| format!("cannot write git's config: {error}"))?;
+        let mut args: Vec<&OsStr> = vec!["clone".as_ref(), "--quiet".as_ref()];
+        args.extend(options.iter().map(OsStr::new));
+        args.extend([OsStr::new("--"), from.as_os_str(), to.as_os_str()]);
+        self.call(&args, &[("GIT_CONFIG_GLOBAL", trust.as_os_str())], Stdout::Memory(0)).await.map(|_| ())
     }
 
     /// Runs git with `args` and gives its stdout without the line end.
@@ -251,22 +265,9 @@ async fn build(
     let repository = folder.path().join("repository.git");
     let index = folder.path().join("index");
     let patch = folder.path().join(PATCH_FILE);
-    // The mount may belong to another user: trust it for the clone only, as the checkout does.
-    let (trust, trust_git) = (safe_directory(mirror), safe_directory(&mirror.join(".git")));
-    let clone: [&OsStr; 10] = [
-        "-c".as_ref(),
-        trust.as_ref(),
-        "-c".as_ref(),
-        trust_git.as_ref(),
-        "clone".as_ref(),
-        "--quiet".as_ref(),
-        "--bare".as_ref(),
-        "--shared".as_ref(),
-        "--".as_ref(),
-        mirror.as_os_str(),
-    ];
-    let clone = [&clone[..], &[repository.as_os_str()]].concat();
-    git.call(&clone, &[], Stdout::Memory(0)).await.map_err(|why| Built::Failed(format!("git clone: {why}")))?;
+    git.clone(&["--bare", "--shared"], mirror, &repository)
+        .await
+        .map_err(|why| Built::Failed(format!("git clone: {why}")))?;
     let vars: [(&str, &OsStr); 3] = [
         ("GIT_DIR", repository.as_os_str()),
         ("GIT_WORK_TREE", work.as_os_str()),
@@ -296,11 +297,22 @@ async fn build(
     Ok(((size > 0).then_some(patch), folder))
 }
 
-/// `safe.directory=<path>`, to trust one repository on git's command line.
-pub(crate) fn safe_directory(path: &Path) -> OsString {
-    let mut trust = OsString::from("safe.directory=");
-    trust.push(path);
-    trust
+/// A git config that trusts the repository at `path` and nothing else: the path itself, as a bare repository is named,
+/// and its `.git`, as one with a work tree is.
+fn trust_config(path: &Path) -> Vec<u8> {
+    let mut config = b"[safe]\n".to_vec();
+    for path in [path, &path.join(".git")] {
+        config.extend_from_slice(b"\tdirectory = \"");
+        for &byte in path.as_os_str().as_bytes() {
+            match byte {
+                b'\n' => config.extend_from_slice(b"\\n"),
+                b'"' | b'\\' => config.extend_from_slice(&[b'\\', byte]),
+                _ => config.push(byte),
+            }
+        }
+        config.extend_from_slice(b"\"\n");
+    }
+    config
 }
 
 /// Removes `<out>/changes` without following a link: a folder with what is in it, or a file or a link of that name.

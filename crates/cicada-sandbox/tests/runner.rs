@@ -108,6 +108,35 @@ impl Run {
         self
     }
 
+    /// Puts a script `git` first on the runner's `PATH` under which git takes every repository for another user's, in
+    /// each call but those in the work folder (`-C`), which is the run user's own. Git's own switch does it, set here
+    /// as the runner clears git's environment.
+    ///
+    /// Before a clone, the script runs `on_clone` and clones `mount` with the clone's environment and without its
+    /// command line, and fails as that does: git 2.47, the images', checks the owner in a child that gets the
+    /// environment alone, while later versions check it in the clone itself.
+    fn git_of_another_user(&self, mount: &Path, on_clone: &str) -> &Self {
+        let path = self.root.path().join("bin/git");
+        let script = format!(
+            r#"#!/bin/sh
+PATH=${{PATH#*:}}
+export GIT_TEST_ASSUME_DIFFERENT_OWNER=true
+for arg in "$@"; do case "$arg" in
+-C) unset GIT_TEST_ASSUME_DIFFERENT_OWNER; break;;
+clone)
+{on_clone}
+git clone --quiet --bare '{mount}' "$HOME/probe" || exit
+break;;
+esac; done
+exec git "$@"
+"#,
+            mount = mount.display()
+        );
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        self
+    }
+
     /// The patch in `<out>/changes/`, if any.
     fn patch(&self) -> Option<Vec<u8>> {
         fs::read(self.out().join("changes/changes.patch")).ok()
@@ -294,6 +323,28 @@ fn a_checkout_holds_the_commit_and_leaves_the_mount_unchanged() {
     assert!(progress[0].starts_with(&format!("Checking out {first}")), "{progress:?}");
     assert_eq!(progress[1..], ["one", "a.txt"]);
     assert_eq!(ended.transcript, ended.stdout);
+}
+
+/// A bare mirror of `repo` in `<root>/<name>`.
+fn bare_mirror(run: &Run, repo: &Path, name: &str) -> PathBuf {
+    let mirror = run.root.path().join(name);
+    git(run.root.path(), &["clone", "--quiet", "--mirror", repo.to_str().unwrap(), mirror.to_str().unwrap()]);
+    mirror
+}
+
+#[test]
+fn a_bare_mirror_of_another_user_checks_out() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    // Characters that git's config gives a meaning of their own.
+    let mirror = bare_mirror(&run, &repo, "a \"mirror\" # of; back\\slash.git");
+    run.git_of_another_user(&mirror, "");
+    // The program's git is the script too, and the work folder is its own.
+    let harness = command("git -C . rev-parse HEAD");
+    run.file(json!({"format": 1, "harness": harness, "prompt": "", "checkout": {"from": mirror, "commit": first}}));
+    let ended = run.run();
+    assert_eq!((ended.outcome(), ended.message()), ("completed", ""), "{}", run.stderr());
+    assert_eq!(ended.stdout[2]["text"], json!(first), "{:?}", ended.stdout);
 }
 
 #[test]
@@ -759,6 +810,42 @@ fn committed_and_loose_changes_come_back_as_one_patch() {
     assert_eq!(fs::read_to_string(applied.join("a.txt")).unwrap(), "one\nloose\n");
     assert_eq!(fs::read_to_string(applied.join("c.txt")).unwrap(), "c\n");
     assert_eq!(fs::read(applied.join("bin.dat")).unwrap(), b"bin\0ary");
+}
+
+#[test]
+fn a_repository_of_another_user_gives_its_changes_back() {
+    for bare in [false, true] {
+        let run = Run::new();
+        let (repo, first, _) = repository(&run, &[]);
+        let mount = if bare { bare_mirror(&run, &repo, "mirror.git") } else { repo.clone() };
+        run.git_of_another_user(&mount, "").file(with_changes(&mount, &first, "echo edited > a.txt", 1 << 20));
+        let ended = run.run();
+        assert_eq!((ended.outcome(), ended.message()), ("completed", ""), "bare: {bare}");
+        assert_eq!(ended.changes(), &json!({"base": first, "patch": "written"}), "bare: {bare}");
+        let applied = applied(&run, &repo, &first, &run.patch().unwrap());
+        assert_eq!(fs::read_to_string(applied.join("a.txt")).unwrap(), "edited\n");
+    }
+}
+
+/// Each of the run's two clones first tries another repository beside the mount, with all the trust the clone has.
+#[test]
+fn only_the_mount_of_another_user_is_trusted() {
+    let run = Run::new();
+    let (repo, first, _) = repository(&run, &[]);
+    let (mirror, other) = (bare_mirror(&run, &repo, "mirror.git"), bare_mirror(&run, &repo, "other.git"));
+    let root = run.root.path().display();
+    let try_other = format!(
+        "git clone --quiet --bare '{}' \"$HOME/other\" 2>> '{root}/refused.txt'; echo \"exit $?\" >> '{root}/exits.txt'",
+        other.display()
+    );
+    run.git_of_another_user(&mirror, &try_other);
+    run.file(with_changes(&mirror, &first, "echo edited > a.txt", 1 << 20));
+    let ended = run.run();
+    assert_eq!((ended.outcome(), ended.message()), ("completed", ""));
+    assert_eq!(ended.changes(), &json!({"base": first, "patch": "written"}));
+    let read = |name: &str| fs::read_to_string(run.root.path().join(name)).unwrap();
+    assert_eq!(read("exits.txt"), "exit 128\nexit 128\n", "{}", read("refused.txt"));
+    assert_eq!(read("refused.txt").matches("detected dubious ownership").count(), 2, "{}", read("refused.txt"));
 }
 
 /// Scenario: Nothing changed.
