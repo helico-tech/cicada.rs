@@ -198,3 +198,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   reports every node; a topic created with subscribers drops the deleted ones.
 - 2026-12-24, A15. A delete of a tree of 40,000 actors takes about half a second on PostgreSQL and no longer one round
   trip or more per actor.
+- 2026-12-24, gate with E2E on `f35875ed` (A09, A05, A11, A01, T01, A06, A15 since the last): red on one script test,
+  `test_term_while_reading_tool_versions_leaves_the_record_unusable`, which passes 6 of 6 alone on that commit (A17).
+  Nothing after the script tests ran.
