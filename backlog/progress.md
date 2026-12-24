@@ -107,6 +107,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   variable, so a shell set up for production cannot reach it. It replaces every contract that changed, also after a switch
   of branches; only the builder's `replace_contracts()` can do that, never `serve`. ADR 0114. The same for a worker over
   HTTP, which is what a TypeScript developer has, is D04, to be built before S01.
+- F06 design: go. The closure of a step returns any error type, `run_with` takes a retry policy per step, and
+  `RetryPolicy::fixed`, `exponential` and `none` give no `Result`. The price: a closure with several `?` must name its
+  error type at the end (`Ok::<_, HandlerError>(value)`), or it no longer compiles. Taken anyway, as a step that is one
+  call of a service gets shorter and there is one method to know; the docs must name the compiler's error and the cure.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
