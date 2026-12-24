@@ -1,6 +1,7 @@
-"""Deterministic release archives read from a version tag: the helpers that scripts/package-skill.py (ADR 0041) and
-scripts/package-fixtures.py (ADR 0047) share. Each packager loads this file by its path next to itself, as it runs
-with `python3 -I`, which keeps the script's folder off sys.path. Python 3.11 or newer, standard library only.
+"""Deterministic release archives read from a version tag: the helpers that scripts/package-skill.py (ADR 0041),
+scripts/package-fixtures.py (ADR 0047) and scripts/package-typescript.py (ADR 0108) share. Each packager loads this
+file by its path next to itself, as it runs with `python3 -I`, which keeps the script's folder off sys.path. Python 3.11
+or newer, standard library only.
 """
 
 from __future__ import annotations

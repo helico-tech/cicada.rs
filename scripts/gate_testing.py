@@ -1,5 +1,5 @@
-"""Temporary repositories, bare remotes and a fake gh for the tests of scripts/gate.py. Nothing here touches the
-repository the tests run in: every repository, remote, hook and record lives in a temporary directory."""
+"""Temporary repositories, bare remotes, a fake gh and a fake npm for the tests of scripts/gate.py. Nothing here
+touches the repository the tests run in: every repository, remote, hook and record lives in a temporary directory."""
 
 from __future__ import annotations
 
@@ -293,6 +293,35 @@ def install_fake_gh(sandbox: Sandbox, origin: Path, repo: str = "acme/cicada") -
     sandbox.env["PATH"] = f"{bin_dir}{os.pathsep}{sandbox.env['PATH']}"
     sandbox.env["FAKE_GH_STATE"] = str(state)
     return state
+
+
+FAKE_NPM = r'''#!/usr/bin/env python3
+"""A fake npm for the release tests: `ci` does nothing, `pack` writes package.json and a dist/ without a compiler."""
+import io, sys, tarfile
+from pathlib import Path
+if sys.argv[1] == "pack":
+    files = {"package/package.json": Path("package.json").read_bytes()}
+    for source in Path("src").rglob("*.ts"):
+        for end in (".js", ".d.ts"):
+            name = source.relative_to("src").with_suffix("")
+            files[f"package/dist/{name}{end}"] = f"// {end} of ".encode() + source.read_bytes()
+    folder = Path(sys.argv[sys.argv.index("--pack-destination") + 1])
+    with tarfile.open(folder / "acme-cicada.tgz", "w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+elif sys.argv[1] != "ci":
+    sys.exit(f"fake npm does not know {sys.argv[1:]}")
+'''
+
+
+def install_fake_npm(sandbox: Sandbox) -> None:
+    bin_dir = sandbox.dir / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "npm").write_text(FAKE_NPM)
+    (bin_dir / "npm").chmod(0o755)
+    sandbox.env["PATH"] = f"{bin_dir}{os.pathsep}{sandbox.env['PATH']}"
 
 
 def copy_script(sandbox: Sandbox, name: str, mode: int = 0o755) -> None:

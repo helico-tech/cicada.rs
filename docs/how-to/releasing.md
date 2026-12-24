@@ -10,8 +10,9 @@ as `node` on PATH, `jq`, and `gh` signed in with release rights. The full gate's
 client's JavaScript tests with Node's built-in test runner, without npm packages. Its `typescript` check installs the
 locked packages of `typescript/` with `npm ci`, which needs the network, runs that package's type check and tests, and
 runs its worker through the [referee](test-a-worker.md).
-Missing or older Node fails both. With nvm, select Node 26+ in the shell running the gate and pre-push hook; the gate
-preserves PATH.
+Missing or older Node fails both. The Python script tests build that package too, also in the checks of a
+documentation change; they take its npm packages from npm's cache or the network. With nvm, select Node 26+
+in the shell running the gate and pre-push hook; the gate preserves PATH.
 `CICADA_GATE_PG_URL` defaults to the compose database on port 55432. Only the
 work loop installs the shared hook or publishes, each on the owner's word; the tests of the gate use temporary
 repositories and fake publication tools. Automatic push, PR and tag Actions are disabled (ADR 0046).
@@ -64,14 +65,16 @@ One release per batch: a few landed changes do not get a release of their own.
 
    The command pins HEAD (or an explicit final `REV` argument), verifies versions and dated notes, obtains local
    checks and Docker E2E evidence, then pushes that commit to `origin/main` without force. It verifies main ancestry,
-   creates or accepts a matching tag, packages and verifies the skill and fixtures, and pushes the exact tag object.
-   Finally it creates or resumes a matching draft GitHub Release in origin's repository, verifies its notes and both assets,
+   creates or accepts a matching tag, packages and verifies the skill, the fixtures and the TypeScript package, and
+   pushes the exact tag object. Building the TypeScript package runs `npm ci`, which needs the network. Finally it
+   creates or resumes a matching draft GitHub Release in origin's repository, verifies its notes and all three assets,
    and publishes it. A conflicting main, tag or draft stops publication.
-3. Confirm the published Release has `cicada-skill-vX.Y.Z.tar.gz` and `cicada-fixtures-vX.Y.Z.tar.gz`.
+3. Confirm the published Release has `cicada-skill-vX.Y.Z.tar.gz`, `cicada-fixtures-vX.Y.Z.tar.gz` and
+   `cicada-typescript-vX.Y.Z.tgz`.
    The skill archive contains the sibling folders `cicada/` and `actor-design/`, each with an identical `SOURCE.json`;
    the release driver checks provenance and every packaged file against the pinned commit.
    Then update the pins of [installation](install.md) to the published version; that change needs no release. The
-   fixture archive starts at 0.18.12; older releases are not backfilled.
+   fixture archive starts at 0.18.12 and the TypeScript package at 0.41.0; older releases are not backfilled.
 
 An E2E failure at release stops further landing. Find the cause in the batch's commits; land a fix before
 anything else, or revert the commit that broke it. Nothing else lands until the release passes.
@@ -96,18 +99,32 @@ The tag's `scripts/skill-archive-format` selects the archive layout. A tag with 
 `skills/actor-design` keeps the earlier single-skill layout and bytes. Changing the format requires a new ADR and
 packager support; never rewrite old tags, their archives or saved release digests.
 
+### Publish the TypeScript package to GitHub Packages
+
+This is the owner's step, and no script does it. Download the file of the published release, sign in to
+`https://npm.pkg.github.com` with a token that has `write:packages`, and run:
+
+```sh
+npm publish ./cicada-typescript-vX.Y.Z.tgz
+```
+
+The registry comes from `publishConfig` in the package. A published version cannot be replaced.
+
 ## Resume a release
 
 Run the same `release vX.Y.Z` command again. State in `<git common dir>/cicada-gate/release/vX.Y.Z.json` pins its
 commit; a retry refuses another commit or raw tag object, including a lightweight/annotated substitution at the same
-commit. Its `assets` map pins both filenames and digests; a retry with a different map is refused. It rechecks remote
-state and resumes only a draft with matching title, notes and asset hashes. The draft can hold any subset of the two
-assets: only missing assets are uploaded, uncertain uploads are re-read, and both must verify before publication.
+commit. Its `assets` map pins the filenames and digests; a retry with a different map is refused. It rechecks remote
+state and resumes only a draft with matching title, notes and asset hashes. The draft can hold any subset of the
+assets: only missing assets are uploaded, uncertain uploads are re-read, and all must verify before publication.
 Duplicate, extra or conflicting assets stop the command without overwrite. A published Release is reported as
 already published and left untouched.
 
 If an updated driver produces different archive digests, it refuses the retry. Resume with `scripts/gate.py`
 from the pinned commit, whose packager and archive layout reproduce the saved digests; do not replace the digest map.
+
+A release that was started with two assets, before the TypeScript package was one, is finished with those two by the
+`scripts/gate.py` of its pinned commit. Any other driver refuses it.
 
 A state file with the earlier single `asset_sha256` field is refused. Resume that interrupted release using
 `scripts/gate.py` from its pinned commit; do not convert its state to the new format.
@@ -122,6 +139,8 @@ point there. `--before-push` omits the fetch/main-ancestry check. It is a prefli
 After tagging, `python3 scripts/package-skill.py vX.Y.Z dist` reproduces the archive from tagged Git objects.
 `python3 scripts/package-fixtures.py vX.Y.Z dist` reproduces the fixture archive the same way, with the five fixed
 files and `SOURCE.json` identifying the repository, tag, commit and version under `cicada-fixtures/`.
+`python3 scripts/package-typescript.py vX.Y.Z dist` builds the TypeScript package from the tag's `typescript/` with
+`npm ci` and `npm pack`, adds both licences and writes the archive anew, so that the same tag gives the same bytes.
 
 ## Local checks and the pre-push gate
 

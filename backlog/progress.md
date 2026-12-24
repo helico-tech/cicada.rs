@@ -312,3 +312,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   container is its own before it adopts it, reads its progress, collects, stops or removes it.
 - 2026-12-24, T05. An actor in TypeScript is written once: `t` gives its schema, check and types, the handler changes
   `turn.state` in place, and `testTurn` runs one turn in a test without a node.
+- 2026-12-24, T11. A release carries the TypeScript package as a file that `npm install` takes, built from the tag
+  with the same bytes every time.

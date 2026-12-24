@@ -50,7 +50,7 @@ tree in its owned worktree. Once installed, the pre-push hook requires evidence 
 docs. Builders run no gate, only the checks of what they touch; the work loop gates each batch once (ADR 0083). See
 [local checks](docs/how-to/releasing.md#local-checks-and-the-pre-push-gate); automatic Actions are disabled.
 Full checks also require Node 26 or later as `node` on PATH for `client-tests` and `typescript`; `typescript` runs
-`npm ci`, which needs the network.
+`npm ci`, which needs the network. The script tests, which the docs checks run too, build that package with `npm`.
 The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the release guide for installation.
 
 ## Map
@@ -77,7 +77,7 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
 | `backlog/` | The task list (ADR 0109): `tasks.json`, the tasks in order with their status; `briefs/`, one brief per task: the problem, the change, when it is done and how to check it; `progress.md`, the owner's direction and the notes of the work loop |
 | `skills/cicada/` | The consumer implementation skill (ADR 0041): `SKILL.md`, which routes a consumer's agent into the resolved source, and its read-only resolver `scripts/cicada_source.py`; checked by `examples/tests/skill.rs` with the Python tests in `examples/tests/skill/` |
 | `skills/actor-design/` | The consumer design/review skill (ADR 0051): a step-by-step design interview and a review of existing systems using the resolved guide; `assets/design-template.md` for saved designs and a review-report skeleton in `SKILL.md`; uses the sibling `cicada` resolver and is checked by the skill tests |
-| `scripts/` | `gate.py`, local check evidence, pre-push and release (ADR 0046); `gate-policy.json` and `ci/`, its checks; `release-check.sh`; `package-skill.py` and `package-fixtures.py`, the release archives, with shared helpers in `release_archive.py`; `backlog.py`, the state of the task list and what may start next |
+| `scripts/` | `gate.py`, local check evidence, pre-push and release (ADR 0046); `gate-policy.json` and `ci/`, its checks; `release-check.sh`; `package-skill.py`, `package-fixtures.py` and `package-typescript.py`, the release archives, with shared helpers in `release_archive.py`; `backlog.py`, the state of the task list and what may start next |
 | `.claude/` | The work loop (ADR 0109): `skills/work`, the loop itself; `agents/builder.md` and `agents/reviewer.md`, the two subagents it starts |
 
 ## Rules

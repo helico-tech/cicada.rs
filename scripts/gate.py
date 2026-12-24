@@ -7,8 +7,8 @@
     gate.py recover                        clear an abandoned run once its processes are gone
     gate.py install-hook                   install the pre-push gate (the owner, once per repository)
     gate.py pre-push REMOTE URL            the hook: refuse main and version-tag updates without evidence
-    gate.py release vX.Y.Z [REV]           publish a checked release with its skill and fixture archives (only on the
-                                           owner's yes, in the change loop; ADRs 0041 and 0047)
+    gate.py release vX.Y.Z [REV]           publish a checked release with its skill, fixture and TypeScript archives
+                                           (only on the owner's yes, in the work loop; ADRs 0041, 0047 and 0108)
 
 The policy is scripts/gate-policy.json, read from the checked commit's Git objects, and must be run by that commit's
 own gate.py. Records live in Git's common directory under cicada-gate/, so every worktree shares them. This is local
@@ -45,6 +45,7 @@ SCHEMA = 1
 POLICY_PATH = "scripts/gate-policy.json"
 RUNNER_PATH = "scripts/gate.py"
 SKILL_FORMAT_FILE = "scripts/skill-archive-format"  # the layout marker of the skill archive (ADR 0051)
+BUILT = ""  # in place of a path at the tag: a file that a packager builds, so no blob holds its bytes
 REGULAR_MODES = ("100644", "100755")  # Git's modes of a regular file
 STATE_DIR = "cicada-gate"
 OWNED = ".claude/worktrees/gate"
@@ -1164,15 +1165,30 @@ class Release:
                 "actor-design/SKILL.md": "skills/actor-design/SKILL.md",
                 "actor-design/assets/design-template.md": "skills/actor-design/assets/design-template.md"}
 
+    def typescript_members(self, commit: str) -> dict[str, str]:
+        """The members of the TypeScript package (ADR 0108): its package.json, both licences, and the JavaScript and
+        the declarations built of each source at the commit."""
+        members = {"package/package.json": "typescript/package.json",
+                   **{f"package/{name}": name for name in ("LICENSE-APACHE", "LICENSE-MIT")}}
+        folder = "typescript/src/"
+        for path in self.repo.out("ls-tree", "-r", "-z", "--name-only", commit, "--", folder).split("\0"):
+            if path:
+                built = f"package/dist/{path.removeprefix(folder).removesuffix('.ts')}"
+                members |= {f"{built}.js": BUILT, f"{built}.d.ts": BUILT}
+        return members
+
     def archives(self, commit: str) -> list[tuple[str, str, str, dict[str, str | None]]]:
         """Each release archive: what it is, its packager, its file name, and its members, each with the path at the
-        tag whose bytes it holds (None for a folder, and for each SOURCE.json, which is checked on its own)."""
+        tag whose bytes it holds (BUILT for a built file; None for a folder, and for each SOURCE.json, which is
+        checked on its own)."""
         fixtures = ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")
         return [
             ("skill", "scripts/package-skill.py", f"cicada-skill-{self.tag}.tar.gz", self.skill_members(commit)),
             ("fixtures", "scripts/package-fixtures.py", f"cicada-fixtures-{self.tag}.tar.gz", {
                 "cicada-fixtures": None, "cicada-fixtures/SOURCE.json": None,
                 **{f"cicada-fixtures/{name}": f"fixtures/{name}" for name in fixtures}}),
+            ("TypeScript package", "scripts/package-typescript.py", f"cicada-typescript-{self.tag}.tgz",
+             self.typescript_members(commit)),
         ]
 
     def source_identity(self, commit: str) -> dict[str, str]:
@@ -1221,7 +1237,7 @@ class Release:
                 if source != identity:
                     raise GateError(f"{source_name} in the {what} archive names {source}, not {identity}")
             for inside, repo_path in members.items():
-                if not repo_path:
+                if repo_path in (None, BUILT):
                     continue
                 entry = self.repo.entry(commit, repo_path)
                 if entry is None or entry[1] != "blob" or entry[0] not in REGULAR_MODES:
@@ -1231,7 +1247,7 @@ class Release:
         return data
 
     def package(self, path: Path, commit: str, obj: str) -> list[Path]:
-        """Both archives, checked; their digests are saved together once both are, and must match on a retry."""
+        """Every archive, checked; their digests are saved together once all are, and must match on a retry."""
         built = {name: self.build_archive(path, commit, obj, what, script, name, members)
                  for what, script, name, members in self.archives(commit)}
         digests = {name: sha256(data) for name, data in built.items()}

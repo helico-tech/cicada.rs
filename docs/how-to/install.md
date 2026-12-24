@@ -52,9 +52,23 @@ In CI, use a token with read access to this repository; the default `GITHUB_TOKE
 Keep credentials out of manifests and lockfiles. Supply the credential to Git through your CI's secret mechanism.
 For Docker builds, use a BuildKit secret in the build step; never bake the token into an image layer.
 
+## Install the TypeScript package
+
+For a service or script in TypeScript, install the npm package `@helico-tech/cicada`. From 0.41.0 it is attached to
+each release, in the release's version. It needs Node 26 or later:
+
+```sh
+gh release download v0.41.0 --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
+npm install ./cicada-typescript-v0.41.0.tgz
+```
+
+`npm install` writes the path of the file into your `package.json`, so commit the file with your project. In CI,
+`npm ci` then needs no access to this repository. The [TypeScript guide](../guide/typescript.md) goes on from here.
+
 ## Upgrade
 
-Change all Cicada tags together, then follow the [upgrade procedure](upgrading.md).
+Change all Cicada tags together, and the file of the TypeScript package with them. Then follow the
+[upgrade procedure](upgrading.md).
 While the version is 0.x, breaking changes raise the minor version; other changes raise the patch.
 Public Rust APIs, HTTP formats, schema versions, contract hashes and guarantees are compatibility boundaries.
 Published tags never move.

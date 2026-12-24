@@ -34,11 +34,11 @@ way: npm cannot install from a folder of a private git repository.
 
 ## Done when
 
-- [ ] The packager's tests pass: the archive of a tag holds `dist/` with its declarations, `package.json` at
+- [x] The packager's tests pass: the archive of a tag holds `dist/` with its declarations, `package.json` at
       that version and both licences; packing twice gives the same bytes; a tag with another version is refused.
-- [ ] The tests of the release driver pass with three assets, and a resumed two-asset release is still handled as
+- [x] The tests of the release driver pass with three assets, and a resumed two-asset release is still handled as
       the rules say.
-- [ ] The script tests pass (Python 3.11 or later).
+- [x] The script tests pass (Python 3.11 or later).
 
 ## Check
 

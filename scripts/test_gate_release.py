@@ -1,5 +1,5 @@
 """The pinned release of scripts/gate.py against a temporary bare origin (reached through url.insteadOf, so origin
-still names a GitHub repository) and a fake gh. No real push, tag or GitHub Release is made."""
+still names a GitHub repository), a fake gh and a fake npm. No real push, tag or GitHub Release is made."""
 
 import hashlib
 import io
@@ -16,7 +16,7 @@ import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gate_testing import (FAILURE_LIMIT, Sandbox, copy_script, flag_command, group_gone,  # noqa: E402
-                          install_fake_gh, policy)
+                          install_fake_gh, install_fake_npm, policy)
 import gate  # noqa: E402
 
 GITHUB = "https://github.com/acme/cicada.git"
@@ -32,12 +32,17 @@ FILES = {
     "scripts/skill-archive-format": "2\n",
     ".claude-plugin/plugin.json": '{"name": "cicada", "version": "0.9.0"}\n',
     "typescript/package.json": '{"name": "@acme/cicada", "version": "0.9.0"}\n',
+    "typescript/src/index.ts": "export {};\n",
+    "typescript/src/worker/wire.gen.ts": "export {};\n",
+    "LICENSE-APACHE": "Apache\n",
+    "LICENSE-MIT": "MIT\n",
     "CHANGELOG.md": "# Changelog\n\n## 0.9.0 — 2026-11-01\n\n- Old.\n",
     **{f"fixtures/{name}": f'{{"format": 1, "name": "{name}"}}\n'
        for name in ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")},
 }
 SKILL = "cicada-skill-v1.0.0.tar.gz"
 FIXTURES = "cicada-fixtures-v1.0.0.tar.gz"
+TYPESCRIPT = "cicada-typescript-v1.0.0.tgz"
 RELEASE = {
     "Cargo.toml": FILES["Cargo.toml"].replace("0.9.0", "1.0.0"),
     "skills/cicada/SKILL.md": FILES["skills/cicada/SKILL.md"].replace("0.9.0", "1.0.0"),
@@ -50,6 +55,17 @@ NOTES = "\n- First.\n\n"
 SKILL_NAMES = ["cicada", "cicada/SKILL.md", "cicada/SOURCE.json", "cicada/scripts", "cicada/scripts/cicada_source.py"]
 DESIGN_NAMES = ["actor-design", "actor-design/SKILL.md", "actor-design/SOURCE.json", "actor-design/assets",
                 "actor-design/assets/design-template.md"]
+TYPESCRIPT_NAMES = ["package/LICENSE-APACHE", "package/LICENSE-MIT", "package/dist/index.d.ts",
+                    "package/dist/index.js", "package/dist/worker/wire.gen.d.ts", "package/dist/worker/wire.gen.js",
+                    "package/package.json"]
+
+
+def two_asset_driver() -> str:
+    """scripts/gate.py as before the TypeScript package was a release asset: without its entry in `archives`."""
+    lines = (Path(__file__).resolve().parent / "gate.py").read_text().split("\n")
+    start = next(i for i, line in enumerate(lines) if '("TypeScript package", "scripts/package-typescript.py"' in line)
+    end = lines.index("        ]", start)
+    return "\n".join(lines[:start] + lines[end:])
 
 
 def legacy_release_check() -> str:
@@ -80,6 +96,7 @@ class ReleaseTests(unittest.TestCase):
         copy_script(self.s, "release-check.sh")
         copy_script(self.s, "package-skill.py")
         copy_script(self.s, "package-fixtures.py")
+        copy_script(self.s, "package-typescript.py")
         copy_script(self.s, "release_archive.py", 0o644)
         self.s.commit("Release scripts")
         self.bare = self.s.dir / "origin.git"
@@ -90,6 +107,7 @@ class ReleaseTests(unittest.TestCase):
         self.s.git("fetch", "-q", "origin")
         self.assertEqual(self.s.gate("install-hook").returncode, 0)
         self.gh_state = install_fake_gh(self.s, self.bare)
+        install_fake_npm(self.s)
         self.s.env["CICADA_GATE_DRAFT_LOOKUP_PAUSE"] = "0"
         self.c = self.s.commit("Release 1.0.0", RELEASE)
 
@@ -116,17 +134,23 @@ class ReleaseTests(unittest.TestCase):
         return [c for c in self.gh()["calls"] if c[:2] in (["release", "create"], ["release", "upload"])
                 or c[:3] == ["api", "-X", "PATCH"]]
 
-    def assert_published(self, skill_names=DESIGN_NAMES + SKILL_NAMES):
+    def assert_published(self, skill_names=DESIGN_NAMES + SKILL_NAMES, assets=(FIXTURES, SKILL, TYPESCRIPT)):
         (found,) = self.gh()["releases"]
         self.assertFalse(found["draft"])
         self.assertEqual((found["tag_name"], found["name"], found["body"]), ("v1.0.0", "v1.0.0", NOTES))
-        self.assertEqual(sorted(a["name"] for a in found["assets"]), [FIXTURES, SKILL])
+        self.assertEqual(sorted(a["name"] for a in found["assets"]), list(assets))
         for asset in found["assets"]:
             data = Path(asset["file"]).read_bytes()
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                 names = archive.getnames()
                 if asset["name"] == SKILL:
                     self.assertEqual(names, skill_names)
+                if asset["name"] == TYPESCRIPT:
+                    self.assertEqual(names, TYPESCRIPT_NAMES)
+                    for name in ("LICENSE-APACHE", "LICENSE-MIT"):
+                        self.assertEqual(archive.extractfile(f"package/{name}").read().decode(), FILES[name])
+                    manifest = json.loads(archive.extractfile("package/package.json").read())
+                    self.assertEqual(manifest["version"], "1.0.0")
                 for name in (n for n in names if n.endswith("/SOURCE.json")):
                     source = json.loads(archive.extractfile(name).read())
                     self.assertEqual((source["commit"], source["tag"]), (self.c, "v1.0.0"), name)
@@ -280,12 +304,22 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.writes(), [])
         self.assertNotIn("assets", self.state())
 
-    def interrupted_after_packaging(self) -> dict:
-        """A release stopped by a failed draft creation: the tag is pushed and both digests are saved."""
+    def test_a_failed_typescript_package_pushes_no_tag_and_saves_no_digest(self):
+        self.s.git("rm", "-q", "LICENSE-MIT")
+        self.c = self.s.commit("Release 1.0.0 without a licence")
+        done = self.release()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("packaging the TypeScript package failed", done.stderr)
+        self.assertIsNone(self.remote("refs/tags/v1.0.0"))
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn("assets", self.state())
+
+    def interrupted_after_packaging(self, assets=(FIXTURES, SKILL, TYPESCRIPT)) -> dict:
+        """A release stopped by a failed draft creation: the tag is pushed and the digests are saved."""
         self.set_gh(fail=["create"])
         self.assertEqual(self.release().returncode, 1)
         state = self.state()
-        self.assertEqual((state["stage"], sorted(state["assets"])), ("tag-pushed", [FIXTURES, SKILL]))
+        self.assertEqual((state["stage"], sorted(state["assets"])), ("tag-pushed", list(assets)))
         self.set_gh(calls=[])
         return state
 
@@ -298,6 +332,7 @@ class ReleaseTests(unittest.TestCase):
             "other digest": {**state["assets"], FIXTURES: "0" * 64},
             "extra name": {**state["assets"], "cicada-extra-v1.0.0.tar.gz": "0" * 64},
             "missing name": {SKILL: state["assets"][SKILL]},
+            "no TypeScript package": {name: state["assets"][name] for name in (SKILL, FIXTURES)},
         }
         for name, assets in changes.items():
             with self.subTest(name):
@@ -322,7 +357,25 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.state(), legacy)
         self.assertEqual(self.writes(), [])
 
-    def assert_partial_draft_resumes(self, present: str, missing: str):
+    def test_a_release_started_with_two_assets_is_finished_by_its_own_driver(self):
+        updated = (self.s.root / "scripts/gate.py").read_text()
+        self.s.git("rm", "-q", "scripts/package-typescript.py")
+        self.c = self.s.commit("Release 1.0.0 as before the TypeScript package", {"scripts/gate.py": two_asset_driver()})
+        state = self.interrupted_after_packaging(assets=(FIXTURES, SKILL))
+        # The caller's driver now attaches three assets: it must neither add the third nor touch the saved digests.
+        self.s.commit("Attach the TypeScript package", {"scripts/gate.py": updated})
+        refused = self.release()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"run the gate of {self.c[:12]} itself", refused.stderr)
+        self.assertEqual(self.state(), state)
+        self.assertEqual((self.writes(), self.gh()["releases"]), ([], []))
+        self.s.git("checkout", "-q", self.c, "--", "scripts/gate.py")
+        done = self.release()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assert_published(assets=(FIXTURES, SKILL))
+        self.assertEqual(self.state()["assets"], state["assets"])
+
+    def assert_partial_draft_resumes(self, present: str, *missing: str):
         state = self.interrupted_after_packaging()
         kept = self.s.dir / f"kept-{present}"
         kept.write_bytes((self.s.state / "release" / "v1.0.0" / present).read_bytes())
@@ -332,15 +385,18 @@ class ReleaseTests(unittest.TestCase):
         done = self.release()
         self.assertEqual(done.returncode, 0, done.stderr)
         uploads = [c for c in self.writes() if c[:2] == ["release", "upload"]]
-        self.assertEqual([Path(c[3]).name for c in uploads], [missing], "only the missing asset is uploaded")
+        self.assertEqual([Path(c[3]).name for c in uploads], list(missing), "only the missing assets")
         self.assertFalse(any(c[:2] == ["release", "create"] for c in self.writes()))
         self.assert_published()
 
-    def test_a_draft_with_only_the_skill_gets_the_fixtures(self):
-        self.assert_partial_draft_resumes(SKILL, FIXTURES)
+    def test_a_draft_with_only_the_skill_gets_the_others(self):
+        self.assert_partial_draft_resumes(SKILL, FIXTURES, TYPESCRIPT)
 
-    def test_a_draft_with_only_the_fixtures_gets_the_skill(self):
-        self.assert_partial_draft_resumes(FIXTURES, SKILL)
+    def test_a_draft_with_only_the_fixtures_gets_the_others(self):
+        self.assert_partial_draft_resumes(FIXTURES, SKILL, TYPESCRIPT)
+
+    def test_a_draft_with_only_the_typescript_package_gets_the_others(self):
+        self.assert_partial_draft_resumes(TYPESCRIPT, SKILL, FIXTURES)
 
     def test_an_uncertain_upload_is_read_again_and_not_repeated(self):
         self.draft()
@@ -348,7 +404,7 @@ class ReleaseTests(unittest.TestCase):
         done = self.release()
         self.assertEqual(done.returncode, 0, done.stderr)
         uploads = [Path(c[3]).name for c in self.writes() if c[:2] == ["release", "upload"]]
-        self.assertEqual(uploads, [SKILL, FIXTURES], "each missing asset once, the uncertain one read back")
+        self.assertEqual(uploads, [SKILL, FIXTURES, TYPESCRIPT], "each missing asset once, the uncertain one read back")
         self.assert_published()
 
     def test_a_published_release_without_the_fixture_archive_is_left_untouched(self):
@@ -580,6 +636,29 @@ class ReleaseTests(unittest.TestCase):
                 self.s.git("checkout", "-q", self.c, "--", ".")
                 commit = self.s.commit(f"Release 1.0.0, {name}",
                                        {"scripts/package-skill.py": packager.replace(after, after + extra)})
+                done = self.release(commit)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(problem, done.stderr)
+                self.assertIsNone(self.remote("refs/tags/v1.0.0"))
+                self.assertEqual(self.writes(), [])
+                self.assertNotIn("assets", self.state())
+                self.s.git("tag", "-d", "v1.0.0")  # the local tag of the refused attempt, never pushed
+
+    def test_the_driver_checks_the_members_of_the_typescript_package(self):
+        packager = (Path(__file__).resolve().parent / "package-typescript.py").read_text()
+        after = "    members = {name: (files[name], 0o644) for name in sorted(files)}"
+        cases = {
+            "other licence": ('files["package/LICENSE-MIT"] = b"other"',
+                              "package/LICENSE-MIT in the archive differs from LICENSE-MIT"),
+            "no declarations": ('del files["package/dist/index.d.ts"]', "the TypeScript package archive holds"),
+            "an extra file": ('files["package/dist/old.js"] = b""', "the TypeScript package archive holds"),
+        }
+        for name, (change, problem) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(packager.count(after), 1)
+                shutil.rmtree(self.s.state / "release", ignore_errors=True)  # each case is a first attempt
+                commit = self.s.commit(f"Release 1.0.0, {name}", {
+                    "scripts/package-typescript.py": packager.replace(after, f"    {change}\n{after}")})
                 done = self.release(commit)
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(problem, done.stderr)

@@ -15,14 +15,16 @@ operators and workers.
 
 ## Install
 
-The package is not attached to a release yet, so there is nothing to install. To try it, build it from a checkout of
-this repository and install the file in your project:
+The package is a file of each [release](../../CHANGELOG.md), not of the npm registry. The repository is private, so sign
+in first with `gh auth login`. Then, in your project, with the version that your nodes run:
 
 ```sh
-cd typescript
-npm ci
-npm pack        # writes helico-tech-cicada-<version>.tgz
+gh release download vX.Y.Z --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
+npm install ./cicada-typescript-vX.Y.Z.tgz
 ```
+
+Your `package.json` now names that file, so commit it with your project. To upgrade, install the file of the new release
+and delete the old one.
 
 ## Send a message and read the state
 
