@@ -486,10 +486,31 @@ test("a wrong batch is given back whole and stops the worker", async () => {
   ];
   for (const [error, leases] of batches) {
     const { worker, source, released } = harness(() => assert.fail("the handler ran"), { concurrency: 2 });
-    source.lease = async () => ({ result: "leased", leases });
-    await assert.rejects(worker.run(new AbortController().signal), error);
+    // Once, and with a time limit: a worker that goes on by mistake then ends too.
+    const batch = [...leases];
+    source.lease = async () => ({ result: "leased", leases: batch.splice(0) });
+    await assert.rejects(worker.run(AbortSignal.timeout(5_000)), error);
     assert.deepEqual(released, leases.map(each => [each.actor, each.epoch]));
   }
+});
+
+test("a wrong batch is logged at once, also when the node does not take the leases back", async t => {
+  const { worker, source, lease, logged } = harness(() => assert.fail("the handler ran"), { concurrency: 2 });
+  await worker.register();
+  clock(t);
+  const batch = [lease, lease];
+  source.lease = async () => ({ result: "leased", leases: batch.splice(0) });
+  const released = Promise.withResolvers<void>();
+  source.release = () => released.promise;
+  let error: unknown;
+  const run = worker.run(new AbortController().signal).catch(reason => (error = reason));
+  await settle();
+  assert.deepEqual(logged, ["The worker w stops, once its turns have ended"]);
+  assert.equal(error, undefined, "it ends when the leases are given back");
+  released.resolve();
+  await run;
+  assert.match(String(error), /two turns of counter\/a/);
+  assert.equal(logged.length, 1);
 });
 
 test("a stop gives back a turn that it interrupted, and leaves one that does not end", async t => {
@@ -686,17 +707,19 @@ test("16 turns run side by side, a 17th waits for a place, and each has its own 
   await run;
 });
 
-test("one request asks for 100 turns at most, also with more places", async () => {
+test("one request asks for 100 turns at most, also with more places", async t => {
   const { worker, asked, reported } = many(150, turn => aborted(turn.signal), {
     concurrency: 150,
-    shutdownGracePeriodMs: 0,
+    shutdownGracePeriodMs: 5,
   });
   await worker.register();
+  const time = clock(t);
   const stop = new AbortController();
   const run = worker.run(stop.signal);
   await settle();
   assert.deepEqual(asked, [100, 50]);
   stop.abort();
+  await time.advance(5);
   await run;
   assert.equal(reported.length, 150);
 });
@@ -842,7 +865,7 @@ test("a turn whose lease is over before it starts is given back, and the rest of
 test("a refused token ends the run", async () => {
   const { worker, source } = harness(() => {});
   source.lease = () => Promise.reject(new UnauthorizedError(401, problem(401)));
-  await assert.rejects(worker.run(new AbortController().signal), UnauthorizedError);
+  await assert.rejects(worker.run(AbortSignal.timeout(5_000)), UnauthorizedError);
 });
 
 test("wrong settings are refused at once", () => {

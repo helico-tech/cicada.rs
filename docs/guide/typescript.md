@@ -148,7 +148,8 @@ const full = await cicada.waitState<Counter>(counter, s => s.total >= 10, { time
 - `signal`, an `AbortSignal`, ends a wait early. The wait then throws the signal's reason.
 - In `sendAndWait` the `signal` does not end a send that is under way. When it aborts during the send or after it, the
   call throws the signal's reason, which does not have the message's id. The message may have been sent. To find it
-  again, pass an `id` of your own.
+  again, pass an `id` of your own. When the send itself fails, the call throws the error of the send, also after an
+  abort.
 - A wait asks again after 50 ms, then less and less often, up to once a second.
 
 ## Errors
@@ -208,7 +209,8 @@ for await (const change of cicada.changes({ prefix: "counter/", signal: stop.sig
 - The client connects again by itself when the node restarts or the connection is lost, after 1 second and then less
   often, up to every 30 seconds. The node keeps no history and gives its events no ids, so nothing is replayed: the
   `resync` of the new connection covers what you missed.
-- The first connection throws when it fails, so a wrong URL shows at once. A refusal later, such as a 401, throws too.
+- The first connection throws when it fails, so a wrong URL shows at once. A refusal later, such as a 401, throws too,
+  and so does a stream that is not UTF-8.
 - An abort of `signal` ends the loop without an error. So does a `break`.
 
 [Follow changes over HTTP](http.md#follow-changes-over-http) says what the hints cover.

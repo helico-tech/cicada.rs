@@ -522,4 +522,13 @@ test("sendAndWait sends, and then waits for that message", async () => {
   const stopped = fake(json({ id: "m1" }, 202));
   await assert.rejects(stopped.cicada.sendAndWait(counter, "Add", {}, { signal: AbortSignal.abort() }));
   assert.equal(stopped.seen.length, 0, "a signal that aborted already sends nothing");
+
+  // An abort during the send: its reason, or the error of the send when that fails.
+  const reason = new Error("enough");
+  for (const [reply, expected] of [[json({ id: "m1" }, 202), reason], [problem(404, "no-such-instance"), NotFoundError]] as const) {
+    const stop = new AbortController();
+    const { cicada } = fake(() => (stop.abort(reason), reply));
+    const thrown = await cicada.sendAndWait(counter, "Add", {}, { signal: stop.signal }).catch((e: unknown) => e);
+    assert.ok(expected === reason ? thrown === reason : thrown instanceof NotFoundError, String(thrown));
+  }
 });

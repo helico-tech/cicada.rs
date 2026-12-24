@@ -220,7 +220,8 @@ export class Worker {
     const { leases } = answer;
     const wrong = this.#wrong(leases, limit);
     if (wrong) {
-      await Promise.all(leases.map(lease => this.#release(lease)));
+      // As a turn that the end waits for, so that the error is not held up by a node that hangs.
+      turns.start(async () => void (await Promise.all(leases.map(lease => this.#release(lease)))));
       throw new CicadaError(`The node gave ${wrong}`);
     }
     let started = 0;

@@ -264,7 +264,8 @@ export class Cicada {
    * the send. When it runs out the message stays: wait again with the id, which the `WaitTimeoutError` names.
    *
    * `signal` does not end a send that is under way. An abort during or after it rejects with the signal's reason, which
-   * does not have the id: the message may have been sent. Pass an `id` of your own to find it again.
+   * does not have the id: the message may have been sent. Pass an `id` of your own to find it again. A send that itself
+   * fails rejects with its own error, also after an abort.
    */
   async sendAndWait<M extends Messages = Messages, Name extends keyof M & string = keyof M & string>(
     actor: ActorRef<unknown, M> | string,

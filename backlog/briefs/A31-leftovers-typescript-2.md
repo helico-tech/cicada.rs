@@ -17,8 +17,8 @@ Source: the builder and the reviewer of A25, 2026-12-24. Line numbers are those 
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
-- [ ] A test for 2, 3 and 5.
+- [x] Each point is done, or the report says why not.
+- [x] A test for 2, 3 and 5.
 
 ## Check
 

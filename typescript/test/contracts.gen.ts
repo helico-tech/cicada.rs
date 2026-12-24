@@ -85,6 +85,8 @@ export namespace delete_ {
 
   export type Pair_of_a_b = [string, number | null];
 
+  export type Same = intrinsic_;
+
   export type State2 = boolean;
 
   export type Tree = Tree[];
@@ -96,6 +98,10 @@ export namespace delete_ {
       /** By name. */
       | "name"
       | "id";
+  };
+
+  export type intrinsic_ = {
+    a?: string;
   };
 
   export type string_ = number | bigint;

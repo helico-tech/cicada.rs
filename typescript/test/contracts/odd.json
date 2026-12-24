@@ -18,6 +18,8 @@
       "Tree": { "type": "array", "items": { "$ref": "#/$defs/Tree" } },
       "State": { "type": "boolean" },
       "string": { "type": "integer", "format": "int64" },
+      "intrinsic": { "type": "object", "properties": { "a": { "type": "string" } } },
+      "Same": { "$ref": "#/$defs/intrinsic" },
       "as": {
         "type": "object",
         "additionalProperties": { "oneOf": [{ "description": "By name.", "const": "name" }, { "const": "id" }] }

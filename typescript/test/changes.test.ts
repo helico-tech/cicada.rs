@@ -148,6 +148,16 @@ test("an unknown event is skipped, a hint without an address is an error", async
   }
 });
 
+test("a stream that is not UTF-8 is an error, as an answer is; a character that the end cuts off is not", async () => {
+  const latin1 = Uint8Array.of(...bytes('event: changed\ndata: {"address":"a/'), 0xe9, ...bytes('"}\n\n'));
+  const answer = new Response(latin1, { headers: { "content-type": "text/event-stream" } });
+  await assert.rejects(take(fake(answer).cicada.changes(), 1), (e: unknown) => {
+    return e instanceof ResponseError && e.message === "The change stream has text that is not UTF-8";
+  });
+  const cut = ReadableStream.from([bytes("data: 1\n\ndata: é").slice(0, -1)]) as ReadableStream<Uint8Array>;
+  assert.deepEqual(await Array.fromAsync(readEvents(cut, () => setTimeout(() => {}, 0))), [{ type: "", data: "1" }]);
+});
+
 test("the parser reads any cut of any line end, and bounds an event", async () => {
   const text = "\ufeffevent: a\r\ndata: 1\r\ndata:2 é\r\n\r\nevent: b\rdata\r\rid: 7\ndata: 3\n\nevent: none\n\ndata: cut";
   const expected = [

@@ -66,7 +66,7 @@ export async function* readEvents(
   idle: () => ReturnType<typeof setTimeout>,
 ): AsyncGenerator<ServerEvent, void, undefined> {
   const reader = body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   let line = "";
   let afterCr = false;
   let type = "";
@@ -81,7 +81,12 @@ export async function* readEvents(
       })
       .finally(() => clearTimeout(timer));
     if (done) return;
-    let text = decoder.decode(value, { stream: true });
+    let text: string;
+    try {
+      text = decoder.decode(value, { stream: true });
+    } catch (cause) {
+      throw new ResponseError("The change stream has text that is not UTF-8", { cause });
+    }
     // A CRLF cut in two by a read is one line end.
     const cut = afterCr && text.startsWith("\n");
     if (text) afterCr = text.endsWith("\r");

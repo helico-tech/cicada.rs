@@ -217,6 +217,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A03. On SQLite a `failed` listing, and one for an address that is a prefix of more than 10,000 outcomes
   of longer addresses, still go by status or time across all actors: about 225 ms a page at worst on 1M outcomes, as
   before.
+- 2026-12-24, A31. TypeScript, for T10: the guide's part on the change stream (`docs/guide/typescript.md:212`) does
+  not name the `ResponseError` of a stream that is not UTF-8. `worker.ts`, `#lease`: the worker waits for the release
+  of leases that came too late before it asks for turns again (A31).
 
 ## Log
 
@@ -318,3 +321,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   failed, a worker logs at once why it stops, and an answer with broken text is an error.
 - 2026-12-24, A29. Corrections in the operations, app and upgrade guides, and a test that keeps a stray file out of
   the TypeScript package before a release.
+- 2026-12-24, A31. The TypeScript package refuses broken text in the change stream too, and a worker says at once why
+  a batch of turns was wrong.
