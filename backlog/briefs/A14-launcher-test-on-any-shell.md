@@ -38,11 +38,11 @@ Do not change what `CommandLauncher` runs or how it decides that a worker has en
 
 ## Done when
 
-- [ ] The test passes with `sh` as bash 5.3 and as the `sh` of macOS. Run it both ways, for example with
+- [x] The test passes with `sh` as bash 5.3 and as the `sh` of macOS. Run it both ways, for example with
       `PATH=/bin:/usr/bin:$PATH` in front for the second, and name both results in your report.
-- [ ] The test still proves its claim: with `CommandLauncher::ended` changed to look at the shell alone, it fails.
+- [x] The test still proves its claim: with `CommandLauncher::ended` changed to look at the shell alone, it fails.
       Say that you tried it, then undo it.
-- [ ] `cargo test -p cicada-conformance` passes.
+- [x] `cargo test -p cicada-conformance` passes.
 
 ## Check
 

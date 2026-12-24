@@ -84,6 +84,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, P02. The doc comments in `crates/cicada-containers/src/actor/mod.rs:59` and `:65` still carry version
   notes (0.22.1, 0.34.0). `docs/guide/containers.md` says a job without a `VERSION` keeps its hash, which holds only
   while `CONTAINER_VERSION` is 0.
+- 2026-12-24, A14. `crates/cicada-conformance/tests/interrupt.rs` (`sigterm_to_the_referee_kills_each_workers_group`)
+  also takes for granted that the shell stays the parent. On bash 5.3 it passes, but no longer covers a shell with a
+  child; the same `& wait` would fix it.
 
 ## Log
 
@@ -94,3 +97,4 @@ One line per landed task and per gate run: the date, the id, what users get.
   installed again at the repository's new path, and the stale worktree entries were pruned.
 - 2026-12-24, P01. Version 0.41.0 is open; the unused workspace dependencies `http` and `tower-http` are gone.
 - 2026-12-24, P02. The guides say how Cicada works today; what an older version did is only in the upgrade guide.
+- 2026-12-24, A14. The launcher's test passes whatever shell `sh` is, bash 5.3 from nix included; users see no change.

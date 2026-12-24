@@ -179,8 +179,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_the_shell_does_not_exec_has_ended_only_when_its_group_is_empty() {
-        // The shell runs a child of its own, which ignores SIGTERM and lingers: SIGTERM ends only the shell.
-        let launcher = CommandLauncher::new("cd . && sh -c 'trap \"\" TERM; sleep 30'");
+        // The shell runs a child of its own, which ignores SIGTERM and lingers: SIGTERM ends only the shell. The `wait`
+        // keeps the shell as the parent: a recent bash replaces itself with the last command of a list.
+        let launcher = CommandLauncher::new("sh -c 'trap \"\" TERM; sleep 30' & wait");
         let mut worker = launcher.start(&env()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         launcher.stop(&mut worker);
