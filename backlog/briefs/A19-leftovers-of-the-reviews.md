@@ -76,13 +76,18 @@ Small code:
 36. The changelog entry of A03: on SQLite a `failed` listing still goes by status across all actors.
 37. `scripts/test_gate_evidence.py:509`: `time.sleep(0.3)` assumes that the orphan has closed the lock by then. Wait for
     it instead.
+38. A test: a panic in one call of `step.all` fails the turn and saves nothing. `docs/guide/actors.md:1429`: after a
+    panic the next try makes every call again *that is not saved yet*. ADR 0113 names ADR 0092 under Status too, since
+    it changes when `rerun` is set.
+39. Two briefs name a check that cargo refuses, `--doc` together with `--test`: they must run apart. Correct it in the
+    briefs that are still to do.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
 ## Done when
 
 - [ ] Each point is done, or the report says why not.
-- [ ] A test for 20 and 35; the others change no behaviour.
+- [ ] A test for 20, 35 and 38; the others change no behaviour.
 
 ## Check
 
