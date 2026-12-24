@@ -5,9 +5,11 @@ from fnmatch import fnmatch
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from unittest import mock
@@ -154,29 +156,92 @@ class PolicyTests(unittest.TestCase):
                 self.assertNotEqual(old.returncode, 0, "an old node fails, it does not pass by running nothing")
                 self.assertIn(f"{name}: node v24.22.1 is older than 26", old.stderr)
 
-    def test_the_typescript_check_leaves_no_files_behind_but_a_developers_own(self):
+    def typescript_check(self, temp: str):
+        """scripts/ci/typescript.sh in an empty repository before fake tools. FAIL names what fails: the npm
+        command, `cargo`, or the node (`serve` or `dev`); SKIPPED the test that `npm test` skips; HANG the npm command
+        that does not end. `nodes` in the folder gets the process id of each node that started."""
+        root, bin_dir, scratch = (Path(temp) / name for name in ("repo", "bin", "tmp"))
+        for folder in (root / "typescript", bin_dir, scratch):
+            folder.mkdir(parents=True)
+        tools = {
+            "node": "echo 26",
+            "npm": """mkdir -p node_modules dist
+                [ "$1" != "$HANG" ] || { touch "$ROOT/hangs"; exec sleep 60; }
+                for option; do case "$option" in --test-reporter-destination=/*)
+                    if [ -n "$SKIPPED" ]; then echo "ok 1 - $SKIPPED # SKIP a reason"; echo "# skipped 1"
+                    else echo "# skipped 0"; fi > "${option#*=}";;
+                esac; done
+                [ "$1" != "$FAIL" ]""",
+            "cargo": """[ cargo != "$FAIL" ] || exit 1
+                case "$*" in *cicada-sample-service*" -- "*) ;; *) exit 0;; esac
+                case "$*" in *" -- $FAIL "*) echo "the store is broken"; exit 1;; esac
+                echo $$ >> "$ROOT/nodes"
+                echo "Listening on http://127.0.0.1:1"
+                exec sleep 60""",
+            "curl": "exit 0",
+        }
+        for tool, body in tools.items():
+            (bin_dir / tool).write_text(f"#!/bin/sh\n{body}\n")
+            (bin_dir / tool).chmod(0o755)
+
+        def start(**settings) -> subprocess.Popen:
+            env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(scratch), "ROOT": temp,
+                   "FAIL": "", "SKIPPED": "", "HANG": "", **settings}
+            return subprocess.Popen(["bash", str(ROOT / "scripts/ci/typescript.sh")], cwd=root, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+
+        def nodes_left() -> tuple[int, list[Path]]:
+            """How many nodes started since the last call; none of them may run, and no folder of theirs be left."""
+            nodes = Path(temp) / "nodes"
+            pids = nodes.read_text().split() if nodes.exists() else []
+            nodes.unlink(missing_ok=True)
+            for pid in pids:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pid), 0)
+            return len(pids), list(scratch.iterdir())
+
+        return root / "typescript", start, nodes_left
+
+    def test_the_typescript_check_leaves_nothing_behind_but_a_developers_own(self):
         with tempfile.TemporaryDirectory() as temp:
-            root, bin_dir = Path(temp) / "repo", Path(temp) / "bin"
-            package = root / "typescript"
-            package.mkdir(parents=True)
-            bin_dir.mkdir()
-            tools = {"node": "echo 26", "npm": 'mkdir -p node_modules dist; [ "$1" != "$FAIL" ]',
-                     "cargo": '[ cargo != "$FAIL" ]'}
-            for tool, body in tools.items():
-                (bin_dir / tool).write_text(f"#!/bin/sh\n{body}\n")
-                (bin_dir / tool).chmod(0o755)
+            package, start, nodes_left = self.typescript_check(temp)
 
             def run(fail=""):
-                env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAIL": fail}
-                return subprocess.run(["bash", str(ROOT / "scripts/ci/typescript.sh")], cwd=root, env=env,
-                                      capture_output=True, text=True).returncode
+                process = start(FAIL=fail)
+                process.communicate(timeout=30)
+                return process.returncode
 
-            self.assertEqual((run(), list(package.iterdir())), (0, []))
-            for command in ("ci", "run", "test", "cargo"):
+            self.assertEqual((run(), list(package.iterdir()), nodes_left()), (0, [], (2, [])))
+            for command, nodes in (("ci", 0), ("run", 0), ("cargo", 0), ("serve", 0), ("test", 1), ("dev", 1)):
                 self.assertNotEqual(run(fail=command), 0, command)
-                self.assertEqual(list(package.iterdir()), [], command)
+                self.assertEqual((list(package.iterdir()), nodes_left()), ([], (nodes, [])), command)
             (package / "node_modules").mkdir()
             self.assertEqual((run(), list(package.iterdir())), (0, [package / "node_modules"]))
+
+    def test_an_interrupted_typescript_check_stops_its_node(self):
+        for stop, sent in ((os.killpg, signal.SIGINT), (os.killpg, signal.SIGTERM), (os.kill, signal.SIGTERM)):
+            with self.subTest(f"{stop.__name__} {sent.name}"), tempfile.TemporaryDirectory() as temp:
+                package, start, nodes_left = self.typescript_check(temp)
+                process = start(HANG="test")
+                deadline = time.monotonic() + 30
+                while not (Path(temp) / "hangs").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                stop(process.pid, sent)
+                process.communicate(timeout=30)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertEqual((list(package.iterdir()), nodes_left()), ([], (1, [])))
+
+    def test_the_typescript_check_fails_for_a_skipped_test_and_for_a_node_that_does_not_start(self):
+        cases = (({"SKIPPED": "create and send"}, ["were skipped", "create and send # SKIP a reason"]),
+                 ({"FAIL": "serve"}, ["the sample node did not start", "the store is broken"]))
+        for settings, texts in cases:
+            with self.subTest(settings), tempfile.TemporaryDirectory() as temp:
+                _, start, _ = self.typescript_check(temp)
+                process = start(**settings)
+                _, errors = process.communicate(timeout=30)
+                self.assertNotEqual(process.returncode, 0)
+                for text in texts:
+                    self.assertIn(text, errors)
 
     def test_advisories_are_checked_and_each_accepted_one_has_a_reason(self):
         full = [c["argv"] for c in REAL_POLICY["kinds"]["full"]]

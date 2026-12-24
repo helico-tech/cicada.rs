@@ -19,11 +19,12 @@ A test that skips there fails the check: the script says which, so that a new co
 
 ## Done when
 
-- [ ] The script runs the live tests and reports 0 skipped.
-- [ ] A broken route fails it: tried once by hand, with the output in the report.
-- [ ] No process and no folder of it is left after a pass, after a failure and after an interrupt.
-- [ ] It says how long the check takes before and after.
-- [ ] The comment in `scripts/gate-policy.json` or `docs/how-to/releasing.md`, and `AGENTS.md`, say what it runs now.
+- [x] The script runs the live tests and reports 0 skipped.
+- [x] A broken route fails it: tried once by hand, with the output in the report.
+- [x] No process and no folder of it is left after a pass, after a failure and after an interrupt.
+- [x] It says how long the check takes before and after: 16 s before and 20 s after with everything built. The first
+      run after `cargo test --workspace` also builds the sample node, about 23 s more.
+- [x] The comment in `scripts/gate-policy.json` or `docs/how-to/releasing.md`, and `AGENTS.md`, say what it runs now.
 
 ## Check
 

@@ -7,6 +7,7 @@ import { type Codec, defineActor, HttpTurnSource, notifications, PermanentFailur
 
 // Against a node that hosts the sample service's types, such as
 // `cargo run -p cicada-sample-service -- serve --store /tmp/cicada.db --no-auth`, or the same with `dev`.
+// `scripts/ci/typescript.sh` runs them against both, and there none may skip.
 const { CICADA_SERVER: server, CICADA_TOKEN: token } = process.env;
 const live = { skip: server ? false : "set CICADA_SERVER to the URL of a sample node", timeout: 60_000 };
 
@@ -173,6 +174,7 @@ test("a worker written with the package runs a counter; a completion whose answe
   await worker.register();
   const stop = new AbortController();
   const running = worker.run(stop.signal);
+  t.after(() => stop.abort());
 
   const cicada = new Cicada(server ?? "", { token });
   const actor = { type: "ts.counter", key: randomUUID() };
@@ -294,6 +296,7 @@ test("a changed contract at the same version: `dev` takes it and a turn runs wit
   const stop = new AbortController();
   await changed.register();
   const running = changed.run(stop.signal);
+  t.after(() => stop.abort());
   const cicada = new Cicada(server ?? "", { token });
   const actor = { type, key: "a" };
   await cicada.create(actor, { after: 1 });
