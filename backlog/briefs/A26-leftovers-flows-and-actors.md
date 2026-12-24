@@ -25,14 +25,21 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     once more at the deadline, with a test. `backlog/briefs/F01-flow-run-handle.md`, "Not taken", still lists `ensure` on
     `&dyn ActorCalls`, which was built.
 57. After F04. The JSON sample of a dropped signal in `docs/guide/actors.md` has `"until": null`, while the example above it
-    waits with `signal_timeout`, so the real entry has a time there. 44 older comment lines of
-    `crates/cicada-actors/src/flow.rs` are over 120 columns: `cargo fmt --check` does not see comments.
+    waits with `signal_timeout`, so the real entry has a time there. Leave the
+    older comment lines of `crates/cicada-actors/src/flow.rs` that are over 120 columns: F07 waits with a branch that
+    changes that file.
 58. After C03. `docs/guide/design.md:340`, the reconcile pattern: say that the last attempt of a poll makes no outside call
     and arms the next step or ends the work, as a turn that is cut off seven times leaves nothing armed. A poll whose claim
     is lost five times (`crates/cicada/src/runtime/executor.rs:201`: the node crashes in its turn) fails without running the
     handler, so nothing of the actor's own helps there: name the watch or the supervisor that does.
 59. After A32. `cicada.node-down` (`crates/cicada-actors/src/node_down.rs`) has no section under `cicada-actors` in
     `docs/architecture.md`. Line 345 there (the admin cancel of a running turn) is one line of 796 characters.
+60. After F06. The docs say that a step with a policy of its own runs again after a turn past its maximum duration
+    (`docs/guide/actors.md`, "`none()` is not at most once"; the doc of `Step::run_with`; ADR 0113). That does not hold
+    for a closure that blocks its thread past the maximum and then returns: such a turn fails without replay, as
+    `docs/guide/core.md` says, and the run stays `running` with nothing armed. Say so in one clause, with
+    `spawn_blocking` as the cure. A test that a timeout of an asynchronous closure counts as an attempt; only a panic has
+    one. `docs/guide/actors.md`, "When a step fails": a stray line break after "permanent. An error made".
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
