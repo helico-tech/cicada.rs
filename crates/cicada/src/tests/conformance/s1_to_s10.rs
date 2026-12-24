@@ -2020,6 +2020,44 @@ pub async fn stats_count_actors_and_pending_messages_under_a_prefix_and_find_the
     .await
 }
 
+/// S10 - the outcomes of one address are listed in order, with those of the longer addresses it is a prefix of
+pub async fn s10_the_outcomes_of_one_address_are_listed_in_order_with_those_of_longer_addresses<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let start = store.now().await.unwrap();
+        let mut actors = Vec::new();
+        for key in ["6", "7", "71", "7a", "8"] {
+            actors.push(t.new_actor_named(&TYPE, key, json!({})).await);
+        }
+        t.new_actor_named(&OTHER, "7", json!({})).await;
+        // Of each actor in turn, so that the listing for `7` mixes its outcomes with those of `71` and `7a`.
+        for _ in 0..3 {
+            for actor in &actors {
+                t.send(actor).await;
+                t.commit_ok(done(&t.claim_one().await)).await;
+                let cancelled = t.send(actor).await;
+                assert!(matches!(store.cancel(&cancelled.id).await.unwrap(), CancelResult::Cancelled(_)));
+            }
+        }
+        for (prefix, keys) in [("conformance/7", &["7", "71", "7a"][..]), ("conformance/71", &["71"]), ("other/7", &[])]
+        {
+            for (status, each) in [(None, 6), (Some(OutcomeStatus::Done), 3), (Some(OutcomeStatus::Failed), 0)] {
+                let listed = collect_outcomes(&*store, status, prefix, start).await;
+                assert_eq!(listed.len(), keys.len() * each, "{prefix} {status:?}: {listed:?}");
+                for key in keys {
+                    let of_key = listed.iter().filter(|o| o.actor == ActorAddress::of(&TYPE, key).unwrap()).count();
+                    assert_eq!(of_key, each, "{prefix} {status:?} {key}");
+                }
+            }
+        }
+        let after_all = store.now().await.unwrap() + chrono::TimeDelta::microseconds(1);
+        assert!(collect_outcomes(&*store, None, "conformance/7", after_all).await.is_empty(), "since");
+    })
+    .await
+}
+
 /// S10 - outcomes are listed by status, prefix and since, with paging; a hidden record stays out
 pub async fn s10_outcomes_are_listed_by_status_prefix_and_since_with_paging_and_a_hidden_record_stays_out<
     B: FixtureFactory,

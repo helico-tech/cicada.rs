@@ -176,6 +176,7 @@ macro_rules! for_each_case {
             s10_a_message_id_can_be_reused_once_its_outcome_expired,
             s10_failures_are_listed_by_prefix_and_since_with_paging_within_retention,
             s10_outcomes_are_listed_by_status_prefix_and_since_with_paging_and_a_hidden_record_stays_out,
+            s10_the_outcomes_of_one_address_are_listed_in_order_with_those_of_longer_addresses,
             stats_count_actors_and_pending_messages_under_a_prefix_and_find_the_oldest_due_one,
             // robustness.rs
             time_a_delivery_time_beyond_the_supported_range_is_refused_and_nothing_is_enqueued,

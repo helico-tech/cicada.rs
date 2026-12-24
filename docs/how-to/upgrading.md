@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 15 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 16 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -283,12 +283,13 @@ clients require, as 0.6.0 does, needs its clients upgraded together with the nod
 
 ## Upgrade to 0.41.0
 
-**Migration 15 adds the mark of a retried message and is additive**: start new nodes first, then stop old ones, and do
-not restart 0.40.2 nodes against the migrated schema. It adds the column `outcomes.retried_by` and marks the failed and
-cancelled messages whose copy the store still holds.
+**Migrations 15 and 16 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
+against the migrated schema. Migration 15 adds the column `outcomes.retried_by` and marks the failed and cancelled
+messages whose copy the store still holds. Migration 16 adds an index on `outcomes` for the listing of one actor's
+outcomes.
 
-On PostgreSQL the migration locks the table `outcomes` until it is done. Sends, turn commits and reads of a message's
-status on the running nodes wait for it, and one that waits longer than the socket timeout (30 s by default) fails as
+On PostgreSQL the migrations lock the table `outcomes` until they are done. Sends, turn commits and reads of a message's
+status on the running nodes wait for them, and one that waits longer than the socket timeout (30 s by default) fails as
 unavailable. The time grows with the number of rows in `outcomes`, so:
 
 - Start the first new node at a quiet moment.
@@ -339,8 +340,8 @@ catalog that sets the door's `memoryBytes` keeps its value: raise it to 53687091
 
 **Going back needs a backup.** Once a node of 0.41.0 has registered the types, a node of 0.40 that still runs finishes
 the turn it is in and claims no more turns of them, so a run under way waits for a node of 0.41.0. A node of 0.40 that
-starts again is refused, for the lower versions and for migration 15. When you restore a backup to run 0.40, restore
-the catalog of that release too, with its door image under `llm`.
+starts again is refused, for the lower versions and for the migrated schema. When you restore a backup to run 0.40,
+restore the catalog of that release too, with its door image under `llm`.
 
 **A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A
 request whose `Host` is a name with a dot, such as `node.example.com` or `mac.local`, gets `403`; IP addresses,

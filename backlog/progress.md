@@ -194,6 +194,9 @@ Problems seen outside the task at hand that did not become a task.
   that attempt is only in the `error:` line.
 - 2026-12-24, A20. A worktree whose base is older than A20 does not take the lock, so its E2E run still tears a
   running suite down: rebase it first.
+- 2026-12-24, A03. On SQLite a `failed` listing, and one for an address that is a prefix of more than 10,000 outcomes
+  of longer addresses, still go by status or time across all actors: about 225 ms a page at worst on 1M outcomes, as
+  before.
 
 ## Log
 
@@ -257,3 +260,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   how the message ended, and `send --create` creates the actor first.
 - 2026-12-24, A20. Two E2E runs on one machine no longer break each other: the second waits, at most 30 minutes, and
   names the run that it waits for. Users see no change.
+- 2026-12-24, A03. A message kept with `Keep::Last` no longer slows its actor down over the week, one quiet actor's
+  outcomes are listed from an index (migration 16), and a cancelled SQLite read ends its snapshot, so the write-ahead
+  log stays small.

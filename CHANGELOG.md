@@ -125,6 +125,15 @@ moves: a correction is a new version.
   growing.
 - `cicada` — A turn whose task panics after its handler no longer renews its lease for ever: the lease expires and the
   message runs again. No such panic is known.
+- `cicada` — An actor whose messages use `Keep::Last` no longer slows down its own commits, and on SQLite those of every
+  actor of the node: each commit read all the records the policy had hidden, for as long as the store keeps outcomes.
+  Records hidden before the upgrade still count until they expire.
+- `cicada` — Listing the outcomes of one actor no longer reads those of every actor. The terminal UI asks for them every
+  2 seconds, which took 0.4 s on a SQLite store with 3 million outcomes. Schema migration 16 adds an index for it; it is
+  additive, but a 0.40.2 node cannot open the migrated database. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+- `cicada` — On SQLite a read whose caller goes away, such as an HTTP request that is cut off, ends its transaction at
+  once. It used to stay open until its connection was used again, and the write-ahead log grew until then.
 - `cicada-test` — `TestActors::advance_time_by` runs more than 10,000 turns in one call. The limit that finds an actor
   sending to itself without a delay now counts per due time, not over the whole call.
 

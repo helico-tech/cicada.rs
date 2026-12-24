@@ -38,13 +38,13 @@ readers in rotation (`VecDeque`, `pop_front`) so that every connection is reused
 
 ## Done when
 
-- [ ] A SQLite test: after `n + 50` messages kept with `Keep::Last(n)`, at most `n` rows of that actor carry the
+- [x] A SQLite test: after `n + 50` messages kept with `Keep::Last(n)`, at most `n` rows of that actor carry the
       flag, and the conformance tests of `Keep::Last` pass on every store.
-- [ ] A SQLite test: `EXPLAIN QUERY PLAN` of the listing for one actor names the new index. On PostgreSQL the
+- [x] A SQLite test: `EXPLAIN QUERY PLAN` of the listing for one actor names the new index. On PostgreSQL the
       migration applies and the conformance suite passes.
-- [ ] A SQLite test: a read future is dropped part way, and afterwards no read transaction is open, shown by
+- [x] A SQLite test: a read future is dropped part way, and afterwards no read transaction is open, shown by
       `PRAGMA wal_checkpoint(TRUNCATE)` reporting nothing busy.
-- [ ] A database of 0.40.2 opens after the migration and keeps its outcomes.
+- [x] A database of 0.40.2 opens after the migration and keeps its outcomes.
 
 ## Check
 

@@ -24,6 +24,7 @@ use serde_json::json;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::store::postgres::schema::{self, quote};
+use crate::store::postgres::store::outcome_page_sql;
 use sqlx::postgres::PgConnectOptions;
 
 use crate::store::postgres::{PostgresOptions, PostgresStore};
@@ -856,6 +857,54 @@ async fn a_delete_ends_on_two_rows_that_name_each_other() {
         );
         assert_eq!(db.texts("SELECT address FROM {s}.actors ORDER BY address").await, ["notes/other"]);
         store.close().await;
+    })
+    .await;
+}
+
+/// Migration 16 adds the index of one actor's outcomes: a database of schema version 14 (0.40.2) opens at 16 with its
+/// outcomes, and the listing for an actor with few of the many outcomes reads them through the index.
+#[tokio::test]
+async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor_are_listed() {
+    Old::run(14, async |db| {
+        db.exec(
+            r#"INSERT INTO {s}.outcomes (message_id, actor_address, status, finished_at, envelope)
+                SELECT id, actor, 'done', now() - n * interval '1 second', jsonb_build_object('id', id, 'to', actor,
+                       'type', 'Note', 'payload', '{}'::jsonb, 'deliverAt', '2026-01-01T00:00:00Z', 'seq', 1)
+                FROM (SELECT n, 'm' || n AS id, CASE WHEN n % 10000 = 0 THEN 'notes/quiet' ELSE 'notes/' || n % 50 END
+                      FROM generate_series(1, 20000) AS n) AS o (n, id, actor)"#,
+        )
+        .await
+        .unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        assert_eq!(db.texts("SELECT count(*) FROM {s}.outcomes").await, ["20000"], "every outcome is kept");
+        let since = time::from_micros(0);
+        let listed = store.outcomes(None, "notes/quiet", since, None, 10).await.unwrap().items;
+        store.close().await;
+        assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m20000", "m10000"]);
+
+        let mut c = Old::connect(&db.url).await;
+        let s = quote(&db.name);
+        sqlx::raw_sql(AssertSqlSafe(format!("SET search_path TO {s}; ANALYZE outcomes")))
+            .execute(&mut c)
+            .await
+            .unwrap();
+        let now = chrono::Utc::now();
+        let plan: Vec<String> =
+            sqlx::query_scalar(AssertSqlSafe(format!("EXPLAIN {}", outcome_page_sql(false, false, false))))
+                .bind(since)
+                .bind(now - chrono::TimeDelta::days(7))
+                .bind(now)
+                .bind("notes/quiet")
+                .bind(format!("notes/quiet{}", char::MAX))
+                .bind("notes/quiet")
+                .bind(201_i64)
+                .fetch_all(&mut c)
+                .await
+                .unwrap();
+        c.close().await.unwrap();
+        assert!(plan.iter().any(|step| step.contains("outcomes_by_actor")), "{plan:#?}");
     })
     .await;
 }

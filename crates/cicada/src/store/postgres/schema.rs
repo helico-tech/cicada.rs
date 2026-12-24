@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 15.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 16.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
@@ -45,8 +45,9 @@
 //! through a node of version 14 that keeps running sets no mark, so a later retry by filter sends that message again.
 //! It adds the column and fills the marks in within one transaction, so `outcomes` is locked (`ACCESS EXCLUSIVE`) until
 //! that commits: every read, send and commit of a running node that touches the table waits, and fails as unavailable
-//! after its socket timeout. The upgrade guide says what to do with a large table. Start the new nodes before stopping
-//! the old ones.
+//! after its socket timeout. The upgrade guide says what to do with a large table. Migration 16 is additive: it adds
+//! an index on the outcomes of an actor, which a node of version 15 never uses, and holds writes to `outcomes` while it
+//! builds. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -276,6 +277,10 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     SELECT caused_by FROM {s}.messages WHERE caused_by IS NOT NULL
     UNION SELECT caused_by FROM {s}.outcomes WHERE caused_by IS NOT NULL)",
     ],
+    // 16: the outcomes of one actor. `outcomes_by_actor` serves the listing for an address; the other indexes of the
+    // listing go by time, over the outcomes of every actor. It holds writes to `outcomes` while it builds. Additive
+    // (see the module docs).
+    &["CREATE INDEX outcomes_by_actor ON {s}.outcomes (actor_address, finished_at, message_id)"],
 ];
 
 /// The schema version this code writes.
@@ -411,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_15() {
-        assert_eq!(VERSION, 15);
+    fn the_schema_is_at_version_16() {
+        assert_eq!(VERSION, 16);
     }
 }

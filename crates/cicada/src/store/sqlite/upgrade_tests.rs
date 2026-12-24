@@ -1191,3 +1191,36 @@ async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_
     assert_eq!(left, ["open", "sent"]);
     store.close().await;
 }
+
+/// Migration 16 adds the index of one actor's outcomes: a database of schema version 14 (0.40.2) opens at 16 and lists
+/// the outcomes it had, also those its node hid with a keep-last policy and left flagged.
+#[tokio::test]
+async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor_are_listed() {
+    let db = Db::at_version(14).await;
+    for (id, actor, visible_until) in
+        [("m1", "notes/a", "0"), ("m2", "notes/a", ""), ("m3", "notes/ab", ""), ("m4", "notes/b", "")]
+    {
+        let message = OutgoingMessage {
+            id: crate::store::MessageId::new(id).unwrap(),
+            ..OutgoingMessage::new(address(actor), "Note", json!({}))
+        };
+        let envelope = support::envelope_to_json(&message.into_message(time::from_micros(0), 1, false));
+        db.exec(
+            "INSERT INTO outcomes
+                (message_id, actor_address, status, finished_at, envelope, visible_until, keep_last, keep_seq)
+                VALUES (?, ?, 'done', ?, ?, CAST(nullif(?, '') AS INTEGER), 1, 1)",
+            &[id, actor, &now_micros(), &envelope.to_string(), visible_until],
+        )
+        .await
+        .unwrap();
+    }
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let index = "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'outcomes_by_actor'";
+    assert_eq!(Db::texts(&db.file, index).await, ["outcomes_by_actor"]);
+    assert_eq!(Db::texts(&db.file, "SELECT count(*) FROM outcomes").await, ["4"], "every outcome is kept");
+    let listed = store.outcomes(None, "notes/a", time::from_micros(0), None, 10).await.unwrap().items;
+    assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m2", "m3"]);
+    store.close().await;
+}

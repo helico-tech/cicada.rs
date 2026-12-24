@@ -193,10 +193,19 @@ macro_rules! outcome_columns {
     };
 }
 
-/// The outcome row is visible to reads (parameters: cutoff, now).
+/// The outcome row is visible to reads (parameters: cutoff, now; by position, or by the numbers given).
 macro_rules! visible {
     () => {
         "(CASE WHEN visible_until IS NULL THEN finished_at > ? ELSE visible_until > ? END)"
+    };
+    ($cutoff:literal, $now:literal) => {
+        concat!(
+            "(CASE WHEN visible_until IS NULL THEN finished_at > ?",
+            $cutoff,
+            " ELSE visible_until > ?",
+            $now,
+            " END)"
+        )
     };
 }
 
@@ -227,6 +236,57 @@ fn prefix_len(prefix: &str) -> i64 {
     prefix.chars().count() as i64
 }
 
+/// The most outcomes that a page of [`SqliteStore::outcome_page`] reads through `outcomes_by_actor` only to sort them.
+const SORTED_OUTCOMES: i64 = 10_000;
+
+/// The statement of [`SqliteStore::outcome_page`], with numbered parameters: since, cutoff, now, the time and the id
+/// after which the page starts, the length of the prefix, the prefix, the limit, and the status when there is one.
+///
+/// `by_actor` reads `outcomes_by_actor`: the actor at the address `prefix` in order, merged with those whose address
+/// is longer (`order/71` for `order/7`), whose rows are all read and sorted. Otherwise the page goes by time, through
+/// `outcomes_finished`, or through `outcomes_failures` with a status, until it is full.
+fn outcome_page_sql(by_actor: bool, status: bool, unretried: bool) -> String {
+    let page = |index: &str, actors: &str| {
+        format!(
+            "SELECT {} FROM outcomes {index} WHERE {}{}finished_at >= ?1 AND {}
+               AND (finished_at > ?4 OR (finished_at = ?4 AND message_id > ?5))
+               AND substr(actor_address, 1, ?6) = ?7{actors}",
+            outcome_columns!(),
+            // Without a status the condition is left out, so that `outcomes_finished` serves the order.
+            if status { "status = ?9 AND " } else { "" },
+            if unretried { "retried_by IS NULL AND " } else { "" },
+            visible!(2, 3),
+        )
+    };
+    let rows = if by_actor {
+        let index = "INDEXED BY outcomes_by_actor";
+        let this = page(index, " AND actor_address = ?7");
+        let longer = page(index, " AND actor_address > ?7 AND actor_address < ?7 || char(0x10FFFF)");
+        format!("{this} UNION ALL {longer}")
+    } else {
+        page("", "")
+    };
+    format!("{rows} ORDER BY finished_at, message_id LIMIT ?8")
+}
+
+/// Whether a page of the outcomes for `prefix` goes through `outcomes_by_actor` (see [`outcome_page_sql`]). SQLite keeps
+/// no statistics here, so the index is asked whether the rows it could not give in order are few: at most
+/// [`SORTED_OUTCOMES`]. When they are more, going by time finds a page of them soon.
+async fn lists_by_actor(c: &mut SqliteConnection, prefix: &str, status: Option<OutcomeStatus>) -> StoreResult<bool> {
+    // Failures are few beside the other outcomes, so their own index is short, however many rows the actors have.
+    if prefix.is_empty() || status == Some(OutcomeStatus::Failed) {
+        return Ok(false);
+    }
+    // The actor at the very address is read in order and until the page is full, so without a status its rows do not
+    // count. With one they do: it may have many rows and none of that status.
+    let from = if status.is_some() { ">=" } else { ">" };
+    let sql = format!(
+        "SELECT 1 FROM outcomes INDEXED BY outcomes_by_actor
+         WHERE actor_address {from} ?1 AND actor_address < ?1 || char(0x10FFFF) LIMIT 1 OFFSET ?2"
+    );
+    Ok(fetch_optional(c, sqlx::query(AssertSqlSafe(sql)).bind(prefix).bind(SORTED_OUTCOMES)).await?.is_none())
+}
+
 type Query<'q> = sqlx::query::Query<'q, Sqlite, SqliteArguments>;
 
 /// The pooled connection of a read, returned to the pool when dropped.
@@ -244,9 +304,12 @@ impl Reader<'_> {
 
 impl Drop for Reader<'_> {
     /// Returns the connection to the pool, or drops it once the store is closed. The flag is read under the pool's
-    /// lock, which close sets it before draining under: a return cannot refill a pool that close has drained.
+    /// lock, which close sets it before draining under: a return cannot refill a pool that close has drained. A read
+    /// whose caller went away is rolled back first: the connection may wait long for its next use, and an open snapshot
+    /// keeps SQLite from checkpointing, so the write-ahead log would grow until then.
     fn drop(&mut self) {
-        let Some(conn) = self.conn.take() else { return };
+        let Some(mut conn) = self.conn.take() else { return };
+        conn.send_rollback();
         #[cfg(test)]
         self.store.close_hooks.return_before_lock.hit();
         let mut readers = self.store.readers.lock().unwrap_or_else(|e| e.into_inner());
@@ -1006,41 +1069,24 @@ impl SqliteStore {
             cursor.map(support::decode_outcome_cursor).transpose()?.unwrap_or((i64::MIN, String::new()));
         let mut tx = self.read().await?;
         let now = tx.now;
-        // Without a status the condition is left out, so that `outcomes_failures` or `outcomes_finished` serves the order.
-        let sql = format!(
-            concat!(
-                "SELECT ",
-                outcome_columns!(),
-                " FROM outcomes
-             WHERE {}{}finished_at >= ? AND ",
-                visible!(),
-                " AND substr(actor_address, 1, ?) = ?
-               AND (finished_at > ? OR (finished_at = ? AND message_id > ?))
-             ORDER BY finished_at, message_id LIMIT ?"
-            ),
-            if status.is_some() { "status = ? AND " } else { "" },
-            if unretried { "retried_by IS NULL AND " } else { "" }
-        );
-        let mut query = sqlx::query(AssertSqlSafe(sql));
-        if let Some(status) = status {
-            query = query.bind(status.wire_name());
-        }
-        let result = fetch_all(
-            tx.conn(),
-            query
+        let result = async {
+            let by_actor = lists_by_actor(tx.conn(), prefix, status).await?;
+            let mut query = sqlx::query(AssertSqlSafe(outcome_page_sql(by_actor, status.is_some(), unretried)))
                 .bind(micros(since))
                 .bind(self.cutoff(now))
                 .bind(micros(now))
-                .bind(prefix_len(prefix))
-                .bind(prefix)
-                .bind(after_at)
                 .bind(after_at)
                 .bind(after_id.as_str())
-                .bind(limit as i64 + 1),
-            rows::outcome,
-        )
-        .await
-        .map(|items| support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)));
+                .bind(prefix_len(prefix))
+                .bind(prefix)
+                .bind(limit as i64 + 1);
+            if let Some(status) = status {
+                query = query.bind(status.wire_name());
+            }
+            let items = fetch_all(tx.conn(), query, rows::outcome).await?;
+            Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+        }
+        .await;
         tx.end(result).await
     }
 
@@ -1102,11 +1148,12 @@ impl SqliteStore {
         )
         .await?;
         if let Some(count) = keep_last {
-            // Hide this instance's visible keep-last outcomes of this status beyond the newest `count`.
+            // Hide this instance's visible keep-last outcomes of this status beyond the newest `count`. They leave
+            // `outcomes_keep_last` with their flag, so the next trim does not read them again.
             execute(
                 c,
                 sqlx::query(
-                    "UPDATE outcomes SET visible_until = ?
+                    "UPDATE outcomes SET visible_until = ?, keep_last = 0
                      WHERE message_id IN (
                          SELECT message_id FROM outcomes
                          WHERE actor_address = ? AND status = ? AND keep_last = 1
@@ -1606,6 +1653,10 @@ async fn next_value(c: &mut SqliteConnection, name: &str) -> StoreResult<i64> {
 #[cfg(test)]
 #[path = "change_tests.rs"]
 mod change_tests;
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod read_tests;
 
 #[async_trait]
 impl Backend for SqliteStore {

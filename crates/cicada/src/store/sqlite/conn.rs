@@ -4,10 +4,11 @@
 //! write lock is taken at `BEGIN` and a transaction never fails half-way on a lock. A `BEGIN` that fails with
 //! `SQLITE_BUSY` (another process held the write lock longer than the busy timeout) is retried a few times; when it
 //! still fails, nothing has started. Any error rolls the transaction back, so the connection never stays inside one.
-//! A future dropped mid-transaction (a cancelled caller) leaves the connection marked as possibly open, and the next
-//! `BEGIN` rolls that transaction back first.
+//! A future dropped mid-transaction (a cancelled caller) leaves the connection marked as possibly open: its owner sends a
+//! `ROLLBACK` for it, and the next `BEGIN` rolls back first when the mark is still there.
 
 use crate::store::{StoreError, StoreResult};
+use futures::FutureExt;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 
@@ -115,6 +116,16 @@ impl Conn {
             tracing::trace!("ROLLBACK failed (usually: no transaction is active): {e}");
         }
         self.open = false;
+    }
+
+    /// Sends `ROLLBACK` for a transaction that may be open, without waiting for it: for a `Drop`, on a runtime or not.
+    /// The connection's worker runs it after the statement it is at. The mark stays, as nothing tells here whether it
+    /// ran; the next `BEGIN` then rolls back once more, which does nothing.
+    pub(crate) fn send_rollback(&mut self) {
+        if self.open {
+            // The first poll hands the statement to the worker; only its answer is given up.
+            let _ = self.rollback().now_or_never();
+        }
     }
 
     pub(crate) async fn close(self) {

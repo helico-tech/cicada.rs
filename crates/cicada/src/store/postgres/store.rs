@@ -1343,9 +1343,10 @@ async fn finish(
     .await?;
     if let Some(count) = keep_last {
         // Hide this instance's visible keep-last outcomes of this status beyond the newest `count`. The caller holds
-        // the instance's row lock, so trims of one instance do not interleave.
+        // the instance's row lock, so trims of one instance do not interleave. The hidden ones leave `outcomes_keep_last`
+        // with their flag, so the next trim does not read them again.
         sqlx::query(concat!(
-            "UPDATE outcomes SET visible_until = $1
+            "UPDATE outcomes SET visible_until = $1, keep_last = false
              WHERE message_id IN (
                  SELECT message_id FROM outcomes
                  WHERE actor_address = $2 AND status = $3 AND keep_last AND ",
@@ -1481,6 +1482,35 @@ async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>,
     Ok(live_outcome(tx, id).await?.map(MessageStatus::Finished))
 }
 
+/// The statement of [`PostgresStore::outcome_page`]. Its parameters: since, cutoff, now, the prefix, its upper bound and
+/// the prefix again, then the status when there is one, the time and the id after which the page starts when it is not
+/// the first, and the limit.
+pub(crate) fn outcome_page_sql(status: bool, unretried: bool, after: bool) -> String {
+    // Without a status the condition is left out (a null status parameter would hide the partial index).
+    let base = concat!(
+        "SELECT ",
+        outcome_columns!(),
+        " FROM outcomes
+         WHERE finished_at >= $1 AND ",
+        visible!(2, 3),
+        " AND actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)"
+    );
+    let status_filter = if status { " AND status = $7" } else { "" };
+    let retry_filter = if unretried { " AND retried_by IS NULL" } else { "" };
+    let n = 6 + usize::from(status);
+    if after {
+        format!(
+            "{base}{status_filter}{retry_filter} AND (finished_at, message_id) > (${}, ${}) \
+             ORDER BY finished_at, message_id LIMIT ${}",
+            n + 1,
+            n + 2,
+            n + 3
+        )
+    } else {
+        format!("{base}{status_filter}{retry_filter} ORDER BY finished_at, message_id LIMIT ${}", n + 1)
+    }
+}
+
 fn commit<T>(value: T) -> TxResult<T> {
     Ok(Done::Commit(value))
 }
@@ -1501,30 +1531,7 @@ impl PostgresStore {
         let since = lower_bound(time::truncate(since));
         transaction!(self, true, |tx| -> Page<OutcomeRecord> {
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
-            // Without a status the condition is left out (a null status parameter would hide the partial index).
-            let base = concat!(
-                "SELECT ",
-                outcome_columns!(),
-                " FROM outcomes
-                 WHERE finished_at >= $1 AND ",
-                visible!(2, 3),
-                " AND actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)"
-            );
-            let status_filter = if status.is_some() { " AND status = $7" } else { "" };
-            let retry_filter = if unretried { " AND retried_by IS NULL" } else { "" };
-            let n = 6 + usize::from(status.is_some());
-            let sql = match &after {
-                None => {
-                    format!("{base}{status_filter}{retry_filter} ORDER BY finished_at, message_id LIMIT ${}", n + 1)
-                }
-                Some(_) => format!(
-                    "{base}{status_filter}{retry_filter} AND (finished_at, message_id) > (${}, ${}) \
-                     ORDER BY finished_at, message_id LIMIT ${}",
-                    n + 1,
-                    n + 2,
-                    n + 3
-                ),
-            };
+            let sql = outcome_page_sql(status.is_some(), unretried, after.is_some());
             let mut query = sqlx::query(AssertSqlSafe(sql))
                 .bind(since)
                 .bind(cutoff)

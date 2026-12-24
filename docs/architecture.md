@@ -110,7 +110,7 @@ type, an older node finishes the turn it runs, claims nothing more of the type w
 other types.
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 15. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 16. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -164,9 +164,13 @@ runs schema 14 before any node declares a projection. Migration 15 adds the null
 id of the latest copy an operator's retry sent (ADR 0015). The store sets it in the transaction that accepts the copy,
 so it lives as long as the outcome, and a bulk retry with a filter reads only `failed` outcomes without it. The
 migration marks the failed and cancelled outcomes whose copy the store still holds. It is additive, but a retry through
-a running schema-14 node sets no mark. The SQLite store sets up only a new or
-empty database: one without a schema version that already holds tables
-belongs to another program, and opening it fails and leaves it as it was (ADR 0017).
+a running schema-14 node sets no mark. Migration 16 adds the index `outcomes_by_actor` on `(actor_address, finished_at,
+message_id)`, for the listing of one actor's outcomes. On PostgreSQL the planner chooses it. SQLite reads the
+actor at the very address in order through it, and sorts the outcomes of the longer addresses that a prefix matches when
+they are at most 10,000; with more it goes by time. With a status the actor's own outcomes count too, and a listing of
+the failed ones always reads the index by status. The migration is additive.
+The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
+another program, and opening it fails and leaves it as it was (ADR 0017).
 
 ## Turn semantics
 
