@@ -126,6 +126,11 @@ Questions, blocked tasks, and what waits for a yes.
   cut. The fix is small: take `log_cut` from the store there, as the `Remove` path does, with a test. The branch is
   `task/A07` at `3c97ed2f`, its worktree is kept. The question: a fifth round for that (recommended), or not? A07 holds
   the ADR number 0110.
+- F07, blocked on 2026-12-24 after its third review round. The code passed; one sentence is untrue, the doc of
+  `FlowStatus::Failed` (`crates/cicada-actors/src/flow.rs:734` in the branch), which is also in four contract snapshots:
+  it leaves out that a retry is refused when the flow went on after the failed step. The fix is that sentence and the
+  snapshots. The branch is `task/F07` at `065183ba`, its worktree is kept. The question: a fourth round for that
+  (recommended), or not? F10, F02 and F09 wait for it, and with them S01 and the rest of the TypeScript tasks.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
