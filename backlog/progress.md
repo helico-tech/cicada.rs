@@ -98,7 +98,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Order (2026-12-24): 16 of the open tasks touch `cicada` and run one after another, so the ones that open work in other
   crates go first: F01 (then F04 and F07 run beside a task of `cicada` alone), D01, F06. The file's order holds for the
-  rest. C01 waits until about 20:15 for an answer on A07, which changes the same code.
+  rest. C01 goes before A07, which changes the same code: A07 rebases on it when it goes on.
 
 ## For the owner
 
