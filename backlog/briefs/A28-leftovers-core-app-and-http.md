@@ -28,6 +28,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     over 120 columns. `.github/workflows/ci.yml` installs no Node 26, which `client-tests` and `typescript` need.
 49. After A23. `crates/cicada/src/tests/conformance/env.rs`: `Env::reopen` clears `peers`, so the check that a racing case
     does not depend on the clock would miss one that races and then reopens. Keep a flag `raced` of its own.
+50. Found by F08. `crates/cicada/src/store/model.rs:663` and `:666`: rustdoc links to `crate::Contract`, which does not
+    exist, so `cargo doc` with `-D warnings` fails. Look for other broken links in the workspace with
+    `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`, and say whether the gate should run that.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 

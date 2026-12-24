@@ -27,6 +27,9 @@ A binary crate `crates/cicada-server`, binary `cicada-server`: an `App` that
 And an image, `images/server/Dockerfile`, built from the repository root like `images/agent`, with a compose file
 that starts it on SQLite with a volume and, as a second service, PostgreSQL.
 
+Found by F08: an `App` without any `App::host` has no `serve`, so this binary hosts at least one type, and a flow given by
+name is an external source of the projection (`Projection::external_sources`), which `App` accepts.
+
 The design decides the settings (flow names, the container job's prefix and image limit, mounting the Docker
 socket into the image), what the image's default command is, and how the gate's dependency checks
 (`scripts/ci/dependency-trees.sh`) treat the new crate.
