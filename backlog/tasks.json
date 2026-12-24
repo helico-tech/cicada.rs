@@ -16,6 +16,7 @@
     {"id": "A35", "status": "done", "phase": 1, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["A21"], "title": "The outcomes of one actor", "brief": "A35-the-outcomes-of-one-actor.md"},
     {"id": "A36", "status": "done", "phase": 1, "touches": ["ts", "scripts"], "after": ["D04"], "title": "The gate runs the live TypeScript tests", "brief": "A36-the-live-typescript-tests-in-the-gate.md"},
     {"id": "A37", "status": "doing", "phase": 1, "touches": ["cicada-containers"], "after": ["C04"], "title": "Small leftovers: containers", "brief": "A37-leftovers-containers.md"},
+    {"id": "A38", "status": "doing", "phase": 1, "touches": ["scripts"], "after": ["A36"], "title": "Small leftovers: the work loop and its scripts", "brief": "A38-leftovers-the-loop-and-its-scripts.md"},
     {"id": "A17", "status": "done", "phase": 1, "touches": ["scripts"], "after": [], "title": "The gate's script tests hold on a busy machine", "brief": "A17-script-tests-on-a-busy-machine.md"},
     {"id": "A20", "status": "done", "phase": 1, "touches": ["e2e"], "after": [], "title": "Two E2E runs at once do not break each other", "brief": "A20-one-e2e-run-at-a-time.md"},
     {"id": "A02", "status": "done", "phase": 1, "touches": ["cicada", "cicada-test"], "after": [], "title": "Core: sweep at start, lease helpers end with their turn, long test runs", "brief": "A02-core-sweep-lease-helpers-long-tests.md"},
