@@ -36,6 +36,10 @@ Limits the design must keep:
   or in a file next to it. The TypeScript wire types are generated from it (T08).
 - The input of a start is checked against the flow's registered contract.
 
+Found by F01: `GET /actors/{type}/{key}` is an `operator` route (`crates/cicada-axum/src/scopes.rs`), so with a `worker`
+token `FlowHandle::status` and `result` get a 403 while `start` and `cancel` work. The design decides which token may
+read the state of a flow's run, and the handle uses what this task adds if that is better than reading the actor.
+
 ## Done when
 
 - [ ] Tests against a served node: start, read with a wait that returns at the end, signal, cancel and retry, each

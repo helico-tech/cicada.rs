@@ -24,6 +24,9 @@ ends (`fail`, `flow.rs:3738-3760`, calls `cancel`, which arms `Flow::on_cancel`)
 
 Pick the one that serves the case above with the least to learn, and say in the docs when it is the wrong tool.
 
+Found by F01: `FlowHandle::result` right after `retry()` can still read the old `failed` state, as the message is only
+queued. A caller must not get the old failure for a run that was just retried.
+
 ## Done when
 
 - [ ] A test on virtual time: a flow of three steps fails in the third; after a retry the third runs again and the

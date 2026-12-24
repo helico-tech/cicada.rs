@@ -92,6 +92,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   and type; unknown fields are accepted and dropped, as serde does; a 64-bit field is a `bigint` in a turn; `testTurn`
   rejects when the turn fails. Settled by the loop: the state counts as changed against what `parse` gave, so a worker
   that only reads never drops a field it does not know.
+- F01 design: go. `FlowRun::start` gives a `FlowHandle` with `status`, `result(timeout)` and `cancel`; the calls of
+  `ActorApi` that need no node move to a trait `ActorCalls` under it, which `ActorClient` implements too. A new kind of
+  error, `TimedOut`, that K02 uses as well. Added by the loop: `ensure` of the ready-made actors takes `ActorCalls`.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Order (2026-12-24): 16 of the open tasks touch `cicada` and run one after another, so the ones that open work in other
   crates go first: F01 (then F04 and F07 run beside a task of `cicada` alone), D01, F06. The file's order holds for the
