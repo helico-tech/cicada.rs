@@ -32,6 +32,10 @@ moves: a correction is a new version.
   exits 1 with the reason of a failed message or because the time ran out.
 - `cicada-app` — `send --create[=STATE]` creates the actor first when it does not exist, with the state `{}` by default.
   An actor that exists is left alone.
+- `cicada-actors` — `step.all("fetch", calls)` runs up to 100 calls of a flow at the same time, in one turn, and returns
+  their values in order. `step.both` runs two calls of different types. Each call has its own key, journal entry and
+  attempts. A node that stops while one runs makes all of them again
+  ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
 
 ### Changed
 
@@ -44,7 +48,8 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-actors` — The contract of every flow type changes: the journal has a new entry, `stepFailed`, and
   `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no turns of flows; saved runs replay. Record your
   contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add an arm for `JournalEntry::StepFailed` to an
-  exhaustive `match`. See [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+  exhaustive `match`. A struct literal of `FlowState` needs the new field `tries`, 0 for a new run. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-app` — A node with `--no-auth` answers `403` to a request that may come from a web page: a `Host`
   such as `node.example.com`, an `Origin` that is not the node, or a cross-site `Sec-Fetch-Site`. `localhost`, IP
   addresses, names without a dot and names under `.internal` pass. If you call such a node by another name, pass

@@ -1,17 +1,17 @@
 //! Durable flows (ADR 0031, ADR 0044): a multi-step job written as ordinary async code. Each run is one actor that
 //! replays the results its journal holds and executes one new step, sleep, send, request or wait per turn, saving it
-//! and arming the next `Continue` in the same commit; a sleep's `Continue` is due at its saved wake time, a send's or a
-//! request's create and message commit with its entry, and a wait for replies that have not come parks the run with no
-//! `Continue` until a `Reply` turn closes it, or, with a deadline, arms a `Continue` due then that closes it as timed
-//! out. A wait names one request or joins up to 100, for all their replies or the first. A `Cancel` stops a running
-//! run's main code in one turn of its own: it cancels the armed `Continue`, marks the run cancelling and arms a cleanup
-//! `Continue`, keeping its progress; the cleanup, [`Flow::on_cancel`], then runs over a journal of its own with the
-//! same helpers, and only its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns,
-//! cancelled, or failed (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its
-//! `Continue`, stops the main code as a `Cancel` does, and the cleanup that follows ends the run failed with the
-//! reason. The final error of a step is saved and given to the flow, which handles it or ends with it (ADR 0113). A run
-//! started with `Start` and a reply route sends its caller one [`FlowOutcome`] after it ends, in a turn of its own (ADR
-//! 0081).
+//! and arming the next `Continue` in the same commit; a parallel step runs all its calls in that one turn and saves an
+//! entry for each; a sleep's `Continue` is due at its saved wake time, a send's or a request's create and message
+//! commit with its entry, and a wait for replies that have not come parks the run with no `Continue` until a `Reply`
+//! turn closes it, or, with a deadline, arms a `Continue` due then that closes it as timed out. A wait names one
+//! request or joins up to 100, for all their replies or the first. A `Cancel` stops a running run's main code in one
+//! turn of its own: it cancels the armed `Continue`, marks the run cancelling and arms a cleanup `Continue`, keeping
+//! its progress; the cleanup, [`Flow::on_cancel`], then runs over a journal of its own with the same helpers, and only
+//! its success marks the run cancelled. A run ends done with the output [`Flow::run`] returns, cancelled, or failed
+//! (ADR 0080): an error of the flow code that is permanent, or on the last attempt of its `Continue`, stops the main
+//! code as a `Cancel` does, and the cleanup that follows ends the run failed with the reason. The final error of a step
+//! is saved and given to the flow, which handles it or ends with it (ADR 0113). A run started with `Start` and a reply
+//! route sends its caller one [`FlowOutcome`] after it ends, in a turn of its own (ADR 0081).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +30,7 @@ use cicada::runtime::{ActorApi, ActorApiError};
 use cicada::store::NodeId;
 use cicada::time::{self, MAX_DELAY, MAX_INSTANT, Timestamp};
 use cicada::turn::TurnError;
+use futures::future::{OptionFuture, join, join_all};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -46,8 +47,12 @@ const MAX_ENTRIES: usize = 1_000;
 const MAX_REPLIES: usize = 2_000;
 /// The most requests a wait names.
 const MAX_WAIT_REQUESTS: usize = 100;
+/// The most calls of one parallel step.
+const MAX_CALLS: usize = 100;
 /// The longest step id, in characters.
 const MAX_ID_LENGTH: usize = 100;
+/// The longest id of a parallel step, whose entries add `:0` through `:99` to it.
+const MAX_CALLS_ID_LENGTH: usize = MAX_ID_LENGTH - ":99".len();
 /// The deepest result: the state, the journal and the entry add three levels to the core's 64.
 const MAX_RESULT_DEPTH: usize = 61;
 /// The deepest output: one level less than a result, for the outcome that wraps it in a reply.
@@ -60,8 +65,8 @@ const MAX_REASON: usize = 1_000;
 /// [`Flow::VERSION`]. Cicada raises it in the release that changes that part, so such a release does not ask any host
 /// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
 /// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
-/// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`] (ADR 0113). Each
-/// raise reads every flow state saved since 0.17.
+/// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`] and
+/// [`FlowState::tries`] (ADR 0113). Each raise reads every flow state saved since 0.17.
 pub const FLOW_VERSION: u32 = 3;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
@@ -169,12 +174,13 @@ pub trait Flow: Send + Sync + 'static {
         None
     }
 
-    /// The flow's code. It calls [`Step::run`] for each external step, [`Step::sleep`] for each durable sleep,
-    /// [`Step::send`] for each message to an actor, [`Step::request`] for each message that a reply answers, and
-    /// [`Step::wait`] or [`Step::wait_timeout`] for that reply, or a join such as [`Step::wait_all`] or
-    /// [`Step::wait_first`] for several, and passes their errors on with `?`; it returns the output once every step is
-    /// done. The output is saved with the run, which is then done; one that does not encode, holds a NUL or is more
-    /// than 60 levels deep fails the turn for good and leaves the run running.
+    /// The flow's code. It calls [`Step::run`] for each external step, [`Step::all`] or [`Step::both`] for calls that
+    /// run side by side, [`Step::sleep`] for each durable sleep, [`Step::send`] for each message to an actor,
+    /// [`Step::request`] for each message that a reply answers, and [`Step::wait`] or [`Step::wait_timeout`] for that
+    /// reply, or a join such as [`Step::wait_all`] or [`Step::wait_first`] for several, and passes their errors on with
+    /// `?`; it returns the output once every step is done. The output is saved with the run, which is then done; one
+    /// that does not encode, holds a NUL or is more than 60 levels deep fails the turn for good and leaves the run
+    /// running.
     ///
     /// An error this code returns fails the turn while the `Continue`'s retry policy allows another attempt. When it is
     /// permanent, or on the last attempt (`failures + 1` reaching the policy's attempts, or at once for a `Continue`
@@ -849,20 +855,20 @@ impl JournalEntry {
 /// are written only when set (ADR 0080): a done run's output, `null` included, and the reason of a failed run, or of
 /// one cancelling after its main code failed. A done run reads an absent `output` as `null`. `reply` and `replied` are
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
-/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false. `removesAt`,
-/// when an ended run removes itself, is written only when set (ADR 0101), and so is `endedAt`, when the run ended (ADR
-/// 0106). Each entry of both journals holds `at`, the store time of the turn that saved it, or that closed it for a
-/// wait, such as `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when
-/// set, and an entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks
-/// never read it. A decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids,
-/// sleeps and deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and
-/// replies name earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any
-/// open wait, only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason,
-/// only a run with a route has replied, an ended run has an armed `Continue` only while its route waits for the
-/// outcome, and only an ended run has a removal time or an end time. The schema describes field types, presence,
-/// lengths, patterns and names; the checks across fields are typed checks, not part of it. A journal given at the
-/// create is trusted as progress: replay checks its order and result types against the flow's code, not whether its
-/// effects happened.
+/// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false; `tries` is
+/// written only when not zero (ADR 0113). `removesAt`, when an ended run removes itself, is written only when set (ADR
+/// 0101), and so is `endedAt`, when the run ended (ADR 0106). Each entry of both journals holds `at`, the store time of
+/// the turn that saved it, or that closed it for a wait, such as
+/// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
+/// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
+/// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with unique valid ids, sleeps and
+/// deadlines end at most at `MAX_INSTANT`, send message ids are unique across both journals, waits and replies name
+/// earlier requests consistently, at most 2000 replies, the status agrees with `armed`, `cleanup` and any open wait,
+/// only a done run has an output, only a failed run, which always has one, or a cancelling run has a reason, only a run
+/// with a route has replied, an ended run has an armed `Continue` only while its route waits for the outcome, and only
+/// an ended run has a removal time or an end time. The schema describes field types, presence, lengths, patterns and
+/// names; the checks across fields are typed checks, not part of it. A journal given at the create is trusted as
+/// progress: replay checks its order and result types against the flow's code, not whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",
@@ -898,12 +904,18 @@ pub struct FlowState<I, O = ()> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replied: bool,
     /// Whether the next new step of the active journal may have run before without a commit (ADR 0092): set by a turn
-    /// that re-arms the run in place of an armed `Continue`, set to [`Step::may_have_run`] by one that runs flow code,
-    /// saves nothing and arms again (a sleep or a deadline not due), and cleared by one that saves an entry, closes a
-    /// wait, parks, cancels, fails the main code for good or ends the run. [`Step::may_have_run`] reads it. Any value is
-    /// valid: a wrong `true` only sends a step down its slower path.
+    /// that re-arms the run in place of an armed `Continue` or that saves a part of a parallel step, set to
+    /// [`Step::may_have_run`] by one that runs flow code, saves nothing and arms again (a sleep or a deadline not due),
+    /// and cleared by one that saves an entry, closes a wait, parks, cancels, fails the main code for good or ends the
+    /// run. [`Step::may_have_run`] reads it. Any value is valid: a wrong `true` only sends a step down its slower path.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rerun: bool,
+    /// How often the calls of the unfinished parallel step at the end of the active journal were tried in turns that
+    /// saved some of them (ADR 0113): it counts toward the attempts of the calls that are left, as a saving turn arms a
+    /// fresh `Continue`. Zero when no such step is unfinished, and after a public `Continue`, which resets the attempts.
+    /// Any value is valid.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tries: u32,
     /// When the ended run removes itself (ADR 0101): the time of the turn that armed its [`FlowMsg::Remove`] plus
     /// [`Flow::keep`], saved once, so a later change of the keep does not move it. `None` on a running or cancelling
     /// run, on a run whose flow has no keep or whose caller is a flow, and on a run that ended before 0.35.0.
@@ -958,6 +970,9 @@ struct RawState<I, O> {
     /// Whether the next new step may have run before without a commit; absent: false.
     #[serde(default)]
     rerun: bool,
+    /// How often the calls of an unfinished parallel step were tried in turns that saved some of them; absent: 0.
+    #[serde(default)]
+    tries: u32,
     /// When the ended run removes itself; absent or null: never, and always on a running or cancelling run.
     #[serde(default)]
     removes_at: Option<Timestamp>,
@@ -992,6 +1007,7 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             reply: raw.reply,
             replied: raw.replied,
             rerun: raw.rerun,
+            tries: raw.tries,
             removes_at: raw.removes_at,
             ended_at: raw.ended_at,
         };
@@ -1025,6 +1041,7 @@ impl<I, O> FlowState<I, O> {
             reply: None,
             replied: false,
             rerun: false,
+            tries: 0,
             removes_at: None,
             ended_at: None,
         }
@@ -1214,6 +1231,11 @@ impl<I, O> FlowState<I, O> {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether `tries` is left out of the wire.
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The journal of a run's main code, or of its cleanup: two namespaces of ids.
@@ -1705,6 +1727,9 @@ enum Latch {
     Parked,
     /// The error of the closure of the step with this id, with its retryability.
     Failed(String, HandlerError),
+    /// The calls of a parallel step that ran in this execution, in list order, each with its encoded result or its
+    /// error.
+    Calls(Vec<(String, Result<Value, HandlerError>)>),
     /// A replay or result that cannot be saved; refused for good.
     Permanent(String),
 }
@@ -1742,6 +1767,12 @@ impl fmt::Display for StepError {
 
 impl std::error::Error for StepError {}
 
+/// The saved error of a failed step, as the flow gets it.
+fn step_error(error: String, permanent: bool) -> HandlerError {
+    let error = StepError(error);
+    if permanent { HandlerError::permanent_from(error) } else { HandlerError::new(error) }
+}
+
 /// Runs `flow` until it returns, or until a helper of its [`Step`] set `decided`: then the turn is decided, and `flow`
 /// is dropped where it stands, so its code never sees a suspension.
 async fn drive<T>(
@@ -1754,6 +1785,34 @@ async fn drive<T>(
         polled => polled,
     })
     .await
+}
+
+/// What the journal holds of a parallel step.
+enum Calls {
+    /// The results of every call, in list order.
+    Saved(Vec<Value>),
+    /// The indexes of the calls to run now.
+    Missing(Vec<usize>),
+}
+
+/// How one call of a parallel step ended: its step id, and its result encoded for the journal, the reason why that
+/// cannot be saved, or the error of its closure.
+type Called = (String, Result<Result<Value, String>, HandlerError>);
+
+/// The id of call `index` of the parallel step `id`.
+fn call_id(id: &str, index: usize) -> String {
+    format!("{id}:{index}")
+}
+
+/// Runs one call of a parallel step.
+async fn call_one<T, C, Fut>(id: String, key: String, call: C) -> Called
+where
+    T: Serialize,
+    C: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<T, HandlerError>>,
+{
+    let result = call(key).await.map(|value| encode(&id, &value));
+    (id, result)
 }
 
 /// The steps of one execution of a flow: it replays saved results, elapsed sleeps, saved sends and requests and closed
@@ -1853,12 +1912,13 @@ impl Step {
         self.latch.is_some() || self.cursor < self.journal.len()
     }
 
-    /// Whether the delivery running this execution may have run its new step before, without a commit (ADR 0092):
-    /// true when the armed `Continue` was claimed before (a retried error, a lost claim, a lease given back) or the
-    /// run's state holds [`FlowState::rerun`] (a re-arm replaced an armed `Continue` that may have run, such as a
-    /// public `Continue`, an operator retry or a redrive after a turn that failed for good). It is the same for the
-    /// whole execution and speaks of its one new step, as replayed steps do not call their closures; over a
-    /// [`Cleanup`] it speaks of the cleanup's new step.
+    /// Whether the delivery running this execution may have run its new step before, without a commit (ADR 0092): true
+    /// when the armed `Continue` was claimed before (a retried error, a lost claim, a lease given back) or the run's
+    /// state holds [`FlowState::rerun`] (a re-arm replaced an armed `Continue` that may have run, such as a public
+    /// `Continue`, an operator retry or a redrive after a turn that failed for good, or a turn saved a part of a
+    /// parallel step and left calls that failed). It is the same for the whole execution and speaks of its one new
+    /// step, and so of every call of a parallel step, as replayed steps do not call their closures; over a [`Cleanup`]
+    /// it speaks of the cleanup's new step.
     ///
     /// Within one life of a run it is never false when an earlier execution reached the same new step and did not
     /// commit; it may be true when nothing ran. A step that finds or creates something in another system uses it to
@@ -2021,20 +2081,8 @@ impl Step {
         }
         match self.replay(id, "step") {
             Err(reason) => return self.decided(Latch::Permanent(reason)).await,
-            Ok(Some(JournalEntry::Step { result, .. })) => {
-                return match T::deserialize(&result) {
-                    Ok(value) => Ok(value),
-                    Err(e) => {
-                        let reason =
-                            format!("the saved result of step `{id}` does not decode as the type asked for: {e}");
-                        self.decided(Latch::Permanent(reason)).await
-                    }
-                };
-            }
-            Ok(Some(JournalEntry::StepFailed { error, permanent, .. })) => {
-                let error = StepError(error);
-                return Err(if permanent { HandlerError::permanent_from(error) } else { HandlerError::new(error) });
-            }
+            Ok(Some(JournalEntry::Step { result, .. })) => return Ok(self.saved_result(id, &result).await),
+            Ok(Some(JournalEntry::StepFailed { error, permanent, .. })) => return Err(step_error(error, permanent)),
             Ok(Some(_)) => unreachable!("replay matches the kind"),
             Ok(None) => {}
         }
@@ -2042,7 +2090,7 @@ impl Step {
             return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("step", id.to_owned()));
-        let outcome = call(format!("{}/{id}", self.prefix)).await;
+        let outcome = call(self.key(id)).await;
         let latch = match outcome {
             Err(e) => Latch::Failed(id.to_owned(), e),
             Ok(value) => match encode(id, &value) {
@@ -2051,6 +2099,229 @@ impl Step {
             },
         };
         self.decided(latch).await
+    }
+
+    /// Several calls side by side, in one turn: the parallel step `id`. Call `i` of the list is a step of its own, with
+    /// the id `<id>:<i>`, the idempotency key `<run address>/<id>:<i>` and an entry in the journal; the values come back
+    /// in the order of the list. An empty list returns at once and saves nothing. [`Step::both`] takes two calls of
+    /// different types.
+    ///
+    /// The turn waits until every call has ended, and then saves them in its one commit. **A node that stops while a
+    /// call still runs saves none of them:** the next turn calls all of them again, with the same keys. So a call that
+    /// must not act twice needs its key, and a call too costly to repeat belongs in a flow of its own: start each with
+    /// [`Step::request_flow`] and join them with [`Step::wait_all`], which saves each as it ends.
+    ///
+    /// **An `Err` is the final error of a call**, as [`Step::run`] returns it: of the first call in the list that failed
+    /// for good. Every call has the attempts of [`Flow::retry`] for itself, and a call that returns an error never stops
+    /// one that runs:
+    ///
+    /// - a call that fails for good, with a permanent error or on its last attempt, is saved as failed with the calls
+    ///   that succeeded, and the step is over: no other call is tried again;
+    /// - when some calls end and others fail with an attempt left, the ended ones are saved and only the others are
+    ///   called again, after the policy's pause;
+    /// - when all fail with an attempt left, the turn fails and is tried again.
+    ///
+    /// A panic in a call is no such error: it fails the turn at once, drops the calls that still run and saves none.
+    ///
+    /// To get the outcome of every call, let the closure return `Ok` of a `Result<T, String>`.
+    ///
+    /// The turn's maximum duration, 15 minutes by default, covers all the calls together, and a turn that exceeds it
+    /// saves none: give each call a timeout inside its closure, which makes a slow call a failed one. The calls share
+    /// one task, so a closure that blocks its thread blocks the others too.
+    ///
+    /// The list must be the same, in the same order, on every replay: build it from a `Vec` or a `BTreeMap`, never from
+    /// a `HashMap`. More than 100 calls, an id longer than 97 characters and more entries than the journal has room for
+    /// (1000) fail the turn for good before any call runs; the other refusals are those of [`Step::run`]. For more
+    /// calls, or fewer at a time, split the list and give each part its own id.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step};
+    ///
+    /// struct Crawl;
+    ///
+    /// # async fn fetch(url: String, _key: String) -> Result<usize, HandlerError> { Ok(url.len()) }
+    /// impl Flow for Crawl {
+    ///     const TYPE: &'static str = "crawl";
+    ///     type Input = Vec<String>;
+    ///     type Output = usize;
+    ///
+    ///     async fn run(&self, step: &mut Step, urls: Vec<String>) -> Result<usize, HandlerError> {
+    ///         let calls = urls.iter().map(|url| move |key: String| fetch(url.clone(), key));
+    ///         let sizes: Vec<usize> = step.all("fetch", calls).await?;
+    ///         Ok(sizes.iter().sum())
+    ///     }
+    /// }
+    /// ```
+    pub async fn all<T, I, C, Fut>(&mut self, id: &str, calls: I) -> Result<Vec<T>, HandlerError>
+    where
+        T: Serialize + DeserializeOwned + Send,
+        I: IntoIterator<Item = C> + Send,
+        C: FnOnce(String) -> Fut + Send,
+        Fut: Future<Output = Result<T, HandlerError>> + Send,
+    {
+        let calls: Vec<C> = calls.into_iter().collect();
+        match self.begin_calls(id, calls.len()).await? {
+            Calls::Saved(results) => {
+                let mut values = Vec::with_capacity(results.len());
+                for (index, result) in results.iter().enumerate() {
+                    values.push(self.saved_result(&call_id(id, index), result).await);
+                }
+                Ok(values)
+            }
+            Calls::Missing(missing) => {
+                let running: Vec<_> = calls
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(index, _)| missing.contains(index))
+                    .map(|(index, call)| call_one(call_id(id, index), self.key(&call_id(id, index)), call))
+                    .collect();
+                let called = join_all(running).await;
+                self.end_calls(called).await
+            }
+        }
+    }
+
+    /// Two calls of different types side by side, in one turn: [`Step::all`] for a list of two, with its rules. They are
+    /// the steps `<id>:0` and `<id>:1`.
+    ///
+    /// ```
+    /// use cicada::prelude::*;
+    /// use cicada_actors::{Flow, Step};
+    ///
+    /// struct Welcome;
+    ///
+    /// # async fn load_name(id: u32, _key: &str) -> Result<String, HandlerError> { Ok(format!("user {id}")) }
+    /// # async fn count_orders(_id: u32, _key: &str) -> Result<usize, HandlerError> { Ok(2) }
+    /// impl Flow for Welcome {
+    ///     const TYPE: &'static str = "welcome";
+    ///     type Input = u32;
+    ///     type Output = String;
+    ///
+    ///     async fn run(&self, step: &mut Step, id: u32) -> Result<String, HandlerError> {
+    ///         let (name, orders) = step
+    ///             .both("load", |key| async move { load_name(id, &key).await }, |key| async move {
+    ///                 count_orders(id, &key).await
+    ///             })
+    ///             .await?;
+    ///         Ok(format!("{name} has {orders} orders"))
+    ///     }
+    /// }
+    /// ```
+    pub async fn both<A, B, CallA, CallB, FutA, FutB>(
+        &mut self,
+        id: &str,
+        first: CallA,
+        second: CallB,
+    ) -> Result<(A, B), HandlerError>
+    where
+        A: Serialize + DeserializeOwned + Send,
+        B: Serialize + DeserializeOwned + Send,
+        CallA: FnOnce(String) -> FutA + Send,
+        CallB: FnOnce(String) -> FutB + Send,
+        FutA: Future<Output = Result<A, HandlerError>> + Send,
+        FutB: Future<Output = Result<B, HandlerError>> + Send,
+    {
+        let (id_a, id_b) = (call_id(id, 0), call_id(id, 1));
+        match self.begin_calls(id, 2).await? {
+            Calls::Saved(results) => {
+                Ok((self.saved_result(&id_a, &results[0]).await, self.saved_result(&id_b, &results[1]).await))
+            }
+            Calls::Missing(missing) => {
+                let (key_a, key_b) = (self.key(&id_a), self.key(&id_b));
+                let a = missing.contains(&0).then(|| call_one(id_a, key_a, first));
+                let b = missing.contains(&1).then(|| call_one(id_b, key_b, second));
+                let (a, b) = join(OptionFuture::from(a), OptionFuture::from(b)).await;
+                self.end_calls(a.into_iter().chain(b).collect()).await
+            }
+        }
+    }
+
+    /// Matches the parallel step `id` of `count` calls against the journal: every result, the error of the first
+    /// call in the list that failed for good, or the calls to run now, which are latched as in progress.
+    async fn begin_calls(&mut self, id: &str, count: usize) -> Result<Calls, HandlerError> {
+        self.check_helper_id("a parallel step", id, MAX_CALLS_ID_LENGTH).await?;
+        match self.match_calls(id, count) {
+            Err(reason) => self.decided(Latch::Permanent(reason)).await,
+            Ok(found) => {
+                if let Ok(Calls::Missing(_)) = &found {
+                    self.latch = Some(Latch::InProgress("step", id.to_owned()));
+                }
+                found
+            }
+        }
+    }
+
+    /// [`Step::begin_calls`] without its latches; the outer error is a refusal. The entries of the calls are together,
+    /// in the order in which turns saved them; a failed one ends the step, with some calls left without an entry.
+    fn match_calls(&mut self, id: &str, count: usize) -> Result<Result<Calls, HandlerError>, String> {
+        if count > MAX_CALLS {
+            return Err(format!("step `{id}` has {count} calls, at most {MAX_CALLS} run at once"));
+        }
+        let ids: Vec<String> = (0..count).map(|index| call_id(id, index)).collect();
+        if let Some(twice) = ids.iter().find(|id| !self.seen.insert((*id).clone())) {
+            return Err(format!("the flow calls the id `{twice}` twice"));
+        }
+        let mut saved: Vec<Option<JournalEntry>> = vec![None; count];
+        while let Some(entry) = self.journal.get(self.cursor).filter(|entry| entry.kind() == "step") {
+            let Some(index) = ids.iter().position(|id| id == entry.id()) else { break };
+            saved[index] = Some(entry.clone());
+            self.cursor += 1;
+        }
+        let failed = saved.iter().flatten().find_map(|entry| match entry {
+            JournalEntry::StepFailed { error, permanent, .. } => Some(step_error(error.clone(), *permanent)),
+            _ => None,
+        });
+        if let Some(error) = failed {
+            return Ok(Err(error));
+        }
+        let missing: Vec<usize> = (0..count).filter(|index| saved[*index].is_none()).collect();
+        let Some(first) = missing.first() else {
+            let results = saved.into_iter().flatten().filter_map(|entry| match entry {
+                JournalEntry::Step { result, .. } => Some(result),
+                _ => None,
+            });
+            return Ok(Ok(Calls::Saved(results.collect())));
+        };
+        if let Some(other) = self.journal.get(self.cursor) {
+            return Err(self.mismatch(&ids[*first], "step", other));
+        }
+        if self.journal.len() + missing.len() > MAX_ENTRIES {
+            return Err(format!(
+                "step `{id}` would add {} entries to a journal of {} that holds at most {MAX_ENTRIES}",
+                missing.len(),
+                self.journal.len()
+            ));
+        }
+        Ok(Ok(Calls::Missing(missing)))
+    }
+
+    /// Latches how the calls of a parallel step ended, and ends this execution.
+    async fn end_calls<T>(&mut self, called: Vec<Called>) -> T {
+        let ended: Result<Vec<_>, String> = called
+            .into_iter()
+            .map(|(id, result)| match result {
+                Ok(encoded) => encoded.map(|value| (id, Ok(value))),
+                Err(e) => Ok((id, Err(e))),
+            })
+            .collect();
+        self.decided(ended.map_or_else(Latch::Permanent, Latch::Calls)).await
+    }
+
+    /// The idempotency key of the step `id`.
+    fn key(&self, id: &str) -> String {
+        format!("{}/{id}", self.prefix)
+    }
+
+    /// The saved result of the step `id` as a `T`; one that does not decode fails the turn for good.
+    async fn saved_result<T: DeserializeOwned>(&mut self, id: &str, result: &Value) -> T {
+        match T::deserialize(result) {
+            Ok(value) => value,
+            Err(e) => {
+                let reason = format!("the saved result of step `{id}` does not decode as the type asked for: {e}");
+                self.decided(Latch::Permanent(reason)).await
+            }
+        }
     }
 
     /// The durable sleep `id`: the flow continues once store time reaches a wake time saved in the journal, and no
@@ -2970,14 +3241,19 @@ impl Step {
                 self.cursor += 1;
                 Ok(Some(saved))
             }
-            other => Err(format!(
-                "the flow calls {kind} `{id}` where its journal holds {} `{}` at entry {}: {}",
-                other.kind(),
-                other.id(),
-                self.cursor + 1,
-                unreplayable(other)
-            )),
+            other => Err(self.mismatch(id, kind, other)),
         }
+    }
+
+    /// Why a call of `id` of `kind` does not match `saved`, the next entry of the journal.
+    fn mismatch(&self, id: &str, kind: &str, saved: &JournalEntry) -> String {
+        format!(
+            "the flow calls {kind} `{id}` where its journal holds {} `{}` at entry {}: {}",
+            saved.kind(),
+            saved.id(),
+            self.cursor + 1,
+            unreplayable(saved)
+        )
     }
 
     /// Latches a permanent refusal and returns the suspension.
@@ -3548,6 +3824,12 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// gives the error to the flow code; when that passes it on, as it is or as a cause, the run ends without another
 /// attempt. The runner installs no watch.
 ///
+/// The calls of a parallel step ([`Step::all`], [`Step::both`]) run in one turn, which saves an entry for each call
+/// that ended, in one commit with the next armed `Continue` (ADR 0113). When some calls ended and the others failed
+/// with an attempt left, that `Continue` is due after the policy's pause and calls only the others;
+/// [`FlowState::tries`] keeps their attempts, as a fresh `Continue` counts from zero. A public `Continue` sets it to
+/// zero.
+///
 /// A `Reply` runs no flow code. A running or cancelling run ignores it, writing nothing, unless it names a request of
 /// the run, comes from the address the request went to, and its request has no kept reply and no closed wait; only then
 /// is its value checked (no NUL, at most 61 levels deep, or it fails for good) and kept, after the replies kept before
@@ -3646,6 +3928,7 @@ impl<F: Flow> Actor for FlowActor<F> {
                 // The replaced `Continue` may have run the next new step without a commit (ADR 0092).
                 turn.state_mut().rerun = true;
             }
+            turn.state_mut().tries = 0;
             return arm(turn, None);
         }
         let state = turn.state();
@@ -3710,17 +3993,17 @@ async fn settle<F: Flow>(
              and the flow caught the panic"
         ))),
         Some(Latch::Failed(id, e)) => {
-            if !ends(turn, &e) {
+            if next_try(turn, 0, &e).is_some() {
                 return Err(e);
             }
             // The next turn returns the saved error to the flow, which handles it or ends with it.
-            let error = reason(&e.reason());
-            let entry = JournalEntry::StepFailed { id, error, permanent: e.is_permanent(), at: Some(turn.now()) };
+            let entry = failed_step(id, &e, turn.now());
             let state = turn.state_mut();
             active(state, phase).push(entry);
-            state.rerun = false;
+            progressed(state);
             arm(turn, None)
         }
+        Some(Latch::Calls(called)) => settle_calls(turn, phase, called),
         Some(Latch::Permanent(reason)) => Err(HandlerError::permanent(reason)),
         Some(Latch::New(mut entry, outbox)) => {
             entry.stamp(turn.now());
@@ -3734,7 +4017,7 @@ async fn settle<F: Flow>(
             }
             let state = turn.state_mut();
             active(state, phase).push(entry);
-            state.rerun = false;
+            progressed(state);
             if park {
                 state.armed = None;
                 return Ok(());
@@ -3750,13 +4033,13 @@ async fn settle<F: Flow>(
             let now = turn.now();
             let state = turn.state_mut();
             close(&mut active(state, phase)[index], outcome, selected, now);
-            state.rerun = false;
+            progressed(state);
             arm(turn, None)
         }
         Some(Latch::Parked) => {
             let state = turn.state_mut();
             state.armed = None;
-            state.rerun = false;
+            progressed(state);
             Ok(())
         }
         None => {
@@ -3792,6 +4075,65 @@ async fn settle<F: Flow>(
     }
 }
 
+/// Commits what the calls of a parallel step did (ADR 0113). A final error ends the step: it is saved with the results,
+/// and no call is tried again. Otherwise the results are saved, and the calls that failed are tried again after the
+/// policy's pause, with their attempts so far kept in `tries`; without any result the turn fails, as for a single step.
+fn settle_calls<F: Flow>(
+    turn: &mut Turn<FlowActor<F>>,
+    phase: Phase,
+    called: Vec<(String, Result<Value, HandlerError>)>,
+) -> HandlerResult {
+    let now = turn.now();
+    let before = turn.state().tries;
+    let mut entries = Vec::new();
+    let mut over = false;
+    let mut again: Vec<(String, HandlerError, Duration)> = Vec::new();
+    for (id, result) in called {
+        match result {
+            Ok(result) => entries.push(JournalEntry::Step { id, result, at: Some(now) }),
+            Err(e) => match next_try(turn, before, &e) {
+                Some(pause) => again.push((id, e, pause)),
+                None => {
+                    over = true;
+                    entries.push(failed_step(id, &e, now));
+                }
+            },
+        }
+    }
+    if entries.is_empty() {
+        let (_, error, _) = again.swap_remove(0);
+        return Err(error);
+    }
+    for (id, error, _) in &again {
+        let run = turn.self_address();
+        let next = if over { "is not tried again, as another call failed for good" } else { "is tried again" };
+        tracing::warn!("Call `{id}` of {run} failed and {next}: {}", error.reason());
+    }
+    let tries = tried(turn, before);
+    let state = turn.state_mut();
+    active(state, phase).extend(entries);
+    progressed(state);
+    let Some((_, _, pause)) = again.first().filter(|_| !over) else {
+        return arm(turn, None);
+    };
+    // The calls that are left ran in this turn without an entry (ADR 0092).
+    state.rerun = true;
+    state.tries = tries;
+    let due = time::add(turn.current_time(), *pause).map(time::ceil).map_err(HandlerError::permanent_from)?;
+    arm(turn, Some(due))
+}
+
+/// The entry of the step `id` that failed for good with `error`.
+fn failed_step(id: String, error: &HandlerError, now: Timestamp) -> JournalEntry {
+    JournalEntry::StepFailed { id, error: reason(&error.reason()), permanent: error.is_permanent(), at: Some(now) }
+}
+
+/// Notes that the turn saved progress: the next new step has not run before, and has all its attempts.
+fn progressed<I, O>(state: &mut FlowState<I, O>) {
+    state.rerun = false;
+    state.tries = 0;
+}
+
 /// Finishes the turn that ended the run: it saves the turn's time as `ended_at` when none is saved (ADR 0106), clears
 /// `rerun`, arms the `Continue` that sends the outcome when a route is saved (ADR 0081), and otherwise clears `armed`
 /// and arms the removal after `keep` (ADR 0101). The outcome is never sent in this commit: a send to a missing actor
@@ -3800,7 +4142,7 @@ fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> Hand
     let now = turn.now();
     let state = turn.state_mut();
     state.ended_at.get_or_insert(now);
-    state.rerun = false;
+    progressed(state);
     if turn.state().reply.is_some() {
         return arm(turn, None);
     }
@@ -3906,17 +4248,24 @@ async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Durat
     }
 }
 
-/// Whether `error` of this turn is final (ADR 0080): it is permanent, the executing `Continue` has no retry policy, or
-/// this is its last attempt, as the core counts (`failures + 1`).
-fn ends<F: Flow>(turn: &Turn<FlowActor<F>>, error: &HandlerError) -> bool {
-    let message = turn.message();
-    let retried = message.retry.as_ref().is_some_and(|policy| policy.retries_after(message.failures + 1));
-    error.is_permanent() || !retried
+/// The pause before another attempt after `error` of this turn, whose work was tried `before` times in turns that
+/// committed; `None` when the error is final (ADR 0080): it is permanent, the executing `Continue` has no retry policy,
+/// or this was the last attempt, as the core counts (`failures + 1`). It is the one place where the policy decides, for
+/// a single step, for each call of a parallel one and for the flow code.
+fn next_try<F: Flow>(turn: &Turn<FlowActor<F>>, before: u32, error: &HandlerError) -> Option<Duration> {
+    let policy = turn.message().retry.as_ref().filter(|_| !error.is_permanent())?;
+    let tried = tried(turn, before);
+    policy.retries_after(tried).then(|| policy.backoff().delay(tried))
+}
+
+/// The attempts so far, this turn's included: `before` in turns that committed, and those of its `Continue`.
+fn tried<F: Flow>(turn: &Turn<FlowActor<F>>, before: u32) -> u32 {
+    before.saturating_add(turn.message().failures).saturating_add(1)
 }
 
 /// Handles an error that the flow code returned in `phase` (ADR 0080): it fails the turn while another attempt may
-/// follow (see [`ends`]). When none does, or when the error is or was caused by the saved error of a failed step, whose
-/// attempts are used up (ADR 0113), the turn succeeds instead: a main error is kept as the reason and starts the
+/// follow (see [`next_try`]). When none does, or when the error is or was caused by the saved error of a failed step,
+/// whose attempts are used up (ADR 0113), the turn succeeds instead: a main error is kept as the reason and starts the
 /// cleanup as a `Cancel` does, and a cleanup error marks the run failed at once.
 fn fail<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
@@ -3924,7 +4273,7 @@ fn fail<F: Flow>(
     error: HandlerError,
     keep: impl FnOnce() -> Option<Duration>,
 ) -> HandlerResult {
-    if !ends(turn, &error) && !StepError::is_in(&error) {
+    if next_try(turn, 0, &error).is_some() && !StepError::is_in(&error) {
         return Err(error);
     }
     let state = turn.state_mut();
@@ -4003,7 +4352,7 @@ async fn accept<F: Flow>(
         return Ok(());
     };
     close(active(state, phase).last_mut().expect("the open wait"), WaitOutcome::Received, selected, now);
-    state.rerun = false;
+    progressed(state);
     if let Some(old) = state.armed.clone().filter(|old| *old != current) {
         turn.cancel(&old)?;
     }
@@ -4019,7 +4368,7 @@ fn cancel<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     }
     let state = turn.state_mut();
     state.status = FlowStatus::Cancelling;
-    state.rerun = false;
+    progressed(state);
     arm(turn, None)
 }
 
@@ -4567,6 +4916,18 @@ mod state_tests {
         refused(json!({"input": 1, "reply": {"actor": "callers/a", "run": "callers/f", "request": "m1"}}), "actor");
     }
 
+    /// Scenario: An old state (ADR 0113): `tries` reads zero when absent, is written only when it is not, and
+    /// round-trips.
+    #[test]
+    fn tries_reads_zero_when_absent_and_is_written_only_when_set() {
+        let old = accepted(json!({"input": 1, "journal": [step("f:0")]}));
+        assert_eq!(old.tries, 0);
+        assert_eq!(serde_json::to_value(&old).unwrap().get("tries"), None);
+        let tried = serde_json::to_value(FlowState { tries: 2, ..old }).unwrap();
+        assert_eq!(tried["tries"], json!(2));
+        assert_eq!(accepted(tried).tries, 2);
+    }
+
     /// Scenario: An old state (ADR 0092): `rerun` reads false when absent, is written only when true, and is valid on a
     /// run of any status.
     #[test]
@@ -4926,6 +5287,7 @@ mod send_tests {
             }
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
+            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5408,6 +5770,7 @@ mod sleep_tests {
             }
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
+            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5620,6 +5983,7 @@ mod wait_tests {
             }
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
+            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -5939,6 +6303,7 @@ mod wait_timeout_tests {
             }
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
+            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6326,6 +6691,7 @@ mod join_tests {
             }
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
+            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
         }
     }
@@ -6912,6 +7278,7 @@ mod cleanup_tests {
             Some(Latch::Parked) => "parked".to_owned(),
             Some(Latch::Waiting(_)) => "waiting".to_owned(),
             Some(Latch::Failed(_, e)) => format!("failed {e}"),
+            Some(Latch::Calls(called)) => format!("{} calls", called.len()),
         }
     }
 

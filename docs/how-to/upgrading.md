@@ -353,13 +353,14 @@ grep -rnE --include='*.rs' 'let _ = (step|cleanup)\.run|\.await\.(ok\(|unwrap_or
 
 Look at each `let _ = step.run(…)`, `.ok()`, `unwrap_or` and `match` on a step's result: add `?` where the run must
 still fail. A call over several lines hides from `grep`, so read the flows that have cleanup or payment steps. Code with
-an exhaustive `match` on `JournalEntry` needs an arm for `StepFailed`.
+an exhaustive `match` on `JournalEntry` needs an arm for `StepFailed`, and a struct literal of `FlowState` the field
+`tries`, 0 for a new run.
 
 **Every flow's contract changes once, in a rolling upgrade.** `cicada_actors::flow::FLOW_VERSION` goes from 2 to 3, as
-the journal gains the failed step. The first new node replaces each flow type's registration, and nodes of 0.40.2 then
-claim no more turns of the type; you raise no `VERSION`. Runs saved since 0.17 replay as they are, also those between
-two attempts of a step. Record the contract snapshots of your flows again with `CICADA_UPDATE_CONTRACTS=true`: they show
-`"baseVersion": 3` and `stepFailed`.
+the journal gains the failed step and the state `tries`. The first new node replaces each flow type's registration, and
+nodes of 0.40.2 then claim no more turns of the type; you raise no `VERSION`. Runs saved since 0.17 replay as they are,
+also those between two attempts of a step. Record the contract snapshots of your flows again with
+`CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed` and `tries`.
 
 **A node with `--no-auth` refuses web pages** ([ADR 0112](../adr/0112-a-node-without-tokens-refuses-web-pages.md)). A
 request whose `Host` is a name with a dot, such as `node.example.com` or `mac.local`, gets `403`; IP addresses,

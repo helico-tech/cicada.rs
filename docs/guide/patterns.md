@@ -89,6 +89,7 @@ This is a message convention, not a synchronous ask API. The responder knows the
 ## Durable flows
 
 [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) saves one new step result or sleep per turn.
+Calls [side by side](actors.md#calls-side-by-side) share one turn, which saves a result for each.
 Flows can also [send actor work](actors.md#sending-to-actors) atomically with a new journal entry.
 Every execution starts at the top; saved entries replay without repeating their closures.
 

@@ -1279,6 +1279,7 @@ step.sleep("cool-off", Duration::from_secs(60)).await?;
 The code runs from the top on each execution. Saved results replay without rerunning their closures; only one new
 step, sleep, send, request or wait runs per turn. **Code outside steps must be deterministic and free of external
 effects**, except a log line under `!step.replaying()`. Put service calls, clocks and randomness inside steps.
+Calls that do not need each other's results can [run side by side](#calls-side-by-side) in one turn.
 
 Because `run` replays from the top, a log line between steps repeats on every turn. `step.replaying()`
 tells a replay from the first time this point is reached: it is true while saved entries are ahead. Guard
@@ -1325,7 +1326,7 @@ create](#find-or-create-in-another-system).
 | Completion | Done, cancelled and failed runs ignore all flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for, or withdrew its request for, goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes |
-| Available | Steps, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
+| Available | Steps, [parallel calls](#calls-side-by-side) of up to 100, sleeps, sends, requests, waits, joins, cancellation and its cleanup |
 
 Only the armed Continue executes the flow; a public poke first replaces/arms it. Default retry is 7 attempts with
 waits doubling from 1 s. A replay mismatch is permanently refused. A journal supplied at creation is trusted progress.
@@ -1388,6 +1389,61 @@ to end the run at once with a text of your own.
 
 `step.run` returns an error only for a step that failed for good. The other helpers, such as `step.sleep` and
 `step.wait`, give your code no error to handle; pass theirs on with `?`. A step in a cleanup follows the same rules.
+
+### Calls side by side
+
+`step.all(id, calls)` runs up to 100 calls at the same time, in one turn, and returns their values in the order of the
+list. `step.both(id, first, second)` does it for two calls of different types:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada_actors::Step;
+# async fn fetch(_url: String, _key: String) -> Result<String, HandlerError> { Ok("page".to_owned()) }
+# async fn load_user(_id: u32, _key: String) -> Result<String, HandlerError> { Ok("Ann".to_owned()) }
+# async fn count_orders(_id: u32, _key: String) -> Result<usize, HandlerError> { Ok(2) }
+# async fn run(step: &mut Step, urls: Vec<String>, id: u32) -> HandlerResult {
+@@4
+# let _ = (pages, user, orders);
+# Ok(()) }
+-->
+```rust
+let calls = urls.iter().map(|url| move |key: String| fetch(url.clone(), key));
+let pages: Vec<String> = step.all("fetch", calls).await?;
+
+let (user, orders) = step.both("load", |key| load_user(id, key), |key| count_orders(id, key)).await?;
+```
+
+**A node that stops while one of the calls runs saves none of them.** The turn commits once, when all have ended, so the
+next turn makes every call again, with the same keys:
+
+- **A call that must not act twice needs its key.** Pass the key on to the service, as with `step.run`.
+- **A call too costly to repeat goes into a flow of its own.** Start each with
+  [`step.request_flow`](#waiting-for-another-run) and join them with
+  [`step.wait_all`](#joins-waiting-for-several-replies): each saves its own end.
+
+Each call is a step of its own: call `i` has the id `fetch:i`, so its key ends in `/fetch:i`, and
+`cleanup.main_result("fetch:0")` finds its result. The id you give has at most 97 characters.
+
+**A call that fails does not stop the others.** The turn waits for all of them. Each call has the attempts of
+`Flow::retry()` for itself. A panic is different: it fails the turn at once, drops the calls that still run and saves
+nothing, so the next try of the turn makes every call again.
+
+| What happened in the turn | What follows |
+| --- | --- |
+| Every call succeeded | All results are saved, and the flow goes on |
+| A call failed for good: a permanent error, or its last attempt | The step is over. The results and that error are saved, no call is tried again, and `step.all` returns the error of the first call in the list that failed for good: [handle it](#when-a-step-fails) or pass it on |
+| Some succeeded, the others failed with an attempt left | The results are saved. After the policy's pause, only the others are called again |
+| All failed with an attempt left | Nothing is saved. After the policy's pause, all are called again |
+
+To get the outcome of every call, let the closure return `Ok` of a `Result<T, String>`.
+
+- **Put a timeout inside each closure.** The turn's [maximum duration](core.md#configuration), 15 minutes by default,
+  covers all calls together, and a turn over it saves nothing. A call that times out by itself is only a failed call.
+- **Keep the order of the list the same on every replay.** Build it from a `Vec` or a `BTreeMap`, never from a
+  `HashMap`: a result belongs to a place in the list.
+- **Split a long list**, also to run fewer calls at once: `urls.chunks(10).enumerate()`, with an id per part such as
+  `format!("fetch-{i}")`. More than 100 calls in one step fail the turn for good before any of them runs.
+- **Do not block the thread.** The calls share one task: use async clients, or `tokio::task::spawn_blocking`.
 
 ### Durable sleep
 
@@ -1468,8 +1524,9 @@ cleanup ([how a run ends](#how-a-run-ends)).
 - **When it is true.** On every new claim of the same `Continue`, whatever made the step run again (an error, a panic,
   a turn cut off at its maximum duration, a lost claim, a lease given back), and after a re-arm that replaced an armed
   `Continue`: a public `Continue` or `Start`, an operator retry or a dead-letter redrive. A host that pokes its running
-  runs at every boot thus marks each run's next new step. It is false on the first claim of a `Continue` armed by
-  progress. A `true` when nothing ran costs only the slower path.
+  runs at every boot thus marks each run's next new step. It is also true after a turn that saved a part of a
+  [parallel step](#calls-side-by-side): the calls that are left ran in that turn and failed. After any other progress
+  it is false on the first claim of the new `Continue`. A `true` when nothing ran costs only the slower path.
 - **What it cannot see.** A new life of a run, deleted and created again as a supervisor restart does (an empty journal
   and the same keys), and a run created with saved progress, unless that state sets `"rerun": true`.
 - **Still at least once.** Each round's step runs at least once ([G4](../guarantees.md)): it may search again, but

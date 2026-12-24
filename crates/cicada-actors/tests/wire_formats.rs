@@ -2025,9 +2025,9 @@ fn a_flow_has_its_version_and_cicadas_base_version() {
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 }
 
-/// The hash of the test flow's contract since 0.41.0: the failed step of the journal and the base version 3 (ADR 0113)
-/// changed it from [`FLOW_HASH_OF_0_37_0`].
-const FLOW_HASH_OF_0_41_0: &str = "sha256:f55dc6cf0478142b5f1f91ad7bd037907564cf4b6ec9a9efb73d93b5da804599";
+/// The hash of the test flow's contract since 0.41.0: the failed step of the journal, the field `tries` of the
+/// state and the base version 3 (ADR 0113) changed it from [`FLOW_HASH_OF_0_37_0`].
+const FLOW_HASH_OF_0_41_0: &str = "sha256:f4db977400a253093ec16976f9c9c526d7fde497c4a3a433a84e5d6a92f36630";
 
 /// The hash of the test flow's contract from 0.37.0 through 0.40: the field `endedAt` of the state and the base version
 /// 2 (ADR 0106) changed it from the hash of 0.35.0, `sha256:420fb5ec…`, which the message `Remove`, the field
@@ -2043,7 +2043,7 @@ const FLOW_HASH_OF_0_37_0: &str = "sha256:958295f1014770b3db6a8a46849eb428318d90
 /// Its hash changed in 0.27.0, with the ends of a run (ADR 0080) and the start with a reply route (ADR 0081), in
 /// 0.32.0, with the mark of a step that may have run (ADR 0092) and the time of each journal entry (ADR 0093), in
 /// 0.35.0, with the removal after a keep (ADR 0101), in 0.37.0, with the end time of a run (ADR 0106), and in 0.41.0,
-/// with the failed step of the journal (ADR 0113).
+/// with the failed step of the journal and the attempts of a parallel step (ADR 0113).
 #[test]
 fn the_contract_of_a_test_flow_matches_its_fixture() {
     let contract = contract_of::<FlowActor<SignUpFlow>>().unwrap();

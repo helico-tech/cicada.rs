@@ -4,7 +4,7 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted (0.41.0) for the part below, F03. The tasks F04 to F07 each add a part here. Changes
+Accepted (0.41.0) for the parts below, F03 and F05. The tasks F04, F06 and F07 each add a part here. Changes
 [ADR 0080](0080-flow-runs-end-with-an-output-or-a-failure.md): the last failure of a step no longer ends the main code
 by itself. No guarantee changes.
 
@@ -53,3 +53,51 @@ meant "suspended": an `Err` said nothing about the step.
 - Giving the error to the flow in the turn that failed, before it is saved: after a crash the closure would run again,
   and the flow could take the other branch.
 - A separate `Step::try_run`: `match` on `Step::run` would still do nothing.
+
+## Parallel steps
+
+### Context
+
+A flow ran one step at a time, so two calls that do not need each other took the sum of both. `wait_all` joins the
+replies of other actors, not calls of the flow's own code.
+
+### Decision
+
+- `Step::all(id, calls)` runs up to 100 calls at the same time in one turn and returns their values in list order.
+  `Step::both(id, first, second)` does it for two calls of different types.
+- Call `i` is an ordinary step `<id>:<i>`, with its own key and its own `step` or `stepFailed` entry. The journal gets
+  no new kind of entry. The entries of one step are together, in list order within a turn.
+- A turn still has one commit, at its end. A node that stops while a call runs saves none of them, and the next turn
+  calls all of them again with the same keys. Calls too costly to repeat belong in flows of their own, with
+  `request_flow` and `wait_all`.
+- A call that returns an error never stops one that runs; a panic fails the turn, which drops the other calls and saves
+  none. A final error ends the step: it is saved with the results of the turn, no call is tried again, and the flow
+  gets the error of the first call in the list that failed for good. When some calls ended and others failed with an
+  attempt left, the turn saves the ended ones and arms a `Continue` after the policy's pause, which calls only the
+  others. When none ended, the turn fails and is tried again as before.
+- Every call has the attempts of the flow's retry policy. A turn that saves a part of the step arms a fresh `Continue`,
+  which counts from zero, so the run keeps the attempts before it: `"tries": 1` in the state, `FlowState::tries`,
+  written only when it is not zero. That turn also sets `rerun`, as the calls that are left ran before. A public
+  `Continue` sets `tries` to zero.
+- Replay takes the entries of the step in any order. Calls without an entry run only at the end of the journal and only
+  when none of the others failed for good. A list that no longer fits the journal is refused as changed flow code.
+- `FLOW_VERSION` stays 3, which no release has had.
+
+### Consequences
+
+- The turn's maximum duration covers all the calls together, and a turn over it saves nothing. A timeout belongs in
+  each closure.
+- After a turn that saved a part, a later turn that saves nothing pauses from the policy's first delay again. The
+  number of attempts stays exact.
+- The list must have the same order on every replay.
+
+### Rejected
+
+- A turn per call, on helper actors of the run: a helper would have to replay the flow to find its closure, and each
+  call would cost a create and two more turns.
+- Saving in the middle of a turn: it changes the guarantee that a turn commits once, in every store and in the lease
+  routes.
+- A `Vec` of results with an error for each call: every caller would collect it to get the usual case.
+- Trying the other calls again after one failed for good: minutes of retries for a step that has failed.
+- A tuple of calls: Rust does not infer the type of the key in a closure that borrows it, and the errors are hard to
+  read.

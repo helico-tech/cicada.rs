@@ -84,6 +84,8 @@ enum Act {
     Refuse,
     /// Succeeds after an hour, past the node's maximum turn.
     Slow,
+    /// Succeeds after this many seconds.
+    Takes(u64),
     /// Panics.
     Panic,
 }
@@ -140,6 +142,10 @@ impl Probe {
                 tokio::time::sleep(SLOW).await;
                 Ok(format!("r-{id}"))
             }
+            Some(Act::Takes(secs)) => {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                Ok(format!("r-{id}"))
+            }
             Some(Act::Panic) => panic!("the service panicked"),
         }
     }
@@ -186,6 +192,16 @@ enum Op {
     Step { id: String },
     /// The steps `<prefix>0` up to `<prefix><count - 1>`.
     Repeat { prefix: String, count: u32 },
+    /// The parallel step `id` of `count` calls; the probe notes the values. With `handle`, the flow handles an error:
+    /// it notes `<id>` and `{"error": text, "permanent": bool}`, and goes on.
+    All {
+        id: String,
+        count: usize,
+        #[serde(default)]
+        handle: bool,
+    },
+    /// The parallel step `id` of two calls, the second one's result a number; the probe notes both.
+    Both { id: String },
     /// A step asked for as a number, or as any JSON once the probe's code is fixed; a new one saves 7.
     Number { id: String },
     /// A step whose error the flow catches and ignores.
@@ -759,6 +775,25 @@ impl ScriptFlow {
                 for i in 0..count {
                     step.run(&format!("{prefix}{i}"), |key| p.call(key)).await?;
                 }
+            }
+            Op::All { id, count, handle } => {
+                let may_have_run = step.may_have_run();
+                let calls = (0..count).map(|_| {
+                    move |key: String| {
+                        p.saw(&key, may_have_run);
+                        p.call(key)
+                    }
+                });
+                match step.all(&id, calls).await {
+                    Ok(values) => p.note(&id, json!(values)),
+                    Err(e) if handle => p.note(&id, json!({"error": e.to_string(), "permanent": e.is_permanent()})),
+                    Err(e) => return Err(e),
+                }
+            }
+            Op::Both { id } => {
+                let (text, number): (String, u32) =
+                    step.both(&id, |key| p.call(key), |key| async move { p.call(key).await.map(|_| 7) }).await?;
+                p.note(&id, json!([text, number]));
             }
             Op::Number { id } if p.fixed.load(Ordering::SeqCst) => {
                 let _: Value = step.run(&id, |key| async move { p.call(key).await.map(|_| json!(7)) }).await?;
@@ -1704,6 +1739,277 @@ async fn a_cleanup_sees_no_result_of_a_failed_step_and_handles_its_own() {
     assert_eq!(got["main_result:charge"], json!(null));
     assert_eq!(got["main_journal"], json!(["charge", "notify-charge", "work"]));
     assert_eq!(got["release"], json!({"error": "the service refused", "permanent": true}));
+}
+
+/// A parallel step of the script.
+fn all(id: &str, count: usize) -> Op {
+    Op::All { id: id.to_owned(), count, handle: false }
+}
+
+/// Scenario: Calls side by side (ADR 0113). Three calls of a second each take one second together, and are saved in
+/// list order as steps of their own in one commit; the next turn gives their values in that order, whichever ended
+/// first, and calls none of them.
+#[tokio::test(start_paused = true)]
+async fn parallel_calls_take_the_time_of_the_slowest_and_keep_their_order() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    probe.plan("f:0", &[Act::Takes(1)]);
+    probe.plan("f:1", &[Act::Takes(1)]);
+    probe.plan("f:2", &[Act::Takes(1)]);
+    let begun = test.now();
+    start(&test, "k", script(vec![all("f", 3), op(|id| Op::Step { id }, "last")])).await;
+    test.run_until_idle().await;
+
+    let took = (test.now() - begun).to_std().unwrap();
+    assert!(took >= SECOND && took < 2 * SECOND, "took {took:?}");
+    let done = state(&test, "k").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(journal(&test, "k").await, ["f:0", "f:1", "f:2", "last"]);
+    assert_eq!(done.journal[0].at(), done.journal[2].at(), "one commit");
+    assert_eq!(done.result::<String>("f:1").unwrap().unwrap(), "r-f:1");
+    assert_eq!(probe.keys(), ["test.flow/k/f:0", "test.flow/k/f:1", "test.flow/k/f:2", "test.flow/k/last"]);
+    assert_eq!(probe.got(), [("f".to_owned(), json!(["r-f:0", "r-f:1", "r-f:2"]))]);
+
+    probe.plan("g:0", &[Act::Takes(3)]);
+    start(&test, "order", script(vec![all("g", 2), all("none", 0)])).await;
+    test.run_until_idle().await;
+    assert_eq!(journal(&test, "order").await, ["g:0", "g:1"], "an empty list saves nothing");
+    assert_eq!(probe.got()[1..], [("g".to_owned(), json!(["r-g:0", "r-g:1"])), ("none".to_owned(), json!([]))]);
+}
+
+/// Scenario: Two calls of different types (ADR 0113), side by side; the one that is left is called alone.
+#[tokio::test(start_paused = true)]
+async fn both_runs_two_calls_of_different_types() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    probe.plan("b:0", &[Act::Fail]);
+    probe.plan("b:1", &[Act::Takes(1)]);
+    start(&test, "k", script(vec![op(|id| Op::Both { id }, "b")])).await;
+    test.run_until_idle().await;
+    assert_eq!(journal(&test, "k").await, ["b:1"]);
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+    assert_eq!(probe.ids(), ["b:0", "b:1", "b:0"]);
+    assert_eq!(probe.got(), [("b".to_owned(), json!(["r-b:0", 7]))]);
+}
+
+/// A node that hosts the test flow on `probe` over `store`.
+async fn restarted(store: &Store, probe: &Probe) -> ActorSystem {
+    let system = ActorSystem::builder(store.clone()).host(FlowActor::new(ScriptFlow { probe: probe.clone() })).build();
+    system.initialize().await.unwrap();
+    system
+}
+
+/// The state of the run `k` on `system`.
+async fn state_on(system: &ActorSystem) -> FlowState<Script> {
+    let snapshot = system.get_actor(&run("k").address().unwrap()).await.unwrap().unwrap();
+    serde_json::from_value(snapshot.state).unwrap()
+}
+
+/// Scenario: The node stops once two of three calls are saved and the third failed with an attempt left (ADR 0113):
+/// another node calls only the third.
+#[tokio::test(start_paused = true)]
+async fn a_restart_after_two_of_three_calls_are_saved_calls_only_the_third() {
+    let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
+    let (before, after) = (Probe::default(), Probe::default());
+    before.plan("f:1", &[Act::Fail]);
+    let first = restarted(&store, &before).await;
+    first.create(&run("k"), &FlowState::<_>::new(script(vec![all("f", 3)]))).await.unwrap();
+    first.send(&run("k"), FlowMsg::Continue).await.unwrap();
+    while first.run_due_turns(1).await.unwrap() > 0 {}
+    let saved = state_on(&first).await;
+    assert_eq!(saved.journal.iter().map(JournalEntry::id).collect::<Vec<_>>(), ["f:0", "f:2"]);
+    assert_eq!((saved.tries, saved.rerun), (1, true));
+    drop(first);
+
+    let second = restarted(&store, &after).await;
+    tokio::time::sleep(BACKOFF + SECOND).await;
+    while second.run_due_turns(1).await.unwrap() > 0 {}
+    assert_eq!(after.ids(), ["f:1"], "the saved calls are not repeated");
+    assert_eq!(after.seen("k"), [("f:1".to_owned(), true)], "it may have run before");
+    assert_eq!(after.got(), [("f".to_owned(), json!(["r-f:0", "r-f:1", "r-f:2"]))], "in list order");
+    let done = state_on(&second).await;
+    assert_eq!((done.status, done.tries, done.rerun), (FlowStatus::Done, 0, false));
+}
+
+/// Scenario: The node stops while the third call still runs (ADR 0113). The turn did not commit, so another node calls
+/// all three again, with the same keys.
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_a_call_runs_saves_none_and_repeats_all_with_the_same_keys() {
+    let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
+    let (before, after) = (Probe::default(), Probe::default());
+    before.plan("f:2", &[Act::Slow]);
+    let first = restarted(&store, &before).await;
+    first.create(&run("k"), &FlowState::<_>::new(script(vec![all("f", 3)]))).await.unwrap();
+    first.send(&run("k"), FlowMsg::Continue).await.unwrap();
+    first.start().await.unwrap();
+    tokio::time::sleep(MINUTE).await;
+    assert_eq!(before.ids(), ["f:0", "f:1", "f:2"]);
+    first.stop_with_grace(Duration::ZERO).await;
+    assert!(state_on(&first).await.journal.is_empty(), "two calls ended, but the turn did not commit");
+
+    let second = restarted(&store, &after).await;
+    tokio::time::sleep(MINUTE).await;
+    while second.run_due_turns(1).await.unwrap() > 0 {}
+    assert_eq!(after.keys(), before.keys(), "every call again, with its key");
+    assert_eq!(state_on(&second).await.status, FlowStatus::Done);
+}
+
+/// Scenario: One call fails for good (ADR 0113). The calls that run finish and are saved, one that failed with an
+/// attempt left is not tried again, and the flow gets the error of the first failed call in list order, on every
+/// replay. Handled, the flow goes on; passed on, it ends the run, whose cleanup sees the saved calls.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_fails_for_good_ends_the_parallel_step_once_the_others_finished() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let plan = || {
+        probe.plan("f:0", &[Act::Fail]);
+        probe.plan("f:1", &[Act::Takes(5)]);
+        probe.plan("f:2", &[Act::Refuse]);
+        probe.plan("f:3", &[Act::Refuse]);
+    };
+    plan();
+    let handled = Op::All { id: "f".into(), count: 4, handle: true };
+    start(&test, "handled", script(vec![handled, op(|id| Op::Step { id }, "next")])).await;
+    test.run_until_idle().await;
+    let done = state(&test, "handled").await;
+    assert_eq!(done.status, FlowStatus::Done);
+    assert_eq!(done.journal[0].id(), "f:1");
+    let failed = |id| timed(saved_failure(id, "the service refused", true), done.journal[0].at().unwrap());
+    assert_eq!(done.journal[1..3], [failed("f:2"), failed("f:3")]);
+    assert_eq!(probe.ids(), ["f:0", "f:1", "f:2", "f:3", "next"], "f:0 is not tried again");
+    assert_eq!(probe.got(), [("f".to_owned(), json!({"error": "the service refused", "permanent": true}))]);
+
+    plan();
+    let look = |id: &str| Op::MainResult { id: id.into(), number: false, catch: false };
+    let cleanup = vec![look("f:1"), look("f:2"), all("undo", 2)];
+    start(&test, "passed", finalized(vec![all("f", 4)], cleanup)).await;
+    test.run_until_idle().await;
+    let ended = state(&test, "passed").await;
+    assert_eq!((ended.status, ended.failure.as_deref()), (FlowStatus::Failed, Some("the service refused")));
+    assert_eq!(ended.cleanup.iter().map(JournalEntry::id).collect::<Vec<_>>(), ["undo:0", "undo:1"]);
+    assert_eq!(probe.keys().last().unwrap(), "test.flow/passed/cancel/undo:1");
+    let got = probe.got();
+    assert!(got.contains(&("main_result:f:1".to_owned(), json!("r-f:1"))), "{got:?}");
+    assert!(got.contains(&("main_result:f:2".to_owned(), Value::Null)), "{got:?}");
+}
+
+/// Scenario: The attempts of a call (ADR 0113). A call that keeps failing has the policy's three attempts, ten seconds
+/// apart, also when a turn between them saved other calls; its last error is then the step's.
+#[tokio::test(start_paused = true)]
+async fn every_call_has_the_attempts_of_the_policy_across_saving_turns() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    probe.plan("f:0", &[Act::Fail; 9]);
+    probe.plan("f:1", &[Act::Fail]);
+    start(&test, "k", script(vec![all("f", 3)])).await;
+    test.run_until_idle().await;
+    assert_eq!((journal(&test, "k").await, state(&test, "k").await.tries), (vec!["f:2".to_owned()], 1));
+    test.advance_time_by(BACKOFF - SECOND).await;
+    assert_eq!(probe.ids().len(), 3, "not before the policy's pause");
+    test.advance_time_by(SECOND).await;
+    assert_eq!((journal(&test, "k").await.len(), state(&test, "k").await.tries), (2, 2));
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(probe.ids(), ["f:0", "f:1", "f:2", "f:0", "f:1", "f:0"], "three attempts of f:0");
+    let ended = state(&test, "k").await;
+    assert_eq!((ended.status, ended.tries), (FlowStatus::Failed, 0));
+    assert_eq!(ended.failure.as_deref(), Some("the service failed"));
+    assert!(matches!(&ended.journal[2], JournalEntry::StepFailed { id, permanent: false, .. } if id == "f:0"));
+}
+
+/// Scenario: No call ended (ADR 0113): the turn fails, is retried by its policy, and all calls run again. The attempts
+/// before and after a saving turn add up, and a public `Continue` gives them all back.
+#[tokio::test(start_paused = true)]
+async fn a_turn_without_a_finished_call_fails_and_a_public_continue_resets_the_attempts() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    probe.plan("f:0", &[Act::Fail; 9]);
+    probe.plan("f:1", &[Act::Fail]);
+    start(&test, "k", script(vec![all("f", 2)])).await;
+    test.run_until_idle().await;
+    assert!(journal(&test, "k").await.is_empty());
+    let retried = armed(&test, "k").await;
+    assert_eq!((retried.failures, retried.last_error.as_deref()), (1, Some("the service failed")));
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!((journal(&test, "k").await, state(&test, "k").await.tries), (vec!["f:1".to_owned()], 2));
+
+    test.send(&run("k"), FlowMsg::Continue).await;
+    test.run_until_idle().await;
+    assert_eq!((state(&test, "k").await.tries, armed(&test, "k").await.failures), (0, 1), "the first of three again");
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Running);
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Failed);
+    assert_eq!(probe.ids().iter().filter(|id| *id == "f:0").count(), 5);
+}
+
+/// Scenario: The turn's maximum duration covers all calls (ADR 0113): one past it loses the results of the others.
+#[tokio::test(start_paused = true)]
+async fn a_parallel_step_past_the_maximum_turn_saves_none_of_its_calls() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    probe.plan("f:1", &[Act::Slow]);
+    start(&test, "k", script(vec![all("f", 2)])).await;
+    test.run_until_idle().await;
+    assert!(journal(&test, "k").await.is_empty());
+    test.advance_time_by(BACKOFF).await;
+    assert_eq!(probe.ids(), ["f:0", "f:1", "f:0", "f:1"]);
+    assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
+}
+
+/// Scenario: The limits (ADR 0113). 101 calls, an id that leaves no room for the suffixes, a repeated call id and more
+/// entries than the journal has room for fail the turn for good before any call runs; 100 calls run.
+#[tokio::test(start_paused = true)]
+async fn a_parallel_step_over_a_limit_is_refused_before_any_call_runs() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let long = "x".repeat(98);
+    let cases = [
+        ("many", vec![], vec![all("f", 101)], "step `f` has 101 calls, at most 100 run at once"),
+        ("long", vec![], vec![all(&long, 1)], "its id is at most 97 characters, was 98"),
+        ("twice", vec![saved("f:1", json!("r"))], vec![op(|id| Op::Step { id }, "f:1"), all("f", 2)], "`f:1` twice"),
+        (
+            "full",
+            (0..998).map(|i| saved(&format!("s{i}"), json!("r"))).collect(),
+            vec![Op::Repeat { prefix: "s".into(), count: 998 }, all("f", 3)],
+            "step `f` would add 3 entries to a journal of 998 that holds at most 1000",
+        ),
+    ];
+    for (key, journal, ops, why) in cases {
+        start_with(&test, key, restored(script(ops), journal)).await;
+        test.run_until_idle().await;
+        refused(&test, key, why).await;
+    }
+    assert!(probe.ids().is_empty(), "no call ran");
+
+    start(&test, "most", script(vec![all("f", 100)])).await;
+    test.run_until_idle().await;
+    assert_eq!(state(&test, "most").await.status, FlowStatus::Done);
+    assert_eq!(probe.ids().len(), 100);
+}
+
+/// Scenario: Changed code over a saved parallel step (ADR 0113): a longer or a shorter list where the journal goes on is
+/// refused for good without a call; at the end of the journal a longer list calls only what is new.
+#[tokio::test(start_paused = true)]
+async fn a_changed_list_of_calls_does_not_replay() {
+    let probe = Probe::default();
+    let test = node(&probe).await;
+    let progress = |ids: &[&str]| ids.iter().map(|id| saved(id, json!("r"))).collect::<Vec<_>>();
+    let then = |count| script(vec![all("f", count), op(|id| Op::Step { id }, "next")]);
+    for (key, count, why) in [
+        ("longer", 3, "calls step `f:2` where its journal holds step `next` at entry 3"),
+        ("shorter", 1, "calls step `next` where its journal holds step `f:1` at entry 2"),
+    ] {
+        start_with(&test, key, restored(then(count), progress(&["f:0", "f:1", "next"]))).await;
+        test.run_until_idle().await;
+        refused(&test, key, why).await;
+    }
+    assert!(probe.ids().is_empty());
+
+    start_with(&test, "end", restored(script(vec![all("f", 3)]), progress(&["f:1", "f:0"]))).await;
+    test.run_until_idle().await;
+    assert_eq!(probe.ids(), ["f:2"]);
+    assert_eq!(state(&test, "end").await.status, FlowStatus::Done);
 }
 
 /// Scenario: Business error as data.

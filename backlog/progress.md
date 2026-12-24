@@ -285,3 +285,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   forwards is the likely cause. The script tests, the format check and clippy pass; the rest did not run.
 - 2026-12-24, A18. A sweep works in parts of at most 5,000 records, so a store with a large backlog gets cleaned up
   instead of failing at PostgreSQL's 30 s limit, and commits get their turn between the parts.
+- 2026-12-24, F05. A flow runs steps side by side: `step.all` for a list of calls and `step.both` for two of different
+  types; what succeeded is saved and only the rest is tried again.
