@@ -67,6 +67,8 @@ Small code:
 31. `docs/guide/typescript.md`, large integers: a float that is a whole number beyond 2^53 can come back as a `bigint`
     too, although its type says `number`.
 32. `skills/cicada/SKILL.md:112`: route to the TypeScript guide's `#typed-actors`.
+33. `e2e/README.md:136`: a run removes leftovers before it builds the images, not after; `:143`: a run takes about 8
+    minutes here, not 3 (AGENTS.md says 3 min 20 s too). Wrap `:136` and `e2e/src/lib.rs:6` again.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
