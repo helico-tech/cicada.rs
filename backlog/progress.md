@@ -79,27 +79,16 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - The gate under load (2026-12-24): since `84c3bbbb` every gate was red on one test, each time another one, none of them
   a fault of a landed task. So no new builder starts while a gate is due and none is green: the ones at work finish,
   A22 lands, then the gate runs on a quiet machine. Reviewed work still lands, and that gate covers it.
+- A07 and A08 (the owner, 2026-12-24): one more review round each, the fourth and last. A08 goes first, as it is nearest
+  to its end: the actor checks the owner before it reads progress or collects, or the texts name the limit. A07 rebases
+  on it: at the cap, read no more and go on to the files, even if the cut mark meets a conflict, with a test beside a
+  `LogArchiver` (the reviewer's test is `target/review-3-race.rs` in its worktree). A07 holds the ADR number 0110.
+- Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 
 ## For the owner
 
 Questions, blocked tasks, and what waits for a yes.
 
-- A07, blocked on 2026-12-24 after three review rounds, the most the loop may spend. What works: the cap on the stored
-  log, the bound on what a collection reads, `Remove` during it, a store that hangs. What does not: with a `LogArchiver`
-  at work on the same log and a store that drops lines (the setup of the agents guide), each lost append makes the
-  collection read on past its cap. The reviewer saw 65 turns where ADR 0110 promises 11. The fix is known and small:
-  at the cap, read no more and go on to the files, even if the cut mark meets a conflict; and a test with an archiver
-  at work. The branch is `task/A07` at `31f0b858`, its worktree is kept, and the reviewer's test is in it as
-  `target/review-3-race.rs`. The question: a fourth round for that fix (recommended), or land it as it is, with the
-  race as a task of its own? A07 holds the ADR number 0110.
-- A08, blocked on 2026-12-24 after three review rounds. All its `Done when` lines are met and tested: folders count in
-  the limits of a copy, and a job no longer adopts, stops or removes the container of another job that has the same
-  name. What is left: `CHANGELOG.md` and `docs/how-to/upgrading.md` say that the actor "reads" and "touches only" its own
-  containers, and that is untrue in one case. When a job's running container is removed by hand and another job's
-  container takes its name, the first job follows that one until it ends and reports its progress as its own. Either
-  the actor checks the owner before it reads progress or collects (one more call for jobs that report progress), or the
-  two sentences and the guide name the limit. The branch is `task/A08` at `73f26557`, its worktree is kept. The question:
-  a fourth round for that (recommended, with the check in the code), or not? A19 waits for A08.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
