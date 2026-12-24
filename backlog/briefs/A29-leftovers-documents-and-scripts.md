@@ -26,13 +26,18 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     it instead.
 39. Two briefs name a check that cargo refuses, `--doc` together with `--test`: they must run apart. Correct it in the
     briefs that are still to do.
+46. After T11. `scripts/gate.py`, `typescript_members`, expects a `.js` and a `.d.ts` for every file in
+    `typescript/src/`, and the packager's test looks only at `*.ts`: a stray `.json` there would pass the gate and stop a
+    release after `main` was pushed. A test compares the driver's list with the package that was really built.
+    `scripts/test_package_typescript.py`, near `:105`: `assertNotIn(str(self.dir).encode(), data)` can never fail, as
+    `data` is compressed and the build runs in another folder. Check the unpacked files, or remove it.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
 ## Done when
 
 - [ ] Each point is done, or the report says why not.
-- [ ] 37 waits for the lock and does not sleep; the others change no behaviour.
+- [ ] 37 waits for the lock and does not sleep, and the test of 46 fails with a stray file in `typescript/src/`; the others change no behaviour.
 
 ## Check
 
