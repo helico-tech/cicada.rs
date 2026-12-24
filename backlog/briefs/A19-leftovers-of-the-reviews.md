@@ -82,6 +82,10 @@ Small code:
 39. Two briefs name a check that cargo refuses, `--doc` together with `--test`: they must run apart. Correct it in the
     briefs that are still to do.
 40. `typescript/src/http.ts`, `Http.request`: invalid UTF-8 in an answer is replaced; the Rust client refuses it.
+41. TypeScript worker: `turn.send(undefined, ...)` from untyped code fails with "Cannot read properties of undefined";
+    it must name the address. The header of `typescript/conformance/main.ts` gives the referee's command without `exec`,
+    unlike the script and `docs/how-to/test-a-worker.md`. `typescript/test/worker.test.ts`: a blank line is missing
+    before `test("an uncertain completion ...")`.
 
 Add what `backlog/progress.md` names under Found since, when it is of this size.
 
