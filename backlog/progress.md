@@ -98,6 +98,13 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
+- A07, blocked again on 2026-12-24 after its fourth review round. The finding of round 3 is fixed: beside a `LogArchiver`
+  a collection now ends in 3 turns. The rebase over A08 brought one new fault, in `collect` of
+  `crates/cicada-containers/src/actor/mod.rs`: the check of the container's owner now runs before the log is read, and
+  when Docker stops answering between two polls of a collection, the job ends with `log_cut: false` for a log that was
+  cut. The fix is small: take `log_cut` from the store there, as the `Remove` path does, with a test. The branch is
+  `task/A07` at `3c97ed2f`, its worktree is kept. The question: a fifth round for that (recommended), or not? A07 holds
+  the ADR number 0110.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
