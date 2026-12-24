@@ -1,0 +1,41 @@
+# A28 — Small leftovers: the core, the app and HTTP
+
+Source: the notes of the reviewers, 2026-12-24, split from A19 so that they can be done beside other tasks; the numbers
+are those of A19. Each is a sentence, a comment or a few lines. Line numbers are those of the day: search for the text.
+
+## Change
+
+5. `docs/guide/app.md:356` and the help of `--max-body`: the limit covers the API's routes, not one a host adds with
+   `App::http`. Regenerate `docs/reference/cli.md`.
+13. `crates/cicada-app/src/node.rs`, `routes`: 202 columns and garbled.
+15. `crates/cicada/src/store/postgres/store.rs`, `TREE_PART`: it bounds the actors of a part, not their messages.
+17. Lines over 120 columns that rustfmt leaves: `crates/cicada/src/tests/postgres/store.rs:490`.
+21. `crates/cicada-conformance/tests/interrupt.rs`: `& wait`, as A14 did in `launcher.rs`, so that the shell stays the
+    parent on every `sh`.
+42. Ports in tests, after A22: `sample-service/tests/sample_service.rs:523` picks a free port and hopes to get it; use
+    port 0 as the door's tests do. `crates/cicada-client/tests/actor_api.rs:167` wants a closed port: `127.0.0.1:1`, as
+    elsewhere in the file. `crates/cicada-app/tests/app.rs:270` and the same check in `a_failing_on_start_...` ask
+    whether a port still answers after the node ended, and another test may have it by then.
+45. Found by T05. `crates/cicada-axum/src/schema_check.rs:70`: an integer up to 1,024 below -2^63 is accepted and
+    rounded to -2^63; refuse it, and take the sentence on it out of `docs/guide/typescript.md`.
+    `crates/cicada/src/runtime/system.rs:1205` (`complete_turn`): a leased turn may set a watch for a type that has no
+    `Failed` and `Stopped`, which `Turn::watch` refuses in Rust, and the actor fails at its first notice. Refuse it with
+    a cause that tells the worker why, unless a stored actor of an older contract would then no longer end its turns.
+
+Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
+
+## Done when
+
+- [ ] Each point is done, or the report says why not.
+- [ ] A test for both parts of 45; the others change no behaviour.
+
+## Check
+
+```sh
+CICADA_PG_URL=postgres://cicada:cicada@localhost:55432/cicada cargo test -p cicada --all-features
+cargo test -p cicada-app -p cicada-axum -p cicada-client -p cicada-conformance
+```
+
+## Out of scope
+
+Anything that needs a design or changes a contract hash.

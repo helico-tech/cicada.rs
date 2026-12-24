@@ -1,0 +1,40 @@
+# A26 — Small leftovers: flows and the ready-made actors
+
+Source: the notes of the reviewers, 2026-12-24, split from A19 so that they can be done beside other tasks; the numbers
+are those of A19. Each is a sentence, a comment or a few lines. Line numbers are those of the day: search for the text.
+
+## Change
+
+10. ADR 0058 says a grant notice that fails before its delivery frees the permit; A05 changed that. Give it the note
+    that ADR 0103 and ADR 0054 got.
+12. The doc comment of `Publish` in `crates/cicada-actors/src/topic.rs`: it sets the topic's watch on itself too.
+    Regenerate the contract descriptions.
+17. Lines over 120 columns that rustfmt leaves: `crates/cicada-actors/src/flow.rs:3914`, `topic.rs:176`,
+    `tests/node_down.rs:2`, `examples/src/node_down.rs:5`.
+18. `crates/cicada-actors/tests/permits.rs`, near `:1025`: the doc comment says that a `Withdraw` that names its own
+    message is refused, and the test does not check it. Add the case.
+34. `docs/guide/actors.md`, end of "When a step fails", and ADR 0113: `Step::take_place` with invalid needs returns a
+    permanent error to the flow too. In the paragraph on `cleanup.failure()` "It is the same in every turn" now reads as
+    if it meant the handled error.
+35. A test: a step's error with a NUL or over 1,000 characters is cleaned and cut in the journal.
+38. A test: a panic in one call of `step.all` fails the turn and saves nothing. `docs/guide/actors.md:1429`: after a
+    panic the next try makes every call again *that is not saved yet*. ADR 0113 names ADR 0092 under Status too, since
+    it changes when `rerun` is set.
+
+Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
+
+## Done when
+
+- [ ] Each point is done, or the report says why not.
+- [ ] A test for 18, 35 and 38; the others change no behaviour.
+
+## Check
+
+```sh
+cargo test -p cicada-actors --all-features
+cargo test -p cicada-examples --test docs --test skill
+```
+
+## Out of scope
+
+Anything that needs a design or changes a contract hash.
