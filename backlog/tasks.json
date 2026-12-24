@@ -13,6 +13,7 @@
     {"id": "A30", "status": "done", "phase": 1, "touches": ["cicada"], "after": [], "title": "One broken answer when a test connects to PostgreSQL does not fail the run", "brief": "A30-a-broken-answer-at-connect.md"},
     {"id": "A32", "status": "done", "phase": 1, "touches": ["docs"], "after": [], "title": "A section per crate in the architecture", "brief": "A32-a-section-per-crate-in-the-architecture.md"},
     {"id": "A34", "status": "done", "phase": 1, "touches": ["scripts", "sample-service"], "after": [], "title": "The work loop spares the shared Docker VM", "brief": "A34-spare-the-shared-docker-vm.md"},
+    {"id": "A35", "status": "doing", "phase": 1, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["A21"], "title": "The outcomes of one actor", "brief": "A35-the-outcomes-of-one-actor.md"},
     {"id": "A17", "status": "done", "phase": 1, "touches": ["scripts"], "after": [], "title": "The gate's script tests hold on a busy machine", "brief": "A17-script-tests-on-a-busy-machine.md"},
     {"id": "A20", "status": "done", "phase": 1, "touches": ["e2e"], "after": [], "title": "Two E2E runs at once do not break each other", "brief": "A20-one-e2e-run-at-a-time.md"},
     {"id": "A02", "status": "done", "phase": 1, "touches": ["cicada", "cicada-test"], "after": [], "title": "Core: sweep at start, lease helpers end with their turn, long test runs", "brief": "A02-core-sweep-lease-helpers-long-tests.md"},
