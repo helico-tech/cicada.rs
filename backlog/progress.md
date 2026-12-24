@@ -92,6 +92,14 @@ Questions, blocked tasks, and what waits for a yes.
   at work. The branch is `task/A07` at `31f0b858`, its worktree is kept, and the reviewer's test is in it as
   `target/review-3-race.rs`. The question: a fourth round for that fix (recommended), or land it as it is, with the
   race as a task of its own? A07 holds the ADR number 0110.
+- A08, blocked on 2026-12-24 after three review rounds. All its `Done when` lines are met and tested: folders count in
+  the limits of a copy, and a job no longer adopts, stops or removes the container of another job that has the same
+  name. What is left: `CHANGELOG.md` and `docs/how-to/upgrading.md` say that the actor "reads" and "touches only" its own
+  containers, and that is untrue in one case. When a job's running container is removed by hand and another job's
+  container takes its name, the first job follows that one until it ends and reports its progress as its own. Either
+  the actor checks the owner before it reads progress or collects (one more call for jobs that report progress), or the
+  two sentences and the guide name the limit. The branch is `task/A08` at `73f26557`, its worktree is kept. The question:
+  a fourth round for that (recommended, with the check in the code), or not? A19 waits for A08.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
