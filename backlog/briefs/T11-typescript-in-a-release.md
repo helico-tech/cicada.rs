@@ -18,9 +18,11 @@ way: npm cannot install from a folder of a private git repository.
    that was started with two assets is finished by the driver of its own commit.
 3. **`scripts/release-check.sh`** refuses a tag whose `typescript/package.json` has another version (if T01 has not
    done it).
-4. Tests in `scripts/test_gate_release.py` and a test file for the packager, in the style of
+4. **Licences** (from the review of T01): the tarball holds no licence text, because `LICENSE-MIT` and
+   `LICENSE-APACHE` are in the root and npm packs only `typescript/`. The packager puts both in.
+5. Tests in `scripts/test_gate_release.py` and a test file for the packager, in the style of
    `scripts/test_package_fixtures.py`.
-5. **Docs**: `docs/how-to/releasing.md` names the third asset; `docs/how-to/install.md` and
+6. **Docs**: `docs/how-to/releasing.md` names the third asset; `docs/how-to/install.md` and
    `docs/guide/typescript.md` say how to install it:
 
    ```sh
@@ -32,8 +34,8 @@ way: npm cannot install from a folder of a private git repository.
 
 ## Done when
 
-- [ ] The packager's tests pass: the archive of a tag holds `dist/` with its declarations and `package.json` at
-      that version; packing twice gives the same bytes; a tag with another version is refused.
+- [ ] The packager's tests pass: the archive of a tag holds `dist/` with its declarations, `package.json` at
+      that version and both licences; packing twice gives the same bytes; a tag with another version is refused.
 - [ ] The tests of the release driver pass with three assets, and a resumed two-asset release is still handled as
       the rules say.
 - [ ] The script tests pass (Python 3.11 or later).
