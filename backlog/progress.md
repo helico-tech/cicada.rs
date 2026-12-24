@@ -58,6 +58,12 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   host's routes. Wider than the brief on names: besides loopback, every IP address, a name without a dot and `*.internal`
   pass, because rebinding needs a name in public DNS and containers must work without a setting. `--allowed-hosts` adds
   others; `HttpContext::refuse_web_pages` gives the check to a host's routes on a node with tokens. ADR 0112.
+- 2026-12-24, T02. Design approved: `Cicada` with one method per call, `null` for one absent thing, typed errors, listings
+  with `for await`. Added to the brief: `sendAndWait`, which K02 plans in Rust. Changed: the change stream reconnects
+  without a last event id, as the node has no replay (ADR 0035). K02 matches `waitOutcome`: a failure is a value, and
+  a message without a record says so.
+- 2026-12-24, K06. Added from what T02 found. The decoder gets wider instead of the schema narrower, so that no contract
+  hash changes.
 
 ## For the owner
 
