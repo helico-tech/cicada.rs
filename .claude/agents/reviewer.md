@@ -34,7 +34,9 @@ head of the round before and its blocking findings. You change no file, commit n
 
 All agents of the session share one scratch folder and the ports. Work in a folder of your own in it, named after the
 task (`<id>-review/`). Start a node by hand on a free port, and check that your own node has started before you send it
-anything: on a port that was taken you reach the node of another.
+anything: on a port that was taken you reach the node of another. Stop only processes that you started, by the process
+id you kept or by your own process group. Never by a pattern over names or arguments (`pkill -f`, `killall`): it also
+hits the compilers and nodes of other agents.
 
 Docker is one small VM, shared with other projects. Never touch their containers. The PostgreSQL on 55432 gets tests,
 not loads: at most some ten thousand rows. Measure with more in a container of your own with `--memory`, and remove it

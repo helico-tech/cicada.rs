@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The TypeScript package (ADR 0108): its locked packages, its types, its tests, those against a real node among them,
-# and its worker before the referee (docs/how-to/test-a-worker.md). Run from the repository root (scripts/gate.py, policy full). `npm ci` needs the
-# network. Node 26 or later must be the `node` on PATH: a missing or older node fails the check, it never skips.
+# and its worker before the referee (docs/how-to/test-a-worker.md). Run from the repository root (scripts/gate.py,
+# policy full). `npm ci` needs the network. Node 26 or later must be the `node` on PATH: a missing or older node fails
+# the check, it never skips.
 set -euo pipefail
 if ! command -v node > /dev/null; then
     echo "typescript: node not found on PATH; install Node 26 or later" >&2
@@ -42,11 +43,14 @@ for path in node_modules dist; do
 done
 
 # Starts a sample node with the arguments, on SQLite in the scratch folder and on a free port; $server is its URL. The
-# caller's own settings of a node do not reach it.
+# caller's own settings of a node do not reach it, nor do the old variables that the sample node refuses (OLD_VARIABLES
+# in sample-service/src/config.rs).
 start_node() {
     local manifest="$PWD/../Cargo.toml"
     (
         unset ${!CICADA_@} API_TOKEN SAMPLE_TOKENS OTEL_EXPORTER_OTLP_ENDPOINT
+        unset PORT NODE_ID HOSTED_TYPES DATABASE_URL DATABASE_SCHEMA DATABASE_POOL_SIZE SQLITE_PATH LEASE_TTL \
+            HEARTBEAT_INTERVAL POLL_INTERVAL SHUTDOWN_GRACE_PERIOD MAX_TURN CONCURRENCY
         cd "$scratch"
         RUST_LOG=warn exec cargo run --quiet --manifest-path "$manifest" -p cicada-sample-service -- \
             "$@" --listen 127.0.0.1:0
@@ -67,7 +71,8 @@ start_node() {
 # Runs the tests, or those of the given files, against $server. No test may skip here, whatever its condition. Their
 # own temporary folders are in the scratch folder, as an interrupted test does not remove them.
 run_tests() {
-    TMPDIR="$scratch" CICADA_SERVER="$server" CICADA_TOKEN= npm test -- --test-reporter=spec --test-reporter-destination=stdout \
+    TMPDIR="$scratch" CICADA_SERVER="$server" CICADA_TOKEN= npm test -- \
+        --test-reporter=spec --test-reporter-destination=stdout \
         --test-reporter=tap --test-reporter-destination="$scratch/tests.tap" "$@"
     if ! grep -q '^# skipped 0$' "$scratch/tests.tap"; then
         echo "typescript: every test must run here, and these were skipped:" >&2
@@ -92,5 +97,7 @@ cargo run --quiet -p cicada-conformance --bin cicada-conformance -- \
 node -e '
     const { rules } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
     const open = rules.filter(rule => rule.verdict !== "pass").map(rule => `${rule.id} ${rule.verdict}`);
-    if (rules.length !== 12 || open.length > 0) throw new Error(`${rules.length} rules, not passed: ${open.join(", ")}`);
+    if (rules.length !== 12 || open.length > 0) {
+        throw new Error(`${rules.length} rules, not passed: ${open.join(", ")}`);
+    }
 ' "$scratch/report.json"

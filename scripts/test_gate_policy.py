@@ -4,6 +4,7 @@ and the manual workflow's triggers. No real publication tool is invoked."""
 from fnmatch import fnmatch
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -159,7 +160,8 @@ class PolicyTests(unittest.TestCase):
     def typescript_check(self, temp: str):
         """scripts/ci/typescript.sh in an empty repository before fake tools. FAIL names what fails: the npm
         command, `cargo`, or the node (`serve` or `dev`); SKIPPED the test that `npm test` skips; HANG the npm command
-        that does not end. `nodes` in the folder gets the process id of each node that started."""
+        that does not end. `nodes` in the folder gets the process id of each node that started, `env` the
+        environment of the last."""
         root, bin_dir, scratch = (Path(temp) / name for name in ("repo", "bin", "tmp"))
         for folder in (root / "typescript", bin_dir, scratch):
             folder.mkdir(parents=True)
@@ -176,6 +178,7 @@ class PolicyTests(unittest.TestCase):
                 case "$*" in *cicada-sample-service*" -- "*) ;; *) exit 0;; esac
                 case "$*" in *" -- $FAIL "*) echo "the store is broken"; exit 1;; esac
                 echo $$ >> "$ROOT/nodes"
+                env > "$ROOT/env"
                 echo "Listening on http://127.0.0.1:1"
                 exec sleep 60""",
             "curl": "exit 0",
@@ -242,6 +245,20 @@ class PolicyTests(unittest.TestCase):
                 self.assertNotEqual(process.returncode, 0)
                 for text in texts:
                     self.assertIn(text, errors)
+
+    def test_the_settings_of_the_caller_do_not_reach_the_node_of_the_typescript_check(self):
+        config = (ROOT / "sample-service/src/config.rs").read_text()
+        old = re.findall(r'\("([A-Z_]+)", "CICADA_', config.split("const OLD_VARIABLES", 1)[1].split("];", 1)[0])
+        self.assertIn("DATABASE_URL", old, "the variables that the sample node refuses")
+        settings = [*old, "CICADA_STORE", "API_TOKEN", "SAMPLE_TOKENS", "OTEL_EXPORTER_OTLP_ENDPOINT"]
+        with tempfile.TemporaryDirectory() as temp:
+            _, start, _ = self.typescript_check(temp)
+            process = start(**dict.fromkeys(settings, "of the caller"))
+            _, errors = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, errors)
+            seen = [line.partition("=")[0] for line in (Path(temp) / "env").read_text().splitlines()]
+        self.assertIn("RUST_LOG", seen)
+        self.assertEqual([name for name in settings if name in seen], [])
 
     def test_advisories_are_checked_and_each_accepted_one_has_a_reason(self):
         full = [c["argv"] for c in REAL_POLICY["kinds"]["full"]]

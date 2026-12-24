@@ -288,6 +288,8 @@ Problems seen outside the task at hand that did not become a task.
   without its actor; the prefix `cicada.container/run-` also lists the actors of calls that still run; a call that was
   dropped between its create and its first message leaves an actor in the phase `new`, which never becomes `removed`.
   The text there names none of the three.
+- 2026-12-25, A38. A38. For T08: `typescript/test/live.test.ts` runs against the sample node; check that it serves the
+  flow routes of F02. `docs/how-to/releasing.md`, "Memory of Docker": the check stops at once when Docker is down.
 
 ## Log
 
@@ -452,3 +454,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   one is skipped.
 - 2026-12-24, A37. `containers.run` tries its delete again while the node does not answer, its warnings say what is
   true, the guide says how to find what a dropped call left, and the agent image builds with two jobs.
+- 2026-12-25, A38. Small leftovers of the loop and its scripts: an agent stops only processes it started, and the
+  TypeScript checks run whatever settings of an old node the shell has.

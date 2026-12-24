@@ -46,6 +46,8 @@ with a go or with changes. Then build what was agreed.
 - **The scratch folder and the ports are shared** by all agents of the session. Work in a folder of your own in it,
   named after your task (`<id>/`). Start a node by hand on a free port, and check that your own node has started before
   you send it anything: on a port that was taken you reach the node of another.
+- **Stop only processes that you started**, by the process id you kept or by your own process group. Never by a
+  pattern over names or arguments (`pkill -f`, `killall`): it also hits the compilers and nodes of other agents.
 - **Docs are part of the task.** What a user must learn goes into its guide under `docs/guide/` in the same branch, in
   plain words and short sentences, without "since 0.x" notes. The Rust blocks of the README and the guides are
   doctests. A change to a guarantee or a wire format needs an ADR with its row in `docs/adr/README.md`, and its text

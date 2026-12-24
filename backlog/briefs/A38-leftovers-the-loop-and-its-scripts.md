@@ -21,7 +21,7 @@ Source: the notes of the reviewers of A34 and A36, 2026-12-24.
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
+- [x] Each point is done, or the report says why not.
 
 ## Check
 

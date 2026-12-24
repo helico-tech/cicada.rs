@@ -109,6 +109,14 @@ Needs a running Docker (OrbStack, Docker Desktop, Colima, …) with the `docker 
 CICADA_E2E=1 cargo test -p cicada-e2e -- --nocapture
 ```
 
+The gate checks first that Docker has enough free memory. The command above skips that check. On a machine that shares
+its Docker with other projects, run it by hand before the suite: it waits up to 15 minutes for room, and fails when
+there is none.
+
+```sh
+python3 scripts/docker_memory.py
+```
+
 Only one run is active on a machine, as every run uses the same names and ports. A second one, also from another
 worktree, waits until the first has torn its stack down, and prints which process it waits for:
 

@@ -32,15 +32,17 @@ In the entry `@helico-tech/cicada/testing`:
 
    It finds the binary in `CICADA_SERVER_BIN` or on the `PATH`, waits for `/ready`, and stops the process and
    removes the store at the end, also when the test fails.
-3. **The live tests run in the gate.** `scripts/ci/typescript.sh` builds `cicada-server`, sets `CICADA_SERVER_BIN`
-   and runs the live tests of T02, T04, T05, T06 and T08 against a node started this way.
+3. **`startDevNode` in the gate.** The live tests run there already: A36 made `scripts/ci/typescript.sh` start a
+   sample node, `serve` and then `dev`, run the tests against it, and fail for a skipped one. Build on that script: it
+   also builds `cicada-server` and sets `CICADA_SERVER_BIN`, so that the tests of `startDevNode` run and none skips.
+   `test/live.test.ts` stays on the sample node, whose actors (`e2e.counter`) it uses.
 
 ## Done when
 
 - [ ] Tests of `testFlow`: the example above; a sleep that is not advanced keeps the run waiting; a step that is
       not scripted fails the test with a message that names the step.
 - [ ] Tests of `startDevNode`: it starts, answers, stops and leaves no process and no file behind.
-- [ ] `bash scripts/ci/typescript.sh` runs the live tests and passes.
+- [ ] `bash scripts/ci/typescript.sh` runs the live tests and those of `startDevNode`, and passes.
 - [ ] `docs/guide/typescript.md` has the section on testing.
 
 ## Check

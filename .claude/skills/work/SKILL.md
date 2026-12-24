@@ -110,8 +110,12 @@ folder: `mkdir -p ~/.cache/cicada-tmp && TMPDIR=~/.cache/cicada-tmp python3 scri
 passes `TMPDIR` and `DOCKER_HOST` on to its checks.
 
 Before the Docker tests the gate waits up to 15 minutes for free memory in the Docker VM, which other projects share.
-A gate that failed with `docker-memory:` is not a red gate: wait for room, stop no container of another project, and
-run it again. Checks that passed are reused.
+A gate that failed with `docker-memory:` is not a red gate. The text after it says what to do; then run the gate again,
+as checks that passed are reused.
+
+- `Docker has … MB of memory available`: wait for room, and stop no container of another project.
+- `cannot ask Docker` or `cannot read Docker's memory`: waiting does not help. Docker is down (Start, step 3) or cannot
+  pull `alpine:3`; the message ends with the error.
 
 A red gate stops landing until it is green. Find the commit that broke it by running the failing check on the
 batch's commits in a detached worktree under `.claude/worktrees/`. Then start a builder for that task again, with the
