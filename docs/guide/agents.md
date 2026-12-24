@@ -830,10 +830,12 @@ secret. The door answers the LLM endpoints with `404`, as any other path, and co
 ones. An older door image that always wants them refuses a file without them and exits 2.
 
 `--listen` takes an address or a host name with its port: a name is resolved once at start and every address it gives
-is bound, so the `door` target's `door:8080` answers only on the network where `door` is the container's alias. The
-door logs one line per request on stderr (none for `GET /ready`): method, path, model, status and, for a
-forwarded request, its counted tokens and cost; never a body, the token or a key. A value the client chose freely is
-escaped and cut to 64 characters, so a request cannot write lines into the log.
+is bound, so the `door` target's `door:8080` answers only on the network where `door` is the container's alias. Port 0
+takes a free port. When the door starts to serve, a line on stderr says where it listens, as in
+`cicada-sandbox door: listening on 127.0.0.1:53124`, with a comma and a space between several addresses. The door logs
+one line per request on stderr (none for `GET /ready`): method, path, model, status and, for a forwarded request, its
+counted tokens and cost; never a body, the token or a key. A value the client chose freely is escaped and cut to 64
+characters, so a request cannot write lines into the log.
 
 ### What passes to the LLM
 

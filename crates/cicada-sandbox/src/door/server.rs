@@ -336,8 +336,9 @@ impl Run {
 
 /// Serves `door` on `listener` until `shutdown` resolves, and keeps its usage in `<output>/usage.json`: written empty
 /// before the first request is answered, after each message request that starts, counted answer, tunnel, tool call and
-/// refusal, and at the end. `GET /ready` answers 204 without a token. A `CONNECT` is the proxy's, for the hosts of
-/// [`DoorFile::egress`]; `/mcp` is the MCP endpoint of the servers of [`DoorFile::mcp`].
+/// refusal, and at the end. Before it serves, a line on stderr names the address it listens on. `GET /ready` answers
+/// 204 without a token. A `CONNECT` is the proxy's, for the hosts of [`DoorFile::egress`]; `/mcp` is the MCP endpoint
+/// of the servers of [`DoorFile::mcp`].
 ///
 /// At `shutdown` it stops accepting and closes its idle connections, so a new request finds the door closed; a request
 /// or a tool call that waits for a place, and a request whose body ends after it, answers 503. It waits up to 5 seconds
@@ -375,6 +376,12 @@ pub async fn serve_all(
     write_usage(&output, &usage)
         .await
         .map_err(|source| ServeError::Output { path: output.join(USAGE_FILE), source })?;
+    // The addresses it got: `--listen` may ask for port 0.
+    let addresses: Vec<String> =
+        listeners.iter().filter_map(|listener| listener.local_addr().ok()).map(|address| address.to_string()).collect();
+    if !addresses.is_empty() {
+        eprintln!("cicada-sandbox door: listening on {}", addresses.join(", "));
+    }
     let (published, changes) = watch::channel(usage);
     let (stop, stopping) = watch::channel(false);
     let (cut_tunnels, cut) = watch::channel(false);

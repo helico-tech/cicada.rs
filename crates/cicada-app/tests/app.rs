@@ -24,7 +24,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::common::{
     Counter, CounterActor, CounterMsg, CounterState, OtherCounterActor, Registry, RegistryActor, Running, TempDb, args,
-    env_of, eventually, free_port, no_config, run,
+    env_of, eventually, no_config, run,
 };
 
 fn counter_app() -> App {
@@ -263,12 +263,11 @@ async fn a_node_that_cannot_start_fails_with_the_problem_and_nothing_listens() {
     let store = Store::sqlite(&db.path, SqliteOptions::default()).await.unwrap();
     ActorSystem::builder(store.clone()).host(OtherCounterActor).build().initialize().await.unwrap();
     store.close().await;
-    let port = free_port();
-    let listen = format!("127.0.0.1:{port}");
-    let error = run(counter_app(), &db.env(), &["myapp", "serve", "--listen", &listen, "--no-auth"]).await.unwrap_err();
+    let (app, seen) = recording_app();
+    let error = run(app, &db.env(), &LOOPBACK_ANY).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert!(error.to_string().contains("the node cannot start") && error.to_string().contains("contract"), "{error}");
-    assert!(!answers(port).await, "nothing listens");
+    assert!(!answers(bound_port(&seen)).await, "nothing listens");
 }
 
 /// Scenario: Label precedence: an invalid label of the host fails the start (exit code 1), an invalid flag is a usage
@@ -335,16 +334,15 @@ async fn a_stop_while_on_start_runs_drops_it_and_no_request_is_taken() {
     let db = TempDb::new();
     let (began, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (b, d) = (began.clone(), dropped.clone());
-    let app = counter_app().on_start(move |_| async move {
+    let (app, seen) = recording_app();
+    let app = app.on_start(move |_| async move {
         let _guard = Dropped(d);
         b.store(true, Ordering::SeqCst);
         std::future::pending::<anyhow::Result<()>>().await
     });
-    let port = free_port();
-    let listen = format!("127.0.0.1:{port}");
-    let mut node = Running::spawn(app, &db.env(), &["myapp", "serve", "--listen", &listen, "--no-auth"]);
+    let mut node = Running::spawn(app, &db.env(), &LOOPBACK_ANY);
     eventually("on_start began", || async { began.load(Ordering::SeqCst) }).await;
-    assert!(!answers(port).await, "no request is taken while on_start runs");
+    assert!(!answers(bound_port(&seen)).await, "no request is taken while on_start runs");
     node.signal();
     let out = node.out.clone();
     node.ended().await.expect("exit code 0");
@@ -452,6 +450,11 @@ fn recording_app() -> (App, Arc<Mutex<Option<HttpContext>>>) {
     (app, seen)
 }
 
+/// The port that the app of [`recording_app`] got for port 0.
+fn bound_port(seen: &Mutex<Option<HttpContext>>) -> u16 {
+    seen.lock().unwrap().as_ref().expect("the address was bound").listen.port()
+}
+
 /// Scenario: Port 0.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_with_sees_the_bound_address_of_port_0() {
@@ -517,13 +520,12 @@ async fn on_start_runs_once_in_a_worker_after_the_node_started() {
 #[tokio::test]
 async fn a_failing_on_start_stops_the_node_and_fails_the_command() {
     let db = TempDb::new();
-    let app = counter_app().on_start(|_| async { anyhow::bail!("the dead letters cannot be created") });
-    let port = free_port();
-    let listen = format!("127.0.0.1:{port}");
-    let error = run(app, &db.env(), &["myapp", "serve", "--listen", &listen, "--no-auth"]).await.unwrap_err();
+    let (app, seen) = recording_app();
+    let app = app.on_start(|_| async { anyhow::bail!("the dead letters cannot be created") });
+    let error = run(app, &db.env(), &LOOPBACK_ANY).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert_eq!(error.to_string(), "the dead letters cannot be created");
-    assert!(!answers(port).await, "nothing listens");
+    assert!(!answers(bound_port(&seen)).await, "nothing listens");
     let store = Store::sqlite(&db.path, SqliteOptions::default()).await.unwrap();
     let nodes = ActorSystem::builder(store.clone()).build().nodes().await.unwrap();
     assert!(nodes.is_empty(), "the node stopped and removed its row: {nodes:?}");

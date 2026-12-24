@@ -31,9 +31,9 @@ in the process), so another test can take the port in between. The door then say
 
 ## Done when
 
-- [ ] The report says what the cause is, with the evidence.
-- [ ] The door's tests pass 50 times in a row beside a load that at least doubles their time.
-- [ ] A test's failure to start its program shows the program's exit code and stderr.
+- [x] The report says what the cause is, with the evidence.
+- [x] The door's tests pass 50 times in a row beside a load that at least doubles their time.
+- [x] A test's failure to start its program shows the program's exit code and stderr.
 
 ## Check
 

@@ -42,6 +42,8 @@ moves: a correction is a new version.
   their values in order. `step.both` runs two calls of different types. Each call has its own key, journal entry and
   attempts. A node that stops while one runs makes all of them again
   ([calls side by side](docs/guide/actors.md#calls-side-by-side)).
+- `cicada-sandbox` — `cicada-sandbox door` says on stderr where it listens, so `--listen 127.0.0.1:0` can take a free
+  port and you can read which one it got.
 
 ### Changed
 

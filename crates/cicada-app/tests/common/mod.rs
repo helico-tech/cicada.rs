@@ -186,11 +186,6 @@ pub fn env_of(path: &Path) -> Env {
     env
 }
 
-/// A port on the loopback address that nothing listens on (as far as this process knows).
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 /// type `counter`: a count.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Counter {

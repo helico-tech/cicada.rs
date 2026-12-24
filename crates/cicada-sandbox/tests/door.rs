@@ -39,6 +39,9 @@ const BETAS: [&str; 10] = [
     "fallback-credit-2026-06-01",
 ];
 
+/// How long a test waits for what comes soon or never: so long that a busy machine does not fail the test.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// One request the fake upstream got.
 #[derive(Debug, Clone)]
 struct Seen {
@@ -234,16 +237,16 @@ struct Served {
 }
 
 impl Served {
-    /// The usage file once `ready` holds for it, within 5 seconds.
+    /// The usage file once `ready` holds for it, within [`PATIENCE`].
     async fn usage_when(&self, ready: impl Fn(&DoorUsage) -> bool) -> DoorUsage {
         usage_when(self.out.path(), ready).await
     }
 
-    /// Waits until `count` requests wait for a place, within 5 seconds.
+    /// Waits until `count` requests wait for a place, within [`PATIENCE`].
     async fn waiting_reaches(&self, count: usize) {
         let start = Instant::now();
         while self.door.waiting() != count {
-            assert!(start.elapsed() < Duration::from_secs(5), "{} requests wait, not {count}", self.door.waiting());
+            assert!(start.elapsed() < PATIENCE, "{} requests wait, not {count}", self.door.waiting());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -257,7 +260,7 @@ impl Served {
     }
 }
 
-/// The usage file in `out` once `ready` holds for it, within 5 seconds.
+/// The usage file in `out` once `ready` holds for it, within [`PATIENCE`].
 async fn usage_when(out: &Path, ready: impl Fn(&DoorUsage) -> bool) -> DoorUsage {
     let start = Instant::now();
     loop {
@@ -265,7 +268,7 @@ async fn usage_when(out: &Path, ready: impl Fn(&DoorUsage) -> bool) -> DoorUsage
         if let Some(usage) = usage.filter(&ready) {
             return usage;
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", std::fs::read_to_string(out.join("usage.json")));
+        assert!(start.elapsed() < PATIENCE, "{:?}", std::fs::read_to_string(out.join("usage.json")));
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -1058,11 +1061,11 @@ fn spawn_post(url: &str, body: Value) -> tokio::task::JoinHandle<(StatusCode, St
     })
 }
 
-/// Waits until the upstream got `count` requests, within 5 seconds.
+/// Waits until the upstream got `count` requests, within [`PATIENCE`].
 async fn seen_reaches(upstream: &Upstream, count: usize) {
     let start = Instant::now();
     while upstream.seen().len() < count {
-        assert!(start.elapsed() < Duration::from_secs(5), "the upstream got {} requests", upstream.seen().len());
+        assert!(start.elapsed() < PATIENCE, "the upstream got {} requests", upstream.seen().len());
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -1336,15 +1339,14 @@ async fn a_door_that_is_killed_leaves_the_start_value_of_a_request_under_way() {
     let (upstream, _gate) = Upstream::gated().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
-    let address = free_address();
-    let mut child = start_door(input.path(), &address.to_string());
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     let client = spawn_post(&format!("http://{address}"), request());
     seen_reaches(&upstream, 1).await;
     usage_when(input.path(), |usage| usage.cost_nano_usd > 0).await;
     // As when its container runs out of memory: nothing settles the request.
-    child.kill().unwrap();
-    child.wait().unwrap();
+    door.child.kill().unwrap();
+    door.child.wait().unwrap();
     assert!(client.await.is_err(), "the request has no answer");
     let usage = usage_when(input.path(), |_| true).await;
     assert_eq!(opus_counts(&usage), (start_tokens(&request()), 0, 0, start_cost()));
@@ -1556,13 +1558,12 @@ async fn an_answer_is_counted_at_the_step_only_past_its_size_and_logged_so() {
     .await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &stepped(&upstream.url));
-    let address = free_address();
-    let child = start_door(input.path(), &address.to_string());
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     assert_eq!(post_model(address, HAIKU).await, StatusCode::OK);
     assert_eq!(post_model(address, HAIKU).await, StatusCode::OK);
-    sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     // Scenario: A prompt within the size: 90,000 × 100 + 5,000 × 10 + 1,000 × 500 nano-dollars.
     let within = 90_000 * 100 + 5_000 * 10 + 1_000 * 500;
@@ -1749,33 +1750,130 @@ async fn the_usage_is_written_empty_before_ready_and_after_each_refusal() {
 
 // ---- The binary: start and stop ----
 
-fn free_address() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+/// Listens on a free port that the system gives the door, so no other test can take it in between.
+const ANY_PORT: &str = "127.0.0.1:0";
+
+/// The start of the line that says where a door listens.
+const LISTENING: &str = "cicada-sandbox door: listening on ";
+
+/// A door as a child process, and what it wrote to stderr so far.
+struct ChildDoor {
+    child: Child,
+    stderr: Arc<Mutex<String>>,
+    reader: std::thread::JoinHandle<()>,
 }
 
-/// Starts the door with `input` as its input and output folder.
-fn start_door(input: &Path, listen: &str) -> Child {
-    start_door_with(input, listen, |_| {})
-}
+impl ChildDoor {
+    /// Starts the door on [`ANY_PORT`] with `input` as its input and output folder.
+    fn start(input: &Path) -> Self {
+        Self::start_on(input, ANY_PORT)
+    }
 
-fn start_door_with(input: &Path, listen: &str, configure: impl FnOnce(&mut std::process::Command)) -> Child {
-    start_door_out(input, input, listen, configure)
-}
+    fn start_on(input: &Path, listen: &str) -> Self {
+        Self::start_with(input, input, listen, |_| {})
+    }
 
-fn start_door_out(input: &Path, out: &Path, listen: &str, configure: impl FnOnce(&mut std::process::Command)) -> Child {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"));
-    command
-        .args(["door", "--in"])
-        .arg(input)
-        .args(["--out"])
-        .arg(out)
-        .args(["--listen", listen])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    configure(&mut command);
-    command.spawn().unwrap()
+    fn start_with(input: &Path, out: &Path, listen: &str, configure: impl FnOnce(&mut std::process::Command)) -> Self {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cicada-sandbox"));
+        command
+            .args(["door", "--in"])
+            .arg(input)
+            .args(["--out"])
+            .arg(out)
+            .args(["--listen", listen])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        configure(&mut command);
+        let mut child = command.spawn().unwrap();
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let (mut pipe, into) = (child.stderr.take().unwrap(), stderr.clone());
+        let reader = std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            while let Ok(read @ 1..) = pipe.read(&mut buffer) {
+                into.lock().unwrap().push_str(&String::from_utf8_lossy(&buffer[..read]));
+            }
+        });
+        Self { child, stderr, reader }
+    }
+
+    fn log(&self) -> String {
+        self.stderr.lock().unwrap().clone()
+    }
+
+    /// The addresses the door says it listens on, once that line is whole.
+    fn addresses(&self) -> Option<Vec<SocketAddr>> {
+        let log = self.log();
+        let (whole, _) = log.rsplit_once('\n')?;
+        let addresses = whole.lines().find_map(|line| line.strip_prefix(LISTENING))?;
+        Some(addresses.split(", ").map(|address| address.parse().unwrap()).collect())
+    }
+
+    /// Waits until the door is ready: its address.
+    async fn ready(&mut self) -> SocketAddr {
+        self.all_ready().await[0]
+    }
+
+    /// Waits until the door is ready: every address it listens on, each of which answered `GET /ready`. Panics with
+    /// the door's exit code and stderr once the door has ended, or after [`PATIENCE`].
+    async fn all_ready(&mut self) -> Vec<SocketAddr> {
+        let start = Instant::now();
+        let addresses = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                // The reader ends with the door: then the text is whole.
+                while !self.reader.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                panic!("the door ended before it was ready, with exit code {:?}: {}", status.code(), self.log());
+            }
+            if let Some(addresses) = self.addresses() {
+                break addresses;
+            }
+            if start.elapsed() > PATIENCE {
+                self.child.kill().unwrap();
+                panic!("the door still ran and was not ready after {PATIENCE:?}: {}", self.log());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        for address in &addresses {
+            let ready = reqwest::Client::new().get(format!("http://{address}/ready")).timeout(PATIENCE);
+            match ready.send().await {
+                Ok(response) => assert_eq!(response.status(), StatusCode::NO_CONTENT, "{address}: {}", self.log()),
+                Err(error) => panic!("no answer on {address}: {error:?}: {}", self.log()),
+            }
+        }
+        addresses
+    }
+
+    /// Waits until the door's stderr holds `needle`, within [`PATIENCE`].
+    async fn shows(&self, needle: &str) {
+        let start = Instant::now();
+        while !self.log().contains(needle) {
+            assert!(start.elapsed() < PATIENCE, "no {needle:?} in {}", self.log());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn sigterm(&self) {
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.child.id()).unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    }
+
+    /// Waits for the door to end within `limit`: its exit code and stderr.
+    fn wait_end(mut self, limit: Duration) -> (Option<i32>, String) {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                self.reader.join().unwrap();
+                return (status.code(), self.stderr.lock().unwrap().clone());
+            }
+            if start.elapsed() > limit {
+                self.child.kill().unwrap();
+                panic!("the door did not end within {limit:?}: {}", self.log());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// Posts a small request with `model` to the door at `address`: its status.
@@ -1799,17 +1897,16 @@ async fn a_proxy_in_the_environment_is_ignored() {
     let proxy = Upstream::json().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
-    let address = free_address();
-    let child = start_door_with(input.path(), &address.to_string(), |command| {
+    let mut door = ChildDoor::start_with(input.path(), input.path(), ANY_PORT, |command| {
         for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
             command.env(name, &proxy.url);
         }
         command.env_remove("NO_PROXY").env_remove("no_proxy");
     });
-    wait_ready(address).await;
+    let address = door.ready().await;
     assert_eq!(post_model(address, OPUS).await, StatusCode::OK);
-    sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(upstream.seen().len(), 1);
     assert!(proxy.seen().is_empty(), "the request went through the proxy");
@@ -1820,9 +1917,8 @@ async fn a_model_without_a_price_is_logged_escaped_and_cut() {
     let upstream = Upstream::json().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
-    let address = free_address();
-    let child = start_door(input.path(), &address.to_string());
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     let model = format!("evil\ncicada-sandbox door: POST /v1/messages forged 200\n{}", "x".repeat(100_000));
     assert_eq!(post_model(address, &model).await, StatusCode::FORBIDDEN);
     assert_eq!(post_model(address, OPUS).await, StatusCode::OK);
@@ -1837,8 +1933,8 @@ async fn a_model_without_a_price_is_logged_escaped_and_cut() {
     let method = reqwest::Method::from_bytes("M".repeat(1000).as_bytes()).unwrap();
     let odd = reqwest::Client::new().request(method, format!("http://{address}/v1/messages")).send().await.unwrap();
     assert_eq!(odd.status(), StatusCode::UNAUTHORIZED);
-    sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
     assert!(lines.iter().all(|line| line.len() < 200), "{stderr}");
@@ -1847,62 +1943,6 @@ async fn a_model_without_a_price_is_logged_escaped_and_cut() {
     assert!(stderr.contains(&format!("POST /v1/messages {OPUS} 200 in=10 out=5 ")), "{stderr}");
     assert!(stderr.contains(&format!(r#"POST "/v1/{}" - 404"#, "p".repeat(60))), "{stderr}");
     assert!(stderr.contains(&format!(r#""{}" /v1/messages - 401"#, "M".repeat(64))), "{stderr}");
-}
-
-/// Waits for `child` to end within `limit`: its exit code and stderr.
-fn wait_end(mut child: Child, limit: Duration) -> (Option<i32>, String) {
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            // Empty when `follow_stderr` took it.
-            let mut stderr = String::new();
-            if let Some(mut pipe) = child.stderr.take() {
-                pipe.read_to_string(&mut stderr).unwrap();
-            }
-            return (status.code(), stderr);
-        }
-        if start.elapsed() > limit {
-            child.kill().unwrap();
-            panic!("the door did not end within {limit:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// Reads `child`'s stderr as it comes, in a thread of its own: what it wrote so far.
-fn follow_stderr(child: &mut Child) -> Arc<Mutex<String>> {
-    let written = Arc::new(Mutex::new(String::new()));
-    let mut pipe = child.stderr.take().unwrap();
-    let into = written.clone();
-    std::thread::spawn(move || {
-        let mut buffer = [0u8; 4096];
-        while let Ok(read @ 1..) = pipe.read(&mut buffer) {
-            into.lock().unwrap().push_str(&String::from_utf8_lossy(&buffer[..read]));
-        }
-    });
-    written
-}
-
-/// Waits until `written` holds `needle`, within 10 seconds.
-async fn stderr_shows(written: &Arc<Mutex<String>>, needle: &str) {
-    let start = Instant::now();
-    while !written.lock().unwrap().contains(needle) {
-        assert!(start.elapsed() < Duration::from_secs(10), "no {needle:?} in {}", written.lock().unwrap());
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-async fn wait_ready(address: SocketAddr) {
-    let start = Instant::now();
-    loop {
-        if let Ok(response) = reqwest::get(format!("http://{address}/ready")).await
-            && response.status() == StatusCode::NO_CONTENT
-        {
-            return;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10), "the door never became ready");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
 }
 
 /// `config` with the MCP servers `mcp`.
@@ -2033,20 +2073,19 @@ fn a_bad_config_exits_2_before_it_listens() {
     for (needle, config) in cases {
         let input = tempfile::tempdir().unwrap();
         write_inputs(input.path(), &config);
-        let address = free_address();
-        let (code, stderr) = wait_end(start_door(input.path(), &address.to_string()), Duration::from_secs(10));
+        let (code, stderr) = ChildDoor::start(input.path()).wait_end(Duration::from_secs(10));
         assert_eq!(code, Some(2), "{needle}: {stderr}");
         assert!(stderr.contains(needle), "{needle}: {stderr}");
-        assert!(std::net::TcpStream::connect(address).is_err(), "{needle}: something listens");
+        assert!(!stderr.contains(LISTENING), "{needle}: {stderr}");
     }
     // An empty key, and a missing door.json.
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
     std::fs::write(input.path().join("anthropic.key"), " \n").unwrap();
-    let (code, stderr) = wait_end(start_door(input.path(), "127.0.0.1:0"), Duration::from_secs(10));
+    let (code, stderr) = ChildDoor::start(input.path()).wait_end(Duration::from_secs(10));
     assert_eq!((code, stderr.contains("empty")), (Some(2), true), "{stderr}");
     let empty = tempfile::tempdir().unwrap();
-    let (code, stderr) = wait_end(start_door(empty.path(), "127.0.0.1:0"), Duration::from_secs(10));
+    let (code, stderr) = ChildDoor::start(empty.path()).wait_end(Duration::from_secs(10));
     assert_eq!((code, stderr.contains("door.json")), (Some(2), true), "{stderr}");
 }
 
@@ -2056,43 +2095,36 @@ fn a_port_in_use_exits_2() {
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
     let address = taken.local_addr().unwrap().to_string();
-    let (code, stderr) = wait_end(start_door(input.path(), &address), Duration::from_secs(10));
+    let (code, stderr) = ChildDoor::start_on(input.path(), &address).wait_end(Duration::from_secs(10));
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("cannot listen"), "{stderr}");
 }
 
-/// A port free on every address `localhost` gives, and those addresses, within 100 tries.
-fn free_localhost_port() -> (u16, Vec<SocketAddr>) {
-    use std::net::ToSocketAddrs;
-    let mut failed = Vec::new();
-    for _ in 0..100 {
-        let port = free_address().port();
-        let mut addresses: Vec<SocketAddr> = ("localhost", port).to_socket_addrs().unwrap().collect();
-        addresses.sort();
-        addresses.dedup();
-        failed = addresses
-            .iter()
-            .filter_map(|address| std::net::TcpListener::bind(address).err().map(|error| format!("{address}: {error}")))
-            .collect();
-        if failed.is_empty() {
-            return (port, addresses);
-        }
-    }
-    panic!("no port free on every address of localhost in 100 tries; the last could not bind {failed:?}");
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_name_binds_every_address_it_gives() {
+    use std::collections::BTreeSet;
+    use std::net::ToSocketAddrs;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
-    let (port, addresses) = free_localhost_port();
-    let child = start_door(input.path(), &format!("localhost:{port}"));
-    for address in &addresses {
-        wait_ready(*address).await;
-    }
-    sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
-    assert_eq!(code, Some(0), "{addresses:?}: {stderr}");
+    let mut door = ChildDoor::start_on(input.path(), "localhost:0");
+    let answered: BTreeSet<_> = door.all_ready().await.iter().map(SocketAddr::ip).collect();
+    let given: BTreeSet<_> = ("localhost", 0).to_socket_addrs().unwrap().map(|address| address.ip()).collect();
+    assert_eq!(answered, given);
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{answered:?}: {stderr}");
+}
+
+/// A test whose door does not start says why, with the door's exit code and stderr.
+#[tokio::test]
+#[should_panic(
+    expected = "the door ended before it was ready, with exit code Some(2): cicada-sandbox: cannot listen on"
+)]
+async fn the_wait_for_a_door_that_ended_says_why() {
+    let taken = std::net::TcpListener::bind(ANY_PORT).unwrap();
+    let input = tempfile::tempdir().unwrap();
+    write_inputs(input.path(), &config("https://api.anthropic.com"));
+    ChildDoor::start_on(input.path(), &taken.local_addr().unwrap().to_string()).ready().await;
 }
 
 #[test]
@@ -2101,15 +2133,10 @@ fn a_name_it_cannot_use_exits_2() {
     write_inputs(input.path(), &config("https://api.anthropic.com"));
     // `.invalid` never resolves (RFC 6761); 192.0.2.1 (TEST-NET-1) is no address of this host.
     for listen in ["door.invalid:8080", "192.0.2.1:8080"] {
-        let (code, stderr) = wait_end(start_door(input.path(), listen), Duration::from_secs(30));
+        let (code, stderr) = ChildDoor::start_on(input.path(), listen).wait_end(Duration::from_secs(30));
         assert_eq!(code, Some(2), "{listen}: {stderr}");
         assert!(stderr.contains(&format!("cannot listen on {listen}: ")), "{listen}: {stderr}");
     }
-}
-
-fn sigterm(child: &Child) {
-    let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2117,9 +2144,8 @@ async fn sigterm_waits_for_the_response_under_way_and_exits_0() {
     let (upstream, pieces) = Upstream::streaming().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
-    let address = free_address();
-    let child = start_door(input.path(), &address.to_string());
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     let mut response = reqwest::Client::new()
         .post(format!("http://{address}/v1/messages"))
         .header("x-api-key", TOKEN)
@@ -2131,20 +2157,19 @@ async fn sigterm_waits_for_the_response_under_way_and_exits_0() {
     let start = message_start(json!({"input_tokens": 100, "output_tokens": 1}));
     pieces.send(start.clone()).unwrap();
     assert_eq!(response.chunk().await.unwrap().unwrap(), start);
-    sigterm(&child);
+    door.sigterm();
     // Once the door took SIGTERM, it accepts no more, and waits for the response under way.
     let start = Instant::now();
     while reqwest::get(format!("http://{address}/ready")).await.is_ok() {
         assert!(start.elapsed() < Duration::from_secs(5), "the door still accepts");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let mut child = child;
-    assert!(child.try_wait().unwrap().is_none(), "the door ended with a response under way");
+    assert!(door.child.try_wait().unwrap().is_none(), "the door ended with a response under way");
     pieces.send(message_stop()).unwrap();
     drop(pieces);
     assert_eq!(response.chunk().await.unwrap().unwrap(), message_stop());
     assert!(response.chunk().await.unwrap().is_none());
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(5))).await.unwrap();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(5))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains("POST /v1/messages claude-opus-5-5 200 in=100 out=1 "), "{stderr}");
     assert!(!stderr.contains(KEY) && !stderr.contains(TOKEN), "{stderr}");
@@ -2183,14 +2208,13 @@ async fn sigterm_with_an_answer_that_does_not_end_counts_it_cut_and_exits_0() {
     let (upstream, _gate) = Upstream::gated().await;
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config(&upstream.url));
-    let address = free_address();
-    let child = start_door(input.path(), &address.to_string());
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     let client = spawn_post(&format!("http://{address}"), request());
     seen_reaches(&upstream, 1).await;
     let started = Instant::now();
-    sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(0), "{stderr}");
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(4500) && waited < Duration::from_secs(8), "{waited:?}");
@@ -2204,47 +2228,43 @@ async fn sigterm_with_an_answer_that_does_not_end_counts_it_cut_and_exits_0() {
 async fn an_output_folder_that_cannot_be_written_exits_2_before_ready() {
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
-    let address = free_address();
     let missing = input.path().join("missing");
-    let child = start_door_out(input.path(), &missing, &address.to_string(), |_| {});
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    let door = ChildDoor::start_with(input.path(), &missing, ANY_PORT, |_| {});
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("usage.json"), "{stderr}");
-    assert!(std::net::TcpStream::connect(address).is_err(), "something listens");
+    assert!(!stderr.contains(LISTENING), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_write_that_fails_is_logged_and_the_next_writes_it_all() {
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
-    let address = free_address();
-    let mut child = start_door(input.path(), &address.to_string());
-    let stderr = follow_stderr(&mut child);
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     // A folder where the temporary file goes fails each write until it is gone.
     let blocker = input.path().join(".usage.json.tmp");
     std::fs::create_dir(&blocker).unwrap();
     let refuse = || reqwest::Client::new().post(format!("http://{address}/v1/messages")).send();
     assert_eq!(refuse().await.unwrap().status(), StatusCode::UNAUTHORIZED);
-    stderr_shows(&stderr, "the next write tries again").await;
+    door.shows("the next write tries again").await;
     std::fs::remove_dir(&blocker).unwrap();
     assert_eq!(refuse().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     usage_when(input.path(), |usage| usage.refusals.get("token") == Some(&2)).await;
-    sigterm(&child);
-    let (code, _) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
-    assert_eq!(code, Some(0), "{}", stderr.lock().unwrap());
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_final_write_that_fails_exits_1() {
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &config("https://api.anthropic.com"));
-    let address = free_address();
-    let child = start_door(input.path(), &address.to_string());
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    door.ready().await;
     std::fs::create_dir(input.path().join(".usage.json.tmp")).unwrap();
-    sigterm(&child);
-    let (code, stderr) = tokio::task::spawn_blocking(move || wait_end(child, Duration::from_secs(10))).await.unwrap();
+    door.sigterm();
+    let (code, stderr) = tokio::task::spawn_blocking(move || door.wait_end(Duration::from_secs(10))).await.unwrap();
     assert_eq!(code, Some(1), "{stderr}");
     assert!(stderr.contains("at the end"), "{stderr}");
 }
@@ -2264,14 +2284,12 @@ async fn post_mcp(address: SocketAddr, body: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log() {
-    // Nothing listens there; some providers put a key in the path.
-    let url = format!("http://{}/mcp/sk-secret-in-the-path", free_address());
+    // Nothing listens on port 1; some providers put a key in the path.
+    let url = "http://127.0.0.1:1/mcp/sk-secret-in-the-path";
     let input = tempfile::tempdir().unwrap();
     write_inputs(input.path(), &with_mcp(json!([{"name": "closed", "url": url, "tools": ["search"]}])));
-    let address = free_address();
-    let mut child = start_door(input.path(), &address.to_string());
-    let stderr = follow_stderr(&mut child);
-    wait_ready(address).await;
+    let mut door = ChildDoor::start(input.path());
+    let address = door.ready().await;
     let listed = post_mcp(address, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
     assert_eq!(listed["result"]["tools"], json!([]), "{listed}");
     let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "closed__search"}});
@@ -2279,11 +2297,10 @@ async fn an_mcp_servers_url_path_reaches_neither_the_agent_nor_the_log() {
     let text = called["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("the door cannot reach the server: "), "{text}");
     assert!(!called.to_string().contains("sk-secret"), "{called}");
-    stderr_shows(&stderr, "tools/call closed__search 200").await;
-    sigterm(&child);
-    let (code, _) = wait_end(child, Duration::from_secs(10));
-    assert_eq!(code, Some(0));
-    let log = stderr.lock().unwrap().clone();
+    door.shows("tools/call closed__search 200").await;
+    door.sigterm();
+    let (code, log) = door.wait_end(Duration::from_secs(10));
+    assert_eq!(code, Some(0), "{log}");
     assert!(log.contains("is left out of tools/list: the door cannot reach the server"), "{log}");
     assert!(!log.contains("sk-secret"), "{log}");
 }

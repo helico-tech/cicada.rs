@@ -297,3 +297,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   types; what succeeded is saved and only the rest is tried again.
 - 2026-12-24, T04. Actors can be written in TypeScript: `defineActor` and a `Worker` that leases their turns from a
   node over HTTP; the referee passes it on W1 to W12.
+- 2026-12-24, A22. The agent sandbox's door prints the address it listens on, so it can run on port 0; its tests use
+  that and no longer race for a free port, which had made a gate red.
