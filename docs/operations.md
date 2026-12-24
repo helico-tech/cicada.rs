@@ -28,9 +28,9 @@ SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for
 1. Build a host with the store feature and actor types it needs.
 2. Set the same retention and claim limit on every node sharing the store.
 3. Protect the HTTP API: `serve` requires auth. The host gives scoped tokens with `App::tokens`, or calls
-   `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Use `--no-auth` only on a trusted
-   machine, never beyond loopback: it refuses [web pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every
-   program pass.
+   `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Use `--no-auth` only on a network
+   you trust, never where others can reach the node: it refuses
+   [web pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every program pass.
 4. Configure readiness, process liveness and a sufficient stop timeout.
 5. Start the host and check contract registration, readiness and message lag.
 
@@ -342,7 +342,8 @@ fail. A database or a `FolderOutputStore` on the same disk fails too.
   [Cancel that run](guide/actors.md#cancelling-a-run). Its files go when its container is removed.
 - **Old images** take space too. `docker image prune` removes only dangling images, those without a tag, so an old
   tagged agent image stays. `docker image prune -a` removes every image no container uses at that moment, the agent and
-  door images included: a run whose image has the pull policy `never` then cannot start until the image is back.
+  door images included: a run whose image has the pull policy `never` then cannot start until the image is back. Nor can
+  one with `ifMissing` when its image was only built on that host, as no registry has it.
 
 ### Projections
 
@@ -462,10 +463,10 @@ row, a backwards sample time or more than 1000 rows rejects the entire sample: n
 `lastCheckedAt`, with polling continuing. A good sample clears `lastProblem`.
 
 A row alerts once it was dead at two good samples in a row. The first good sample, and one that comes two minutes or
-more after the last, alerts for nothing, so a store outage does not report the nodes that heartbeat again after it.
-From the next sample on, a new monitor alerts for every retained dead row, and a resumed monitor for newly observed
-episodes while keeping its watermarks. Either can produce a burst after downtime. Each new heartbeat followed by two
-minutes of silence can alert again; there is no rate limit. Apply one in the receiver if needed.
+more after the last, alerts for nothing, so a store outage does not report the nodes that heartbeat again before the
+next sample. From that sample on, a new monitor alerts for every retained dead row, and a resumed monitor for newly
+observed episodes while keeping its watermarks. Either can produce a burst after downtime. Each new heartbeat followed
+by two minutes of silence can alert again; there is no rate limit. Apply one in the receiver if needed.
 
 Sampling creates no death history. Clean-stop removal or pruning before a read leaves no trace; a heartbeat can
 race an alert, making its `lastSeen` stale on arrival. Shared node ids share one row, and HTTP workers have none.
@@ -484,7 +485,7 @@ server's. Workers own their lifecycle and never close their source.
 | Rejected report | Replace it permanently with the returned failure |
 | 413 completion | Report too large; repeated losses can exhaust the claim limit. Raise `--max-body` on the servers |
 | Old deeply nested data | Lease response may be unreadable and fatal; repair data before restarting workers |
-| 401/403/404/500, redirect or unknown result | Fatal source error; inspect credentials, server version and protocol |
+| 401/403/404/500, redirect or unknown result | Fatal source error; inspect credentials, server version and protocol. A 403 from a node with `--no-auth` can also mean that `--allowed-hosts` lacks the [name you call it by](guide/app.md#web-pages-and-a-node-without-auth) |
 | Failed renewal | No extension confirmed; work stops at its deadline unless a later renewal succeeds |
 
 Use an HTTP client without redirects or hidden mutation retries. Every selected server must support lease routes.

@@ -46,7 +46,8 @@ container actor that covers a pull, or a pull that goes on across turns. Write t
 
 ```sh
 cargo test -p cicada-containers --all-features
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

@@ -59,7 +59,8 @@ From D03: without a server and with nothing on `127.0.0.1:8080`, the command lin
 ```sh
 cargo test -p cicada-app --all-features
 cargo test -p cicada --all-features
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

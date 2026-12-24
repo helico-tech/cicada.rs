@@ -43,6 +43,9 @@ with a go or with changes. Then build what was agreed.
 - While you work, run only what you touch: `cargo test -p <crate> <filter>`. Commit often; every commit builds.
 - Runtime behaviour is tested on virtual time (`#[tokio::test(start_paused = true)]` with `TestActors`). A store
   change passes the conformance suite. A schema change is an appended migration. Public items have doc comments.
+- **The scratch folder and the ports are shared** by all agents of the session. Work in a folder of your own in it,
+  named after your task (`<id>/`). Start a node by hand on a free port, and check that your own node has started before
+  you send it anything: on a port that was taken you reach the node of another.
 - **Docs are part of the task.** What a user must learn goes into its guide under `docs/guide/` in the same branch, in
   plain words and short sentences, without "since 0.x" notes. The Rust blocks of the README and the guides are
   doctests. A change to a guarantee or a wire format needs an ADR with its row in `docs/adr/README.md`, and its text
@@ -61,7 +64,8 @@ Run these and fix what fails; all pass before you report the task as built:
 - for each Rust crate you touched: `cargo fmt --all --check`,
   `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`, `cargo test -p <crate> --all-features`;
 - when the public API, a guide, the README or a skill changed:
-  `cargo test -p cicada-examples --doc`, `--test docs` and `--test skill`;
+  `cargo test -p cicada-examples --doc`, and in a command of its own, as cargo refuses them together,
+  `cargo test -p cicada-examples --test docs --test skill`;
 - when you touched `typescript/`: `npm run check` and `npm test` there;
 - `python3 scripts/backlog.py check`.
 

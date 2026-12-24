@@ -108,8 +108,8 @@ moves: a correction is a new version.
 
 - `cicada-app` — Stored text can no longer drive the operator's terminal. Tables, the lines of `send`, `retry` and the
   other commands, the `error:` line and the TUI's listings show control characters escaped, such as `\u{1b}[2J`. Before,
-  a message id or an error with an escape sequence could erase or forge rows. JSON and YAML hold the same values as
-  before.
+  a message id or an error with an escape sequence could erase or forge rows. A host that colours its own error text now
+  sees the codes in it. JSON and YAML hold the same values as before.
 - `cicada-actors` — A scheduler no longer skips a slot when a `Start` or an `Update` with a changed schedule, such as
   those of `Scheduler::ensure` at a boot, was sent before the slot and handled after it. The slot delivers once and the
   next one follows the current schedule.
@@ -184,7 +184,8 @@ moves: a correction is a new version.
 - `cicada` — Listing the outcomes of one actor no longer reads those of every actor. The terminal UI asks for them every
   2 seconds, which took 0.4 s on a SQLite store with 3 million outcomes. Schema migration 16 adds an index for it; it is
   additive, but a 0.40.2 node cannot open the migrated database. See
-  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410). On SQLite a listing of `failed` outcomes, also that of one
+  actor, still reads the failures of all actors.
 - `cicada` — On SQLite a read whose caller goes away, such as an HTTP request that is cut off, ends its transaction at
   once. It used to stay open until its connection was used again, and the write-ahead log grew until then.
 - `cicada-test` — `TestActors::advance_time_by` runs more than 10,000 turns in one call. The limit that finds an actor

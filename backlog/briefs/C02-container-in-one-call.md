@@ -58,7 +58,8 @@ let end = containers.run(Run::image("alpine:3").cmd(["echo", "hello"])).await?;
 ```sh
 cargo test -p cicada-containers --all-features
 CICADA_UPDATE_CONTRACTS=true cargo test --workspace && git status --short
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

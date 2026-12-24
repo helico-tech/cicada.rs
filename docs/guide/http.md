@@ -248,8 +248,8 @@ appear twice in a mailbox traversal, so deduplicate by id. Bulk calls affect at 
 Cancelling a pending message is distinct from cancelling a running turn. Running cancellation takes up to a heartbeat,
 only wins before the handler ends, and produces no effects. A retry of a failed/cancelled message is a **new id**;
 it can repeat external work. A bulk retry with a filter skips a message that was
-[already retried](../operations.md#retry-after-an-incident). A purge leaves the running message; a delete removes the entire actor tree.
-See [operations](../operations.md#on-call) before using destructive controls.
+[already retried](../operations.md#retry-after-an-incident). A purge leaves the running message; a delete removes the
+entire actor tree. See [operations](../operations.md#on-call) before using destructive controls.
 
 ### Register a type over HTTP
 

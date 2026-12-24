@@ -36,8 +36,8 @@ Add what `backlog/progress.md` names under Found since for this area, when it is
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
-- [ ] 37 waits for the lock and does not sleep, and the test of 46 fails with a stray file in `typescript/src/`; the others change no behaviour.
+- [x] Each point is done, or the report says why not.
+- [x] 37 waits for the lock and does not sleep, and the test of 46 fails with a stray file in `typescript/src/`; the others change no behaviour.
 
 ## Check
 

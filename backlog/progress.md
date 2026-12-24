@@ -316,3 +316,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   with the same bytes every time.
 - 2026-12-24, A25. Small repairs to the TypeScript package: a handler that throws something odd ends its turn as
   failed, a worker logs at once why it stops, and an answer with broken text is an error.
+- 2026-12-24, A29. Corrections in the operations, app and upgrade guides, and a test that keeps a stray file out of
+  the TypeScript package before a release.

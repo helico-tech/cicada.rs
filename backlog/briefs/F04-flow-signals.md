@@ -48,7 +48,8 @@ The design decides:
 
 ```sh
 cargo test -p cicada-actors --all-features flow
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

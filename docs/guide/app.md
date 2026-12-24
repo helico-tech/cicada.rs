@@ -225,7 +225,7 @@ The API can change and delete everything, so `serve` starts only with auth ([ADR
 | `App::tokens(lines)` | the host | `serve` checks scoped bearer tokens ([ADR 0087](../adr/0087-scoped-bearer-tokens-for-serve.md)) |
 | `App::tokens_with(f)` | the host | as `App::tokens`, with lines that only `serve` asks `f` for |
 | `App::host_auth()` | the host | a layer of the host in `App::http` authenticates; `serve` only starts |
-| `serve --no-auth` or `CICADA_NO_AUTH=true` | the operator | no auth, for local runs and tests on a trusted machine |
+| `serve --no-auth` or `CICADA_NO_AUTH=true` | the operator | no auth, for local runs and tests, on a machine or a network you trust |
 
 Without any of them, `serve` exits with code 2 before it opens the store, and the error names all three. `--no-auth`
 or `CICADA_NO_AUTH=true` next to `App::tokens`, `App::tokens_with` or `App::host_auth()` is refused the same way, and
@@ -331,8 +331,9 @@ myapp serve --store actors.db --listen 0.0.0.0:8080 --no-auth --allowed-hosts no
 
 What it does not do:
 
-- It is no auth. Every program that reaches the port passes, so use `--no-auth` beyond loopback only on a network you
-  trust. Someone on that network who can answer for a name without a dot can also get a page past the check.
+- It is no auth. Every program that reaches the port passes, so use `--no-auth` only on a network you trust, never
+  where others can reach the node. Someone on that network who can answer for a name without a dot can also get a page
+  past the check.
 - It does not stop every `GET` of a page, though the page cannot read the answer. So a `GET` route of yours must change
   nothing.
 - A link on another site to your dashboard gets `403`: open the dashboard from the address bar. A page on another port,

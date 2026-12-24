@@ -32,6 +32,10 @@ head of the round before and its blocking findings. You change no file, commit n
    true.
 7. **Design.** For a task with `"design": true`: the code does what the `## Design` section in the brief says.
 
+All agents of the session share one scratch folder and the ports. Work in a folder of your own in it, named after the
+task (`<id>-review/`). Start a node by hand on a free port, and check that your own node has started before you send it
+anything: on a port that was taken you reach the node of another.
+
 ## What blocks
 
 Only these start a fix round: wrong behaviour, a `Done when` line that is not met or has no test, a weakened test, a

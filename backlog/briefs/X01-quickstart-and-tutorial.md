@@ -37,7 +37,8 @@ examples are many and none is "the first one". The newcomer in the review needed
 ## Check
 
 ```sh
-cargo test -p cicada-examples --doc --test docs --test skill
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs --test skill
 cargo build -p cicada-examples --examples
 ```
 

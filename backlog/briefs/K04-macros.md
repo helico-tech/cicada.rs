@@ -56,7 +56,8 @@ struct CounterState { total: i64 }
 ```sh
 cargo test -p cicada-macros
 cargo test -p cicada --all-features
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

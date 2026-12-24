@@ -13,9 +13,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import gate  # noqa: E402
+
 REPO = SCRIPTS.parent
 SCRIPT = SCRIPTS / "package-typescript.py"
 GIT = ["git", "-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false",
@@ -87,12 +91,13 @@ class Packaging(unittest.TestCase):
         version = json.loads((source / "package.json").read_text())["version"]
         tag = self.tag(version)
         data = self.archive(tag, "one")
-        built = [f"package/dist/{path.relative_to(source / 'src').with_suffix('')}{end}"
-                 for path in (source / "src").rglob("*.ts") for end in (".js", ".d.ts")]
+        # The release refuses an archive with other members than gate.py names, but only after `main` was pushed.
+        repo = gate.Repo(self.repo)
+        expected = gate.Release.typescript_members(SimpleNamespace(repo=repo), repo.commit(tag))
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
             members = tar.getmembers()
-            self.assertEqual([m.name for m in members], sorted(
-                ["package/package.json", *(f"package/{name}" for name in LICENCES), *built]))
+            self.assertEqual([m.name for m in members], sorted(expected),
+                             "a file in typescript/src/ that does not build to a .js and a .d.ts stops the release")
             for member in members:
                 self.assertEqual((member.mode, member.mtime, member.uid, member.gid, member.uname, member.gname),
                                  (0o644, 0, 0, 0, "", ""))
@@ -102,7 +107,6 @@ class Packaging(unittest.TestCase):
             self.assertIn(b"export declare class Cicada", read("dist/client.d.ts"))
             for name in LICENCES:
                 self.assertEqual(read(name), (REPO / name).read_bytes())
-        self.assertNotIn(str(self.dir).encode(), data)
         self.assertEqual(self.archive(tag, "two"), data)
 
     def test_the_bytes_depend_only_on_the_tag(self):

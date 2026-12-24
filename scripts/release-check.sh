@@ -8,8 +8,9 @@
 # version of a consumer skill (skills/cicada/SKILL.md, skills/actor-design/SKILL.md) differs, the skill archive's
 # format file (scripts/skill-archive-format) does not hold format 2 (ADR 0051), the plugin manifest
 # (.claude-plugin/plugin.json) or the TypeScript package (typescript/package.json) is missing, is not JSON or has no
-# string version equal to it, the changelog has no dated section for the version, or, without --before-push, the commit is not on origin/main after a fetch. scripts/gate.py release runs it with
-# --before-push before main is pushed and without it afterwards.
+# string version equal to it, the changelog has no dated section for the version, or, without --before-push, the
+# commit is not on origin/main after a fetch. scripts/gate.py release runs it with --before-push before main is pushed
+# and without it afterwards.
 # CHANGELOG_FILE reads another changelog than CHANGELOG.md.
 set -euo pipefail
 

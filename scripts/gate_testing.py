@@ -3,6 +3,7 @@ touches the repository the tests run in: every repository, remote, hook and reco
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shlex
@@ -160,6 +161,19 @@ class Sandbox:
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(path)], env=self.env, check=True)
         self.git("remote", "add", name, str(path))
         return path
+
+
+def lock_released(sandbox: Sandbox, timeout=FAILURE_LIMIT) -> bool:
+    """True once no process holds the sandbox's gate lock."""
+    deadline = time.monotonic() + timeout
+    with open(sandbox.state / "lock") as lock:
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True  # closing the file gives the lock back
+            except BlockingIOError:
+                time.sleep(0.05)
+    return False
 
 
 def group_gone(pgid: int, timeout=FAILURE_LIMIT) -> bool:

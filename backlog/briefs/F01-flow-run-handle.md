@@ -47,7 +47,8 @@ let status = run.status().await?;
 ```sh
 cargo test -p cicada-actors --all-features flow
 cargo test -p cicada-client --all-features
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

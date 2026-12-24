@@ -38,7 +38,8 @@ let total = system.wait_state(&counter, Duration::from_secs(5), |s: CounterState
 ```sh
 cargo test -p cicada --all-features
 cargo test -p cicada-client --all-features
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

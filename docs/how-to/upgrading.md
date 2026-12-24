@@ -294,7 +294,8 @@ unavailable. The time grows with the number of rows in `outcomes`, so:
 
 - Start the first new node at a quiet moment.
 - With a large table, do not roll: stop every old node, start one new node, wait until it is ready, then start the
-  rest. To see how large the table is, run `SELECT count(*) FROM outcomes`.
+  rest. To see how large the table is, run `SELECT count(*) FROM outcomes`; with `PostgresOptions::schema` set, put the
+  schema in front, as in `FROM orders.outcomes`.
 
 Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
 [bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.
@@ -387,10 +388,13 @@ reaches them otherwise. See [web pages](../guide/app.md#web-pages-and-a-node-wit
 **The permit and the placement pool have a new contract, version 2** (`cicada.permits` and `cicada.placement`,
 [ADR 0111](../adr/0111-a-flow-withdraws-its-request-from-a-pool.md)). The first new node replaces the registration, and
 nodes of 0.40.2 then claim no turns of the pools; saved pools and runs stay as they are. If only some nodes host the
-pools, upgrade those first: until then the `Withdraw` of a cleanup on a new node is refused. Code with an exhaustive
-`match` on `PermitsMsg` or `PlacementMsg` needs an arm for `Withdraw`. A flow that asks with `acquire_with` or
-`ask_with` and cancels by hand should send `Withdraw` instead of `Cancel`, as the rustdoc of both shows. Keep the step
-ids, so that its saved runs replay.
+pools, upgrade those first: until then the `Withdraw` of a cleanup on a new node is refused for good. Such a run stays
+`cancelling`, and its request or grant stays in the pool. Once the new nodes host the pools, send the run a `Continue`,
+`cicada send build/b1 --type Continue`, and its cleanup goes on; deleting the run frees them too.
+
+Code with an exhaustive `match` on `PermitsMsg` or `PlacementMsg` needs an arm for `Withdraw`. A flow that asks with
+`acquire_with` or `ask_with` and cancels by hand should send `Withdraw` instead of `Cancel`, as the rustdoc of both
+shows. Keep the step ids, so that its saved runs replay.
 
 A run cancelled before the upgrade may still wait in its cleanup for a pool that will never answer. To end it:
 

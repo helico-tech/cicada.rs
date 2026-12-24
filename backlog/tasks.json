@@ -70,6 +70,6 @@
     {"id": "A26", "status": "todo", "phase": 1, "touches": ["cicada-actors", "examples"], "after": [], "title": "Small leftovers: flows and the ready-made actors", "brief": "A26-leftovers-flows-and-actors.md"},
     {"id": "A27", "status": "doing", "phase": 1, "touches": ["cicada-containers", "cicada-agents", "cicada-sandbox", "e2e"], "after": [], "title": "Small leftovers: containers, agents and the sandbox", "brief": "A27-leftovers-containers-and-agents.md"},
     {"id": "A28", "status": "todo", "phase": 1, "touches": ["cicada", "cicada-app", "cicada-axum", "cicada-client", "cicada-conformance", "sample-service"], "after": [], "title": "Small leftovers: the core, the app and HTTP", "brief": "A28-leftovers-core-app-and-http.md"},
-    {"id": "A29", "status": "doing", "phase": 1, "touches": ["scripts"], "after": [], "title": "Small leftovers: the documents and the scripts", "brief": "A29-leftovers-documents-and-scripts.md"}
+    {"id": "A29", "status": "done", "phase": 1, "touches": ["scripts"], "after": [], "title": "Small leftovers: the documents and the scripts", "brief": "A29-leftovers-documents-and-scripts.md"}
   ]
 }

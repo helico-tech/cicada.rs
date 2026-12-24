@@ -52,7 +52,8 @@ Limits the design must keep:
 cargo test -p cicada-actors --all-features
 cargo test -p cicada-app --all-features
 cargo test -p cicada-axum --all-features
-cargo test -p cicada-examples --doc --test docs
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs
 ```
 
 ## Out of scope

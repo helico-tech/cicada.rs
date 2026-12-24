@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate  # noqa: E402
 from gate_testing import (FAILURE_LIMIT, FOREVER, Sandbox, flag_command, group_gone,  # noqa: E402
-                          install_blocking_rustc, policy)
+                          install_blocking_rustc, lock_released, policy)
 
 
 def auth(sandbox, rev="HEAD"):
@@ -506,9 +506,9 @@ class LockTests(unittest.TestCase):
         sandbox, flag = self.slow_sandbox("orphan")
         parent = sandbox.spawn_gate("run")
         child = sandbox.wait_for_child(argv_contains="import os, sys, time")["child"]
-        time.sleep(0.3)
         parent.kill()
         parent.wait()
+        self.assertTrue(lock_released(sandbox), "the orphan closes the lock it inherited")
         self.assertTrue(gate.group_alive(child["pgid"]))
         done = sandbox.gate("recover")
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -58,7 +58,8 @@ use cicada::{actors::flow::Flow, app::App, containers::Run};
 ```sh
 cargo test --workspace
 bash scripts/ci/feature-builds.sh && bash scripts/ci/dependency-trees.sh
-cargo test -p cicada-examples --doc --test docs --test skill
+cargo test -p cicada-examples --doc
+cargo test -p cicada-examples --test docs --test skill
 ```
 
 ## Out of scope
