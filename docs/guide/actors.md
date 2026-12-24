@@ -115,7 +115,8 @@ An actor with another parent or no parent cannot be adopted.
 | `refused`, `message`, `commit`, `node`, `claim-limit` | Leave it running |
 
 A restart suppresses further failures of the same incident until `Restarted` is handled.
-The default limit is 3 restarts in 60 seconds; `restart_limit` changes it. Exceeding it fails a supervisor message
+The default limit is 3 restarts in 60 seconds; `restart_limit` changes it. A window of `Duration::MAX` counts every
+restart, so `restart_limit(5, Duration::MAX)` allows 5 ever. Exceeding it fails a supervisor message
 as a handler failure, allowing a parent supervisor to restart its tree. A child that cannot start/read fails a
 supervisor message permanently instead. Start attempts use 7 attempts with waits doubling from 1 s (63 s total waits).
 
@@ -215,9 +216,9 @@ A slot takes two turns: `Tick` arms the next tick and queues `Run`; `Run` forwar
 
 | Message | Use |
 | --- | --- |
-| `Start` | Start or repair the tick chain; safe to repeat |
+| `Start` | Start or repair the tick chain; safe to repeat; a slot already due still delivers |
 | `Run` | Deliver now, even before Start, without moving the tick |
-| `Update` | Replace supplied schedule/target/message/retry fields; a changed schedule rearms the tick |
+| `Update` | Replace supplied schedule/target/message/retry fields; a changed schedule rearms the tick, after a slot already due |
 
 ```mermaid
 sequenceDiagram
@@ -243,10 +244,11 @@ reads only the header, not the sender, so a relay or a test may set it, and a `C
 `cicada-slot` carries it to the messages the target sends.
 
 Each delivery carries the correlation id of the message that last armed the chain: `Start`, or an `Update`
-with a schedule (an `Update` without one does not re-arm); a manual `Run` carries its own, and copied headers from a
+with a changed schedule (any other `Update` does not re-arm); a manual `Run` carries its own, and copied headers from a
 `CopyHeaders` observer follow the same chain. Internal ticks must be self-sent and armed.
 
-A late tick delivers once, then skips missed slots. A failed Run does not stop future ticks; pause/delete an orphaned
+A late tick delivers once, then skips missed slots. A node that boots just before a slot does not lose it: `Start` and
+`Update` let a tick that came due behind them run first. A failed Run does not stop future ticks; pause/delete an orphaned
 schedule to stop repeated failures. Cancelling/purging the armed tick can stall the chain; send Start to repair it.
 A retry/redrive of the old tick does not repair it. Never target the scheduler’s own Run: it creates an endless chain.
 [Source](../../crates/cicada-actors/src/scheduler.rs).

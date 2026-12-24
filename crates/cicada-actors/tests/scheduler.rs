@@ -528,7 +528,8 @@ async fn the_runs_of_a_schedule_carry_the_correlation_id_and_copied_headers_of_t
     test.send_with(&nightly(), SchedulerMsg::Start, with("c1")).await;
     test.advance_time_by(2 * MINUTE).await;
     assert_eq!(waiting(&test).await, [tagged("c1"), tagged("c1")]);
-    let schedule = SchedulerMsg::Update { schedule: Some(every(60)), target: None, message: None, retry: None };
+    // The next slots of this schedule are 00:02:30 and 00:03:20.
+    let schedule = SchedulerMsg::Update { schedule: Some(every(50)), target: None, message: None, retry: None };
     test.send_with(&nightly(), schedule, with("c2")).await;
     test.advance_time_by(MINUTE).await;
     assert_eq!(waiting(&test).await[2..], [tagged("c2")]);
@@ -682,6 +683,101 @@ async fn a_start_after_a_tick_that_failed_for_good_arms_the_chain_again() {
 async fn an_update_with_a_schedule_after_a_tick_that_failed_for_good_arms_the_new_schedule() {
     let (test, _) = tick_failed_for_good().await;
     send(&test, SchedulerMsg::Update { schedule: Some(every(600)), target: None, message: None, retry: None }).await;
+    assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:10:00Z"));
+    assert_eq!(held(&test).await.next_run, Some(ts("2026-01-01T00:10:00Z")));
+}
+
+// An armed tick that is due still runs.
+
+/// `nightly` in the minute schedule, paused since 00:00:30 with `message` queued then, resumed at 00:01:30: the tick of
+/// 00:01:00 is due behind it.
+async fn handled_after_the_slot(message: SchedulerMsg) -> TestActors {
+    let test = node().await; // 00:00:00
+    started(&test, note(every(60), "tick")).await;
+    test.advance_time_by(Duration::from_secs(30)).await;
+    test.system().pause_mailbox(&addr(&nightly())).await.unwrap();
+    test.send(&nightly(), message).await;
+    test.advance_time_by(MINUTE).await;
+    test.system().resume_mailbox(&addr(&nightly())).await.unwrap();
+    test.run_until_idle().await;
+    test
+}
+
+fn new_schedule(schedule: Schedule) -> SchedulerMsg {
+    SchedulerMsg::Update { schedule: Some(schedule), target: None, message: None, retry: None }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_handled_after_the_armed_tick_came_due_still_delivers_its_slot() {
+    let test = node().await; // 00:00:00
+    started(&test, note(every(60), "tick")).await; // Tick armed for 00:01:00
+    let me = addr(&nightly());
+    test.advance_time_by(Duration::from_secs(30)).await;
+    test.system().pause_mailbox(&me).await.unwrap();
+    test.send(&nightly(), SchedulerMsg::Start).await; // due 00:00:30, ahead of the tick
+    test.advance_time_by(MINUTE).await; // 00:01:30: the tick is due behind it
+    test.system().resume_mailbox(&me).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(log(&test, "a").await, ["tick"], "the 00:01:00 slot must still deliver once");
+    assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:02:00Z"));
+}
+
+/// A changed schedule takes effect after the slot that was due.
+#[tokio::test(start_paused = true)]
+async fn a_new_schedule_handled_after_the_armed_tick_came_due_delivers_its_slot_and_then_arms_its_own() {
+    let test = handled_after_the_slot(new_schedule(every(600))).await;
+    assert_eq!(log(&test, "a").await, ["tick"]);
+    assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:10:00Z"));
+}
+
+/// The two messages of `ensure` at a boot just before the slot, handled after it.
+#[tokio::test(start_paused = true)]
+async fn an_ensure_handled_after_the_armed_tick_came_due_still_delivers_its_slot() {
+    let test = node().await;
+    started(&test, note(every(60), "tick")).await;
+    let me = addr(&nightly());
+    test.advance_time_by(Duration::from_secs(30)).await;
+    test.system().pause_mailbox(&me).await.unwrap();
+    assert!(!nightly().ensure(test.system(), note(every(600), "tick")).await.unwrap(), "existed");
+    test.advance_time_by(MINUTE).await;
+    test.system().resume_mailbox(&me).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(log(&test, "a").await, ["tick"]);
+    assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:10:00Z"));
+}
+
+/// A `Start` sent before the slot of a tick that is gone, and handled after it, still repairs the chain. So does one
+/// sent at the very time of the slot.
+#[tokio::test(start_paused = true)]
+async fn a_start_handled_after_the_slot_of_a_purged_tick_arms_the_chain_again() {
+    for before_slot in [30, 0] {
+        let test = node().await;
+        started(&test, note(every(60), "tick")).await;
+        let me = addr(&nightly());
+        test.system().purge_mailbox(&me).await.unwrap();
+        test.advance_time_by(MINUTE - Duration::from_secs(before_slot)).await;
+        test.system().pause_mailbox(&me).await.unwrap();
+        test.send(&nightly(), SchedulerMsg::Start).await;
+        test.advance_time_by(Duration::from_secs(before_slot)).await;
+        test.system().resume_mailbox(&me).await.unwrap();
+        test.run_until_idle().await;
+        assert!(log(&test, "a").await.is_empty(), "the purged slot stays gone");
+        assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:02:00Z"));
+    }
+}
+
+/// An `Update` with the schedule the scheduler has keeps the armed tick; one with another schedule moves the next run.
+#[tokio::test(start_paused = true)]
+async fn an_update_with_the_same_schedule_keeps_the_armed_tick_and_a_changed_one_moves_it() {
+    let test = node().await;
+    started(&test, note(every(60), "tick")).await;
+    let tick = armed(&test).await;
+    send(&test, new_schedule(every(60))).await;
+    assert_eq!(armed(&test).await.id, tick.id);
+    assert_eq!(held(&test).await.next_run, Some(ts("2026-01-01T00:01:00Z")));
+
+    send(&test, new_schedule(every(600))).await;
+    assert_eq!(status(&test, &tick).await, Some(OutcomeStatus::Cancelled));
     assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:10:00Z"));
     assert_eq!(held(&test).await.next_run, Some(ts("2026-01-01T00:10:00Z")));
 }

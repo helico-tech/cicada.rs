@@ -657,6 +657,18 @@ async fn a_child_that_stops_itself_right_after_a_failure_is_not_brought_back() {
 
 // ---- the restart limit ----
 
+/// A window too long to add to a time, for "this many restarts ever", stays open.
+#[tokio::test(start_paused = true)]
+async fn a_window_too_long_to_add_still_counts_every_restart() {
+    let test = node().await;
+    started(&test, SupervisorState::new().child(child("a", false)).restart_limit(1, Duration::MAX)).await;
+    to_worker(&test, "a", WorkerMsg::Fail).await; // restart 1
+    to_worker(&test, "a", WorkerMsg::Fail).await; // one more: give up
+    to_worker(&test, "a", WorkerMsg::Fail).await;
+    let entry = entry(&test, "a").await;
+    assert!(entry.given_up, "limit of 1 restart ever: given up expected, got restarts={}", entry.restarts.len());
+}
+
 /// Scenario: The fourth failure in a minute.
 #[tokio::test(start_paused = true)]
 async fn the_fourth_failure_in_a_minute_gives_the_child_up_and_fails_a_message_as_a_handler_does() {

@@ -13,7 +13,17 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada-actors` — An `Update` of a scheduler with the schedule it already has leaves the armed tick
+  alone. It no longer repairs a chain whose tick was purged or cancelled, and the deliveries keep their correlation id.
+  Send `Start` for either; `Scheduler::ensure` does.
+
 ### Fixed
+
+- `cicada-actors` — A scheduler no longer skips a slot when a `Start` or an `Update` with a changed schedule, such as
+  those of `Scheduler::ensure` at a boot, was sent before the slot and handled after it. The slot delivers once and the
+  next one follows the current schedule.
+- `cicada-actors` — A supervisor whose restart window is too long to add to a time, such as `Duration::MAX`, gives a
+  child up at its limit. It used to count no restart and restart the child for ever.
 
 ## 0.40.2 — 2026-12-14
 

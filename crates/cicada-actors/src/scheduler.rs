@@ -36,7 +36,8 @@ impl Scheduler {
     /// so a changed configuration takes effect; then sends `Start`. `true` when this call created it. Build `state`
     /// with [`SchedulerState::new`]: of an existing scheduler only that configuration changes, and its counts stay. A
     /// state without a retry policy sends a policy of one attempt, which turns an old policy off. Safe to repeat: one
-    /// tick stays armed. A refusal is the [`ActorApiError`] of the create or of a send.
+    /// tick stays armed, and a slot that comes due meanwhile still delivers. A refusal is the [`ActorApiError`] of the
+    /// create or of a send.
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -119,8 +120,8 @@ impl ActorRef for Scheduler {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum SchedulerMsg {
-    /// Cancels the armed tick, if there is one, and arms a `Tick` at the next slot of the schedule. Safe to repeat: one
-    /// tick stays armed. It also arms a chain again that ended.
+    /// Cancels the armed tick, if there is one, and arms a `Tick` at the next slot of the schedule. An armed tick that
+    /// is already due runs first. Safe to repeat: one tick stays armed. It also arms a chain again that ended.
     Start,
     /// Sends the stored message to the target, with the retry policy of the state, and keeps the armed tick. A tick sends
     /// it with its slot, which the delivery carries in the header `cicada-slot`; a client sends it without one, to run
@@ -130,9 +131,10 @@ pub enum SchedulerMsg {
         #[serde(default)]
         slot: Option<Timestamp>,
     },
-    /// Replaces each field it gives and keeps the counts. A new schedule on a started scheduler cancels the armed tick
-    /// and arms one at the new schedule's next slot; a new target, message or retry policy counts from the next `Run`,
-    /// also one that is already waiting. With no field it changes nothing.
+    /// Replaces each field it gives and keeps the counts. A changed schedule on a started scheduler cancels the armed
+    /// tick and arms one at the new schedule's next slot; an armed tick that is already due runs first, and the schedule
+    /// it has already leaves the tick alone. A new target, message or retry policy counts from the next `Run`, also one
+    /// that is already waiting. With no field it changes nothing.
     Update {
         /// The new schedule.
         schedule: Option<Schedule>,
@@ -252,11 +254,15 @@ impl SchedulerState {
 /// scheduler was paused, are skipped: a late tick delivers once.
 ///
 /// A chain ends when its armed tick goes without running: a purge of the mailbox, a cancel of the tick, or a tick that
-/// fails for good. A `Start`, or an `Update` with a schedule, arms it again.
+/// fails for good. A `Start`, or an `Update` with a changed schedule, arms it again.
+///
+/// A `Start` or `Update` handled after the armed tick came due does not cancel it: the slot delivers, and a `Start` that
+/// the scheduler sends itself then arms the next tick, also when the due tick turns out to be gone.
 ///
 /// Each tick, run and delivery carries the correlation id of the turn that sends it, so the deliveries of a chain carry
-/// that of the message that last armed it: a `Start` or an `Update` with a schedule. A `Run` sent by a client carries
-/// its own. With [`CopyHeaders`](cicada::observer::CopyHeaders) on the node, the copied headers follow the same chain.
+/// that of the message that last armed it: a `Start` or an `Update` with a changed schedule. A `Run` sent by a client
+/// carries its own. With [`CopyHeaders`](cicada::observer::CopyHeaders) on the node, the copied headers follow the same
+/// chain.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SchedulerActor;
 
@@ -266,10 +272,7 @@ impl Actor for SchedulerActor {
 
     async fn handle(&self, turn: &mut Turn<Self>, message: SchedulerMsg) -> HandlerResult {
         match message {
-            SchedulerMsg::Start => {
-                let next = turn.state().schedule.next(turn.now());
-                rearm(turn, next)?;
-            }
+            SchedulerMsg::Start => rearm(turn)?,
             SchedulerMsg::Run { slot } => run(turn, slot).await?,
             SchedulerMsg::Update { schedule, target, message, retry } => {
                 update(turn, schedule, target, message, retry)?;
@@ -333,24 +336,44 @@ fn update(
     if let Some(retry) = retry {
         state.retry = Some(retry);
     }
-    if let Some(schedule) = schedule {
+    if let Some(schedule) = schedule
+        && schedule != state.schedule
+    {
         state.schedule = schedule;
         if started {
-            let next = schedule.next(turn.now());
-            rearm(turn, next)?;
+            rearm(turn)?;
         }
     }
     Ok(())
 }
 
-/// Cancels the armed tick, if there is one, and arms a tick at `slot`.
-fn rearm(turn: &mut Turn<SchedulerActor>, slot: Timestamp) -> Result<(), TurnError> {
-    if let Some(armed) = turn.state().armed_tick.clone()
-        && armed != turn.message().id
-    {
+/// Cancels the armed tick, if there is one, and arms a tick at the next slot of the schedule. A tick that is due behind
+/// this message is kept: it runs next and arms the one after it.
+fn rearm(turn: &mut Turn<SchedulerActor>) -> Result<(), TurnError> {
+    if due_behind(turn) {
+        // A purge or a cancel may have taken the tick, which a turn cannot see. This `Start` is handled after the tick,
+        // and arms the chain in either case.
+        let options = correlated(turn).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE);
+        turn.send_self_with(SchedulerMsg::Start, options)?;
+        return Ok(());
+    }
+    if let Some(armed) = turn.state().armed_tick.clone() {
         turn.cancel(&armed)?;
     }
-    arm(turn, slot)
+    let next = turn.state().schedule.next(turn.now());
+    arm(turn, next)
+}
+
+/// Whether the armed tick is due and may still wait behind the turn's message. A mailbox delivers by due time, so a tick
+/// with an earlier slot than the message is gone or waits for a retry. At the same time either may be first, but a
+/// `Start` of the scheduler itself is always the later one.
+fn due_behind(turn: &Turn<SchedulerActor>) -> bool {
+    let (state, message) = (turn.state(), turn.message());
+    let Some(slot) = state.next_run.filter(|_| state.armed_tick.is_some()) else {
+        return false;
+    };
+    let own = message.from.as_ref() == Some(turn.self_address());
+    slot <= turn.now() && (message.deliver_at < slot || (message.deliver_at == slot && !own))
 }
 
 /// Sends the scheduler a `Tick` at `slot`, with the shared retry policy, and keeps it as the armed tick. A `Tick` that

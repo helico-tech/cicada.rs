@@ -43,6 +43,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   every gate on this machine is red on one test.
 - 2026-12-24, A14. Added after the first gate run on this machine, and placed with A13: until it lands, the gate
   stops at the workspace tests.
+- 2026-12-24, A04. An `Update` with the same schedule leaves the armed tick alone, so it no longer repairs a purged
+  chain; `Start` does. The brief also asked that every old test pass unchanged, which contradicts this: the test of the
+  correlation id now sends a changed schedule, with its assertions as they were.
 
 ## For the owner
 
@@ -87,6 +90,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-24, A14. `crates/cicada-conformance/tests/interrupt.rs` (`sigterm_to_the_referee_kills_each_workers_group`)
   also takes for granted that the shell stays the parent. On bash 5.3 it passes, but no longer covers a shell with a
   child; the same `& wait` would fix it.
+- 2026-12-24, A04. A due slot is still skipped when its tick waits for a retry, or was moved with `deliver_now`, and a
+  `Start` or a changed `Update` comes after the slot: a turn cannot tell such a tick from a purged one. No task: it is
+  rare and as before. The guide's "an armed tick that is already due runs first" is slightly too strong for it.
 
 ## Log
 
@@ -98,3 +104,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-24, P01. Version 0.41.0 is open; the unused workspace dependencies `http` and `tower-http` are gone.
 - 2026-12-24, P02. The guides say how Cicada works today; what an older version did is only in the upgrade guide.
 - 2026-12-24, A14. The launcher's test passes whatever shell `sh` is, bash 5.3 from nix included; users see no change.
+- 2026-12-24, A04. A `Start` or `Update` at boot no longer skips a slot that is due; a supervisor's window of any
+  length counts its restarts.

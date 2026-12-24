@@ -58,8 +58,8 @@ async fn a_window_too_long_to_add_still_counts_every_restart() {
 
 ## Done when
 
-- [ ] Both tests pass.
-- [ ] A test shows that an `Update` with a changed schedule still moves the next run, and that an `Update` with the
+- [x] Both tests pass.
+- [x] A test shows that an `Update` with a changed schedule still moves the next run, and that an `Update` with the
       same schedule leaves the armed tick alone.
 - [ ] The other tests of the scheduler and the supervisor pass unchanged.
 

@@ -134,6 +134,7 @@ impl SupervisorState {
     }
 
     /// This state with the restart limit of `max_restarts` restarts of one child within `within` (whole seconds).
+    /// `Duration::MAX` counts every restart: `max_restarts` ever.
     pub fn restart_limit(mut self, max_restarts: u32, within: Duration) -> Self {
         self.max_restarts = max_restarts;
         self.within_seconds = within.as_secs();
@@ -411,8 +412,9 @@ async fn restart(turn: &mut Turn<SupervisorActor>, actor: &ActorAddress, error: 
     let within = Duration::from_secs(turn.state().within_seconds);
     let max = turn.state().max_restarts as usize;
     let entry = turn.state().children[actor].clone();
+    // A window too long to add to a time is still open.
     let recent: Vec<Timestamp> =
-        entry.restarts.iter().copied().filter(|at| time::add(*at, within).is_ok_and(|end| end > now)).collect();
+        entry.restarts.iter().copied().filter(|at| time::add(*at, within).map_or(true, |end| end > now)).collect();
     if recent.len() >= max {
         let failures = recent.len() + 1;
         child_mut(turn, actor).restarts = recent;
