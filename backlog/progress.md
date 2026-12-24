@@ -113,7 +113,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   call of a service gets shorter and there is one method to know; the docs must name the compiler's error and the cure.
 - C02 design: go. `step.container(id, run)` gives the end of every run of a container as data, and `into_success()` makes
   anything but exit 0 an error. The flow's runner stops the container of a cancelled run by itself, with a message saved
-  beside the request (`Target::on_cancel`, ADR 0115), as a helper that the user must call would be forgotten. That part
+  beside the request (`Target::on_cancel`, ADR 0116), as a helper that the user must call would be forgotten. That part
   touches `cicada-actors`, which the task's line does not name: it is built after A26 landed, and no other task starts
   in that crate before C02 landed. That `containers.run`
   deletes its actor needs a delete in `ActorCalls`: C04.
