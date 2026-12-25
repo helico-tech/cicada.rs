@@ -246,6 +246,10 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   there for two minutes; the gate and a builder compiled with both and failed with E0514. The gate runs with
   `PATH="$HOME/.cache/cicada-tmp/toolchain:$PATH"` since then, a folder of links to the compiler of nix. After an E0514:
   `cargo clean` of the build folder that has files of both.
+- "Cannot connect to the Docker daemon" while `colima list` says Running: the Docker socket and every forwarded port go
+  through one `ssh` process of Colima, which may have 1,024 files open. On 2026-12-25 a `lazydocker` that had been open
+  held over a thousand connections and used them all up; the E2E run of the gate failed from 14:06 on. Closing that
+  program frees them, without a restart. Count them: `lsof -nP -U | awk '{print $1,$2}' | sort | uniq -c | sort -rn`.
 - PostgreSQL in Colima is about 0.65 ms away from the host while the gate and three builders run, against 0.04 ms inside
   the container. A test that makes tens of thousands of round trips fails here on time alone; A15 has the one that does.
 
@@ -629,3 +633,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, T07. A TypeScript flow runs a container (`step.container`), takes and gives back permits and places, and
   starts Rust flows as children, as Rust flows start its; `testFlow` scripts these steps too. Built by Sonnet, two
   rounds.
+- 2026-12-25, gate with E2E on `f04cc418` (A41, K07, T09, A07): all full checks green; the E2E run failed from 14:06 on,
+  as Docker could not be reached any more (see Machine). Every class before that passed. It runs again.
