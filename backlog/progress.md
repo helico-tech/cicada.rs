@@ -308,6 +308,11 @@ Problems seen outside the task at hand that did not become a task.
   and are fixed now. A check of its own would find the next ones. Two lines of 122 columns:
   `docs/how-to/upgrading.md`, "A turn of a worker over HTTP that watches needs", and `docs/guide/core.md:905` breaks
   early.
+- 2026-12-25, F07. F07. The doc of `FlowMsg::Reply` does not say that an ended run that cannot be retried also gives
+  back a late grant for its own request, and the index row of ADR 0113 leaves out that it changes 0092: for the next
+  task in `flow.rs`.
+- 2026-12-25, F07. F07. F06's step warning in the log prints a reason of more than one line over several lines
+  (`crates/cicada-actors/src/flow.rs`).
 
 ## Log
 
@@ -496,3 +501,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   have room.
 - 2026-12-25, gate with E2E on `c50b6b9b`: green in 18 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
   A40 and A39. The loop stops here: every task that is left waits for an answer under For the owner.
+- 2026-12-25, F07. A failed run can be retried from the step that failed, from a node, a client or a message; what
+  succeeded before is kept, and a run that cannot be retried says why.

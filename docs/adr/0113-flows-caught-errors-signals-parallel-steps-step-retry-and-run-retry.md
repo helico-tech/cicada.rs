@@ -4,10 +4,12 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted (0.41.0) for the parts below, F03 to F06. The task F07 adds a part here. Changes
+Accepted (0.41.0), in five parts, F03 to F07. Changes
 [ADR 0080](0080-flow-runs-end-with-an-output-or-a-failure.md): the last failure of a step no longer ends the main code
-by itself. Changes [ADR 0092](0092-a-flow-step-knows-it-may-have-run.md): a turn that commits also sets `rerun`, when it
-saves a part of a parallel step or counts a failed attempt of a step with a policy of its own. No guarantee changes.
+by itself. Changes [ADR 0081](0081-a-flow-run-as-the-target-of-a-request.md): a run sends its outcome once per end, and
+a retried run ends again. Changes [ADR 0092](0092-a-flow-step-knows-it-may-have-run.md): a turn that commits also sets
+`rerun`, when it saves a part of a parallel step, counts a failed attempt of a step with a policy of its own or retries
+a run. No guarantee changes.
 
 ## Caught errors
 
@@ -68,7 +70,8 @@ replies of other actors, not calls of the flow's own code.
 - `Step::all(id, calls)` runs up to 100 calls at the same time in one turn and returns their values in list order.
   `Step::both(id, first, second)` does it for two calls of different types.
 - Call `i` is an ordinary step `<id>:<i>`, with its own key and its own `step` or `stepFailed` entry. The journal gets
-  no new kind of entry. The entries of one step are together, in list order within a turn.
+  no new kind of entry. The entries of one step are together, in list order within a turn, the results before the final
+  errors.
 - A turn still has one commit, at its end. A node that stops while a call runs saves none of them, and the next turn
   calls all of them again with the same keys. Calls too costly to repeat belong in flows of their own, with
   `request_flow` and `wait_all`.
@@ -208,3 +211,76 @@ a conversion.
   worker, for the flows alone.
 - A predicate in the options that says which errors are permanent: a second way to say what
   `HandlerError::permanent_from` says.
+
+## Run retry
+
+### Context
+
+A failed run was final. After the fix of a bug in a step, the developer started a new run and repeated every step that
+had worked. A failed run also logged nothing, as the turn that ends it succeeds.
+
+### Decision
+
+- `FlowMsg::Retry`, `{"type": "Retry"}`, runs a failed run again from where it failed: a resume, not a restart.
+- The run keeps with its failure what a retry needs, each field written only when set:
+
+  ```json
+  {"status": "failed", "failure": "no template", "mainFailed": true, "failedStep": "welcome", "retries": 1}
+  ```
+
+  `failedStep` is the step whose error the main code returned, as it is or as a cause; for a parallel step the first
+  call that failed. When the code returned an error of its own and the journal ends with failed steps, it is the first
+  of those: an error made of their text is about them. Otherwise there is none. `mainFailed` tells a failed main code
+  from a cancelled run whose cleanup failed. A state is refused when `failedStep` names no `stepFailed` entry of the
+  main journal, or when it has either field and its main code did not fail.
+- The turn of a `Retry` runs no flow code. It cuts the main journal at `failedStep`, or keeps all of it without one. It
+  clears `failure`, `failedStep`, `mainFailed`, `endedAt`, `removesAt` and `replied`, sets `rerun`, as the step may have
+  acted, adds one to `retries`, and arms a `Continue` in place of the armed one. The step gets the key it had and all
+  its attempts. Kept signals and replies stay.
+- A turn of a parallel step that ends with a final error saves the results before the errors, so the cut keeps the calls
+  that worked.
+- A failed run can be retried when two things hold: its cleanup saved nothing, and only failed steps were saved after
+  its `failedStep`, if it has one. So a retry drops only failed steps: that one, and those that failed after it.
+  Anything else, such as a step that worked, a send or a wait, may have undone what the journal holds as done, and a
+  child that was started for it refuses a second start.
+- A run without a `failedStep` drops nothing, whatever it saved after a failure that it handled. Its code runs again
+  over the saved journal: it goes on when the code was wrong, and ends the same way, without calling a step, when it was
+  not, such as after a refund and an error in the flow's own words.
+- The run refuses the message for good, unchanged, and names the entry that is in the way. It refuses it too when it has
+  not failed, and when it was cancelled: main code never resumes after a `Cancel`. A run that failed before 0.41.0 has
+  no `mainFailed`, so its reason tells: that of a cancelled run started with `cleanup: `. One that starts so for another
+  cause is refused too, not guessed.
+- The outcome goes to the caller again at the new end. An actor gets a second message. The wait of a flow is decided, so
+  it ignores the second reply. An outcome not sent before the retry is never sent.
+- A failed run that can be retried keeps a reply to its request, with the checks of a running run. Every other ended run
+  ignores replies, but gives back a pool's grant that it has no use for.
+- `FlowHandle::retry` reads the run, gives a refusal at once and else sends the message. The handle then takes the
+  failure it retried, told by its `retries` and `endedAt`, as not ended yet. A time alone does not tell it: a run can
+  fail twice at one instant. The count alone would hide the failure of a new run under the same key.
+- Main code that fails for good, and a cleanup that does, each log one warning with the run, the step and the reason,
+  besides the warning of the step's last attempt. A retry logs where it goes on.
+- `FLOW_VERSION` stays 3, which no release has had.
+
+### Consequences
+
+- A flow that sends a notice about its own failure, or undoes work after it, gives up the retry: it is refused, or ends
+  the same way. The actor that started the run gets the outcome and can send it, and `FlowRuns` lists the failed runs.
+- A flow whose cleanup always saves something cannot be retried. A cleanup that reads `Cleanup::failure` can leave a
+  failed run open to it.
+- A run that failed because a run or a container it waited for failed ends the same way again: the reply is in its
+  journal.
+- A run whose cleanup had to stop the work of a request (`Target::on_cancel`, ADR 0116) refuses a retry, as that is an
+  entry of the cleanup.
+- An actor that takes the first outcome of a run as its last must accept another, after somebody retried the run.
+
+### Rejected
+
+- A restart in the same run, with new step keys: its children and pool requests are named by the run and refuse a second
+  start, and a new run key does the same without that.
+- A flow that stays failed without its cleanup until a retry or a cancel: it holds its permits and containers until a
+  person looks. It can be added later.
+- Forgetting what the flow saved after the failed step: a refund is then forgotten, and the order ships with the card
+  refunded.
+- Going back to the last failed step, whatever came after it: a failure that the flow handled long before would run
+  again beside the work done in its place.
+- A `retry` that waits until the run handled it: on a `TestActors` node, whose turns run on demand, it would hang.

@@ -2,26 +2,32 @@
 
 use std::fmt;
 use std::ops::ControlFlow;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::runtime::wait::{self, Wait};
 use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::MessageId;
+use cicada::time::Timestamp;
 use cicada::{ActorAddress, ActorRef};
 use serde::Serialize;
 
 use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome};
 
+/// Which failure of which run one is: how often the run had been retried, and when it ended.
+type Failure = (u32, Option<Timestamp>);
+
 /// A run of the flow `F` in reach of `api`: [`FlowRun::start`] gives one, and [`FlowRun::handle`] makes one for a run
-/// that somebody else started. It awaits the run's result, reads its status, sends it signals and cancels it, the same
-/// with an `ActorSystem` and with an `ActorClient` of `cicada-client`.
+/// that somebody else started. It awaits the run's result, reads its status, sends it signals, cancels it and
+/// retries it once it failed, the same with an `ActorSystem` and with an `ActorClient` of `cicada-client`.
 ///
-/// It borrows `api` and keeps nothing else: drop it, or make another one, at any time. A task that outlives the borrow
-/// owns the system or the client, both cheap to clone, and calls [`FlowRun::handle`] itself.
+/// It borrows `api` and keeps only what it retried, which its clones share: drop it, or make another one, at any time.
+/// A task that outlives the borrow owns the system or the client, both cheap to clone, and calls [`FlowRun::handle`]
+/// itself.
 ///
 /// A run that does not exist, also one that was deleted or removed itself after its [`Flow::keep`], is
-/// [`ActorApiError::NoSuchInstance`]. Over HTTP, [`Self::status`] and [`Self::result`] read the actor, which a token of
-/// the scope `worker` may not: that is [`ActorApiError::Fatal`] with the server's `403`.
+/// [`ActorApiError::NoSuchInstance`]. Over HTTP, [`Self::status`], [`Self::result`] and [`Self::retry`] read the actor,
+/// which a token of the scope `worker` may not: that is [`ActorApiError::Fatal`] with the server's `403`.
 ///
 /// ```
 /// # use cicada::prelude::*;
@@ -55,11 +61,13 @@ pub struct FlowHandle<'a, F> {
     api: &'a dyn ActorCalls,
     run: FlowRun<F>,
     created: bool,
+    /// The failure that the last [`Self::retry`] was sent for, which is no result any more.
+    retried: Arc<Mutex<Option<Failure>>>,
 }
 
 impl<'a, F: Flow> FlowHandle<'a, F> {
     pub(super) fn new(api: &'a dyn ActorCalls, run: FlowRun<F>, created: bool) -> Self {
-        Self { api, run, created }
+        Self { api, run, created, retried: Arc::default() }
     }
 
     /// Whether the [`FlowRun::start`] that gave this handle created the run; `false` when it found one, whose input it
@@ -90,6 +98,9 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// a node that restarts or a wrong port, is tried again until the time runs out, whose text then holds that error.
     /// Every other error ends the wait.
     ///
+    /// After [`Self::retry`] on this handle, or on a clone of it, it never returns the failure from before the retry:
+    /// that counts as not ended yet. Another handle may still read the old failure until the run has handled the retry.
+    ///
     /// On a `TestActors` node no turn runs by itself: call `test.run_until_idle()`, or `test.advance_time_by(..)` for a
     /// run that sleeps, before this.
     pub async fn result(&self, timeout: Duration) -> Result<FlowOutcome<F::Output>, ActorApiError> {
@@ -100,6 +111,9 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
                 awaited,
                 || self.state(&run),
                 |state| {
+                    if state.status == FlowStatus::Failed && self.is_retried(&state) {
+                        return ControlFlow::Continue("it is failed, and has not handled its retry yet".to_owned());
+                    }
                     let saw = format!("it is {}", state.status.name());
                     let outcome = outcome(state.status, &run, state.output, state.failure.as_deref());
                     outcome.map_or(ControlFlow::Continue(saw), ControlFlow::Break)
@@ -113,6 +127,62 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// that. A run that ended first keeps its end, so the result can still be done or failed.
     pub async fn cancel(&self) -> Result<(), ActorApiError> {
         self.api.send(&self.run, FlowMsg::Cancel).await?;
+        Ok(())
+    }
+
+    /// Runs the failed run again from where it failed, such as after a fix of the flow's code: sends it
+    /// [`FlowMsg::Retry`] and returns once that is queued; [`Self::result`] then awaits the new end. What worked before
+    /// the failed step is not repeated, and the step gets the idempotency key it had.
+    ///
+    /// It reads the run first. [`ActorApiError::Invalid`] with the reason, and nothing sent, for a run that has not
+    /// failed, for a cancelled run whose cleanup failed, for a run that saved anything but a failed step after the step
+    /// whose error it passed on, and for one whose cleanup saved any entry, as those may have undone earlier steps:
+    /// start a new run under another key. When somebody else retried the run in between, the message is refused,
+    /// and the result is the end of their retry.
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
+    /// # use cicada_test::TestActors;
+    /// # use std::sync::atomic::{AtomicBool, Ordering};
+    /// # use std::time::Duration;
+    /// # static FIXED: AtomicBool = AtomicBool::new(false);
+    /// # struct Greet;
+    /// # impl Flow for Greet {
+    /// #     const TYPE: &'static str = "greet";
+    /// #     type Input = String;
+    /// #     type Output = String;
+    /// #     async fn run(&self, step: &mut Step, name: String) -> Result<String, HandlerError> {
+    /// #         step.run("greet", |_key| async move {
+    /// #             if !FIXED.load(Ordering::SeqCst) { return Err(HandlerError::permanent("no template")); }
+    /// #             Ok(format!("Hello {name}"))
+    /// #         }).await
+    /// #     }
+    /// # }
+    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let test = TestActors::builder().with(|node| node.host(FlowActor::new(Greet))).build().await?;
+    /// # let run = FlowRun::<Greet>::named("g1").start(test.system(), "Ada".to_owned()).await?;
+    /// # test.run_until_idle().await;
+    /// let outcome = run.result(Duration::from_secs(30)).await?;
+    /// assert!(matches!(outcome, FlowOutcome::FlowFailed { reason, .. } if reason == "no template"));
+    /// # FIXED.store(true, Ordering::SeqCst);
+    /// // Once the fix is deployed:
+    /// run.retry().await?;
+    /// # test.run_until_idle().await;
+    /// let outcome = run.result(Duration::from_secs(30)).await?;
+    /// assert!(matches!(outcome, FlowOutcome::FlowDone { output, .. } if output == "Hello Ada"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn retry(&self) -> Result<(), ActorApiError> {
+        let run = self.address()?;
+        let state = self.state(&run).await?;
+        if let Some(refusal) = state.retry_refusal(&run) {
+            return Err(ActorApiError::Invalid(refusal));
+        }
+        self.api.send(&self.run, FlowMsg::Retry).await?;
+        *self.retried.lock().unwrap() = Some((state.retries, state.ended_at));
         Ok(())
     }
 
@@ -133,6 +203,11 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
         Ok(self.api.send(&self.run, signal).await?.id)
     }
 
+    /// Whether the end of `state` is the one that this handle, or a clone of it, sent a retry for.
+    fn is_retried(&self, state: &FlowState<F::Input, F::Output>) -> bool {
+        *self.retried.lock().unwrap() == Some((state.retries, state.ended_at))
+    }
+
     fn address(&self) -> Result<ActorAddress, ActorApiError> {
         self.run.address().map_err(|e| ActorApiError::Invalid(e.to_string()))
     }
@@ -144,7 +219,7 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
 
 impl<F> Clone for FlowHandle<'_, F> {
     fn clone(&self) -> Self {
-        Self { api: self.api, run: self.run.clone(), created: self.created }
+        Self { api: self.api, run: self.run.clone(), created: self.created, retried: self.retried.clone() }
     }
 }
 

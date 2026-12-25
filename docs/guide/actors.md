@@ -1354,8 +1354,8 @@ create](#find-or-create-in-another-system).
 | Find or create | Read `step.may_have_run()` before the step and move it into the closure. When it is true and nothing is found, save that, take a `step.sleep` of the call's timeout plus the list delay, and look again in a new step under the same rule; fail after a few rounds. Never branch flow code on `may_have_run` itself |
 | Replay compatibility | Keep entry order, ids, kinds and result types stable for in-progress runs |
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests, waits and signals; only signals may repeat a name; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
-| Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run |
-| Completion | Done, cancelled and failed runs refuse a `Signal` and ignore all other flow messages, except that a run started with a reply route sends its outcome once, a due `Remove` removes the run, and a pool's grant the run did not ask for, or withdrew its request for, goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
+| Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run. A failed run goes on with a [retry](#retry-a-failed-run) |
+| Completion | Done, cancelled and failed runs refuse a `Signal` and ignore all other flow messages, except that a failed run can be [retried](#retry-a-failed-run) and keeps replies for that, a run started with a reply route sends its outcome once per end, a due `Remove` removes the run, and a pool's grant that the run has no use for goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
 | Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes. [Signals](#signals-waiting-for-a-person) for a value from outside |
 | Available | Steps, [parallel calls](#calls-side-by-side) of up to 100, sleeps, sends, requests, waits, joins, signals, cancellation and its cleanup |
@@ -1421,6 +1421,7 @@ match run.result(Duration::from_secs(30)).await {
 | `run.result(timeout).await` | How the run ended, at once when it has ended already. A failed run is an `Ok` |
 | `run.status().await` | The `FlowStatus` now |
 | `run.signal(name, &value).await` | The message's id, once the [signal](#signals-waiting-for-a-person) is queued |
+| `run.retry().await` | Nothing, once the [retry of a failed run](#retry-a-failed-run) is queued; `result` then waits for its new end |
 | `run.cancel().await` | Nothing, once the `Cancel` is queued; `result` then waits for the [cleanup](#cleaning-up-after-a-cancel) |
 | `run.created()` | Whether this `start` made the run, or found it and kept its first input |
 | `run.run()` | The `FlowRun`, for other calls such as `client.state(run.run())` |
@@ -1432,7 +1433,7 @@ match run.result(Duration::from_secs(30)).await {
   asked again until the time runs out, and the text then holds the last error.
 - **A run that is gone.** A run that was never started, was deleted or [removed itself](#removing-ended-runs) is
   `NoSuchInstance`, at once.
-- **Tokens.** Over HTTP `status` and `result` read the actor, which needs an [`operator`
+- **Tokens.** Over HTTP `status`, `result` and `retry` read the actor, which needs an [`operator`
   token](app.md#authentication). With a `worker` token they are `Fatal` with the server's `403`; `start`,
   `signal` and `cancel` work.
 
@@ -2215,6 +2216,8 @@ the outcome then carries the route's correlation id. `CallerActor` in
 [flow_request.rs](../../crates/cicada-actors/tests/flow_request.rs) is a tested actor caller of both kinds.
 
 - A run has one caller: a second `Start` with another route fails for good. Start one run per caller.
+- A failed run that somebody [retries](#retry-a-failed-run) sends its outcome again at its new end: an actor gets both,
+  a flow keeps the first.
 - The outcome is sent after the end, in a turn of its own. If the caller is gone, only that outcome message fails;
   a public `Continue` to the run sends it again.
 - A run started by a plain `Continue` sends no outcome; a late `Start` to an ended run without a route gets the
@@ -2234,7 +2237,8 @@ A run's `status` is `running`, `cancelling`, `done`, `cancelled` or `failed`:
 
 The turn that ends the main code succeeds, so its message ends done; with the default `on_cancel` the run is `failed`
 one turn later. So a failed main code still frees what the run holds, through `on_cancel`. A run whose flow code fails
-on every attempt does not notify watchers and leaves no dead letter: read its status and reason.
+on every attempt does not notify watchers and leaves no dead letter: read its status and reason. The node logs a warning
+with the run, the step and the reason. After a fix, [retry the run](#retry-a-failed-run).
 
 `state.outcome(&run_address)` gives the `FlowOutcome` a reply route would get, borrowing the output:
 `FlowDone`, `FlowCancelled` or `FlowFailed`, or `None` while the run is running or cancelling. Code that has read a
@@ -2251,6 +2255,114 @@ time the caller got the outcome, which goes in a later turn. The tests are `ever
 
 An ended run keeps its state until it is deleted, or until its flow's keep passed
 ([removing ended runs](#removing-ended-runs)).
+
+### Retry a failed run
+
+A run failed because of a bug in a step, and you have deployed the fix. `run.retry()` runs it again from where it
+failed. This run called `reserve` and `charge`, and failed at `ship`:
+
+<!-- doctest
+# use std::sync::Mutex;
+# use std::sync::atomic::{AtomicBool, Ordering};
+# use std::time::Duration;
+# use cicada::prelude::*;
+# use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
+# use cicada_test::TestActors;
+# static FIXED: AtomicBool = AtomicBool::new(false);
+# static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+# struct Order;
+# impl Flow for Order {
+#     const TYPE: &'static str = "order";
+#     type Input = String;
+#     type Output = ();
+#     async fn run(&self, step: &mut Step, _order: String) -> HandlerResult {
+#         for id in ["reserve", "charge", "ship"] {
+#             step.run(id, |key| async move {
+#                 CALLS.lock().unwrap().push(key);
+#                 if id == "ship" && !FIXED.load(Ordering::SeqCst) {
+#                     return Err(HandlerError::permanent("no address"));
+#                 }
+#                 Ok(())
+#             }).await?;
+#         }
+#         Ok(())
+#     }
+# }
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let test = TestActors::builder().with(|node| node.host(FlowActor::new(Order))).build().await?;
+# FlowRun::<Order>::named("o1").start(test.system(), "o1".to_owned()).await?;
+# test.run_until_idle().await;
+# FIXED.store(true, Ordering::SeqCst);
+# let api = test.system();
+@@2
+# test.run_until_idle().await;
+@@2
+# assert_eq!(*CALLS.lock().unwrap(), ["order/o1/reserve", "order/o1/charge", "order/o1/ship", "order/o1/ship"]);
+# Ok(())
+# }
+-->
+```rust
+let run = FlowRun::<Order>::named("o1").handle(api); // a node or an `ActorClient`
+run.retry().await?; // queued
+let outcome = run.result(Duration::from_secs(30)).await?; // the new end, never the old failure
+assert!(matches!(outcome, FlowOutcome::FlowDone { .. }));
+```
+
+`reserve` and `charge` are not called again. `ship` is, with the same idempotency key and all its attempts. An actor
+sends `FlowMsg::Retry` in its turn instead.
+
+The log says which step failed for good, where the run failed, and where a retry goes on:
+
+```text
+WARN cicada_actors::flow: Step `ship` of order/o1 failed at attempt 1 for good: no address
+WARN cicada_actors::flow: The flow run order/o1 failed at step `ship`: no address
+INFO cicada_actors::flow: The flow run order/o1 goes on at step `ship`, retry 1
+```
+
+What ended the run decides where the retry goes on. `FlowState::failed_step` names the step, if there is one:
+
+| What ended the run | The retry |
+| --- | --- |
+| The error of a step that your code passed on, with `?`, with a `context` or as a `source` | Calls that step again |
+| Failed calls of [`step.all` or `step.both`](#calls-side-by-side) | Calls only those again and keeps the results of the others |
+| An error of your own right after failed steps, such as `HandlerError::permanent(format!("charge: {e}"))` | Goes back to the first of those failed steps |
+| Any other error of your code | Keeps all steps, also failed ones that you handled, and runs the code again. The log says `goes on after its last saved entry` |
+
+The last row helps when your code was wrong. When it was not, the run ends the same way again: a flow that ran `refund`
+after `ship` failed, and then returned `HandlerError::permanent(format!("not shipped: {e}"))`, calls no step in the
+retry. Start a new run under another key then.
+
+**Keep a flow open to a retry: after a failed step, save nothing.** Anything saved after it, such as a refund, may have
+undone earlier steps. So a run that saved something and then passed the step's error on refuses a retry; only more
+failed steps may follow. A run whose cleanup saved something refuses it too: give the flow no
+[`on_cancel`](#cleaning-up-after-a-cancel), or one that returns early when `cleanup.failure()` is `Some`. A failed run
+that still had to [stop the work of a request](#stopping-the-work-of-a-request), such as a container, saved that in its
+cleanup too. A flow that sends a notice about its own failure gives up the retry by it. Send that from the actor that
+started the run, which gets the outcome, or from [the list of runs](#list-the-runs), which has the failed ones.
+
+A retry is the wrong tool in these cases. Start a new run under another key:
+
+- **The run refuses it.** It saved something after a failed step and then passed on that step's error, its cleanup saved
+  something, or it was cancelled. `run.retry()` returns `ActorApiError::Invalid` with the reason and sends nothing. A
+  run that is running, cancelling or done refuses a retry in the same way.
+- **The input was wrong.** A retry keeps the input.
+- **The fix changes what comes before the failed step.** The saved steps must replay as they are.
+- **The service remembers the error under the idempotency key.** It then gives the same answer again.
+- **What it waited for failed**, such as another run or a [container](containers.md). That end is saved in this run's
+  journal, so a retry ends the same way, even after a retry of the other run. Start both under a new key.
+
+What else a retry does:
+
+- **The caller hears twice.** An actor that started the run as its caller got `FlowFailed`, and gets the outcome of the
+  retry as a second message. A flow that waited with `step.request_flow` keeps the failure it got.
+- **Replies and signals stay.** A failed run that can be retried keeps the replies that come meanwhile. It refuses new
+  signals: send them after the retry.
+- **The time to its [removal](#removing-ended-runs) starts again** at the new end.
+- **Another handle can still read the old failure** until the run has handled the retry. The handle that retried, and
+  its clones, wait for the new end. `FlowState::retries` counts the retries.
+
+The tests are in [flow_retry.rs](../../crates/cicada-actors/tests/flow_retry.rs).
 
 ### Removing ended runs
 
@@ -2417,7 +2529,7 @@ if let Some(wait) = state.open_wait() {
 
 ### List the runs
 
-A run that fails for good tells no watcher and leaves no dead letter: only its state says it. The
+A run that fails for good tells no watcher and leaves no dead letter: its state says it, and a warning in the log. The
 ready-made projection `FlowRuns`, `cicada.flow-runs` ([projections](core.md#projections-lists-for-a-screen)), lists the
 runs of the flows the host names, so failed runs are one read away without code of the host's. Declare it next to the
 flows, here the build flow of [flow_runs.rs](../../examples/src/flow_runs.rs) (example 23):
@@ -2553,7 +2665,7 @@ answer, reread status or resend Cancel; cancelling and cancelled runs ignore it.
 
 **Cancellation waits its turn.** Mailbox order `(deliverAt, seq)` applies; an execution already running may still
 commit effects first. Earlier effects and reply/timeout decisions stay saved, but main code never resumes after
-Cancel commits. Cancel itself stops no target or child. Give a request
+Cancel commits, not by a [retry](#retry-a-failed-run) either. Cancel itself stops no target or child. Give a request
 [the message that stops its work](#stopping-the-work-of-a-request), and release other resources in
 [`Flow::on_cancel`](#cleaning-up-after-a-cancel).
 
@@ -2564,6 +2676,7 @@ status, even when using hints to refresh it.
 
 | Control | Effect on a flow |
 | --- | --- |
+| `FlowMsg::Retry` | Runs a failed run again from where it failed; every other run refuses it, and so do [some failed ones](#retry-a-failed-run) |
 | `FlowMsg::Cancel` | Commits `cancelling` and starts cleanup; keeps main progress |
 | Cancel a pending Continue / cancel the running turn | Stalls the active phase without changing status; the running turn stops at a heartbeat only if cancellation wins before it ends |
 | Pause | Holds pending messages, including Cancel, until resume |
@@ -2724,7 +2837,7 @@ decoding is ordinary replayed code without this protection; `main_key` checks on
 
 | Situation | Recovery or limit |
 | --- | --- |
-| Cleanup code fails for good (a permanent error, on its last attempt, or a step's final error passed on) | The run ends `failed` at once with `cleanup: <error>` in its reason; Continue and Cancel do nothing |
+| Cleanup code fails for good (a permanent error, on its last attempt, or a step's final error passed on) | The run ends `failed` at once with `cleanup: <error>` in its reason; Continue and Cancel do nothing. If the run was cancelled, or the cleanup saved an entry, it refuses a [retry](#retry-a-failed-run) |
 | Cleanup refused by the runner, killed, panicking, or its Continue lost | Saved cleanup stays `cancelling`; fix the cause and send public Continue. Another Cancel does nothing |
 | Cleanup parks on a wait | Await its reply or saved deadline; Continue alone cannot supply a reply |
 | Timed cleanup wait | Deadline starts at its own creating turn's claim, independently of the interrupted main wait |

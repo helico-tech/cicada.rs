@@ -81,6 +81,15 @@ moves: a correction is a new version.
   HTTP; `FlowMsg::signal` makes the message for an actor's turn. A signal may come before the wait. One that does not
   fit the flow's type is dropped, and the open wait in the run's state says why
   ([signals](docs/guide/actors.md#signals-waiting-for-a-person)).
+- `cicada-actors` — `run.retry()` runs a failed flow run again from the step that failed, after you deployed a fix: the
+  steps that worked are not called again. An actor sends `FlowMsg::Retry`. A run refuses it with the reason when it was
+  cancelled, when its cleanup saved something, or when it saved something after the failed step and then passed that
+  step's error on. Without a failed step to go back to, the retry runs the code again over the saved steps. An actor
+  that started the run gets its outcome a second time ([retry a failed run](docs/guide/actors.md#retry-a-failed-run)).
+- `cicada-actors` — A flow run that fails logs a warning with the run, the step and the reason, after the one of the
+  step's last attempt.
+- `cicada-actors` — An ended flow run that cannot be retried gives back the permit or place that a pool grants it late,
+  also for a request of its own. The pool used to keep it for the run.
 - `cicada-actors` — `FlowRun::start(&api, input)` gives a `FlowHandle`: `run.result(timeout)` awaits the run's end and
   gives its output, `run.cancel()` stops it and `run.status()` reads it. `FlowRun::handle(&api)` gives one for a run
   that somebody else started. It works with an `ActorSystem` and with an `ActorClient` alone
@@ -190,10 +199,11 @@ moves: a correction is a new version.
   `HandlerError::permanent_from(e)` used to record the message of `e` alone. Check code that compares such a reason.
 - `cicada-actors` — A step of a flow that failed for good is a warning in the log, also when the flow handles its error.
 - **BREAKING** `cicada-actors` — The contract of every flow type changes: the journal has the new entries `stepFailed`
-  and `signal`, there is a message `Signal`, and `FLOW_VERSION` is 3. Once a new node has started, older nodes claim no
-  turns of flows; saved runs replay. Record your contract snapshots again with `CICADA_UPDATE_CONTRACTS=true`, and add
-  arms for `JournalEntry::StepFailed`, `JournalEntry::Signal` and `FlowMsg::Signal` to an exhaustive `match`. A struct
-  literal of `FlowState` needs the new fields `tries`, 0 for a new run, and `signals`, empty for one. See
+  and `signal`, there are the messages `Signal` and `Retry`, and `FLOW_VERSION` is 3. Once a new node has started, older
+  nodes claim no turns of flows; saved runs replay. Record your contract snapshots again with
+  `CICADA_UPDATE_CONTRACTS=true`, and add arms for `JournalEntry::StepFailed`, `JournalEntry::Signal`, `FlowMsg::Signal`
+  and `FlowMsg::Retry` to an exhaustive `match`. A struct literal of `FlowState` needs the new fields `tries`,
+  `signals`, `main_failed`, `failed_step` and `retries`: end it with `..FlowState::new(input)`. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-actors` — `FlowRun::start` returns a `FlowHandle` instead of a `bool`. Where you used the `bool`,
   add `.created()`.

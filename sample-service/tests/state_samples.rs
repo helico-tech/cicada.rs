@@ -243,6 +243,18 @@ fn flow_onboarding() {
     signalled.armed = None;
     signalled.signals.push(FlowSignal { name: "address".into(), value: json!({"city": "Utrecht"}) });
     record_state_sample(&dir, "waiting-for-a-signal", &signalled);
+    // A run that failed at a step, was retried once and failed there again.
+    let mut again = state.clone();
+    again.journal.push(JournalEntry::StepFailed {
+        id: "provision-workspace".into(),
+        error: "no such account".into(),
+        permanent: true,
+        at,
+    });
+    (again.status, again.armed) = (FlowStatus::Failed, None);
+    (again.failure, again.main_failed) = (Some("no such account".into()), true);
+    (again.failed_step, again.retries) = (Some("provision-workspace".into()), 1);
+    record_state_sample(&dir, "failed-again", &again);
     assert_state_decodes::<FlowState<OnboardingInput, String>>(&dir);
 }
 

@@ -546,9 +546,11 @@ again (`retried`, with `retry` for when). You also get a line when a stored stat
 any more, and when a changed flow does not match what a run has saved. Payloads and states are never logged, but the
 reason is the text of your error.
 
-A turn that ends well gives no line. A flow run that ends `failed` is no failed turn either: the run
-[keeps its reason](actors.md#list-the-runs), and a step that failed for good gives a warning of its own, ``Step `charge`
-of orders/42 failed at attempt 7 for good: …``. To see every turn, set `RUST_LOG=info,cicada::turns=debug`.
+A turn that ends well gives no line. Neither does a flow run that ends `failed`, as its turns succeed: it has warnings
+of its own. One says which step failed for good, ``Step `charge` of orders/42 failed at attempt 7 for good: …``, and one
+that the run failed, ``The flow run orders/42 failed at step `charge`: …``. The run [keeps its
+reason](actors.md#list-the-runs), and you can [retry it](actors.md#retry-a-failed-run) after a fix. To see every turn,
+set `RUST_LOG=info,cicada::turns=debug`.
 
 To turn the log off, call `App::quiet_turns()`, or run with `--turn-log off` or `CICADA_TURN_LOG=off`. The flag wins
 over the variable, and both win over the host, so `--turn-log on` brings the log back. The log also puts the actor and

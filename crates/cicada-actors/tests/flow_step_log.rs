@@ -54,7 +54,8 @@ async fn logged(retry: Option<RetryPolicy>) -> Vec<String> {
     text.lines().filter(|line| line.contains("connection refused")).map(str::to_owned).collect()
 }
 
-/// Scenario: Each failed attempt of a step is one line, under a policy of its own and under the flow's.
+/// Scenario: Each failed attempt of a step is one line, under a policy of its own and under the flow's, and the run
+/// that ends by it is one more.
 #[tokio::test(start_paused = true)]
 async fn every_failed_attempt_of_a_step_is_logged_once() {
     let lines = logged(Some(RetryPolicy::fixed(3, Duration::from_secs(5)))).await;
@@ -62,6 +63,7 @@ async fn every_failed_attempt_of_a_step_is_logged_once() {
         "Step `call` of test.down/k failed at attempt 1 and is tried again in PT5S: connection refused",
         "Step `call` of test.down/k failed at attempt 2 and is tried again in PT5S: connection refused",
         "Step `call` of test.down/k failed at attempt 3 for good: connection refused",
+        "The flow run test.down/k failed at step `call`: connection refused",
     ];
     assert_eq!(lines.len(), expected.len(), "{lines:#?}");
     for (line, text) in lines.iter().zip(expected) {
@@ -70,5 +72,6 @@ async fn every_failed_attempt_of_a_step_is_logged_once() {
 
     let lines = logged(None).await;
     let (turns, step): (Vec<_>, Vec<_>) = lines.iter().partition(|line| line.contains("turn failed, retried"));
-    assert_eq!((turns.len(), step.len()), (6, 1), "six turns that failed, and the last attempt: {lines:#?}");
+    assert_eq!((turns.len(), step.len()), (6, 2), "six turns that failed, the last attempt and the run: {lines:#?}");
+    assert!(step[0].contains("Step `call`") && step[1].contains("The flow run"), "{lines:#?}");
 }

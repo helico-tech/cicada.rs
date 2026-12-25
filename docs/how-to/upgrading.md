@@ -393,8 +393,9 @@ grep -rnE --include='*.rs' 'let _ = (step|cleanup)\.run|\.await\.(ok\(|unwrap_or
 
 Look at each `let _ = step.run(…)`, `.ok()`, `unwrap_or` and `match` on a step's result: add `?` where the run must
 still fail. A call over several lines hides from `grep`, so read the flows that have cleanup or payment steps. Code with
-an exhaustive `match` on `JournalEntry` needs arms for `StepFailed` and `Signal`, one on `FlowMsg` an arm for `Signal`,
-and a struct literal of `FlowState` the fields `tries`, 0 for a new run, and `signals`, empty for one.
+an exhaustive `match` on `JournalEntry` needs arms for `StepFailed` and `Signal`, one on `FlowMsg` arms for `Signal` and
+`Retry`, and a struct literal of `FlowState` the fields `tries`, `signals`, `main_failed`, `failed_step` and `retries`:
+end it with `..FlowState::new(input)`.
 
 **A step's closure returns any error, and some closures must name it** ([a flow's steps](../guide/actors.md#flows)).
 `step.run`, `step.all` and `step.both` took only a `HandlerError`. Now Rust must learn the error type from the closure.
@@ -413,12 +414,17 @@ A permanent failure with causes now says them: the reason of `HandlerError::perm
 message of `e` and those of its causes, joined by `: `. Look at code that compares such a reason with a fixed text.
 
 **Every flow's contract changes once, in a rolling upgrade.** `cicada_actors::flow::FLOW_VERSION` goes from 2 to 3, as
-the journal gains the failed step, the signal and the `onCancel` of a request, the state `tries` and `signals`, and the
-flow a message `Signal`. The first new node replaces each flow type's registration, and nodes of 0.40.2 then claim no
-more turns of the type; you raise no `VERSION`. Runs saved since 0.17 replay as they are, also those between two
-attempts of a step. Record the contract snapshots of your flows again with
-`CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed`, `onCancel`, `tries` and `Signal`. A `match`
-or a literal of `JournalEntry::Send` that names every field needs `on_cancel`.
+the journal gains the failed step, the signal and the `onCancel` of a request, the state `tries`, `signals`,
+`mainFailed`, `failedStep` and `retries`, and the flow the messages `Signal` and `Retry`. The first new node replaces
+each flow type's registration, and nodes of 0.40.2 then claim no more turns of the type; you raise no `VERSION`. Runs
+saved since 0.17 replay as they are, also those between two attempts of a step. Record the contract snapshots of your
+flows again with `CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed`, `onCancel`, `tries`,
+`Signal` and `Retry`. A `match` or a literal of `JournalEntry::Send` that names every field needs `on_cancel`.
+
+**A failed run can be retried**, also one that failed before the upgrade ([retry a failed
+run](../guide/actors.md#retry-a-failed-run)). An actor that started the run then gets a second outcome for it, so code
+that takes a run's first outcome as its last must accept another. A run from before 0.41.0 whose reason starts with
+`cleanup: ` refuses the retry, as nothing tells whether it was cancelled.
 
 **`FlowRun::start` returns a handle, and the actor API is two traits.** Three edits in Rust:
 

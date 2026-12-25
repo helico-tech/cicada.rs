@@ -179,12 +179,12 @@ still another `impl Actor` with the same `Ref`; choose the implementation with `
 implementation into the actor instead, as `ContainerRuntime` and its `FakeRuntime` do.
 
 A port used by both flows and actors can own one request message with a
-[`ReplyRoute<PortReply>`](actors.md#requests-and-reply-waits) field. Its reply family uses `#[serde(tag = "type")]`,
-and each actor caller's own family accepts the reply variants by name and fields: encode each port reply with
+[`ReplyRoute<PortReply>`](actors.md#requests-and-reply-waits) field. Its reply family uses `#[serde(tag = "type")]`, and
+each actor caller's own family accepts the reply variants by name and fields: encode each port reply with
 `message::encode` and decode it as the caller's family to test that match. A reusable flow is a request target too: its
 port is `FlowMsg::Start { reply }`, which a flow caller sends with `step.request_flow` and an actor caller with
-`FlowMsg::start` and an actor route, and both get one `FlowOutcome` per run. Use it when several callers start a job
-with fixed steps and each waits for its result; one run serves one caller ([waiting for another
+`FlowMsg::start` and an actor route, and both get the run's `FlowOutcome` at its end. Use it when several callers start
+a job with fixed steps and each waits for its result; one run serves one caller ([waiting for another
 run](actors.md#waiting-for-another-run)).
 
 Host one implementation per type name on a node. The contract hash comes from the type name, the message family and
@@ -247,11 +247,12 @@ The sender chooses [handler retry](core.md#retry); abandoned claims have separat
 keep failed work for inspection and redrive. [supervision.rs](../../examples/src/supervision.rs) connects them.
 
 A flow run that fails for good ends with its `failure` in its state; it tells no watcher and leaves no dead letter, so
-dead letters are the wrong place to look for it, unless a caller with a reply route records its `FlowFailed`. List
-such runs with the ready-made projection [`FlowRuns`](actors.md#list-the-runs) (`cicada.flow-runs`), filtered by
-`status` `failed`. A run's row goes when the run is deleted, a run that removes itself through `Flow::keep` included,
-so give a flow whose failed runs must stay listed no keep, or a longer one. A host that needs more of a run, such as
-its input or output, writes its own projection.
+dead letters are the wrong place to look for it, unless a caller with a reply route records its `FlowFailed`. The node
+logs a warning for it. List such runs with the ready-made projection [`FlowRuns`](actors.md#list-the-runs)
+(`cicada.flow-runs`), filtered by `status` `failed`, and [retry](actors.md#retry-a-failed-run) one after a fix. A run's
+row goes when the run is deleted, a run that removes itself through `Flow::keep` included, so give a flow whose failed
+runs must stay listed no keep, or a longer one. A host that needs more of a run, such as its input or output, writes its
+own projection.
 
 A group restart can be written with delete and create effects for several actors in one commit. A circuit breaker
 can be written as gateway state plus a timer, or as another actor that pauses and resumes the gateway through

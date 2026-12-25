@@ -2026,10 +2026,11 @@ fn a_flow_has_its_version_and_cicadas_base_version() {
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 }
 
-/// The hash of the test flow's contract since 0.41.0: the failed step and the signal of the journal, the fields `tries`
-/// and `signals` of the state, the message `Signal` and the base version 3 (ADR 0113), and the message a request keeps
-/// for a cancel (ADR 0116), changed it from [`FLOW_HASH_OF_0_37_0`].
-const FLOW_HASH_OF_0_41_0: &str = "sha256:94953106a14719484be86e4470e286571a1eaff8931af5242a29f658a362d785";
+/// The hash of the test flow's contract since 0.41.0: the failed step and the signal of the journal, the fields
+/// `tries`, `signals`, `mainFailed`, `failedStep` and `retries` of the state, the messages `Signal` and `Retry` and the
+/// base version 3 (ADR 0113), and the message a request keeps for a cancel (ADR 0116), changed it from
+/// [`FLOW_HASH_OF_0_37_0`].
+const FLOW_HASH_OF_0_41_0: &str = "sha256:6e889c9a98a502953188b93aec395830bcb4eb32c5f9fd164223c77ea1617a4e";
 
 /// The hash of the test flow's contract from 0.37.0 through 0.40: the field `endedAt` of the state and the base version
 /// 2 (ADR 0106) changed it from the hash of 0.35.0, `sha256:420fb5ec…`, which the message `Remove`, the field
@@ -2045,8 +2046,8 @@ const FLOW_HASH_OF_0_37_0: &str = "sha256:958295f1014770b3db6a8a46849eb428318d90
 /// Its hash changed in 0.27.0, with the ends of a run (ADR 0080) and the start with a reply route (ADR 0081), in
 /// 0.32.0, with the mark of a step that may have run (ADR 0092) and the time of each journal entry (ADR 0093), in
 /// 0.35.0, with the removal after a keep (ADR 0101), in 0.37.0, with the end time of a run (ADR 0106), and in 0.41.0,
-/// with the failed step of the journal and the attempts of a parallel step (ADR 0113), and the message a request keeps
-/// for a cancel (ADR 0116).
+/// with the failed step of the journal, the attempts of a parallel step, signals and the retry of a run (ADR 0113), and
+/// the message a request keeps for a cancel (ADR 0116).
 #[test]
 fn the_contract_of_a_test_flow_matches_its_fixture() {
     let contract = contract_of::<FlowActor<SignUpFlow>>().unwrap();
@@ -2082,6 +2083,9 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
         "permanent",
         "signal",
         "dropped",
+        "mainFailed",
+        "failedStep",
+        "retries",
     ] {
         assert!(state.contains(&format!("\"{word}\"")), "{word} in {state}");
     }
@@ -2093,6 +2097,7 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
     assert_eq!(required(&json["messages"]["Signal"]), [json!("name"), json!("value")]);
     assert_eq!(json["messages"]["Signal"]["properties"]["name"]["maxLength"], 100);
     assert!(json["messages"]["Remove"]["properties"].as_object().unwrap().is_empty());
+    assert!(json["messages"]["Retry"]["properties"].as_object().unwrap().is_empty());
     let defs = &json["state"]["$defs"];
     assert_eq!(required(&defs["FlowReply"]), [json!("request"), json!("value")]);
     assert_eq!(required(&defs["FlowSignal"]), [json!("name"), json!("value")]);
@@ -2167,6 +2172,14 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
     assert_eq!(json_of(&handled)["journal"][0], declined, "the failed step round-trips");
     assert!(handled.result::<Value>("charge").is_none(), "a failed step has no result");
     assert_eq!(handled.at("charge"), Some("2026-12-24T10:00:00Z".parse().unwrap()));
+    let failed = json!({"input": input, "journal": [account, declined], "status": "failed",
+        "failure": "card declined", "mainFailed": true, "failedStep": "charge", "retries": 1});
+    assert_state_sample::<State>(&failed);
+    let decoded: State = serde_json::from_value(failed.clone()).unwrap();
+    assert_eq!((decoded.failed_step.as_deref(), decoded.retries), (Some("charge"), 1));
+    for field in ["mainFailed", "failedStep", "retries"] {
+        assert_eq!(json_of(&decoded)[field], failed[field], "{field} round-trips");
+    }
     // Three signal entries of one name, and a kept signal.
     let took = json!({"kind": "signal", "id": "approval", "until": null, "outcome": "received", "value": {"ok": true},
         "at": "2026-12-24T10:00:00Z"});
@@ -2225,6 +2238,10 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
         entry(json!({"kind": "sleep", "id": "a", "until": "+10000-01-01T00:00:00Z"})),
         json!({"input": input, "journal": many}),
         json!({"input": input, "status": "paused"}),
+        json!({"input": input, "mainFailed": true}),
+        json!({"input": input, "journal": [declined], "failedStep": "charge"}),
+        json!({"input": input, "journal": [account], "status": "failed", "failure": "why", "mainFailed": true,
+            "failedStep": "account"}),
         json!({"input": input, "status": "done", "armed": "m1"}),
         json!({"input": input, "journal": [asked], "replies": [{"request": "m2"}]}),
         entry(json!({"kind": "wait", "id": "w", "requests": ["m2"]})),
@@ -2247,6 +2264,8 @@ fn a_flow_message_and_saved_results_read_back() {
     assert!(cicada::message::decode::<FlowMsg>("Signal", &json!({"name": "a"})).is_err(), "a missing value");
     assert_eq!(json_of(FlowMsg::Remove), json!({"type": "Remove"}));
     assert_message_sample::<FlowMsg>(&json!({"type": "Remove"}));
+    assert_eq!(json_of(FlowMsg::Retry), json!({"type": "Retry"}));
+    assert_message_sample::<FlowMsg>(&json!({"type": "Retry"}));
     assert!(cicada::message::decode::<FlowMsg>("Reply", &json!({"request": "m1"})).is_err(), "a missing value");
     assert_eq!(FlowRun::<SignUpFlow>::named("u1").address().unwrap().as_str(), "test.sign-up/u1");
     let state: FlowState<SignUp> = serde_json::from_value(json!({"input": {"user": "u1"}, "journal": [

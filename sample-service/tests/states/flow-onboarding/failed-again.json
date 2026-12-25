@@ -1,0 +1,32 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc-1"
+    },
+    {
+      "kind": "step",
+      "id": "send-welcome",
+      "result": null
+    },
+    {
+      "kind": "stepFailed",
+      "id": "provision-workspace",
+      "error": "no such account",
+      "permanent": true,
+      "at": "2026-12-24T10:00:00Z"
+    }
+  ],
+  "status": "failed",
+  "armed": null,
+  "replies": [],
+  "cleanup": [],
+  "failure": "no such account",
+  "mainFailed": true,
+  "failedStep": "provision-workspace",
+  "retries": 1
+}

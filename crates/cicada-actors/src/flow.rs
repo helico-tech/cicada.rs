@@ -67,6 +67,8 @@ const MAX_OUTPUT_DEPTH: usize = MAX_RESULT_DEPTH - 1;
 const MAX_CANCEL_ID_LENGTH: usize = MAX_ID_LENGTH - ":cancel".len();
 /// The deepest payload of an `on_cancel` message: one level less than a result, for the message that holds it.
 const MAX_ON_CANCEL_DEPTH: usize = MAX_RESULT_DEPTH - 1;
+/// What the reason of a run starts with whose cleanup failed after a `Cancel`.
+const CLEANUP_REASON: &str = "cleanup: ";
 /// The longest failure reason, in characters.
 const MAX_REASON: usize = 1_000;
 /// The most signals a run keeps until a wait takes them.
@@ -82,9 +84,9 @@ const MAX_SIGNALS_BYTES: usize = 1024 * 1024;
 /// to raise its own number; a host never needs to. 0 since base versions exist (0.34.0), which kept every flow's hash;
 /// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
 /// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`],
-/// [`FlowState::tries`], [`FlowMsg::Signal`], [`FlowState::signals`] and [`JournalEntry::Signal`] (ADR 0113), and the
-/// message of [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state saved
-/// since 0.17.
+/// [`FlowState::tries`], [`FlowMsg::Signal`], [`FlowState::signals`], [`JournalEntry::Signal`], [`FlowMsg::Retry`],
+/// [`FlowState::main_failed`], [`FlowState::failed_step`] and [`FlowState::retries`] (ADR 0113), and the message of
+/// [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state saved since 0.17.
 pub const FLOW_VERSION: u32 = 3;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
@@ -222,7 +224,9 @@ pub trait Flow: Send + Sync + 'static {
     /// `Cancel` turn, or the turn of the main code's last failure, marks the run cancelling and arms a cleanup
     /// `Continue` without calling this; that `Continue`, with [`Flow::retry`], calls it with a clone of the saved
     /// input, and only a return of `Ok` after it replayed every saved cleanup entry, with no new entry, marks the run
-    /// cancelled, or failed when its main code failed. Main code never runs again.
+    /// cancelled, or failed when its main code failed. Main code never runs again, unless this cleanup saved no entry
+    /// and somebody retries the failed run ([`FlowMsg::Retry`]): a flow whose failed runs should be retried has a
+    /// cleanup that does nothing after a failure ([`Cleanup::failure`]), or none.
     ///
     /// Before it, the cleanup stops the work of each main request that has a message of [`Target::on_cancel`] and waits
     /// for its reply; those entries come first in the cleanup journal, and this code does nothing for them.
@@ -416,11 +420,12 @@ impl<F: Flow> FlowRun<F> {
     /// with [`Self::initial`] and a [`FlowMsg::start`] whose route is the actor, without a correlation id, which commit
     /// with the turn, and returns the id of the `Start`. Deleting the actor deletes the run. The run sends its
     /// [`FlowOutcome`] to the actor once it ends, as a message of the actor's family, which holds the variants
-    /// `FlowDone`, `FlowCancelled` and `FlowFailed`, checked when the outcome is sent; the outcome carries no
-    /// correlation id, so the actor tells its runs apart with [`FlowOutcome::run`]. Repeating is safe while the run
-    /// exists: a child that exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A
-    /// run that exists with another parent, or with none, rejects the commit. [`FlowMsg::start`] with an actor route of
-    /// its own sets a correlation id.
+    /// `FlowDone`, `FlowCancelled` and `FlowFailed`, checked when the outcome is sent. When somebody retries the failed
+    /// run, the actor gets the outcome of that retry too, after the failure. The outcome carries no correlation id, so
+    /// the actor tells its runs apart with [`FlowOutcome::run`]. Repeating is safe while the run exists: a child that
+    /// exists keeps its state, and the same route only restarts it, as [`FlowMsg::Start`] says. A run that exists with
+    /// another parent, or with none, rejects the commit. [`FlowMsg::start`] with an actor route of its own sets a
+    /// correlation id.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -581,12 +586,25 @@ pub enum FlowMsg {
     /// saves the first route, an actor route without a correlation id with this message's, and a later `Start` with
     /// the same route changes nothing but the restart, while one with another route fails for good. On a running or
     /// cancelling run it then cancels the armed `Continue` and arms a fresh one; on a done, cancelled or failed run
-    /// without a saved route it saves the route and sends the outcome in its own turn. A host or a worker of 0.26 or
+    /// without a saved route it saves the route and sends the outcome in its own turn. A run that failed, sent its
+    /// outcome and is then retried ([`FlowMsg::Retry`]) sends a second one at its new end: an actor gets both, and a
+    /// flow keeps the first, as its wait is decided. A host or a worker of 0.26 or
     /// earlier refuses it: upgrade them all before sending it.
     Start {
         /// Where the outcome goes: a flow's request or an actor; the wire is the same whatever the output type.
         reply: ReplyRoute<FlowOutcome<Value>>,
     },
+    /// Runs a failed run again from where it failed (ADR 0113); [`FlowHandle::retry`] sends it. The journal keeps what
+    /// worked: the run goes back to [`FlowState::failed_step`], drops that entry and the failed steps after it, and
+    /// calls the step again with the key it had and all its attempts. Without a failed step to go back to, it keeps the
+    /// whole journal and runs the flow's code again. This turn runs no flow code; it marks the run running, counts the
+    /// retry in [`FlowState::retries`] and arms a `Continue`. At its new end the run sends its outcome again.
+    ///
+    /// It fails for good, and changes nothing of the run, when the run has not failed, when it was cancelled and its
+    /// cleanup failed, when its main code saved anything but a failed step after [`FlowState::failed_step`], and when
+    /// its cleanup saved any entry, that of a [`Target::on_cancel`] included: those may have undone earlier steps. Its
+    /// outcome has the reason.
+    Retry,
     /// Tells a running or cancelling run something from outside, under a name (ADR 0113); build it with
     /// [`FlowMsg::signal`], or send it with [`FlowHandle::signal`]. It runs no flow code: the run keeps the value in
     /// [`FlowState::signals`], also before its first `Continue`, and the next [`Step::signal`] of that name takes it. A
@@ -652,11 +670,12 @@ impl FlowMsg {
     }
 }
 
-/// How a run started with [`FlowMsg::Start`] ended, sent to its caller once (ADR 0081): `{"type": "FlowDone", "run":
-/// "verify/v1", "output": 7}`, `{"type": "FlowCancelled", "run": ...}` or `{"type": "FlowFailed", "run": ...,
-/// "reason": "..."}`. `run` is the run's address. A flow caller waits for it as the reply of [`Step::request_flow`]; an
-/// actor caller gets it as a message, so its family holds variants of these names and fields, which is checked when
-/// the outcome is sent and decoded on delivery.
+/// How a run started with [`FlowMsg::Start`] ended, sent to its caller once per end (ADR 0081): `{"type": "FlowDone",
+/// "run": "verify/v1", "output": 7}`, `{"type": "FlowCancelled", "run": ...}` or `{"type": "FlowFailed", "run": ...,
+/// "reason": "..."}`. A failed run that somebody retries ends again, so its caller gets a second outcome. `run` is the
+/// run's address. A flow caller waits for it as the reply of [`Step::request_flow`]; an actor caller gets it as a
+/// message, so its family holds variants of these names and fields, which is checked when the outcome is sent and
+/// decoded on delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", bound(serialize = "O: Serialize", deserialize = "O: DeserializeOwned"))]
 pub enum FlowOutcome<O> {
@@ -722,7 +741,10 @@ pub enum FlowStatus {
     Cancelled,
     /// A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good
     /// (ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores
-    /// `Continue`, `Reply` and `Cancel`, except to send its outcome to a caller: a new job needs a new run key.
+    /// `Continue` and `Cancel`, except to send its outcome to a caller. [`FlowHandle::retry`] runs it again from where
+    /// it failed. That is refused when it was cancelled, when it saved anything but a failed step after its
+    /// [`FlowState::failed_step`], and when its cleanup saved something. A run that can be retried keeps the replies to
+    /// its requests.
     Failed,
 }
 
@@ -975,20 +997,22 @@ impl JournalEntry {
 /// written only when set too (ADR 0081): the route saved by the first [`FlowMsg::Start`], and `true` once the outcome
 /// was sent through it. `rerun` is written only when true (ADR 0092), and a state without it reads false; `tries` is
 /// written only when not zero, and `signals`, the signals no wait has taken yet, only when there are some (ADR 0113).
-/// An ended run keeps those it did not take. `removesAt`, when an ended run removes itself, is written only when set
-/// (ADR 0101), and so is `endedAt`, when the run ended (ADR 0106). Each entry of both journals holds `at`, the store
-/// time of the turn that saved it, or that closed it for a wait, such as
+/// An ended run keeps those it did not take. `mainFailed` and `failedStep`, on a run whose main code failed, and
+/// `retries` are written only when set too (ADR 0113). `removesAt`, when an ended run removes itself, is written only
+/// when set (ADR 0101), and so is `endedAt`, when the run ended (ADR 0106). Each entry of both journals holds `at`, the
+/// store time of the turn that saved it, or that closed it for a wait, such as
 /// `{"kind":"step","id":"account","result":"a1","at":"2026-12-08T10:00:00Z"}`; it is written only when set, and an
 /// entry saved before 0.32.0 reads `None` and writes back without it (ADR 0093). Replay and the checks never read it. A
 /// decoded state is checked (ADR 0044): each journal holds at most 1000 entries with valid ids, unique but for signals
 /// of one name, at most 100 kept signals with valid names, sleeps and deadlines end at most at `MAX_INSTANT`, send
 /// message ids are unique across both journals, waits and replies name earlier requests consistently, at most 2000
 /// replies, the status agrees with `armed`, `cleanup` and any open wait, only a done run has an output, only a failed
-/// run, which always has one, or a cancelling run has a reason, only a run with a route has replied, an ended run has
-/// an armed `Continue` only while its route waits for the outcome, and only an ended run has a removal time or an end
-/// time. The schema describes field types, presence, lengths, patterns and names; the checks across fields are typed
-/// checks, not part of it. A journal given at the create is trusted as progress: replay checks its order and result
-/// types against the flow's code, not whether its effects happened.
+/// run, which always has one, or a cancelling run has a reason, only a run whose main code failed has a failed step,
+/// which is one of its journal, only a run with a route has replied, an ended run has an armed `Continue` only while
+/// its route waits for the outcome, and only an ended run has a removal time or an end time. The schema describes field
+/// types, presence, lengths, patterns and names; the checks across fields are typed checks, not part of it. A journal
+/// given at the create is trusted as progress: replay checks its order and result types against the flow's code, not
+/// whether its effects happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     rename_all = "camelCase",
@@ -1024,7 +1048,7 @@ pub struct FlowState<I, O = ()> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub replied: bool,
     /// Whether the next new step of the active journal may have run before without a commit (ADR 0092): set by a turn
-    /// that re-arms the run in place of an armed `Continue` or that commits [`Self::tries`], set to
+    /// that re-arms the run in place of an armed `Continue`, commits [`Self::tries`] or retries the run, set to
     /// [`Step::may_have_run`] by one that runs flow code, saves nothing and arms again (a sleep or a deadline not due),
     /// and cleared by one that saves an entry, closes a wait, parks, cancels, fails the main code for good or ends the
     /// run. [`Step::may_have_run`] reads it. Any value is valid: a wrong `true` only sends a step down its slower path.
@@ -1050,6 +1074,20 @@ pub struct FlowState<I, O = ()> {
     /// before 0.37.0, its last turn on an older node during the upgrade included.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<Timestamp>,
+    /// Whether it was the main code of the failed run that failed, and not only the cleanup of a cancelled one (ADR
+    /// 0113): a cancelled run is never retried. False on every other run, and on a run that failed before 0.41.0, whose
+    /// `failure` tells it: one that does not start with `cleanup: ` is of the main code.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub main_failed: bool,
+    /// The step a retry of the run goes back to (ADR 0113): the entry of the main journal whose error ended the main
+    /// code, or, when that ended with an error of its own right after failed steps, the first of those. `None` when
+    /// something else ended it, on a run whose main code did not fail, and on one that failed before 0.41.0, which
+    /// saved no failed step: its retry runs the step again as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<String>,
+    /// How often the run was retried after a failure ([`FlowMsg::Retry`]).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub retries: u32,
 }
 
 /// The wire form of a [`FlowState`], unchecked: its schema is the contract's.
@@ -1109,6 +1147,17 @@ struct RawState<I, O> {
     /// When the run ended; absent or null: on a running or cancelling run, and on a run that ended before 0.37.0.
     #[serde(default)]
     ended_at: Option<Timestamp>,
+    /// Whether the main code of a failed run failed, and not only the cleanup of a cancelled one; absent: false, or on
+    /// a run that failed before 0.41.0.
+    #[serde(default)]
+    main_failed: bool,
+    /// The id of the `stepFailed` entry of the journal that a retry goes back to; absent or null: none, and always on a
+    /// run whose main code did not fail.
+    #[serde(default)]
+    failed_step: Option<String>,
+    /// How often the run was retried after a failure; absent: 0.
+    #[serde(default)]
+    retries: u32,
     #[serde(skip)]
     output_type: PhantomData<fn() -> O>,
 }
@@ -1141,6 +1190,9 @@ impl<I, O: DeserializeOwned> TryFrom<RawState<I, O>> for FlowState<I, O> {
             signals: raw.signals,
             removes_at: raw.removes_at,
             ended_at: raw.ended_at,
+            main_failed: raw.main_failed,
+            failed_step: raw.failed_step,
+            retries: raw.retries,
         };
         state.check()?;
         Ok(state)
@@ -1176,6 +1228,9 @@ impl<I, O> FlowState<I, O> {
             signals: Vec::new(),
             removes_at: None,
             ended_at: None,
+            main_failed: false,
+            failed_step: None,
+            retries: 0,
         }
     }
 
@@ -1303,6 +1358,38 @@ impl<I, O> FlowState<I, O> {
         outcome(self.status, run, self.output.as_ref(), self.failure.as_deref())
     }
 
+    /// Why the run at `run` cannot be retried; `None` when it can: its main code failed, and nothing but failed steps
+    /// was saved after its `failed_step`, nor anything by its cleanup. So a retry drops only failed steps.
+    fn retry_refusal(&self, run: &ActorAddress) -> Option<String> {
+        if self.status != FlowStatus::Failed {
+            return Some(format!("{run} is {}; only a failed run can be retried", self.status.name()));
+        }
+        // Before 0.41.0 only the reason tells, and one that starts so may be the main code's own.
+        let cancelled = !self.main_failed && self.failure.as_deref().is_none_or(|why| why.starts_with(CLEANUP_REASON));
+        if cancelled {
+            return Some(format!(
+                "{run} was cancelled, and its cleanup failed; a cancelled run does not go on: start a new run under \
+                 another key"
+            ));
+        }
+        let after = self.failed_step.as_deref().and_then(|step| Some((step, &self.journal[self.failed_at(step)?..])));
+        let went_on = after.and_then(|(step, after)| {
+            let entry = after.iter().find(|entry| !matches!(entry, JournalEntry::StepFailed { .. }))?;
+            Some(format!("it went on after `{step}` failed (`{}`)", entry.id()))
+        });
+        let cleaned = || self.cleanup.first().map(|entry| format!("its cleanup ran (`{}`)", entry.id()));
+        went_on.or_else(cleaned).map(|why| {
+            format!(
+                "{run} cannot be retried: {why} and may have undone earlier steps; start a new run under another key"
+            )
+        })
+    }
+
+    /// The place of the failed step `id` in the main journal.
+    fn failed_at(&self, id: &str) -> Option<usize> {
+        self.journal.iter().position(|entry| matches!(entry, JournalEntry::StepFailed { id: saved, .. } if saved == id))
+    }
+
     /// The typed checks of ADR 0044, beyond what the schema says.
     fn check(&self) -> Result<(), String> {
         if self.replies.len() > MAX_REPLIES {
@@ -1338,6 +1425,17 @@ impl<I, O> FlowState<I, O> {
         }
         if !ended && self.ended_at.is_some() {
             return Err(format!("only an ended run has an end time, not a {} one", self.status.name()));
+        }
+        if self.main_failed && self.status != FlowStatus::Failed {
+            return Err(format!("only a failed run has `mainFailed`, not a {} one", self.status.name()));
+        }
+        if let Some(step) = &self.failed_step {
+            if !self.main_failed && (self.status != FlowStatus::Cancelling || self.failure.is_none()) {
+                return Err("only a run whose main code failed has a failed step".to_owned());
+            }
+            if self.failed_at(step).is_none() {
+                return Err(format!("the failed step `{step}` is no failed step of the journal"));
+            }
         }
         if ended && self.armed.is_some() && (self.reply.is_none() || self.replied) {
             return Err(format!(
@@ -1997,26 +2095,30 @@ impl std::error::Error for Suspend {}
 /// The saved error of a failed step, as [`Step::run`] returns it inside a [`HandlerError`]: the runner finds it along
 /// the causes of what the flow returns, and does not try the turn again for it.
 #[derive(Debug)]
-struct StepError(String);
+struct StepError {
+    /// The id of its entry in the journal.
+    id: String,
+    error: String,
+}
 
 impl StepError {
-    /// Whether the chain of causes of `error` holds the error of a failed step.
-    fn is_in(error: &HandlerError) -> bool {
-        error.error().chain().any(|cause| cause.is::<Self>())
+    /// The error of a failed step in the chain of causes of `error`.
+    fn of(error: &HandlerError) -> Option<&Self> {
+        error.error().chain().find_map(|cause| cause.downcast_ref())
     }
 }
 
 impl fmt::Display for StepError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.error)
     }
 }
 
 impl std::error::Error for StepError {}
 
-/// The saved error of a failed step, as the flow gets it.
-fn step_error(error: String, permanent: bool) -> HandlerError {
-    let error = StepError(error);
+/// The saved error of the failed step `id`, as the flow gets it.
+fn step_error(id: String, error: String, permanent: bool) -> HandlerError {
+    let error = StepError { id, error };
     if permanent { HandlerError::permanent_from(error) } else { HandlerError::new(error) }
 }
 
@@ -2254,9 +2356,10 @@ impl Step {
     /// when the armed `Continue` was claimed before (a retried error, a lost claim, a lease given back) or the run's
     /// state holds [`FlowState::rerun`] (a re-arm replaced an armed `Continue` that may have run, such as a public
     /// `Continue`, an operator retry or a redrive after a turn that failed for good, or a turn committed the attempt of
-    /// a step with a policy of its own, or saved a part of a parallel step and left calls that failed). It is the same
-    /// for the whole execution and speaks of its one new step, and so of every call of a parallel step, as replayed
-    /// steps do not call their closures; over a [`Cleanup`] it speaks of the cleanup's new step.
+    /// a step with a policy of its own, or saved a part of a parallel step and left calls that failed, or somebody
+    /// retried the failed run). It is the same for the whole execution and speaks of its one new step, and so of every
+    /// call of a parallel step, as replayed steps do not call their closures; over a [`Cleanup`] it speaks of the
+    /// cleanup's new step.
     ///
     /// Within one life of a run it is never false when an earlier execution reached the same new step and did not
     /// commit; it may be true when nothing ran. A step that finds or creates something in another system uses it to
@@ -2503,7 +2606,9 @@ impl Step {
         match self.replay(id, "step") {
             Err(reason) => return self.decided(Latch::Permanent(reason)).await,
             Ok(Some(JournalEntry::Step { result, .. })) => return Ok(self.saved_result(id, &result).await),
-            Ok(Some(JournalEntry::StepFailed { error, permanent, .. })) => return Err(step_error(error, permanent)),
+            Ok(Some(JournalEntry::StepFailed { id, error, permanent, .. })) => {
+                return Err(step_error(id, error, permanent));
+            }
             Ok(Some(_)) => unreachable!("replay matches the kind"),
             Ok(None) => {}
         }
@@ -2742,7 +2847,9 @@ impl Step {
             self.cursor += 1;
         }
         let failed = saved.iter().flatten().find_map(|entry| match entry {
-            JournalEntry::StepFailed { error, permanent, .. } => Some(step_error(error.clone(), *permanent)),
+            JournalEntry::StepFailed { id, error, permanent, .. } => {
+                Some(step_error(id.clone(), error.clone(), *permanent))
+            }
             _ => None,
         });
         if let Some(error) = failed {
@@ -3053,7 +3160,8 @@ impl Step {
     /// It is [`Step::request`] in every other way. The target is usually [`Target::child`] with the run's initial state,
     /// so the run and its `Start` commit with the request entry and deleting the caller removes the run; with
     /// [`Target::create`], a run that exists already keeps its state. A run has one caller: a run that saved another
-    /// route refuses this `Start` for good, and the wait stays open.
+    /// route refuses this `Start` for good, and the wait stays open. The failure of the run is the reply, for good:
+    /// when somebody retries the run later, this flow ignores its second outcome.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -4515,10 +4623,10 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// removes itself. An execution that fails commits nothing; its message follows its retry policy, and its watchers are
 /// told as for any actor. The flow code's own error is the exception (ADR 0080): when it is permanent or on the last
 /// attempt, the turn succeeds, keeps the reason in `failure` and starts the cleanup as a `Cancel` does, so no watcher
-/// is told and the run ends failed after its cleanup. The error of a step's closure comes first (ADR 0113): when it is
-/// permanent or on the last attempt, the turn succeeds and saves the failed step with the next armed `Continue`, which
-/// gives the error to the flow code; when that passes it on, as it is or as a cause, the run ends without another
-/// attempt. The runner installs no watch.
+/// is told and the run ends failed after its cleanup; the node logs a warning with the run, the step and the reason.
+/// The error of a step's closure comes first (ADR 0113): when it is permanent or on the last attempt, the turn succeeds
+/// and saves the failed step with the next armed `Continue`, which gives the error to the flow code; when that passes
+/// it on, as it is or as a cause, the run ends without another attempt. The runner installs no watch.
 ///
 /// A step with a retry policy of its own ([`Step::run_with`]) does not fail the turn while that policy allows another
 /// attempt, as the executing `Continue` has the flow's: the turn succeeds, sets `rerun`, counts the attempt in
@@ -4537,11 +4645,12 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// closes that wait as received with its selection (every request in request order, or the listed request accepted
 /// earliest), deadline or not: it decides without the clock and only records its claim time as the wait's `at` (ADR
 /// 0093). It cancels the armed continuation, if any (a deadline's), and arms a fresh one due now with `F::retry()` and
-/// the reply's correlation id; otherwise `armed` stays, also for a partial reply of a join. A done, cancelled or failed
-/// run ignores every `Reply`. One exception holds for a run in any status: a `granted` answer of a permit or placement
-/// pool to a request the run did not make, such as one of a deleted run at the same address, or that the pool answered
-/// `cancelled` before, is answered with a `Release` of that grant, which the pool would otherwise keep for a run that
-/// never uses it.
+/// the reply's correlation id; otherwise `armed` stays, also for a partial reply of a join. A failed run
+/// that can still be retried keeps a reply by the same checks and arms nothing; every other ended run ignores it. One
+/// exception holds: a `granted` answer of a permit or placement pool that the run will never use is answered with a
+/// `Release` of that grant, which the pool would otherwise keep. In a run of any status that is one to a request the
+/// run did not make, such as one of a deleted run at the same address, or that the pool answered `cancelled` before; in
+/// an ended run that cannot be retried, also the first one to a request of its own.
 ///
 /// A `Signal` runs no flow code. A running or cancelling run keeps it in [`FlowState::signals`], whatever it does now,
 /// or refuses it as [`FlowMsg::Signal`] says. When the open wait at the end of the journal is for its name, the same
@@ -4566,6 +4675,14 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// on the last attempt marks the run failed at once. A `Reply` to a cancelling run passes the same checks, closed waits
 /// of both journals included, and closes only the open wait at the end of the cleanup journal; the main journal never
 /// changes.
+///
+/// A `Retry` runs a failed run again (ADR 0113), without flow code: in one commit it cuts the main journal at
+/// [`FlowState::failed_step`], which drops only failed steps, clears the failure, the end time, the removal time and
+/// the mark of a sent outcome, sets [`FlowState::rerun`], counts [`FlowState::retries`] and arms a `Continue` due now
+/// in place of the armed one, if any (an outcome not sent yet). The calls of a parallel step that succeeded are saved
+/// before those that failed, so the cut keeps them. A run that has not failed, one that was cancelled, one that saved
+/// anything but a failed step after its [`FlowState::failed_step`], and one whose cleanup saved an entry refuse it for
+/// good, unchanged.
 ///
 /// A `Start` saves its route as [`FlowMsg::Start`] says and then acts as a public `Continue`. The turn that ends a run
 /// with a saved route (done, cancelled or failed) arms a `Continue` in place of clearing `armed`; that `Continue`, or any
@@ -4623,10 +4740,9 @@ impl<F: Flow> Actor for FlowActor<F> {
                     FlowMsg::Continue => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep()).await,
                     FlowMsg::Remove => remove(turn),
-                    FlowMsg::Reply { request, value } if unwanted(turn.state(), &request) => {
-                        pools::return_grant(turn, &value).await
-                    }
-                    _ => Ok(()),
+                    FlowMsg::Retry => retry(turn),
+                    FlowMsg::Reply { request, value } => accept_ended(turn, request, value).await,
+                    FlowMsg::Start { .. } | FlowMsg::Cancel => Ok(()),
                 };
             }
         };
@@ -4635,6 +4751,7 @@ impl<F: Flow> Actor for FlowActor<F> {
             FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value).await,
             FlowMsg::Signal { name, value } => return keep_signal::<F>(turn, phase, name, value),
             FlowMsg::Cancel if phase == Phase::Main => return cancel::<F>(turn),
+            FlowMsg::Retry => return retry(turn),
             FlowMsg::Cancel | FlowMsg::Remove => return Ok(()),
         }
         if turn.state().armed.as_ref() != Some(&turn.message().id) {
@@ -4827,6 +4944,7 @@ async fn settle<F: Flow>(
                 Phase::Cleanup if state.failure.is_some() => FlowStatus::Failed,
                 Phase::Cleanup => FlowStatus::Cancelled,
             };
+            state.main_failed = state.status == FlowStatus::Failed;
             state.output = output;
             ended(turn, keep())
         }
@@ -4847,6 +4965,8 @@ fn settle_calls<F: Flow>(
     let now = turn.now();
     let before = turn.state().tries;
     let mut entries = Vec::new();
+    // Saved after the results, so that a retry of the run keeps those and drops the calls that failed.
+    let mut last = Vec::new();
     let mut failed: Vec<(String, HandlerError, Option<Duration>)> = Vec::new();
     for (id, result) in called {
         match result {
@@ -4855,12 +4975,13 @@ fn settle_calls<F: Flow>(
                 let pause = next_try(turn, before, own, &e);
                 if pause.is_none() {
                     let (error, permanent) = (reason(&e.reason()), e.is_permanent());
-                    entries.push(JournalEntry::StepFailed { id: id.clone(), error, permanent, at: Some(now) });
+                    last.push(JournalEntry::StepFailed { id: id.clone(), error, permanent, at: Some(now) });
                 }
                 failed.push((id, e, pause));
             }
         }
     }
+    entries.append(&mut last);
     if entries.is_empty() && own.is_none() {
         let (_, error, _) = failed.swap_remove(0);
         return Err(error);
@@ -5031,32 +5152,82 @@ fn tried<F: Flow>(turn: &Turn<FlowActor<F>>, before: u32) -> u32 {
 
 /// Handles an error that the flow code returned in `phase` (ADR 0080): it fails the turn while another attempt may
 /// follow (see [`next_try`]). When none does, or when the error is or was caused by the saved error of a failed step,
-/// whose attempts are used up (ADR 0113), the turn succeeds instead: a main error is kept as the reason and starts the
-/// cleanup as a `Cancel` does, and a cleanup error marks the run failed at once.
+/// whose attempts are used up (ADR 0113), the turn succeeds instead: a main error is kept as the reason, with the step
+/// a retry goes back to, and starts the cleanup as a `Cancel` does, and a cleanup error marks the run failed at once.
+/// As the turn succeeds, no log of failed turns shows it, so this logs a warning.
 fn fail<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
     phase: Phase,
     error: HandlerError,
     keep: impl FnOnce() -> Option<Duration>,
 ) -> HandlerResult {
-    if next_try(turn, 0, None, &error).is_some() && !StepError::is_in(&error) {
+    let step = StepError::of(&error).map(|step| step.id.clone());
+    if next_try(turn, 0, None, &error).is_some() && step.is_none() {
         return Err(error);
     }
+    let run = turn.self_address().clone();
+    let why = error.reason();
+    let logged = why.split_whitespace().collect::<Vec<_>>().join(" ");
     let state = turn.state_mut();
     match phase {
         Phase::Main => {
-            state.failure = Some(reason(&error.reason()));
+            // An error of the flow's own code right after failed steps is about those.
+            let trailing = state.journal.iter().rev();
+            let trailing = trailing.take_while(|entry| matches!(entry, JournalEntry::StepFailed { .. })).last();
+            state.failed_step = step.or_else(|| trailing.map(|entry| entry.id().to_owned()));
+            state.failure = Some(reason(&why));
+            tracing::warn!("The flow run {run} failed{}: {logged}", at_step(state.failed_step.as_deref()));
             cancel::<F>(turn)
         }
         Phase::Cleanup => {
+            tracing::warn!("The cleanup of the flow run {run} failed{}: {logged}", at_step(step.as_deref()));
+            state.main_failed = state.failure.is_some();
             state.failure = Some(match &state.failure {
-                Some(main) => joined_reason(main, &error.reason()),
-                None => reason(&format!("cleanup: {}", error.reason())),
+                Some(main) => joined_reason(main, &why),
+                None => reason(&format!("{CLEANUP_REASON}{why}")),
             });
             state.status = FlowStatus::Failed;
             ended(turn, keep())
         }
     }
+}
+
+/// Where a run failed, for a log line.
+fn at_step(step: Option<&str>) -> String {
+    step.map(|step| format!(" at step `{step}`")).unwrap_or_default()
+}
+
+/// Handles a `Retry` (ADR 0113), without flow code: a failed run that can be retried goes back to its `failed_step`, or
+/// keeps its whole journal without one, forgets its failure and its end, and gets a fresh `Continue` in place of the
+/// armed one, if any (an outcome not sent yet). Every other run refuses it for good and is unchanged.
+fn retry<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
+    let run = turn.self_address().clone();
+    if let Some(refusal) = turn.state().retry_refusal(&run) {
+        return Err(HandlerError::permanent(refusal));
+    }
+    if let Some(old) = turn.state().armed.clone() {
+        turn.cancel(&old)?;
+    }
+    let state = turn.state_mut();
+    let step = state.failed_step.take();
+    if let Some(from) = step.as_deref().and_then(|step| state.failed_at(step)) {
+        state.journal.truncate(from);
+    }
+    state.status = FlowStatus::Running;
+    state.failure = None;
+    state.main_failed = false;
+    state.replied = false;
+    state.removes_at = None;
+    state.ended_at = None;
+    state.retries = state.retries.saturating_add(1);
+    // The failed step ran before and may have acted (ADR 0092).
+    (state.rerun, state.tries) = (true, 0);
+    let retries = state.retries;
+    match step {
+        Some(step) => tracing::info!("The flow run {run} goes on at step `{step}`, retry {retries}"),
+        None => tracing::info!("The flow run {run} goes on after its last saved entry, retry {retries}"),
+    }
+    arm(turn, None)
 }
 
 /// The target of the request `request` of the run, in either journal; `None` for a request the run did not make.
@@ -5075,6 +5246,30 @@ fn unwanted<I, O>(state: &FlowState<I, O>, request: &MessageId) -> bool {
     })
 }
 
+/// Whether the reply in this turn is one the run keeps for `request`: it comes from the request's target, and it is the
+/// first, before a wait decided on the request.
+fn eligible<F: Flow>(turn: &Turn<FlowActor<F>>, request: &MessageId) -> bool {
+    let state = turn.state();
+    let closed = |entry: &JournalEntry| matches!(entry, JournalEntry::Wait { requests, outcome: Some(_), .. } if requests.contains(request));
+    asked(state, request).is_some_and(|target| turn.message().from.as_ref() == Some(target))
+        && !state.replies.iter().any(|r| r.request == *request)
+        && !state.journal.iter().chain(&state.cleanup).any(closed)
+}
+
+/// Handles a `Reply` to an ended run, without flow code. A failed run that can still be retried keeps it, as a running
+/// one does (ADR 0113): its wait may come after the retry. Every other run ignores it, but gives a pool's grant back
+/// that it did not know of, as nobody will use it.
+async fn accept_ended<F: Flow>(turn: &mut Turn<FlowActor<F>>, request: MessageId, value: Value) -> HandlerResult {
+    let state = turn.state();
+    if !unwanted(state, &request) && state.retry_refusal(turn.self_address()).is_none() {
+        return if eligible(turn, &request) { keep_reply(turn, &request, value) } else { Ok(()) };
+    }
+    if unwanted(state, &request) || !state.replies.iter().any(|r| r.request == request) {
+        return pools::return_grant(turn, &value).await;
+    }
+    Ok(())
+}
+
 /// Handles a `Reply` to a running or cancelling run, without flow code (ADR 0044): the checks that ignore it come before
 /// the check of its value, closed waits of both journals included, and nothing is written unless it is kept. Only the
 /// open wait at the end of the journal of `phase` can close. A pool's grant for a request the run did not make, or got
@@ -5085,24 +5280,16 @@ async fn accept<F: Flow>(
     request: MessageId,
     value: Value,
 ) -> HandlerResult {
-    let state = turn.state();
-    let Some(target) = asked(state, &request).filter(|_| !unwanted(state, &request)) else {
+    if unwanted(turn.state(), &request) {
         return pools::return_grant(turn, &value).await;
-    };
-    if turn.message().from.as_ref() != Some(target) || state.replies.iter().any(|r| r.request == request) {
+    }
+    if !eligible(turn, &request) {
         return Ok(());
     }
-    let closed = |entry: &JournalEntry| matches!(entry, JournalEntry::Wait { requests, outcome: Some(_), .. } if requests.contains(&request));
-    if state.journal.iter().chain(&state.cleanup).any(closed) {
-        return Ok(());
-    }
-    check_result(&value).map_err(|problem| {
-        HandlerError::permanent(format!("the reply to request {request} cannot be kept: {problem}"))
-    })?;
+    keep_reply(turn, &request, value)?;
     let current = turn.message().id.clone();
     let now = turn.now();
     let state = turn.state_mut();
-    state.replies.push(FlowReply { request: request.clone(), value });
     let accepted: Vec<&MessageId> = state.replies.iter().map(|r| &r.request).collect();
     let journal = match phase {
         Phase::Main => &state.journal,
@@ -5123,6 +5310,15 @@ async fn accept<F: Flow>(
         turn.cancel(&old)?;
     }
     arm(turn, None)
+}
+
+/// Keeps `value` as the reply to `request`, after the ones kept before it; a value that cannot be saved is refused.
+fn keep_reply<F: Flow>(turn: &mut Turn<FlowActor<F>>, request: &MessageId, value: Value) -> HandlerResult {
+    check_result(&value).map_err(|problem| {
+        HandlerError::permanent(format!("the reply to request {request} cannot be kept: {problem}"))
+    })?;
+    turn.state_mut().replies.push(FlowReply { request: request.clone(), value });
+    Ok(())
 }
 
 /// Handles a `Signal` to a running or cancelling run, without flow code (ADR 0113): keeps it after the ones kept before
@@ -5776,6 +5972,42 @@ mod state_tests {
         }
         assert_eq!(serde_json::to_value(FlowMsg::Remove).unwrap(), json!({"type": "Remove"}));
         assert_eq!(serde_json::from_value::<FlowMsg>(json!({"type": "Remove"})).unwrap(), FlowMsg::Remove);
+    }
+
+    /// `mainFailed`, `failedStep` and `retries` (ADR 0113) are written only when set, and refused where they do not
+    /// fit.
+    #[test]
+    fn what_a_retry_needs_belongs_to_runs_whose_main_code_failed() {
+        let failed = || json!({"kind": "stepFailed", "id": "b", "error": "why", "permanent": true});
+        let run = |status: &str, more: Value| {
+            let mut state = with(status, vec![step("a"), failed()], vec![], vec![]);
+            state.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            state
+        };
+        let state =
+            accepted(run("failed", json!({"failure": "why", "mainFailed": true, "failedStep": "b", "retries": 2})));
+        let written = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            (&written["mainFailed"], &written["failedStep"], &written["retries"]),
+            (&json!(true), &json!("b"), &json!(2))
+        );
+        accepted(run("cancelling", json!({"failure": "why", "failedStep": "b"})));
+        accepted(run("failed", json!({"failure": "why", "mainFailed": true})));
+        let state = accepted(run("running", json!({"retries": 1, "failedStep": null})));
+        assert_eq!((state.main_failed, state.failed_step), (false, None));
+        let absent = serde_json::to_value(accepted(running(vec![], vec![]))).unwrap();
+        for field in ["mainFailed", "failedStep", "retries"] {
+            assert!(absent.get(field).is_none(), "{field} is written only when set");
+        }
+
+        refused(run("running", json!({"mainFailed": true})), "only a failed run has `mainFailed`, not a running one");
+        let why = "only a run whose main code failed has a failed step";
+        refused(run("running", json!({"failedStep": "b"})), why);
+        refused(run("cancelling", json!({"failedStep": "b"})), why);
+        refused(run("failed", json!({"failure": "cleanup: why", "failedStep": "b"})), why);
+        let main = |step: &str| json!({"failure": "why", "mainFailed": true, "failedStep": step});
+        refused(run("failed", main("a")), "the failed step `a` is no failed step of the journal");
+        refused(run("failed", main("c")), "the failed step `c` is no failed step of the journal");
     }
 
     /// Scenarios: A run that ended before, and A running run with an end (ADR 0106). `endedAt`: absent reads `None`

@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::extract::{MatchedPath, Request};
@@ -16,8 +17,10 @@ use cicada_client::ActorClient;
 use common::*;
 
 /// Counts the letters of its input, after a sleep of an hour for `later`; `bad` fails, and `ask` counts
-/// those of a signal.
+/// those of a signal; `once` fails the first time.
 struct Count;
+
+static FAILED_ONCE: AtomicBool = AtomicBool::new(false);
 
 impl Flow for Count {
     const TYPE: &'static str = "count";
@@ -31,7 +34,13 @@ impl Flow for Count {
             "ask" => return Ok(step.signal::<String>("text").await?.len()),
             _ => {}
         }
-        step.run("count", |_key| async move { Ok::<_, HandlerError>(text.len()) }).await
+        step.run("count", |_key| async move {
+            if text == "once" && !FAILED_ONCE.swap(true, Ordering::SeqCst) {
+                return Err(HandlerError::permanent("a bug"));
+            }
+            Ok(text.len())
+        })
+        .await
     }
 }
 
@@ -102,6 +111,17 @@ async fn a_worker_token_starts_and_cancels_a_run_and_does_not_read_it() {
     run.cancel().await.unwrap();
     let ended = FlowRun::<Count>::named("c1").handle(&system).result(WAIT).await.unwrap();
     assert!(matches!(ended, FlowOutcome::FlowCancelled { .. }), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_client_alone_retries_a_failed_run() {
+    let client = client().await;
+    let run = FlowRun::<Count>::named("c1").start(&client, "once".to_owned()).await.unwrap();
+    assert!(matches!(run.result(WAIT).await.unwrap(), FlowOutcome::FlowFailed { .. }));
+    run.retry().await.unwrap();
+    assert!(matches!(run.result(WAIT).await.unwrap(), FlowOutcome::FlowDone { output: 4, .. }));
+    let refused = run.retry().await.unwrap_err();
+    assert_eq!(refused, ActorApiError::Invalid("count/c1 is done; only a failed run can be retried".into()));
 }
 
 #[tokio::test]

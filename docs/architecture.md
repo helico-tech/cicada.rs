@@ -852,8 +852,8 @@ calls side by side in one turn, waits for all of them and commits once.
 
 - It commits with an ordinary entry `<id>:<i>` for each call that ended, so a node that stops while one runs saves none
   and all are called again with the same keys.
-- A final error of a call is saved with the results, ends the step without another attempt of any call and is returned,
-  the first final one in list order.
+- A final error of a call is saved after the results of that turn, ends the step without another attempt of any call and
+  is returned, the first final one in list order.
 - A panic in a call fails the turn, which drops the other calls and saves none.
 - Otherwise the ended calls are saved and a `Continue` after the policy's pause calls only the others, whose attempts so
   far the run keeps in `tries`. A turn in which no call ended fails, or, under a policy of the step's own
@@ -870,8 +870,9 @@ calls side by side in one turn, waits for all of them and commits once.
   reading the unchanged main journal through stable lookups and waiting also on main requests no closed main wait names.
   Replies then close only cleanup waits.
 - Only cleanup returning `Ok` after replaying every cleanup entry marks the run cancelled in its own turn.
-- A cancelling run ignores `Cancel`. Done, cancelled and failed runs ignore `Continue`, `Reply` and `Cancel` and refuse
-  a `Signal`.
+- A cancelling run ignores `Cancel`. Done, cancelled and failed runs ignore `Continue` and `Cancel` and refuse a
+  `Signal`. They ignore a `Reply` too, except that a failed run that can be [retried](#retry-of-a-failed-run) keeps it,
+  and that a pool's grant the run has no use for goes back to the pool.
 
 ##### The end of a run
 
@@ -880,6 +881,7 @@ calls side by side in one turn, waits for all of them and commits once.
   its text as the run's `failure`, marks the run cancelling and arms the cleanup in a turn that succeeds, and the
   cleanup then ends the run failed.
 - Cleanup code that fails the same way ends it failed at once.
+- Each of the two logs a warning with the run, the step and the reason, as its turn succeeds.
 - Refusals, apply failures, killed turns and panics leave the run in its phase (ADR 0080).
 - An ended run keeps the store time of the turn that ended it as `endedAt`, saved once and refused on a run that has not
   ended (ADR 0106).
@@ -889,15 +891,32 @@ An ended run ignores messages, with two exceptions:
 - The outcome is the first: a `Start` saves its caller's reply route (one caller per run) and acts as a public
   `Continue`. The turn that ends a run with a route arms a `Continue`, and that or any later `Continue` sends the
   `FlowOutcome` (`FlowDone`, `FlowCancelled` or `FlowFailed`) in a turn of its own, so a failed send leaves the run
-  ended (ADR 0081).
+  ended (ADR 0081). It is sent once per end.
 - The removal is the second: a flow's `keep` makes an ended run remove itself. Once its caller has the outcome (or the
   run ends without one) it sends itself a `Remove` due after the keep and saves `removesAt`, and the `Remove` stops the
   run with its children when due. A run a flow requested arms nothing (ADR 0101).
 
+##### Retry of a failed run
+
+A `Retry` runs a failed run again from where it failed, in a turn without flow code (ADR 0113).
+
+- With its failure, the run keeps whether its main code failed (`mainFailed`) and the step to go back to
+  (`failedStep`): the one whose error ended the main code, or the first of the failed steps right before an error of the
+  flow's own. Another error of the code names none.
+- The `Retry` cuts the main journal at that step, or keeps all of it, and so drops only failed steps. It clears the
+  failure, the end and the removal, counts `retries` and arms a `Continue`. The step is called again with its key and
+  all its attempts, and `may_have_run` is true.
+- A run refuses it for good, unchanged, when it has not failed, when it was cancelled, when its main code saved anything
+  but a failed step after its `failedStep`, and when its cleanup saved an entry. Without a `failedStep` nothing is cut,
+  and the code runs again over the whole journal.
+- The outcome goes to the caller again at the new end. An actor gets a second message; a flow, whose wait is decided,
+  ignores it.
+
 ##### Handles and the projection of runs
 
 `FlowHandle`, which `FlowRun::start` returns to code outside a turn, reads the run's state through `ActorCalls`, at once
-and then after 50 ms doubled up to 1 s, until the run ended or the caller's time ran out.
+and then after 50 ms doubled up to 1 s, until the run ended or the caller's time ran out. After its own `retry` it takes
+the failure it retried, told by its `retries` and `endedAt`, as not ended yet.
 
 `FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102) of the runs of the flow types a host names: one
 row per run with its type, status, failure, start, end (ADR 0106), open wait, parent and labels, filtered by type and

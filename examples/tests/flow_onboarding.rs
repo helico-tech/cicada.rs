@@ -133,7 +133,7 @@ async fn an_early_continue_does_not_shorten_the_sleep() {
 }
 
 /// A step that fails on every attempt ends the run failed after its cleanup (ADR 0080), with the step's error as the
-/// reason; its saved steps stay, and a `Continue` no longer resumes it: a new job needs a new run key.
+/// reason; its saved steps stay, and a `Continue` no longer resumes it, only a `FlowMsg::Retry` does.
 #[tokio::test(start_paused = true)]
 async fn a_step_that_fails_on_every_attempt_ends_the_run_failed_keeping_the_committed_ones() {
     let services = FakeServices::default();
