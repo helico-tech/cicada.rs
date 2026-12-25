@@ -142,6 +142,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   and the TypeScript worker.
 - Order (2026-12-25): F10, then F09, then F02. F09 writes the rules down that F10 still changes, and T06, the longest
   TypeScript task, waits for F09; F02 changes the files of K01, and S01 behind it can run beside T06.
+- F10 design: go. A wait that got a failed run counts as a failed step, so a retry of the parent goes back to it and the
+  child retries itself by the same rules; a deleted child starts again from its input. Asked for besides: a signal or a
+  permit behind a dropped wait is neither lost nor taken twice, and only waits are skipped on the way back.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
@@ -154,6 +157,13 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
+- A07, blocked on 2026-12-25 after its fifth review round, the limit. The code passed: every end of a collection now
+  says truthfully whether the log was cut. Since that round a cut log counts as collected, so its container is removed at
+  the end, and three texts still say that nothing is lost by the removal: the doc of `remove_on_end`
+  (`crates/cicada-containers/src/actor/mod.rs:578` in the branch), the changelog's entry on the removal, and "The container
+  actor removes a container at its end" in the upgrade guide. The fix is those three texts, and one more test case for a
+  cut that `give_up` reports. The branch is `task/A07` at `264d9acb`, its worktree `agent-a46a2e93aa15ffd73` is kept. The
+  question: a sixth round for that (recommended), or not? Nothing waits for it.
 - To know: the Docker VM has 16 GB since 2026-12-25 08:39. Home-manager still sets 8 for that profile, and its next
   switch writes that back into `~/.colima/default/colima.yaml`; the owner changes it there.
 - To know for the push and the release: since K04 the README and `docs/how-to/install.md` name the tag `v0.41.0`, as their
