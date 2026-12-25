@@ -183,6 +183,9 @@ Questions, blocked tasks, and what waits for a yes.
   question: a sixth round for that (recommended), or not? Nothing waits for it.
 - To know: the Docker VM has 16 GB since 2026-12-25 08:39. Home-manager still sets 8 for that profile, and its next
   switch writes that back into `~/.colima/default/colima.yaml`; the owner changes it there.
+- To know before you upgrade a project of your own to 0.41.0: with F02 `run` and `signal` are built-in commands, so a
+  binary that has a host command of either name is refused at the start, on every command line, `serve` included. The old
+  doc of `App::command` named "Factory's `run`". The cure is another name for that command; the upgrade guide says so.
 - To know for the push and the release: since K04 the README and `docs/how-to/install.md` name the tag `v0.41.0`, as their
   first example needs the macros of that version. They work once that release exists, so push `main` with the release,
   or shortly before it.
