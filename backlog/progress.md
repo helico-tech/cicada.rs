@@ -599,3 +599,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, T08. The TypeScript client starts, reads, signals, cancels and retries a flow run, and waits for its
   end, typed by the flow: `cicada.flow(signUp, "ada").start(…)`, `.result()`. The first task built by Sonnet; two
   rounds of fixes, the last on Opus.
+- 2026-12-25, gate with E2E on `d447720e` (F09, F02, T06, S01): red twice, neither time on the batch. The first run
+  compiled with two copies of `rustc` (see Machine). The second failed on one of 2,174 tests of `cicada`,
+  `projections_a_write_against_a_completion_leaves_no_lower_row` on PostgreSQL: "unexpected response from SSLRequest:
+  0x00", the fault of the forwarded port, on a connection that A30 does not cover. A41 does; the gate runs again.
