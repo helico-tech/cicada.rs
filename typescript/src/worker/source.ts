@@ -8,16 +8,17 @@ import {
   type CompleteResult,
   type Int64,
   type LeaseResult,
+  type RegisteredType,
   type RenewResult,
   requests,
   type TurnReport,
 } from "./leases.ts";
 
-/** What a type registers: the JSON Schemas of its state and of each message, and its version when it is not 1. */
+/**
+ * What a type registers: the JSON Schemas of its state and of each message, its version when it is not 1, and the state
+ * in which a message creates an actor, when it has one.
+ */
 export type Contract = wire.RegisterTypeRequest;
-
-/** A type as it is registered, with its hash. */
-export type RegisteredType = Required<wire.TypeView>;
 
 /** The registered types of a {@link TurnSource}, and whether it replaces their contracts. */
 export interface SourceTypes {

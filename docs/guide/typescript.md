@@ -126,7 +126,8 @@ The other options are `id`, `deliverAt` (a `Date` or ISO-8601 text), `correlatio
 milliseconds, a number with `ms`, `s`, `m`, `h` or `d`, or ISO-8601 such as `"PT30S"`. `retry` is about the actor's
 [handler](core.md#retry), not about the request.
 
-A send does not create its actor: a message to an absent one is a `NotFoundError`.
+A message to an actor that does not exist is a `NotFoundError`, unless its type has a
+[first state](core.md#create-an-actor): then the message creates the actor.
 
 ## Wait
 
@@ -169,7 +170,7 @@ else that goes wrong, throws. Every error is a `CicadaError`:
 
 | Error | When |
 | --- | --- |
-| `NotFoundError` | 404, for example a send to an absent actor or a wrong URL |
+| `NotFoundError` | 404, for example a send to an absent actor of a type without a first state, or a wrong URL |
 | `ConflictError` | 409, for example an id that another message has |
 | `InvalidError` | 400, 413 or 422: the node refused the request |
 | `UnauthorizedError` | 401 or 403: the token is absent, unknown or lacks the scope |
@@ -311,6 +312,7 @@ import { defineActor, PermanentFailure, t, Worker } from "@helico-tech/cicada/wo
 const tally = defineActor({
   type: "tally",
   state: t.object({ count: t.int() }),
+  createOnSend: { count: 0 },
   messages: {
     Add: t.object({ amount: t.int() }),
     Take: t.object({ amount: t.int() }),
@@ -332,6 +334,10 @@ const worker = new Worker({
 });
 await worker.run(shutdown.signal);
 ```
+
+`createOnSend` is optional: with it, the first message to a tally creates it with this state. Without it, a message to
+an actor that does not exist is refused, and you [create](core.md#create-an-actor) each one first. It is part of the
+contract, so [raise the version](#change-the-state-or-the-messages) when you add, change or remove it.
 
 [`t`](#describe-the-state-and-the-messages) describes the state and each message. The node checks every create and every
 send over HTTP with it; what a turn sends and creates is [checked elsewhere](#who-checks-a-value). In your handler
@@ -365,8 +371,8 @@ when the program starts, call `worker.register()` first. The node knows the type
 
 ```ts
 await worker.register();
-await cicada.create(tally.ref("shop"), { count: 0 });
-await cicada.send(tally.ref("shop"), "Add", { amount: 5 }); // "Add" and its payload are checked by the compiler
+// Creates the tally "shop", then adds. "Add" and its payload are checked by the compiler
+await cicada.send(tally.ref("shop"), "Add", { amount: 5 });
 ```
 
 ### Describe the state and the messages
@@ -490,8 +496,9 @@ The calls copy the value you give, so you can change and use the object again. A
 `PermanentFailure` at once: a `NaN`, `undefined`, a wrong address, a second create of an actor with another pin, or a
 value that does not fit the definition of its target. The message then fails without a retry, as a retry would meet the
 same value and repeat your calls to other services. Catch the error if the turn can go on without that call. What only
-the node can see shows after the handler has returned: a send to an actor that does not exist, or a create of a type
-that nobody registered, fails the message too.
+the node can see shows after the handler has returned: a send to an actor that does not exist fails the message
+too, unless its type has a [first state](core.md#create-an-actor), and so does a create of a type that nobody
+registered.
 
 A handler can run more than once for one message, for example when the worker is killed. So give `turn.message.id` to a
 service that must do something once. To read other actors, use the [client](#the-calls) in the handler.
@@ -633,10 +640,10 @@ end first, as at a stop, which can take 45 seconds; `log` gets the error at once
 
 ### Change the state or the messages
 
-The first registration of a type fixes its contract: the schemas of its state and messages. On a node that runs with
-`serve`, a worker with other schemas does not start, and its error names the type. When your new handler still reads
-the old states and messages, raise the version: `defineActor({ type: "tally", version: 2, … })`. The new contract then
-replaces the old one, and `run` of a worker with the old one throws. Otherwise use another name.
+The first registration of a type fixes its contract: the schemas of its state and messages, and `createOnSend`. On a
+node that runs with `serve`, a worker with other schemas does not start, and its error names the type. When your new
+handler still reads the old states and messages, raise the version: `defineActor({ type: "tally", version: 2, … })`. The
+new contract then replaces the old one, and `run` of a worker with the old one throws. Otherwise use another name.
 [Changing a contract](../operations.md#changing-a-contract) has the rules.
 
 [ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for flows in TypeScript.

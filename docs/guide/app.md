@@ -353,7 +353,8 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 - **What a worker token can do.** Workers have trusted write authority
   ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
   reading their state and messages, registers contracts, and creates and sends to any type, the ready-made actors
-  included, so on a server that hosts the container actor it starts containers. The scope keeps workers off the admin
+  included, so on a server that hosts the container actor it starts containers. A send alone creates an actor too, when
+  its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin
   and read routes (delete, cancel, purge, the listings, `/changes`), not off the data.
 - **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
   (`urn:cicada:problem:unauthorized`); a worker token on another route is `403` (`urn:cicada:problem:forbidden`).
@@ -653,6 +654,11 @@ message 0b6f… done
 
 - **`--create[=STATE]`** creates the actor when it does not exist, with the state `{}` unless you give one. An actor
   that exists keeps its state. A message that the server refuses, such as one of an unknown type, creates nothing.
+  - A type with [`create_on_send`](core.md#create-an-actor) needs no `--create`: the message creates the actor with the
+    first state of the type. With `--create` the actor starts with the state you give, or `{}`.
+  - For such a type the command creates the actor before it sends. So the actor stays when the server then refuses the
+    payload, or answers a repeated `--id`. A state that the type does not take fails the command, also when the actor
+    exists.
 - **`--wait[=DURATION]`** waits until the message has an outcome, for at most 30 s unless you give a time (`5s`,
   `PT5S`). A message that ends `done` exits 0. One that ends otherwise exits 1 with the reason:
   `error: message ID failed: …`. So does one that is not finished in time: `error: timed out after 5s: message ID is

@@ -90,6 +90,35 @@ impl Actor for AccountActor {
     }
 }
 
+/// type `savings`: a message creates an account with 100.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Savings {
+    name: String,
+}
+
+impl ActorRef for Savings {
+    const TYPE: &'static str = "savings";
+    type Message = AccountMsg;
+}
+
+struct SavingsActor;
+
+impl Actor for SavingsActor {
+    type Ref = Savings;
+    type State = AccountState;
+
+    fn create_on_send() -> Option<AccountState> {
+        Some(AccountState { balance: 100 })
+    }
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: AccountMsg) -> HandlerResult {
+        if let AccountMsg::Deposit { amount } = message {
+            turn.state_mut().balance += amount;
+        }
+        Ok(())
+    }
+}
+
 /// type `maintenance.cleanup`, key `_`: a singleton that keeps no data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Cleanup;
@@ -418,6 +447,34 @@ async fn a_send_that_creates_leaves_an_existing_actor_alone() {
     let empty = json(&s, &["send", "account/other", "--type", "Deposit", "--payload", r#"{"amount":5}"#, "--create"]);
     assert_eq!(empty.await["created"], true);
     assert_eq!(json(&s, &create).await["created"], false);
+}
+
+/// ADR 0118: a message alone creates an actor of a type with a first state. A state given with `--create` still is the
+/// one the actor starts with, an actor that exists keeps its own, and a message of an unknown type creates nothing.
+#[tokio::test]
+async fn a_state_given_with_a_send_goes_before_the_first_state_of_the_type() {
+    let s = server_hosting(|node| node.host(SavingsActor), |app| app).await;
+    let send = async |name: &str, create: &[&str]| {
+        let deposit = ["send", name, "--type", "Deposit", "--payload", r#"{"amount":5}"#, "--wait"];
+        cicada(&s, &[&deposit[..], create].concat()).await
+    };
+    let balance = async |name: &str| json(&s, &["get", "actor", name]).await["state"]["balance"].clone();
+
+    let given = send("savings/given", &[r#"--create={"balance":1}"#]).await;
+    assert_eq!(balance("savings/given").await, 6, "{given}");
+    assert!(given.starts_with("actor savings/given created\nmessage "), "{given}");
+    let again = send("savings/given", &[r#"--create={"balance":50}"#]).await;
+    assert!(again.starts_with("message "), "{again}");
+    assert_eq!(balance("savings/given").await, 11, "the state is left alone");
+
+    send("savings/empty", &["--create"]).await;
+    assert_eq!(balance("savings/empty").await, 5, "without a value the state is {{}}");
+    send("savings/plain", &[]).await;
+    assert_eq!(balance("savings/plain").await, 105, "without --create the first state of the type");
+
+    let refused = cicada_fails(&s, &["send", "savings/new", "--type", "Nope", "--create"]).await;
+    assert!(refused.starts_with("422 "), "{refused}");
+    assert_eq!(cicada_fails(&s, &["get", "actor", "savings/new"]).await, "actor savings/new not found");
 }
 
 /// A message id may hold any character but NUL. Human output shows its control characters escaped, so that the id

@@ -1213,6 +1213,40 @@ async fn a_type_registered_over_http_answers_its_view_and_gates_creates_and_send
     assert_eq!(get_json(&app, &format!("/messages/{id}")).await["status"], "pending", "it waits for a host");
 }
 
+/// ADR 0118: a worker registers the first state with its schemas, and a send to an absent actor is then accepted.
+#[tokio::test(start_paused = true)]
+async fn a_send_creates_the_absent_actor_of_a_type_registered_with_a_first_state() {
+    let app = bare(memory_store()).await;
+    let with = |state: &str| format!("{}, \"createOnSend\": {state}}}", COUNTER_SCHEMAS.strip_suffix('}').unwrap());
+    let mismatch = put(&app, "/types/counter", &with(r#"{"total": "x"}"#)).await;
+    assert_problem(&mismatch, 422, pt::INVALID_CONTRACT);
+    let deep = format!("{}1{}", "[".repeat(65), "]".repeat(65));
+    assert_problem(
+        &put(&app, "/types/counter", &with(&format!(r#"{{"x": {deep}}}"#))).await,
+        422,
+        pt::INVALID_CONTRACT,
+    );
+    let view = put(&app, "/types/counter", &with(r#"{"total": 3}"#)).await.json();
+    assert_eq!(view["createOnSend"], json!({"total": 3}));
+    assert_ne!(view["hash"], hash_of("counter", COUNTER_SCHEMAS), "the first state counts in the hash");
+    assert_eq!(get_json(&app, "/types/counter").await, view);
+
+    let add = |n: &str| format!(r#"{{"type": "Add", "payload": {{"n": {n}}}}}"#);
+    let refused = post(&app, "/actors/counter/a/messages", &add("\"x\"")).await;
+    assert_problem(&refused, 422, pt::INVALID_PAYLOAD);
+    let unknown = post(&app, "/actors/counter/a/messages", r#"{"type": "Nope", "payload": {}}"#).await;
+    assert_problem(&unknown, 422, pt::UNKNOWN_MESSAGE_TYPE);
+    absent(&app, "/actors/counter/a").await;
+    assert_eq!(post(&app, "/actors/counter/a/messages", &add("1")).await.status, StatusCode::ACCEPTED);
+    assert_eq!(get_json(&app, "/actors/counter/a").await["state"], json!({"total": 3}));
+
+    // `null` is none: the type is as one registered without the field.
+    let plain = put(&app, "/types/plain", &with("null")).await.json();
+    assert!(plain.get("createOnSend").is_none(), "{plain}");
+    assert_eq!(plain["hash"], hash_of("plain", COUNTER_SCHEMAS));
+    assert_problem(&post(&app, "/actors/plain/a/messages", &add("1")).await, 404, pt::NO_SUCH_INSTANCE);
+}
+
 /// Scenario: A malformed request.
 #[tokio::test(start_paused = true)]
 async fn a_malformed_registration_is_a_bad_request() {

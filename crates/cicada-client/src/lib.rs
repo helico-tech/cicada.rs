@@ -204,13 +204,14 @@ impl fmt::Debug for ActorClient {
 }
 
 /// The body of `PUT /types/{name}` for `contract`: its schemas, and its versions only when they are not 1 and 0, so a
-/// server before 0.34.0 takes a contract at the defaults.
+/// server before 0.34.0 takes a contract at the defaults, and its first state only when it has one.
 pub(crate) fn register_request(contract: &Contract) -> RegisterTypeRequest {
     RegisterTypeRequest {
         state: contract.state_schema().clone(),
         messages: contract.message_schemas().clone(),
         version: Some(contract.version()).filter(|v| *v != 1),
         base_version: Some(contract.base_version()).filter(|v| *v != 0),
+        create_on_send: contract.create_on_send().cloned(),
     }
 }
 impl ActorClient {
@@ -416,10 +417,11 @@ impl ActorClient {
     /// Sends a message given as type name and JSON payload (`POST /actors/{path}/messages`), for callers without the
     /// message types. Retried with the same id on transport errors and `503` (see the crate documentation); the
     /// policies of `options` are ignored when the id was already accepted. Errors: `404 no-such-type` when no
-    /// registered type matches `to`, `404 no-such-instance` when its type is registered and the instance does not
-    /// exist, `422` for an unknown type name, a payload that does not match the registered schema of its message type,
-    /// or (on a node hosting the type) a payload that cannot be decoded, `409` when the id was accepted for another
-    /// message, `400` for an invalid envelope.
+    /// registered type matches `to`, `404 no-such-instance` when its type is registered, has no first state
+    /// ([`Actor::create_on_send`](cicada::Actor::create_on_send)) and the instance does not exist, `422` for an unknown
+    /// type name, a payload that does not match the registered schema of its message type, or (on a node hosting the
+    /// type) a payload that cannot be decoded, `409` when the id was accepted for another message, `400` for an invalid
+    /// envelope.
     pub async fn send_message(
         &self,
         to: &ActorAddress,
@@ -661,8 +663,10 @@ impl ActorClient {
 
     /// Sends a failed or cancelled message again as a new message with a new id (`POST /messages/{id}/retry`), or `None`
     /// when `id` is unknown or past retention. Other refusals are [`ClientError::Api`]: `404 no-such-instance` when the
-    /// target is gone, `409 message-not-retryable` for a pending, running, done or purged message, and for one whose
-    /// payload is nested deeper than 64 levels (stored before 0.16.0, or a `Failed` about a payload at the limit).
+    /// target is gone and its type has no first state
+    /// ([`Actor::create_on_send`](cicada::Actor::create_on_send); with one, the retry creates the target),
+    /// `409 message-not-retryable` for a pending, running, done or purged message, and for one whose payload is nested
+    /// deeper than 64 levels (stored before 0.16.0, or a `Failed` about a payload at the limit).
     pub async fn retry(&self, id: &MessageId) -> ClientResult<Option<SendReceipt>> {
         let url = self.url(&format!("{}/retry", message_path(id)?), &[])?;
         let answer = self.call(Method::POST, url, None).await?;

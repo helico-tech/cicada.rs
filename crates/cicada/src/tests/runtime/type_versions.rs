@@ -15,7 +15,7 @@ use super::common::*;
 use crate::actor::contract_of;
 use crate::address::TypeName;
 use crate::prelude::*;
-use crate::runtime::{CreateActorResult, LeaseTurnsResult, SendResult, StartProblem, Worker, WorkerConfig};
+use crate::runtime::{CreateActorResult, LeaseTurnsResult, OpError, SendResult, StartProblem, Worker, WorkerConfig};
 use crate::store::{NodeId, OutcomeStatus};
 
 /// type `billing.invoice`, key `{id}`.
@@ -697,4 +697,80 @@ async fn a_turn_on_a_host_whose_type_was_replaced_creates_what_only_the_new_cont
         assert_eq!(ended.status, OutcomeStatus::Done, "remote {remote}: {:?}", ended.error);
         assert_eq!(bill_state(&b, "x").await, json!({"total": 1, "due": "soon"}), "remote {remote}");
     }
+}
+
+/// [`BillV1`] with a first state.
+struct FirstV1;
+
+impl Actor for FirstV1 {
+    type Ref = BillV1Ref;
+    type State = BillV1State;
+
+    fn create_on_send() -> Option<BillV1State> {
+        Some(BillV1State { total: 1 })
+    }
+
+    async fn handle(&self, _: &mut Turn<Self>, _: BillV1Msg) -> HandlerResult {
+        Ok(())
+    }
+}
+
+/// [`BillV2`] with another first state.
+struct FirstV2;
+
+impl Actor for FirstV2 {
+    type Ref = BillV2Ref;
+    type State = BillV2State;
+    const VERSION: u32 = 2;
+
+    fn create_on_send() -> Option<BillV2State> {
+        Some(BillV2State { total: 2, ..BillV2State::default() })
+    }
+
+    async fn handle(&self, _: &mut Turn<Self>, _: BillV2Msg) -> HandlerResult {
+        Ok(())
+    }
+}
+
+/// Sends `Void` to the bill whose name it gets, by its raw address.
+struct Voider;
+
+impl Actor for Voider {
+    type Ref = Maker;
+    type State = NoState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: MakerMsg) -> HandlerResult {
+        let MakerMsg::Make { name } = message;
+        turn.send_raw(&bill(&name), "Void", json!({}), SendOptions::new()).await?;
+        Ok(())
+    }
+}
+
+/// ADR 0118 and ADR 0121: a host refuses an address its ref cannot read for a message that would create the actor, but
+/// only while its contract is the registered one. After a replace such a message passes, from outside and from a turn,
+/// and creates the actor with the first state of the registered contract.
+#[tokio::test(start_paused = true)]
+async fn a_message_through_a_replaced_host_creates_the_actor_with_the_new_first_state() {
+    let store = virtual_store();
+    let a = node(store.clone(), "node-a").host(FirstV1).host(Voider).build();
+    a.initialize().await.unwrap();
+    let add = async |name: &str| a.send_message(&bill(name), "Add", json!({"amount": 1}), SendOptions::new()).await;
+    let refused = add("x").await;
+    assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("bill/x")), "{refused:?}");
+    accepted(add("1").await.unwrap());
+    assert_eq!(bill_state(&a, "1").await, json!({"total": 1}));
+
+    let b = node(store, "node-b").host(FirstV2).build();
+    b.initialize().await.unwrap();
+    accepted(add("x").await.unwrap());
+    let second = json!({"total": 2, "due": null, "voids": 0});
+    assert_eq!(bill_state(&a, "x").await, second);
+
+    let voider = Maker { id: "v".to_owned() };
+    a.create(&voider, &NoState {}).await.unwrap();
+    let sent = accepted(a.send(&voider, MakerMsg::Make { name: "y".to_owned() }).await.unwrap());
+    assert_eq!(a.run_due_turns(10).await.unwrap(), 1);
+    let ended = a.outcome(&sent.id).await.unwrap().expect("an outcome");
+    assert_eq!(ended.status, OutcomeStatus::Done, "{:?}", ended.error);
+    assert_eq!(bill_state(&a, "y").await, second);
 }

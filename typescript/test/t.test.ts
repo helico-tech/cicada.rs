@@ -212,6 +212,37 @@ test("the hash of a contract stays when lines move, and never changes for the sa
   assert.equal(one, "sha256:6e9cf21c08ec319fd4fcc80e527c8842b7884e7a4f4f36f9cbce13ec1a7a511c");
 });
 
+test("the state in which a message creates an actor is checked, and is in the contract and its hash", async () => {
+  const define = (createOnSend?: { total: number; note?: string }) =>
+    defineActor({
+      type: "tally",
+      state: t.object({ total: t.int(), note: t.optional(t.string()) }),
+      ...(createOnSend !== undefined && { createOnSend }),
+      messages: { Add: t.object({}) },
+      handle() {},
+    }).contract;
+  const given = { total: 0 };
+  const { createOnSend, ...rest } = define(given);
+  given.total = 9;
+  assert.deepEqual(createOnSend, { total: 0 }, "a copy");
+  assert.deepEqual(rest, define());
+  assert.equal("createOnSend" in define(), false);
+  assert.throws(() => define({ total: 1.5 }), { message: /^createOnSend: total: / });
+  assert.throws(() => define(null as never), { message: "createOnSend: the state of an actor cannot be null" });
+
+  const contract = { type: "sync", state: {}, messages: { Run: { type: "object" } } };
+  const first = { total: 0, description: "x", ratio: 1.5 };
+  // The same hash is in the test of `contract.rs`.
+  assert.equal(
+    await contractHash(JSON.stringify({ ...contract, createOnSend: first })),
+    "sha256:b4fe4201c27f3f57992d55ee423827e588e49ef7ac88e4de63c359327b208a7b",
+  );
+  assert.equal(
+    await contractHash(JSON.stringify({ ...contract, createOnSend: null })),
+    await contractHash(JSON.stringify(contract)),
+  );
+});
+
 test("the conformance type built with t has its shape, and not its hash", async () => {
   const { app } = JSON.parse(readFileSync(new URL("../../fixtures/worker.json", import.meta.url), "utf8"));
   const fixture = JSON.parse(app.contract);

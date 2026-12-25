@@ -62,6 +62,7 @@ mod chain;
 mod changes;
 mod children;
 mod control;
+mod create_on_send;
 mod env;
 mod fixture;
 mod label_filter;
@@ -90,6 +91,7 @@ pub mod cases {
     pub use super::changes::*;
     pub use super::children::*;
     pub use super::control::*;
+    pub use super::create_on_send::*;
     pub use super::label_filter::*;
     pub use super::labels::*;
     pub use super::last_turn::*;
@@ -118,6 +120,18 @@ pub fn runtime() -> tokio::runtime::Runtime {
 macro_rules! for_each_case {
     ($callback:ident ! ($($args:tt)*)) => {
         $callback!($($args)* ;
+            // create_on_send.rs
+            create_on_send_creates_the_absent_instance_and_delivers,
+            create_on_send_a_delayed_send_creates_at_once,
+            create_on_send_concurrent_sends_create_one_instance_and_keep_every_message,
+            create_on_send_a_repeated_id_creates_nothing_and_a_new_one_starts_a_new_life,
+            create_on_send_a_refused_message_creates_nothing,
+            create_on_send_a_commit_creates_the_targets_of_its_sends,
+            create_on_send_a_commit_that_deletes_and_sends_starts_a_new_life,
+            create_on_send_every_created_instance_has_a_life_of_its_own,
+            create_on_send_commits_and_sends_race_to_one_instance,
+            create_on_send_a_retry_creates_the_absent_instance,
+            create_on_send_the_change_feed_reports_the_created_instance,
             // s1_to_s10.rs
             registry_register_is_idempotent_and_types_are_listed_by_name,
             registry_same_name_with_a_different_contract_hash_conflicts,
@@ -449,6 +463,7 @@ fn every_case_is_generated() {
         include_str!("changes.rs"),
         include_str!("children.rs"),
         include_str!("control.rs"),
+        include_str!("create_on_send.rs"),
         include_str!("label_filter.rs"),
         include_str!("labels.rs"),
         include_str!("last_turn.rs"),

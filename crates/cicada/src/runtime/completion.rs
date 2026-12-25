@@ -417,7 +417,8 @@ pub(crate) fn prepare(
 
 /// How the store turned a commit down, with nothing applied and the lease still held.
 pub(crate) enum Refusal<'a> {
-    /// It rejected the commit: an absent target, an id in use, a create of an unregistered type.
+    /// It rejected the commit: an absent target of a type without a first state, an id in use, a create of an
+    /// unregistered type.
     Rejected(&'a str),
     /// It refused its data ([`StoreError::Invalid`](crate::store::StoreError::Invalid)).
     Invalid(&'a str),

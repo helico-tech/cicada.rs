@@ -34,7 +34,8 @@ pub enum ActorApiError {
     /// No registered type matches the address: the type is not registered.
     #[error("no such type: {0}")]
     NoSuchType(String),
-    /// The target instance does not exist (its type is registered).
+    /// The target instance does not exist (its type is registered), and, for a send, its type has no first state
+    /// ([`Actor::create_on_send`](crate::Actor::create_on_send)).
     #[error("no such instance: {0}")]
     NoSuchInstance(String),
     /// The request is malformed or refused by a check (payload, schema, limits, a repeated id for another message): the
@@ -108,6 +109,8 @@ pub trait ActorCalls: Send + Sync {
 
     /// Sends a message of `message_type` with `payload` to `to`. A send that repeats an accepted id is a receipt with
     /// [`duplicate`](SendReceipt::duplicate) set; the same id for another target or message type is `Invalid`.
+    /// An actor that does not exist is `NoSuchInstance`, or is created first when its type has a first state
+    /// ([`Actor::create_on_send`](crate::Actor::create_on_send)).
     async fn send_message(
         &self,
         to: &ActorAddress,

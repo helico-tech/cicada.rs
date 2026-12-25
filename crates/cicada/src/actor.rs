@@ -17,6 +17,7 @@ use crate::address::{ActorAddress, ActorRef, RefBinding, TypeName};
 use crate::contract::Contract;
 use crate::message::{self, FamilyInfo};
 use crate::runtime::effects::EffectBuffer;
+use crate::runtime::limits;
 use crate::runtime::resolver::TypeResolver;
 use crate::schema;
 use crate::store::Claim;
@@ -98,6 +99,26 @@ pub trait Actor: Send + Sync + Sized + 'static {
 
     /// The version of what Cicada writes into the type, such as a flow's journal, 0 to 2³¹−1. A host leaves it at 0.
     const BASE_VERSION: u32 = 0;
+
+    /// The state in which a message creates an instance that does not exist yet (ADR 0118). `None`, the default: such a
+    /// message is refused, and every instance is created explicitly.
+    ///
+    /// ```ignore
+    /// fn create_on_send() -> Option<CounterState> {
+    ///     Some(CounterState::default())
+    /// }
+    /// ```
+    ///
+    /// It applies to every message, from a node, a turn, HTTP or an operator's retry, and the create and the message
+    /// are one transaction. The new actor is independent and has no pin and no labels; an explicit create gives it
+    /// another state, a parent, a pin or labels. An actor that was deleted, or that stopped, starts a new life at the
+    /// next message, so leave this out for a type that ends itself and can still get late messages.
+    ///
+    /// The state is part of the type's contract: return the same value at every call, without a clock or a random id.
+    /// Adding, changing or removing it changes the contract, so it needs a higher [`Self::VERSION`].
+    fn create_on_send() -> Option<Self::State> {
+        None
+    }
 
     /// Handles one message. Everything the handler does through `turn` is buffered and committed atomically when it
     /// returns `Ok`; an `Err` discards it and fails the message (retried under its retry policy unless permanent).
@@ -205,10 +226,12 @@ fn analyse<A: Actor>() -> Result<Analysis<A>, Vec<String>> {
     let binding = RefBinding::<A::Ref>::new().map_err(|e| problems.push(format!("Ref: {e}"))).ok();
     let family = FamilyInfo::of::<MessageOf<A>>().map_err(|e| problems.push(format!("Messages: {e}"))).ok();
     let state = schema::root_schema::<A::State>();
+    let first_state = first_state::<A>().map_err(|e| problems.push(format!("create_on_send: {e}"))).ok().flatten();
     match (binding, family) {
         (Some(binding), Some(family)) if problems.is_empty() => {
             let contract = Arc::new(
                 Contract::new(binding.type_name().clone(), state, family.schemas.clone())
+                    .with_create_on_send(first_state)
                     .versioned(A::VERSION, A::BASE_VERSION),
             );
             let watch_problem = crate::watch::watcher_problem(&contract);
@@ -216,6 +239,24 @@ fn analyse<A: Actor>() -> Result<Analysis<A>, Vec<String>> {
         }
         _ => Err(problems),
     }
+}
+
+/// The encoded state of [`Actor::create_on_send`], or why no instance could be created with it.
+fn first_state<A: Actor>() -> Result<Option<Value>, String> {
+    let encoded = || {
+        A::create_on_send()
+            .map(|state| serde_json::to_value(state).map_err(|e| format!("The state cannot be encoded: {e}")))
+            .transpose()
+    };
+    let Some(state) = encoded()? else { return Ok(None) };
+    limits::check_first_state(&state)?;
+    decode_state::<A::State>(&state).map_err(|e| format!("The state cannot be decoded again: {e}"))?;
+    if encoded()?.as_ref() != Some(&state) {
+        return Err(
+            "Two calls gave different states; the state must not depend on a clock or a random value".to_owned()
+        );
+    }
+    Ok(Some(state))
 }
 
 impl<A: Actor> HostedActor for Hosted<A> {

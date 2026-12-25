@@ -34,7 +34,7 @@ A missing heading is a reason to inspect that version, not evidence that an API 
 
 ## Rules that prevent expensive mistakes
 
-- Create actors before sending. Sending does not create them.
+- Create actors before sending, unless their type has `create_on_send`: then the first message creates them.
 - Buffer effects through Turn; external calls need idempotency keys because execution can repeat.
 - The sender chooses handler retry; crash recovery and claim limits are separate mechanisms.
 - Check contract snapshots and old state samples before changing a public type. A Rust-compatible change can change its hash.

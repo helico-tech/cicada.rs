@@ -36,6 +36,11 @@ Forwarded deliveries get new ids and the forwarding actor as sender. Put reply a
 A submission’s retry policy governs the forwarding turn; the target’s policy is a separate setting.
 Target retries do not pass through a limiter, debouncer or batcher again.
 
+**A target that is gone.** This guide says in many places that a target, holder or caller that is gone or missing
+rejects a commit or fails a message. That holds for a type without [`create_on_send`](core.md#create-an-actor). With it
+the message creates the actor again and nothing fails: a topic, for example, then keeps a deleted subscriber until you
+unsubscribe it.
+
 **Headers of a request.** With a `CopyHeaders` observer on the node, an answer sent in the request's own turn carries
 the request's headers anyway. The permit pool, the placement pool and the job graph also answer in later turns, caused
 by another caller's message: a grant in another session's `Release`, a `gone` from an operator, job B's `JobStart` in
@@ -1794,7 +1799,7 @@ intact; design business-failure reporting and recovery explicitly.
 | Self-target, conversion/encoding error, a caught conversion panic, or a pin or label on a target the send does not create | Permanently refused |
 | Unregistered type, unsupported message, initial state that is null, contains NUL or exceeds depth limits, a pin over 200 characters or with a NUL, or a label beyond its bounds—even for an existing target | Permanently refused by raw-operation checks |
 | Registry read fails | Cause `node`; retried by the flow's policy |
-| Missing target, or child create collides with an actor having another parent or none | Commit rejected, cause `commit`; fix the target and send a public Continue |
+| Missing target of a type without [`create_on_send`](core.md#create-an-actor), or child create collides with an actor having another parent or none | Commit rejected, cause `commit`; fix the target and send a public Continue |
 
 A failed turn commits no create, message or entry. After a rejected commit, public Continue attempts the send afresh
 with a new message id. [Flow tests](../../crates/cicada-actors/tests/flow.rs) cover atomicity, replay and recovery.
@@ -1855,9 +1860,10 @@ both callers and the target. The send checks the reply type name against the cal
 with `TurnError::SendRejected` when it is missing; a reply value without a message type tag is `TurnError::Invalid`.
 
 **Reply from a self-message when the caller may be gone.** A reply commits with the target's turn, and its recipient
-must exist at commit. When the caller may be gone by then, deleted or a session that ended, a reply in the turn that
-does the work fails that whole turn with the cause `commit`, and its work is lost with it. Save the result instead,
-send yourself a message that carries the route, and reply from that message's turn:
+must exist at commit, unless its type has [`create_on_send`](core.md#create-an-actor). When the caller may be gone by
+then, deleted or a session that ended, a reply in the turn that does the work fails that whole turn with the cause
+`commit`, and its work is lost with it. Save the result instead, send yourself a message that carries the route, and
+reply from that message's turn:
 
 <!-- doctest
 # use cicada::prelude::*;

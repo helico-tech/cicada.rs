@@ -18,15 +18,18 @@ pub struct ContractError(String);
 ///
 /// Its JSON form ([`Self::to_json`]) is what the TypeRegistry stores and `GET /types` serves:
 /// `{"type": "sync", "state": {...}, "messages": {"FetchPage": {...}, "Run": {...}}}`, with `"version"` when the
-/// version is not 1 and `"baseVersion"` when the base version is not 0 (ADR 0100).
+/// version is not 1 and `"baseVersion"` when the base version is not 0 (ADR 0100), and with `"createOnSend"` when a
+/// message creates an absent instance (ADR 0118).
 /// It keeps the schemas' `description`s (doc comments). [`Self::hash`] is the SHA-256 of the canonical JSON without
 /// them (ADR 0017), so a doc comment change keeps the hash; two nodes registering the same name must produce the same
-/// hash. A contract at version 1 and base version 0 keeps the hash it had before versions existed.
+/// hash. A contract at version 1 and base version 0 keeps the hash it had before versions existed, and one without a
+/// first state the hash it had before those existed.
 #[derive(Debug, Clone)]
 pub struct Contract {
     type_name: TypeName,
     state_schema: Value,
     message_schemas: BTreeMap<String, Value>,
+    create_on_send: Option<Value>,
     version: u32,
     base_version: u32,
     hash: String,
@@ -48,10 +51,18 @@ pub(crate) fn check_versions(version: u32, base_version: u32) -> Result<(), Stri
 }
 
 impl Contract {
-    /// A contract of `type_name` with the given schemas, at version 1 and base version 0.
+    /// A contract of `type_name` with the given schemas, at version 1 and base version 0, whose instances are only
+    /// created explicitly.
     pub fn new(type_name: TypeName, state_schema: Value, message_schemas: BTreeMap<String, Value>) -> Self {
-        let mut contract =
-            Self { type_name, state_schema, message_schemas, version: 1, base_version: 0, hash: String::new() };
+        let mut contract = Self {
+            type_name,
+            state_schema,
+            message_schemas,
+            create_on_send: None,
+            version: 1,
+            base_version: 0,
+            hash: String::new(),
+        };
         contract.hash = canonical_sha256(&contract.hash_input());
         contract
     }
@@ -61,6 +72,14 @@ impl Contract {
     pub fn versioned(mut self, version: u32, base_version: u32) -> Self {
         self.version = version;
         self.base_version = base_version;
+        self.hash = canonical_sha256(&self.hash_input());
+        self
+    }
+
+    /// This contract with the state in which a message to an absent instance creates it, or without one (`None` and
+    /// JSON `null`), and with the hash of that form (ADR 0118).
+    pub fn with_create_on_send(mut self, state: Option<Value>) -> Self {
+        self.create_on_send = state.filter(|s| !s.is_null());
         self.hash = canonical_sha256(&self.hash_input());
         self
     }
@@ -109,6 +128,13 @@ impl Contract {
         self.base_version
     }
 
+    /// The state in which a message to an absent instance creates it
+    /// ([`Actor::create_on_send`](crate::Actor::create_on_send)); `None` for a type whose instances are only created
+    /// explicitly.
+    pub fn create_on_send(&self) -> Option<&Value> {
+        self.create_on_send.as_ref()
+    }
+
     /// The stable hash: `sha256:` + hex of the canonical JSON, with the schemas' descriptions left out.
     pub fn hash(&self) -> &str {
         &self.hash
@@ -127,6 +153,9 @@ impl Contract {
         if self.base_version != 0 {
             json["baseVersion"] = json!(self.base_version);
         }
+        if let Some(state) = &self.create_on_send {
+            json["createOnSend"] = state.clone();
+        }
         json
     }
 
@@ -143,8 +172,8 @@ impl Contract {
 
     /// Parses a contract from its JSON form. A contract without a state schema (`state` absent or `null`) is refused.
     /// An absent `version` reads as 1 and an absent `baseVersion` as 0; one that is not a whole number from 0 to
-    /// 2³²−1 is refused. A `key` entry, which an earlier version wrote, is ignored, so such a contract reads as the
-    /// same contract.
+    /// 2³²−1 is refused. An absent or `null` `createOnSend` reads as none. A `key` entry, which an earlier version
+    /// wrote, is ignored, so such a contract reads as the same contract.
     pub fn from_json(json: &Value) -> Result<Self, ContractError> {
         let not = |why: &str| ContractError(format!("Not a contract: {why}"));
         let o = json.as_object().ok_or_else(|| not("not an object"))?;
@@ -166,7 +195,9 @@ impl Contract {
             Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| not(&format!("bad {key}"))),
         };
         let (version, base_version) = (number("version", 1)?, number("baseVersion", 0)?);
-        Ok(Self::new(type_name, state_schema, messages).versioned(version, base_version))
+        Ok(Self::new(type_name, state_schema, messages)
+            .with_create_on_send(o.get("createOnSend").cloned())
+            .versioned(version, base_version))
     }
 
     /// Parses the contract of a registry entry, keeping its registered hash.
@@ -300,6 +331,35 @@ mod tests {
             json["version"] = bad.clone();
             assert_eq!(Contract::from_json(&json).unwrap_err().to_string(), "Not a contract: bad version", "{bad}");
         }
+    }
+
+    /// ADR 0118.
+    #[test]
+    fn a_first_state_is_in_the_json_form_and_the_hash_only_when_there_is_one() {
+        let c = contract(json!({}), json!({"type": "object"}));
+        for none in [None, Some(Value::Null)] {
+            let same = c.clone().with_create_on_send(none);
+            assert_eq!((same.hash(), same.to_json()), (c.hash(), c.to_json()));
+        }
+        // A property named `description` in the state is data: it counts.
+        let states = [json!({}), json!({"total": 0}), json!({"total": 0, "description": ""})];
+        let hashes: std::collections::BTreeSet<String> =
+            states.iter().map(|s| c.clone().with_create_on_send(Some(s.clone())).hash().to_owned()).collect();
+        assert!(hashes.len() == 3 && !hashes.contains(c.hash()), "{hashes:?}");
+
+        let shared = json!({"total": 0, "description": "x", "ratio": 1.5});
+        // The same hash is in the test of `typescript/test/t.test.ts`.
+        let hash = "sha256:b4fe4201c27f3f57992d55ee423827e588e49ef7ac88e4de63c359327b208a7b";
+        assert_eq!(c.clone().with_create_on_send(Some(shared)).hash(), hash);
+
+        let with = c.clone().versioned(2, 0).with_create_on_send(Some(states[1].clone()));
+        assert_eq!(with.hash(), c.clone().with_create_on_send(Some(states[1].clone())).versioned(2, 0).hash());
+        assert_eq!(with.to_json()["createOnSend"], states[1]);
+        let read = Contract::from_json(&with.to_json()).unwrap();
+        assert_eq!((read.create_on_send(), read.hash()), (Some(&states[1]), with.hash()));
+        let mut null = c.to_json();
+        null["createOnSend"] = Value::Null;
+        assert_eq!(Contract::from_json(&null).unwrap().hash(), c.hash());
     }
 
     #[test]

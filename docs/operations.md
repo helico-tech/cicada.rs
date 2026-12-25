@@ -192,7 +192,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |
 | `claim limit: N lost claims` | Node crashes, pauses, blocked handlers, uncertain commits | Fix cause, then retry selected messages |
 | Failures under a type | `cicada stats --prefix TYPE/` for the count still visible (`-` or `null` when an older server omits it); `cicada get outcomes --status failed --prefix TYPE/` for each one | Fix the cause, then retry or redrive the failed messages; the count drops as outcomes expire |
-| Failed send at commit | Target exists, child-parent/control conflicts | Repair the target/configuration before retrying |
+| Failed send at commit | Target exists, or its type has [`create_on_send`](guide/core.md#create-an-actor); child-parent/control conflicts | Repair the target/configuration before retrying |
 | Timer chain stopped | Cancelled/purged/exhausted timer | Scheduler: Start; debounce/batcher: Flush; flow: Continue to recover, or `FlowMsg::Cancel` to end the run |
 | Heartbeat watch stays alive without an alarm | `armed` timer missing/failed, target type/instance and outcomes | Fix the cause; send `HeartbeatWatchMsg::Rearm` at the original deadline. Retry/redrive copies are ignored; Beat claims new activity. See [heartbeat recovery](guide/actors.md#heartbeat-watch) |
 | No node-down alerts | Monitor exists, pending `Poll`, `lastProblem`, `lastCheckedAt`, topic/subscribers and monitor failures | Fix the cause; recreate a missing topic and subscriptions, then send `NodeDownMonitorMsg::Rearm`. See [node-down alerts](#node-down-alerts) |
@@ -434,6 +434,8 @@ you can call it again, or from two places at once, and no message is sent twice.
 - A copy that fails again is a new failed message. The next call retries the copy, once.
 - A retry by id (`retry message ID`, or `--id`) does not look at the mark. Each call sends another copy.
 - Cancelled messages are not matched by a filter. Retry them by id.
+- A retry to an actor that is gone is refused, unless its type has [`create_on_send`](guide/core.md#create-an-actor):
+  then the retry creates the actor, with its first state.
 
 ### The claim limit
 

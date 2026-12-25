@@ -54,7 +54,7 @@ function strip(schema: unknown): void {
 export function canonicalContract(text: string): string {
   const contract = parseExact(text);
   if (!isObject(contract)) throw new TypeError("A contract is a JSON object");
-  const { state, messages, version = 1, baseVersion = 0 } = contract;
+  const { state, messages, version = 1, baseVersion = 0, createOnSend = null } = contract;
   if (state === undefined || !isObject(messages)) throw new TypeError("A contract has the schemas state and messages");
   strip(state);
   Object.values(messages).forEach(strip);
@@ -64,10 +64,15 @@ export function canonicalContract(text: string): string {
     messages,
     ...(version !== 1 && { version }),
     ...(baseVersion !== 0 && { baseVersion }),
+    // A state, so data: its descriptions stay.
+    ...(createOnSend !== null && { createOnSend }),
   });
 }
 
-/** The hash of a contract, given as the JSON text of `{ type, state, messages }`: the same as a node computes. */
+/**
+ * The hash of a contract, given as the JSON text of `{ type, state, messages }` with its other fields, if any: the same
+ * as a node computes.
+ */
 export async function contractHash(text: string): Promise<string> {
   return `sha256:${(await sha256(canonicalContract(text))).toHex()}`;
 }

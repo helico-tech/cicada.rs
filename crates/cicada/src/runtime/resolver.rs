@@ -82,8 +82,8 @@ impl TypeResolver {
         types.into_iter().find(|t| &t.name == address.type_name()).map(|t| self.registered(t)).transpose()
     }
 
-    /// Checks a raw-address send at call time, against the type `to` resolves to.
-    pub async fn check_send(&self, to: &ActorAddress, message_type: &str) -> Result<(), TurnError> {
+    /// Checks a raw-address send at call time, against the type `to` resolves to, and returns that type.
+    pub async fn check_send(&self, to: &ActorAddress, message_type: &str) -> Result<RegisteredType, TurnError> {
         let rejected =
             |reason: String| TurnError::SendRejected { to: to.clone(), message_type: message_type.to_owned(), reason };
         let resolved =
@@ -91,6 +91,6 @@ impl TypeResolver {
         if !resolved.contract.accepts(message_type) {
             return Err(rejected(format!("{} does not accept message type '{message_type}'", resolved.name())));
         }
-        Ok(())
+        Ok(resolved)
     }
 }

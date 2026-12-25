@@ -238,8 +238,8 @@ export class Cicada {
 
   /**
    * Sends a message. It is safe to repeat: every try has the same id, so the message is delivered once even when an
-   * answer was lost. To try again later yourself, pass the same `id`. A send does not create its actor: that is a
-   * `NotFoundError`.
+   * answer was lost. To try again later yourself, pass the same `id`. An actor that does not
+   * exist is a `NotFoundError`, unless its type has a first state (`createOnSend`): then the message creates it.
    */
   async send<M extends Messages = Messages, Name extends keyof M & string = keyof M & string>(
     actor: ActorRef<unknown, M> | string,
@@ -300,7 +300,8 @@ export class Cicada {
 
   /**
    * Sends a failed or cancelled message again, as a new message with its own id. Null when there is no record of it; a
-   * `ConflictError` when it is not failed or cancelled.
+   * `ConflictError` when it is not failed or cancelled. An actor that is gone is a `NotFoundError`, unless its type has
+   * a first state (`createOnSend`): then the retry creates it.
    */
   async retry(id: string): Promise<Receipt | null> {
     const answer = await this.#find("POST", `${messagePath(id)}/retry`, "no-such-message", { expect: [202] });

@@ -240,9 +240,11 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     // ---- mailbox ----
 
-    /// Enqueues a message for an existing instance: `deliver_at` becomes `max(requested, store now)`, `seq` comes from
+    /// Enqueues a message for an instance: `deliver_at` becomes `max(requested, store now)`, `seq` comes from
     /// a store-wide strictly increasing sequence, `attempt` starts at 0. An id that is pending or has a retained
-    /// outcome is a duplicate; a message to an absent instance is refused.
+    /// outcome is a duplicate, and creates nothing. An absent instance is created in the same transaction, independent
+    /// and without a pin or labels, when the registered contract of its type has a first state (`createOnSend`, ADR
+    /// 0118); otherwise the message is refused.
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult>;
 
     /// Enqueues `copy`, an operator's retry of the finished message `original`, as [`Self::enqueue`] does, and in the
@@ -420,7 +422,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// nothing. Every removal of an instance, by a delete or a stop, also removes its projection data (ADR 0102), and
     /// so does a delete and create of one address in one commit. Deletes come before creates, so a delete and a create
     /// of one address restart it; an address that is absent then is only created, and nothing is removed. Creates come
-    /// before the other effects, so a new instance can be paused or purged and sent to in one commit.
+    /// before the other effects, so a new instance can be paused or purged and sent to in one commit. A send to an
+    /// instance that is absent after the deletes, and that no create of the commit names, is an independent create of
+    /// the first state of its type, when the type has one (ADR 0118).
     ///
     /// An outcome `failed` writes a `Failed` for the watchers of the message's failure (no `causedBy`), unless the
     /// message is a notification; a rescheduled, done or cancelled message writes none. A stop and a delete write a
@@ -433,7 +437,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// `LeaseLost` when the epoch is not current or the lease is no longer held; `Rejected` when a create names a type
     /// that is not registered, a child create names an instance that exists after the deletes with another parent or
     /// none, a delete names an ancestor of this instance, a send targets an instance that is absent after the deletes
-    /// and the creates, or a send id is already in use (the lease is then still held).
+    /// and the creates, those of the sends included, or a send id is already in use (the lease is then still held).
     /// [`StoreError::Invalid`] when creates of one address disagree on being a child or on their pin, a pin is beyond
     /// its bounds, the commit deletes this instance,
     /// or it both pauses and resumes one instance (checked first, before the store is read, see

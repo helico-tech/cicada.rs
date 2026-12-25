@@ -585,11 +585,16 @@ pub struct TypeView {
     /// a server before 0.34.0.
     #[serde(rename = "baseVersion", default)]
     pub base_version: u32,
+    /// The state in which a message to an absent instance creates it (ADR 0118); absent when instances are only created
+    /// explicitly.
+    #[serde(rename = "createOnSend", default, skip_serializing_if = "Option::is_none")]
+    pub create_on_send: Option<Value>,
 }
 
 /// Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`
 /// are required; the name comes from the path and the server computes the hash, so neither is a field. `version` and
-/// `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.
+/// `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them. `createOnSend` is
+/// optional too (ADR 0118); an older server refuses it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterTypeRequest {
@@ -605,6 +610,10 @@ pub struct RegisterTypeRequest {
     #[schemars(range(max = 2147483647))]
     #[serde(rename = "baseVersion", default, skip_serializing_if = "Option::is_none")]
     pub base_version: Option<u32>,
+    /// The state in which a message to an absent instance creates it (ADR 0118); absent or null when instances are only
+    /// created explicitly. It must match the schema `state`.
+    #[serde(rename = "createOnSend", default, skip_serializing_if = "Option::is_none")]
+    pub create_on_send: Option<Value>,
 }
 
 /// Response of `GET /types`.

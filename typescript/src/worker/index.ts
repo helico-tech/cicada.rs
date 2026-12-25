@@ -17,6 +17,7 @@ export type {
   Control,
   Int64,
   LeaseResult,
+  RegisteredType,
   RenewResult,
   TurnFailure,
   TurnLease,
@@ -26,7 +27,7 @@ export type {
   WatchChange,
 } from "./leases.ts";
 export { type Failed, notifications, type Stopped } from "./notifications.ts";
-export type { Contract, HttpTurnSourceOptions, RegisteredType, RegisterResult, SourceTypes, TurnSource } from "./source.ts";
+export type { Contract, HttpTurnSourceOptions, RegisterResult, SourceTypes, TurnSource } from "./source.ts";
 export { HttpTurnSource } from "./source.ts";
 export { type Fields, type Infer, type ObjectOf, type Optional, t, type UnionOf } from "./t.ts";
 export type { WorkerOptions } from "./worker.ts";

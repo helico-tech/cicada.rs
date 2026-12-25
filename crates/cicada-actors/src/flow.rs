@@ -1686,7 +1686,8 @@ pub struct Target<'a, R, S: ?Sized = ()> {
 }
 
 impl<'a, R> Target<'a, R> {
-    /// The actor `actor`, which must exist when the send commits; the same as `&actor`.
+    /// The actor `actor`, which must exist when the send commits, unless its type is
+    /// [created by a message](cicada::Actor::create_on_send); the same as `&actor`.
     pub fn existing(actor: &'a R) -> Self {
         Self { actor, create: None, options: CreateOptions::new(), on_cancel: None }
     }
@@ -1725,7 +1726,8 @@ impl<'a, R, S: ?Sized> Target<'a, R, S> {
     /// - A run that ends `done` sends nothing, and neither does a run that is deleted.
     /// - The cleanup's own code cannot wait for the request again, or use the ids above, as [`Cleanup::cancel_flow`]
     ///   of the same request would.
-    /// - A target that is gone rejects the send, as any send to a missing actor: the run stays `cancelling`.
+    /// - A target that is gone rejects the send, as any send to a missing actor: the run stays `cancelling`. A target
+    ///   whose type is [created by a message](cicada::Actor::create_on_send) is created again and gets it.
     ///
     /// The message has no reply route, and it is encoded here, on every replay too. A plain [`Step::send`] with one, a
     /// request id over 93 characters, and a message that does not encode or cannot be saved fail the turn for good,
@@ -2978,8 +2980,9 @@ impl Step {
     /// entries fail the turn for good. When the send commits, the core checks the rest: a type that is not registered
     /// or does not accept the message, or an initial state that is `null`, holds a NUL or is too deep, fails the turn
     /// for good, also when the target exists already; a failed read of the type registry is an ordinary failure of
-    /// cause `node`, retried by the flow's policy; a target that does not exist, or a child create of an actor owned
-    /// elsewhere, rejects the commit, and the run waits for a public `Continue`. A panic while the arguments are
+    /// cause `node`, retried by the flow's policy; a target that does not exist, unless its type is
+    /// [created by a message](cicada::Actor::create_on_send), or a child create of an actor owned elsewhere, rejects
+    /// the commit, and the run waits for a public `Continue`. A panic while the arguments are
     /// converted or encoded, if caught, fails the turn for good.
     ///
     /// ```
@@ -4038,7 +4041,8 @@ impl Step {
         Ok(())
     }
 
-    /// The send `id` of the message `make` encodes to the actor at `to`, which must exist when it commits:
+    /// The send `id` of the message `make` encodes to the actor at `to`, which must exist when it commits, unless its
+    /// type is created by a message:
     /// [`Step::send`] by address, for a helper whose target comes from a saved entry. It replays as a send does and
     /// calls `make` only for a new entry; a target that is the run and a message that does not encode fail the turn
     /// for good. The message has the retry policy `retry`.
@@ -5019,7 +5023,7 @@ fn progressed<I, O>(state: &mut FlowState<I, O>) {
 /// Finishes the turn that ended the run: it saves the turn's time as `ended_at` when none is saved (ADR 0106), clears
 /// `rerun`, arms the `Continue` that sends the outcome when a route is saved (ADR 0081), and otherwise clears `armed`
 /// and arms the removal after `keep` (ADR 0101). The outcome is never sent in this commit: a send to a missing actor
-/// would reject it, and the run would never end.
+/// can reject it, and the run would never end.
 fn ended<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
     let now = turn.now();
     let state = turn.state_mut();

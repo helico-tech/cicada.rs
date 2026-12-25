@@ -314,6 +314,7 @@ fn register_type_requests_are_strict_in_the_envelope_and_keep_schema_keywords() 
         messages: BTreeMap::from([("Add".to_owned(), json!(true))]),
         version: None,
         base_version: None,
+        create_on_send: None,
     };
     let text = serde_json::to_string(&request).unwrap();
     assert_eq!(text, r#"{"state":{"type":"object"},"messages":{"Add":true}}"#);
@@ -328,6 +329,11 @@ fn register_type_requests_are_strict_in_the_envelope_and_keep_schema_keywords() 
     }
     let kept = serde_json::from_str::<RegisterTypeRequest>(r#"{"state": {"x-own": 1}, "messages": {}}"#).unwrap();
     assert_eq!(kept.state, json!({"x-own": 1}));
+    let first = r#"{"state":{},"messages":{},"createOnSend":{"total":0}}"#;
+    let first: RegisterTypeRequest = serde_json::from_str(first).unwrap();
+    assert_eq!(first.create_on_send, Some(json!({"total": 0})));
+    let none = r#"{"state":{},"messages":{},"createOnSend":null}"#;
+    assert_eq!(serde_json::from_str::<RegisterTypeRequest>(none).unwrap().create_on_send, None);
     // Null decodes, so that the node can refuse it as an invalid contract (422) rather than a malformed body.
     let null = serde_json::from_str::<RegisterTypeRequest>(r#"{"state": null, "messages": {}}"#).unwrap();
     assert_eq!(null.state, Value::Null);

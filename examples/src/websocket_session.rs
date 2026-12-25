@@ -17,7 +17,7 @@
 //!   address. The frame, the reply and the completion of the message commit together: [`ProducerMsg::Accepted`] names
 //!   the Enqueue's message id and the frame's sequence. Otherwise [`ProducerMsg::Rejected`] names one [`Refusal`], in
 //!   this order: an oversized body, a full buffer, an exhausted sequence; nothing changes and nothing is retried. A
-//!   reply actor that no longer exists rejects the commit like any send to an absent actor: no frame is kept.
+//!   reply actor that no longer exists rejects the commit, as its type has no `create_on_send`: no frame is kept.
 //! - **NUL is refused before the session sees it.** Cicada refuses a NUL character in a payload when it is sent:
 //!   `ActorSystem::send` returns `OpError::Invalid` and `Turn::send` returns `TurnError::Invalid`, with no message
 //!   queued and so no reply. Only a storable body longer than [`MAX_BODY_BYTES`] gets the session's
@@ -157,7 +157,8 @@ impl Actor for SessionActor {
                         ProducerMsg::Accepted { request, seq }
                     }
                 };
-                // Commits with the frame: a reply actor that is gone rejects the commit, and no frame is kept.
+                // Commits with the frame: a reply actor that is gone, and that a message does not create, rejects the
+                // commit, and no frame is kept.
                 turn.send(&reply_to, reply)?;
             }
             SessionMsg::Ack { stream, through } => {

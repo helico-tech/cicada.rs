@@ -24,6 +24,10 @@
 //!
 //! A message an actor of this crate keeps is a [`StoredMessage`]: the actor knows where it goes, so it holds no
 //! address. Its typed helper checks the message against the family of a ref when the code is compiled.
+//!
+//! **A target that is gone.** Where these docs say that a target, holder or caller that is gone rejects a commit or
+//! fails a message, its type has no [`create_on_send`](cicada::Actor::create_on_send). With it the message creates the
+//! actor again, and nothing fails.
 
 pub mod batcher;
 pub mod dead_letters;

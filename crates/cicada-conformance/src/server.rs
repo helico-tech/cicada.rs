@@ -394,6 +394,7 @@ fn probe_view() -> TypeView {
         messages: contract.message_schemas().clone(),
         version: contract.version(),
         base_version: contract.base_version(),
+        create_on_send: contract.create_on_send().cloned(),
     }
 }
 
@@ -408,7 +409,9 @@ fn register(name: &str, body: &Bytes) -> Answer {
         Err(e) => return bad_request(e),
     };
     let versions = (request.version.unwrap_or(1), request.base_version.unwrap_or(0));
-    let contract = Contract::new(type_name, request.state, request.messages).versioned(versions.0, versions.1);
+    let contract = Contract::new(type_name, request.state, request.messages)
+        .with_create_on_send(request.create_on_send)
+        .versioned(versions.0, versions.1);
     if name == PROBE && contract.hash() != APP.hash {
         let detail = format!("{PROBE} is registered as {}, the request has {}", APP.hash, contract.hash());
         return problem(409, problem_types::CONTRACT_CONFLICT, detail);
@@ -420,6 +423,7 @@ fn register(name: &str, body: &Bytes) -> Answer {
         messages: contract.message_schemas().clone(),
         version: contract.version(),
         base_version: contract.base_version(),
+        create_on_send: contract.create_on_send().cloned(),
     };
     json_answer(200, &view)
 }

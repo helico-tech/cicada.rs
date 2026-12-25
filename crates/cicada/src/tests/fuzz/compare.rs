@@ -693,11 +693,16 @@ async fn types_of(store: &dyn Backend, indexes: &[usize]) -> StoreResult<BTreeMa
     Ok(registered.into_iter().filter(|d| wanted.contains(&d.name)).map(|d| (d.name, d.contract_hash)).collect())
 }
 
-/// The contract of `variant`, at version `variant + 1`: a later variant replaces an earlier one (ADR 0100).
+/// The contract of `variant`, at version `variant + 1`: a later variant replaces an earlier one (ADR 0100). The second
+/// one of each type but the first has a first state, so that a message creates its instances (ADR 0118).
 fn type_def(ty: usize, variant: u8) -> TypeDef {
+    let mut contract = json!({"v": variant});
+    if ty > 0 && variant == 1 {
+        contract["createOnSend"] = json!({"first": ty});
+    }
     TypeDef {
         name: type_at(ty),
-        contract: json!({"v": variant}),
+        contract,
         contract_hash: format!("hash-{variant}"),
         version: u32::from(variant) + 1,
         base_version: 0,

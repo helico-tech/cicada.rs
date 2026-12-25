@@ -836,6 +836,14 @@ impl SqliteStore {
             .is_some())
     }
 
+    /// The state in which a message creates an instance of `name`, when the type has one (ADR 0118).
+    async fn first_state(c: &mut SqliteConnection, name: &TypeName) -> StoreResult<Option<Value>> {
+        let query =
+            sqlx::query("SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = ?");
+        let def = fetch_optional(c, query.bind(name.as_str())).await?.map(|row| rows::type_def(&row)).transpose()?;
+        Ok(def.and_then(|def| support::first_state(&def.contract).cloned()))
+    }
+
     async fn get_in(c: &mut SqliteConnection, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
         fetch_optional(
             c,
@@ -1199,6 +1207,7 @@ impl SqliteStore {
     async fn enqueue_in(
         &self,
         c: &mut SqliteConnection,
+        changes: &mut ChangeCollector,
         message: OutgoingMessage,
         now: Timestamp,
     ) -> StoreResult<EnqueueResult> {
@@ -1206,7 +1215,10 @@ impl SqliteStore {
             return Ok(EnqueueResult::Duplicate(message.id));
         }
         if !Self::actor_exists(c, message.to.as_str()).await? {
-            return Ok(EnqueueResult::NoSuchInstance);
+            let Some(state) = Self::first_state(c, message.to.type_name()).await? else {
+                return Ok(EnqueueResult::NoSuchInstance);
+            };
+            Self::create_in(c, changes, &message.to, &state, None, None, &BTreeMap::new(), now).await?;
         }
         Ok(EnqueueResult::Enqueued(self.insert(c, message, now, false).await?))
     }
@@ -1517,7 +1529,7 @@ impl SqliteStore {
             outcome,
             cause,
             state,
-            creates,
+            mut creates,
             sends,
             cancels,
             watches,
@@ -1552,6 +1564,15 @@ impl SqliteStore {
                 return Ok(CommitResult::Rejected(support::ancestor_delete_reason(target, &address)));
             }
             deleted.extend(tree);
+        }
+        // A send to an instance that is not there after the deletes creates it, when its type has a first state.
+        for send in &sends {
+            if !creates.iter().any(|c| c.address == send.to)
+                && (deleted.contains(&send.to) || !Self::actor_exists(c, send.to.as_str()).await?)
+                && let Some(state) = Self::first_state(c, send.to.type_name()).await?
+            {
+                creates.push(support::create_of_send(&send.to, state));
+            }
         }
         // The labels of each create, a child's merged with this instance's (ADR 0098), whether it exists or not.
         let own = if creates.iter().any(|c| c.child) { Self::labels_of(c, &address).await? } else { BTreeMap::new() };
@@ -1991,7 +2012,8 @@ impl Backend for SqliteStore {
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
         let mut tx = self.write().await?;
         let now = tx.now;
-        let result = self.enqueue_in(tx.conn(), message, now).await;
+        let (c, changes) = tx.parts();
+        let result = self.enqueue_in(c, changes, message, now).await;
         tx.end(result).await
     }
 
@@ -2004,14 +2026,14 @@ impl Backend for SqliteStore {
         let mut tx = self.write().await?;
         let now = tx.now;
         let result = async {
-            let c = tx.conn();
+            let (c, changes) = tx.parts();
             if once {
                 let unmarked = sqlx::query("SELECT 1 FROM outcomes WHERE message_id = ? AND retried_by IS NULL");
                 if fetch_optional(c, unmarked.bind(original.as_str())).await?.is_none() {
                     return Ok(None);
                 }
             }
-            let result = self.enqueue_in(c, copy, now).await?;
+            let result = self.enqueue_in(c, changes, copy, now).await?;
             if let EnqueueResult::Enqueued(copy) = &result {
                 let mark = sqlx::query("UPDATE outcomes SET retried_by = ? WHERE message_id = ?");
                 execute(c, mark.bind(copy.id.as_str()).bind(original.as_str())).await?;

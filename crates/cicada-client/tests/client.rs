@@ -1067,6 +1067,33 @@ async fn a_higher_version_is_sent_and_replaces_the_type_and_the_defaults_are_lef
     assert_eq!((bodies[1]["version"].clone(), bodies[1]["baseVersion"].clone()), (json!(2), json!(1)));
 }
 
+/// ADR 0118: a first state crosses the wire, also as a worker registers it and lists the types, with one hash.
+#[tokio::test]
+async fn a_first_state_is_registered_and_read_back_and_a_send_creates_the_actor() {
+    use cicada::runtime::{RegisterContractResult, TurnSource};
+    let (actors, bodies) = registry_test().await;
+    let generated = cicada::actor::contract_of::<AccountActor>().unwrap();
+    let contract = generated.clone().with_create_on_send(Some(json!({"balance": 5})));
+    let stored = actors.register_type(&contract).await.unwrap();
+    assert_eq!((stored.hash.as_str(), &stored.create_on_send), (contract.hash(), &Some(json!({"balance": 5}))));
+    assert_eq!(bodies.lock().unwrap()[0]["createOnSend"], json!({"balance": 5}));
+    let listed = TurnSource::list_types(&actors).await.unwrap().types;
+    assert_eq!(Contract::of(&listed[0]).unwrap().create_on_send(), contract.create_on_send());
+    assert_eq!(Contract::from_json(&listed[0].contract).unwrap().hash(), contract.hash());
+    match TurnSource::register_contract(&actors, &generated).await.unwrap() {
+        RegisterContractResult::Conflict { existing, requested_hash, .. } => {
+            assert_eq!((existing.contract.hash(), requested_hash.as_str()), (contract.hash(), generated.hash()));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let account = account("acme", 9);
+    let receipt = actors.send(&account, AccountMsg::Deposit { amount: 1 }).await.unwrap();
+    assert!(!receipt.duplicate);
+    let state = actors.state::<_, Value>(&account).await.unwrap();
+    assert_eq!(state, Some(json!({"balance": 5})));
+}
+
 /// type-registry, Scenario: Typed registration, a conflict and an invalid contract are ordinary problems.
 #[tokio::test]
 async fn a_refused_registration_is_a_problem() {

@@ -3,7 +3,7 @@
 use cicada::actor::contract_of;
 use cicada::contract::{Contract, canonical_json};
 use cicada::prelude::*;
-use cicada_test::{check_contracts, check_state_decodes, record_state_sample, version_problem};
+use cicada_test::{check_contracts, check_state_decodes, describe_changes, record_state_sample, version_problem};
 use serde::{Deserialize, Serialize};
 
 macro_rules! actor_ref {
@@ -124,6 +124,25 @@ fn a_changed_contract_fails_naming_every_change() {
     ] {
         assert!(text.contains(expected), "{expected} in {text}");
     }
+}
+
+/// A first state (ADR 0118) that is added, removed or changed is a line of its own, with and without a raised version.
+#[test]
+fn a_changed_first_state_is_named() {
+    let with = |total: Option<i32>| v1().with_create_on_send(total.map(|count| serde_json::json!({ "count": count })));
+    for (old, new, line) in [
+        (with(None), with(Some(0)), "first state (create_on_send) added"),
+        (with(Some(0)), with(None), "first state (create_on_send) removed"),
+        (with(Some(0)), with(Some(1)), "first state (create_on_send) changed"),
+    ] {
+        assert_eq!(describe_changes(&old, &new), [line]);
+        assert_eq!(describe_changes(&old, &new.clone().versioned(2, 0)), [line, "version 1 -> 2"]);
+        let dir = tempfile::tempdir().unwrap();
+        check_contracts(dir.path(), &[old], false).unwrap();
+        let text = check_contracts(dir.path(), &[new], false).unwrap_err();
+        assert!(text.contains("raise VERSION to 2") && text.contains(&format!("- {line}")), "{text}");
+    }
+    assert_eq!(describe_changes(&with(Some(0)), &with(Some(0)).versioned(2, 0)), ["version 1 -> 2"]);
 }
 
 /// The snapshot in `dir` of the type `snap`, as text.

@@ -1454,7 +1454,7 @@ Options:
           A header `name=value`, passed through; repeatable
 
       --create[=<STATE>]
-          Create the actor with this state as JSON when it does not exist, `{}` without a value. An existing actor is left untouched
+          Create the actor with this state as JSON when it does not exist, `{}` without a value, also when its type has `create_on_send`. An existing actor is left untouched
 
       --wait[=<DURATION>]
           Wait until the message is handled and print its outcome, for at most this long, e.g. 5s or PT5S; 30s without a value. Exits 1 when the message does not end done, or not in time
@@ -1686,7 +1686,9 @@ Global options:
 ## `cicada retry message`
 
 ```text
-Send a failed or cancelled message again, as a new message
+Send a failed or cancelled message again, as a new message.
+
+A target that no longer exists is an error, or is created first when its type has `create_on_send`.
 
 Usage: cicada retry message [OPTIONS] <ID>
 
@@ -1724,7 +1726,9 @@ Global options:
 ## `cicada retry messages`
 
 ```text
-Retry messages by ids or by filter (over failed outcomes), at most 1000 per call
+Retry messages by ids or by filter (over failed outcomes), at most 1000 per call.
+
+A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
 
 Usage: cicada retry messages [OPTIONS] <--id <IDS>|--prefix <PREFIX>|--type <MESSAGE_TYPE>>
 

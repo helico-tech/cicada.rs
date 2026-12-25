@@ -363,7 +363,10 @@ const outcome = checked(
   "deliverAt or delay, not both",
 );
 
-const typeView = object<Required<wire.TypeView>>(
+/** A type as it is registered, with its hash; `createOnSend` only when it has a first state. */
+export type RegisteredType = Required<Omit<wire.TypeView, "createOnSend">> & Pick<wire.TypeView, "createOnSend">;
+
+const typeView = object<RegisteredType>(
   {
     name: typeName,
     hash: text,
@@ -371,6 +374,7 @@ const typeView = object<Required<wire.TypeView>>(
     messages: map(data),
     version: defaulted(uint32, 1),
     baseVersion: defaulted(uint32, 0),
+    createOnSend: optional(data),
   },
   "ignored",
 );
@@ -404,7 +408,7 @@ export const answers = {
     "a cause exactly when the outcome is failed",
   ),
   type: typeView,
-  types: object<Required<wire.TypeListView> & { items: Required<wire.TypeView>[] }>(
+  types: object<{ items: RegisteredType[]; replacesContracts: boolean }>(
     { items: list(typeView), replacesContracts: defaulted(flag, false) },
     "ignored",
   ),

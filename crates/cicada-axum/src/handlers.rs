@@ -766,7 +766,15 @@ pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, 
             ))
             .into());
         }
-        let contract = Contract::new(type_name, body.state, body.messages).versioned(version, base_version);
+        let contract = Contract::new(type_name, body.state, body.messages)
+            .with_create_on_send(body.create_on_send)
+            .versioned(version, base_version);
+        if let Some(state) = contract.create_on_send()
+            && !schema_check::check(contract.state_schema(), state, &format!("the state of {name}"))
+        {
+            let detail = "The first state in createOnSend does not match the state schema".to_owned();
+            return Err(unprocessable(problem_types::INVALID_CONTRACT, "Invalid contract", detail).into());
+        }
         match api.system.register_contract(&contract).await? {
             RegisterContractResult::Registered(stored) => Ok(json(StatusCode::OK, &TypeView::from(&stored))),
             RegisterContractResult::Replaced { registered, .. } => Ok(json(StatusCode::OK, &TypeView::from(&registered))),

@@ -7,6 +7,7 @@ import {
   actorCreate,
   type Control,
   id as messageId,
+  part,
   type TurnLease,
   type TurnMessage,
   type TurnReport,
@@ -86,7 +87,10 @@ export interface Turn<S, M extends MessageCodecs> {
    */
   state: S;
 
-  /** Sends a message to an actor, and gives its id. An actor that does not exist at the end fails the turn. */
+  /**
+   * Sends a message to an actor, and gives its id. An actor that does not exist at the end fails the turn, unless its
+   * type has a first state (`createOnSend`): then the message creates it.
+   */
   send<P extends Messages = Messages, Name extends keyof P & string = keyof P & string>(
     to: ActorRef<unknown, P> | string,
     type: Name,
@@ -183,17 +187,24 @@ function codecsOf(actor: ActorRef | string): Codecs | undefined {
  *
  * `version` is 1 when absent. Raise it when a schema changes in a way that the handler still reads the old states and
  * messages: the new contract then replaces the registered one.
+ *
+ * With `createOnSend`, a message to an actor that does not exist creates it with this state; without it, such a message
+ * is refused. It is part of the contract: adding, changing or removing it needs a higher `version` too.
  */
 export function defineActor<S, M extends MessageCodecs>(definition: {
   type: string;
   version?: number;
   state: Codec<S>;
+  createOnSend?: NoInfer<Plain<S>>;
   messages: M;
   handle(turn: Turn<S, M>, message: MessageOf<M>): void | Promise<void>;
 }): ActorType<S, M> {
-  const { version, state, messages, handle } = definition;
+  const { version, state, createOnSend, messages, handle } = definition;
   const type = typeName(definition.type);
   const watches = mayWatch(messages);
+  const first = createOnSend === undefined ? undefined : copy(createOnSend, "createOnSend");
+  if (first === null) throw new TypeError("createOnSend: the state of an actor cannot be null");
+  if (first !== undefined) part("createOnSend", given => state.parse(given), copy(first));
 
   const codecOf = (name: string): Codec<unknown> => {
     const codec = Object.hasOwn(messages, name) ? messages[name] : undefined;
@@ -266,6 +277,7 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
       state: state.schema,
       messages: Object.fromEntries(Object.entries(messages).map(([name, codec]) => [name, codec.schema])),
       ...(version !== undefined && { version }),
+      ...(first !== undefined && { createOnSend: first }),
     },
     ref(key) {
       const ref = { type, key };

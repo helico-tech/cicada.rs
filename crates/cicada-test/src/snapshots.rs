@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use cicada::contract::Contract;
+use cicada::contract::{Contract, canonical_json};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -19,13 +19,14 @@ pub const UPDATE_CONTRACTS_ENV: &str = "CICADA_UPDATE_CONTRACTS";
 /// Each type has one file, `<directory>/<type name>.json`, holding its contract as `GET /types` serves it
 /// (pretty printed, keys sorted), with its version and base version when they are not 1 and 0. A missing file is
 /// written and the type passes, so the first run records the snapshots; commit them. A file that differs fails the
-/// assertion with what changed: the state schema, and which message types were added, removed or changed. A changed
-/// contract also follows the rule of [`version_problem`]: one whose versions were raised fails with a request to
-/// record it, which update mode does; any other change fails also in update mode and writes nothing, so raise
-/// `VERSION` first. A snapshot of an earlier version with a `key` entry, or without version fields, reads as the same
-/// contract at version 1 and base version 0. Formatting and descriptions (the doc comments of the types) do not matter:
-/// contracts are compared by their hash, which leaves them out. Update mode writes every file whose text differs, so it
-/// also brings a changed description into its snapshot. Get a type's contract with [`cicada::actor::contract_of`].
+/// assertion with what changed: the state schema, the first state, and which message types were added, removed or
+/// changed. A changed contract also follows the rule of [`version_problem`]: one whose versions were raised fails with
+/// a request to record it, which update mode does; any other change fails also in update mode and writes nothing, so
+/// raise `VERSION` first. A snapshot of an earlier version with a `key` entry, or without version fields, reads as the
+/// same contract at version 1 and base version 0. Formatting and descriptions (the doc comments of the types) do not
+/// matter: contracts are compared by their hash, which leaves them out. Update mode writes every file whose text
+/// differs, so it also brings a changed description into its snapshot. Get a type's contract with
+/// [`cicada::actor::contract_of`].
 ///
 /// ```no_run
 /// # use cicada::actor::contract_of;
@@ -150,7 +151,8 @@ fn versions_pair(version: u32, base_version: u32) -> String {
     format!("version {version} and base version {base_version}")
 }
 
-/// What changed from `old` to `new`, one line per change: the type name, the state schema, each message type added,
+/// What changed from `old` to `new`, one line per change: the type name, the state schema, the first state
+/// ([`Actor::create_on_send`](cicada::Actor::create_on_send)) added, removed or changed, each message type added,
 /// removed or changed, and the version and the base version, such as `version 1 -> 2`; the hashes when nothing else
 /// differs.
 pub fn describe_changes(old: &Contract, new: &Contract) -> Vec<String> {
@@ -160,6 +162,14 @@ pub fn describe_changes(old: &Contract, new: &Contract) -> Vec<String> {
     }
     if old.state_schema() != new.state_schema() {
         changes.push("state schema changed".to_owned());
+    }
+    match (old.create_on_send(), new.create_on_send()) {
+        (None, Some(_)) => changes.push("first state (create_on_send) added".to_owned()),
+        (Some(_), None) => changes.push("first state (create_on_send) removed".to_owned()),
+        (Some(o), Some(n)) if canonical_json(o) != canonical_json(n) => {
+            changes.push("first state (create_on_send) changed".to_owned());
+        }
+        _ => {}
     }
     let (old_m, new_m) = (old.message_schemas(), new.message_schemas());
     changes.extend(new_m.keys().filter(|k| !old_m.contains_key(*k)).map(|k| format!("message type added: {k}")));

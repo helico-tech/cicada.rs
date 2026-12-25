@@ -79,8 +79,10 @@ Which key to choose:
 - **A child there is only one of per parent**, such as a run's fetch or its container, may keep its parent's key: the
   type tells them apart.
 
-Name who creates every actor. Sending does not create it: a turn's send to an absent actor rejects that commit.
-Creation and the first send can commit together. [Parent/child ownership](core.md#child-actors) controls cleanup;
+Name who creates every actor. When each actor of a type starts with the same state, let its first message create it
+([`create_on_send`](core.md#create-an-actor)); then a deleted actor also comes back with its next message. Otherwise a
+send does not create: a turn's send to an absent actor rejects that commit. Creation and the first send can commit
+together. [Parent/child ownership](core.md#child-actors) controls cleanup;
 [watches](core.md#watches) control who hears failures and removal. Draw these as separate relations.
 
 Keep address, parent, labels and placement separate. A [pin](core.md#pin-an-actor-to-an-executor) fixes one
@@ -392,7 +394,7 @@ state each one sees, including repeats and old incarnations. Isolation removes s
 | Unclear acknowledgement | Stored is mistaken for done | Name what a reply proves; return the business result |
 | Wait cycle | Two actors wait forever | Assign each wait a deadline and a timeout owner |
 | Unsafe outside effect | A lost claim causes another charge or email | Stable effect identity, separate progress and reconciliation |
-| Reply in the working turn | A caller that is gone rejects the commit, and the target loses its work or keeps a permit | [Reply from a self-message's turn](actors.md#requests-and-reply-waits), so only that message fails |
+| Reply in the working turn | A caller that is gone, and that a message does not create, rejects the commit, and the target loses its work or keeps a permit | [Reply from a self-message's turn](actors.md#requests-and-reply-waits), so only that message fails |
 
 G4 makes one message's committed internal effects happen once. Submitting the same business request twice with new
 message ids still creates two operations. Neither G4 nor a successful socket write deduplicates a client-side effect.
@@ -412,7 +414,8 @@ The protocol has five steps:
 2. A refusal instead sends `ProducerMsg::Rejected { request, reason }`, leaving session state unchanged. Precedence
    is `InvalidBody` (over 1024 UTF-8 bytes), `BufferFull` (100 unacknowledged frames), then `SequenceExhausted`
    (2^53 − 1 assigned). It evicts nothing and requests no retry. NUL is refused at submission, without a reply.
-   A missing reply actor rejects the whole commit, so no frame is kept. The demo producer keeps one request in flight
+   A missing reply actor rejects the whole commit, so no frame is kept; one whose type has
+   [`create_on_send`](core.md#create-an-actor) is created instead. The demo producer keeps one request in flight
    and records the last answer.
 3. The bridge subscribes before reading, sends `ServerMessage::Hello { stream, acked }`, then retained
    `ServerMessage::Frame { stream, seq, body }` values above `acked`. It rereads on an exact-address hint, `Resync`

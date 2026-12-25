@@ -161,7 +161,7 @@ pub struct Received<M> {
 /// A reply that cannot be sent fails the probe's turn with an error naming the cause, and the message stays recorded:
 /// a value that does not encode as a message family, [`Self::to_sender`] for a message without a sender, or an address
 /// whose type is not registered or does not accept the value's type. A reply to an absent instance fails the turn at
-/// commit, as any send does.
+/// commit, unless its type has a first state ([`Actor::create_on_send`]): then the reply creates it, as any send does.
 #[derive(Debug, Clone)]
 pub struct ProbeReply {
     to: Target,

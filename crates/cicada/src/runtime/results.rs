@@ -88,7 +88,8 @@ pub enum SendResult {
     Duplicate(Option<Message>),
     /// The id was already accepted for a *different* message (another target or type); nothing was enqueued.
     IdConflict(Message),
-    /// The target's type is registered, and the target instance does not exist.
+    /// The target's type is registered and has no first state
+    /// ([`Actor::create_on_send`](crate::Actor::create_on_send)), and the target instance does not exist.
     NoSuchInstance,
     /// No registered type matches the target, whether or not an instance of it exists.
     NoSuchType,
@@ -213,7 +214,8 @@ pub enum RetryResult {
     Accepted(Message),
     /// The id is unknown, removed or past retention.
     NotFound,
-    /// The target instance no longer exists.
+    /// The target instance no longer exists, and its type has no first state
+    /// ([`Actor::create_on_send`](crate::Actor::create_on_send)); with one, the retry creates it.
     NoSuchInstance(ActorAddress),
     /// The message is pending, running, done or purged; only `failed` and `cancelled` messages can be retried.
     NotRetryable {

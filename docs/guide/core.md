@@ -6,7 +6,8 @@ If you just need a runnable binary, combine the actor below with [App](app.md).
 ## Define an actor type
 
 An actor definition has four parts: a ref (its address), a message enum, state, and a handler.
-An instance is created explicitly. Its state and buffered effects commit together after each successful handler.
+The first message to a counter creates it, because the type says so with `create_on_send`. Its state and buffered
+effects commit together after each successful handler.
 
 With the [SQLite app dependencies](../how-to/install.md#choose-the-crates), put this in `src/main.rs`:
 
@@ -36,6 +37,10 @@ impl Actor for CounterActor {
     type Ref = Counter;
     type State = CounterState;
 
+    fn create_on_send() -> Option<CounterState> {
+        Some(CounterState::default())
+    }
+
     async fn handle(&self, turn: &mut Turn<Self>, message: CounterMsg) -> HandlerResult {
         match message {
             CounterMsg::Add { amount } => turn.state_mut().total += amount,
@@ -49,17 +54,23 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-Start the node, then create an instance, send to it and read it from another terminal:
+Start the node, then send to a counter and read it from another terminal:
 
 ```sh
 cargo run -- dev
 # In another terminal:
-cargo run -- send counter/a --type Add --payload '{"amount":5}' --create --wait
+cargo run -- send counter/a --type Add --payload '{"amount":5}' --wait
 cargo run -- get actor counter/a -o json
 ```
 
-`--create` creates the actor with the state `{}`, so `total` starts at 0 through `#[serde(default)]`. `--wait` prints
-whether the handler succeeded; then `state.total` is 5. The commands find the node on their own, as it runs on this
+The counter `a` starts with the state of `create_on_send`. `--wait` prints whether the handler succeeded; then
+`state.total` is 5. A counter that must start with another state is created explicitly, before its first message:
+
+```sh
+cargo run -- create actor counter/b --state '{"total":100}'
+```
+
+The commands find the node on their own, as it runs on this
 machine; see [the command line](app.md#command-line-and-terminal-ui).
 `dev` needs no setting: it keeps its store in `./.cicada/dev.db` and checks no tokens. After a change of your state or
 message types, start it again: it takes the new contract without a higher `VERSION`
@@ -154,6 +165,34 @@ new `VERSION`, and mix them in one program. Write a type by hand when it needs s
 a `Debug` that hides a field, or a `TYPE` that a trait computes. The compiler then checks less. A message like
 `Add(i64)` and a ref with two fields compile, and fail when the node starts. `Add(String)` and `Add(bool)` fail only
 when they are sent.
+
+### Create an actor
+
+There are two ways an actor comes into being:
+
+| | With `create_on_send` | Explicitly |
+| --- | --- | --- |
+| How | The first message creates it | `system.create(&counter, &CounterState { total: 100 })`, or `turn.create` in a handler |
+| First state | The same for every actor of the type | Any state, such as the customer of an order |
+| Parent, [pin](#pin-an-actor-to-an-executor), [labels](#label-an-actor) | None | As you give them |
+
+Without `create_on_send` a message to an actor that does not exist is refused: `send` returns
+`SendResult::NoSuchInstance`, and a turn that sends one fails and commits nothing.
+
+With it ([ADR 0118](../adr/0118-a-message-can-create-its-actor.md)):
+
+- **Every message creates.** It does not matter whether it comes from a node, a turn, HTTP or an operator's retry, nor
+  whether the sender hosts the type. A message that is refused, such as one with a wrong payload, creates nothing. A
+  notification of a [watch](#watches) creates nothing either.
+- **The create and the message are one transaction.** Two sends at the same moment create one actor and deliver both.
+- **A delayed message creates the actor at once** and is delivered later. Until then the actor has its first state.
+- **You can still create explicitly.** An actor that is there keeps its state.
+- **A deleted actor comes back.** The next message starts a new life with the first state. So do not use
+  `create_on_send` for a type that ends itself and can still get late messages. A message that repeats the id of an
+  earlier one creates nothing while the outcome of that one is retained.
+- **The first state is part of the contract.** Return the same value each time, without a clock or a random id: a node
+  does not start otherwise. To add, change or remove it, [raise the version](#change-a-type), but only once every node
+  of the store runs a version of Cicada that knows it ([upgrading](../how-to/upgrading.md#upgrade-to-0410)).
 
 ### Design an actor
 
@@ -314,6 +353,8 @@ Adding the two variants changes your contract. [Supervision](../../examples/src/
 
 The `_at` variants take raw addresses. Missing targets are ignored. A turn stops itself with `stop()`, and cannot
 delete an ancestor. To restart a child, call `delete` then `create_child`; creating before deleting is invalid.
+A send to an actor that the turn deletes and does not create again fails the turn, unless its type has
+[`create_on_send`](#create-an-actor): then it starts a new life.
 Effects apply in a fixed order, regardless of call order: [turn semantics](../architecture.md#turn-semantics).
 An old handler may briefly continue after deletion, but cannot commit. Its external calls still need idempotency.
 
@@ -405,7 +446,7 @@ A refusal is an error, `cicada::ActorApiError`, named by what failed:
 | Kind | Meaning |
 | --- | --- |
 | `NoSuchType` | The type is not registered |
-| `NoSuchInstance` | The target instance does not exist |
+| `NoSuchInstance` | The target instance does not exist, and its type has no [`create_on_send`](#create-an-actor) |
 | `Invalid` | The call was malformed or refused by a check (payload, schema, limits, an id used for another target or message type, a watcher type without `Failed` and `Stopped`): change it |
 | `Unavailable` | Temporary: a retry can fix it, and a mutation may have applied |
 | `Fatal` | A retry cannot fix it and it is not the caller's input, such as corrupt stored data or a node that cannot start |
@@ -466,8 +507,9 @@ let runs = system.wait_state(&reports, patience, seen).await?;
 - **No record.** `wait_outcome` returns `None` at once for an id it cannot find. That is an unknown id, or a message that
   ended and whose record is gone, as with [`Retention::REMOVE_ON_DONE`](#message-persistence).
 - **An actor that is missing.** `send_and_wait` and `wait_state` give `NoSuchInstance`; neither waits for an actor to
-  appear. When the actor is deleted during the wait, `wait_state` gives `NoSuchInstance` too, but a message that had
-  not ended has an end now: `send_and_wait` and `wait_outcome` give an outcome with the status `Purged`.
+  appear. Only the send of `send_and_wait` creates one, when its type has [`create_on_send`](#create-an-actor). When the
+  actor is deleted during the wait, `wait_state` gives `NoSuchInstance` too, but a message that had not ended has an end
+  now: `send_and_wait` and `wait_outcome` give an outcome with the status `Purged`.
 - **What `wait_state` sees.** A closure that waits only for success goes on after a failure, until the time runs out, so
   let it return `Some` for every end. A state that came and went between two reads is not seen.
 - **How they read.** At once, for `send_and_wait` after its send, then after 50 ms and at most once a second, and once
@@ -1227,14 +1269,17 @@ assert_eq!(received[0].from, Some(cart.address()?));
   `message`, its `from` (`None` for a send from outside an actor), the instance `to` and the `correlation_id`. A
   message handled again because its turn did not commit keeps its one entry. Clones share the record, which lives in
   the test's memory, not in the store. Its state is any JSON, so the test keeps the real actor's `create` calls.
+  A probe has no first state: also create it when the real type has [`create_on_send`](#create-an-actor).
 - **How it answers.** `Probe::new()` only records. With `Probe::replying`, the closure returns `None` to send nothing,
   `ProbeReply::to_sender(&value)` to answer the sender, or `ProbeReply::to(address, &value)` to answer an address,
   such as the `to` of a `ReplyRoute::Actor` in the message. The reply carries the request's correlation id unless
   `.correlation_id(id)` sets one, and commits with the probe's turn.
 - **A reply that cannot be sent** fails the probe's turn with a `HandlerError` that names the cause, seen in
   `test.failures()`: no sender for `to_sender`, a value that is not a message family, or a refused send (a type that
-  is not registered or does not take the value, or a reply past the message limits). A reply whose type the target
-  takes but whose fields do not fit still commits, and the target's turn then fails to decode it.
+  is not registered or does not take the value, or a reply past the message limits). A reply to an actor that does not
+  exist fails the turn too, at its commit, unless the type of that actor has [`create_on_send`](#create-an-actor). A
+  reply whose type the target takes but whose fields do not fit still commits, and the target's turn then fails to
+  decode it.
 
 A probe answers with replies only; a refusal in a protocol is an ordinary reply, such as `QuoteRejected`. For a
 neighbour whose turn must fail, time out or panic, write a fake `impl Actor` with the same `Ref`. A probe's contract

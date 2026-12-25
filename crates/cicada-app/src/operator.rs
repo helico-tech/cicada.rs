@@ -241,22 +241,31 @@ async fn send_command(
     let lines = matches!(format, Format::Table | Format::Wide);
     let mut result = json!({});
 
-    // The send comes before the create: it finds out whether the actor exists, and a message that the server refuses
-    // creates nothing.
-    let mut sent = client.send_message(&actor, &message_type, payload.clone(), options.clone()).await;
-    if let Some(state) = args.create {
+    let send = || client.send_message(&actor, &message_type, payload.clone(), options.clone());
+    let receipt = if let Some(state) = args.create {
+        // The send comes before the create: it finds out whether the actor exists, and a message that the server
+        // refuses creates nothing. But a message to a type with a first state would create the actor with that state
+        // (ADR 0118), so there the create goes first, unless the type does not take the message.
+        let ty = client.get_type(actor.type_name()).await?;
+        let create_first = ty.is_some_and(|t| t.create_on_send.is_some() && t.messages.contains_key(&message_type));
         let absent = |e: &ClientError| e.problem().is_some_and(|p| p.problem_type == problem_types::NO_SUCH_INSTANCE);
+        let mut sent = if create_first { None } else { Some(send().await) };
         let mut created = false;
-        if sent.as_ref().is_err_and(absent) {
+        if sent.as_ref().is_none_or(|sent| sent.as_ref().is_err_and(absent)) {
             created = client.create_actor(&actor, state).await?.created;
             if created && lines {
                 say(out, &format!("actor {actor} created"))?;
             }
-            sent = client.send_message(&actor, &message_type, payload, options).await;
+            sent = None;
         }
         result["created"] = json!(created);
-    }
-    let receipt = sent?;
+        match sent {
+            Some(sent) => sent?,
+            None => send().await?,
+        }
+    } else {
+        send().await?
+    };
     let id = receipt.id;
     let due = receipt.deliver_at.map(format_instant);
     if lines {

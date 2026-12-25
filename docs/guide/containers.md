@@ -1286,7 +1286,9 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   spec's labels and `sweep` for leftovers. With a store, also remove its stored outputs, or wait for its
   [retention](#retention) first.
 - **Keep the target until the end.** A target deleted before it makes the poll's commit fail, which blocks the actor
-  until the target exists again. A target whose type is not registered does not block: the end is `undelivered`.
+  until the target exists again. With [`create_on_send`](core.md#create-an-actor) on the target's type nothing blocks:
+  the end creates the target again. A target whose type is not registered does not block either: the end is
+  `undelivered`.
 - **One caller.** A container has a target or a route, never both. Once a `StartWithReply` named a route, another
   route and a `Start` fail for good and change nothing; a `StartWithReply` after a target `Start` fails the same way.
   Their error says "one caller".

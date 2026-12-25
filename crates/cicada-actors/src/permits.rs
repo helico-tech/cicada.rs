@@ -73,10 +73,10 @@ impl ActorRef for Permits {
 pub enum PermitsMsg {
     /// Asks one permit for `request`, and names where its notices go. With room it grants at once; otherwise the request
     /// waits in FIFO order; with the queue full it is refused and nothing is recorded. The answer, `granted`, `queued` or
-    /// `refused`, goes to the target in this commit, so a target that is gone rejects it and nothing is recorded. A
-    /// repeated `Acquire` of a holder answers `granted` with the same number, one of a waiting request `queued` with its
-    /// place kept; both keep the target of the first. A request ID is forgotten at its release: use a fresh one per
-    /// attempt.
+    /// `refused`, goes to the target in this commit, so a target that is gone, and that a message does not
+    /// create, rejects it and nothing is recorded. A repeated `Acquire` of a holder answers `granted` with the same
+    /// number, one of a waiting request `queued` with its place kept; both keep the target of the first. A request ID
+    /// is forgotten at its release: use a fresh one per attempt.
     Acquire {
         /// The request: names this attempt.
         #[schemars(length(min = 1, max = 200))]

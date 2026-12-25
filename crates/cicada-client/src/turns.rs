@@ -104,8 +104,10 @@ fn registered(view: TypeView) -> Result<RegisteredType, SourceError> {
 /// The registry entry of a served type: its schemas, descriptions included, and the hash the server serves.
 fn type_def(view: TypeView) -> Result<TypeDef, SourceError> {
     let name = TypeName::parse(&view.name).map_err(|e| SourceError::Fatal(format!("A served type name: {e}")))?;
-    let contract =
-        Contract::new(name.clone(), view.state, view.messages).versioned(view.version, view.base_version).to_json();
+    let contract = Contract::new(name.clone(), view.state, view.messages)
+        .with_create_on_send(view.create_on_send)
+        .versioned(view.version, view.base_version)
+        .to_json();
     Ok(TypeDef { name, contract, contract_hash: view.hash, version: view.version, base_version: view.base_version })
 }
 
@@ -142,8 +144,7 @@ impl TurnSource for ActorClient {
     async fn register_contract(&self, contract: &Contract) -> Result<RegisterContractResult, SourceError> {
         const WHAT: &str = "Registering a contract";
         let name = contract.type_name();
-        let request = crate::register_request(contract);
-        let body = encode(&request).map_err(|e| client_error(WHAT, e))?;
+        let body = encode(&crate::register_request(contract)).map_err(|e| client_error(WHAT, e))?;
         let url = self.url(&format!("/types/{name}"), &[]).map_err(|e| client_error(WHAT, e))?;
         let answer = self.call(Method::PUT, url, Some(body)).await.map_err(|e| client_error(WHAT, e))?;
         let problem_type = || answer.problem().problem_type;
@@ -155,8 +156,7 @@ impl TurnSource for ActorClient {
             StatusCode::CONFLICT if problem_type() == problem_types::CONTRACT_CONFLICT => {
                 // The server's hash of these schemas and versions: a contract read from the registry keeps its stored
                 // hash.
-                let requested = Contract::new(name.clone(), request.state, request.messages)
-                    .versioned(contract.version(), contract.base_version());
+                let requested = contract.clone().versioned(contract.version(), contract.base_version());
                 let requested_hash = requested.hash().to_owned();
                 let reason = answer.problem().detail.unwrap_or_default();
                 Ok(RegisterContractResult::Conflict { existing: self.existing(name).await?, requested_hash, reason })

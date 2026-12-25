@@ -1654,7 +1654,7 @@
           }
         ],
         "requestBody": {
-          "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`\nare required; the name comes from the path and the server computes the hash, so neither is a field. `version` and\n`baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.",
+          "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`\nare required; the name comes from the path and the server computes the hash, so neither is a field. `version` and\n`baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them. `createOnSend` is\noptional too (ADR 0118); an older server refuses it.",
           "content": {
             "application/json": {
               "schema": {
@@ -2399,7 +2399,7 @@
     },
     "/actors/{type}/{key}/messages": {
       "post": {
-        "summary": "Sends a message, whose payload must match the registered schema of its message type. Idempotent on its id.",
+        "summary": "Sends a message, whose payload must match the registered schema of its message type. Idempotent on its id. An actor that does not exist is a 404, or is created first when its type is registered with createOnSend.",
         "operationId": "sendMessage",
         "parameters": [
           {
@@ -2977,7 +2977,7 @@
     },
     "/messages/{id}/retry": {
       "post": {
-        "summary": "Sends a failed or cancelled message again: a new message with a new id, caused by the original.",
+        "summary": "Sends a failed or cancelled message again: a new message with a new id, caused by the original. A target that no longer exists is a 404, or is created first when its type is registered with createOnSend.",
         "operationId": "retryMessage",
         "parameters": [
           {
@@ -4175,6 +4175,9 @@
             "format": "uint32",
             "minimum": 0,
             "default": 0
+          },
+          "createOnSend": {
+            "description": "The state in which a message to an absent instance creates it (ADR 0118); absent when instances are only created\nexplicitly."
           }
         },
         "required": [
@@ -4428,7 +4431,7 @@
         ]
       },
       "RegisterTypeRequest": {
-        "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`\nare required; the name comes from the path and the server computes the hash, so neither is a field. `version` and\n`baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.",
+        "description": "Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`\nare required; the name comes from the path and the server computes the hash, so neither is a field. `version` and\n`baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them. `createOnSend` is\noptional too (ADR 0118); an older server refuses it.",
         "type": "object",
         "properties": {
           "state": {
@@ -4458,6 +4461,9 @@
             "format": "uint32",
             "minimum": 0,
             "maximum": 2147483647
+          },
+          "createOnSend": {
+            "description": "The state in which a message to an absent instance creates it (ADR 0118); absent or null when instances are only\ncreated explicitly. It must match the schema `state`."
           }
         },
         "additionalProperties": false,

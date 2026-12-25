@@ -77,7 +77,7 @@ pub enum EnqueueResult {
     Enqueued(Message),
     /// A message with this id is pending or has a retained outcome; nothing was enqueued.
     Duplicate(MessageId),
-    /// The target instance does not exist; nothing was enqueued.
+    /// The target instance does not exist and its type has no first state; nothing was enqueued.
     NoSuchInstance,
 }
 
@@ -133,7 +133,8 @@ pub enum CommitResult {
     },
     /// The epoch is not current or the lease was released. Nothing was applied.
     LeaseLost,
-    /// The commit is invalid, e.g. a send targets an absent instance or reuses a message id. Nothing was applied and
-    /// the lease is still held, so the caller can commit again with outcome `failed`.
+    /// The commit is invalid, e.g. a send targets an absent instance of a type without a first state, or
+    /// reuses a message id. Nothing was applied and the lease is still held, so the caller can commit again with
+    /// outcome `failed`.
     Rejected(String),
 }

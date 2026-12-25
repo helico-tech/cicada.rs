@@ -339,6 +339,13 @@ when no 0.40.2 node serves requests any more. From 0.41.0 on, [an old node takes
 **Durations have [new forms](../guide/http.md#http-api)**, such as `"1s"` and `1000`: send them only when every node runs
 0.41.0, as a 0.40.2 node refuses them, also inside a payload that a new node accepted.
 
+**Use `create_on_send` only once every node runs 0.41.0.** With it a type lets
+[its first message create the actor](../guide/core.md#create-an-actor). A node of 0.40 still refuses its own sends to an
+actor that does not exist, and a server of 0.40 refuses a worker that registers such a type. So take two steps:
+
+1. Upgrade every node, with your types as they are.
+2. Add `create_on_send` (`createOnSend` in TypeScript) to a type, raise its `VERSION`, and start that code.
+
 **The door's settings move to a catalog section of their own, `door`.** This breaks every agent catalog with an `llm`
 section. Move three keys, in the change that brings the new nodes; a node of 0.41.0 that finds one of them under `llm`
 does not load the catalog, and its error says where they went:

@@ -17,6 +17,13 @@ moves: a correction is a new version.
   written by hand, which stays supported, so you can change a type without a new `VERSION`. The compiler refuses a
   message like `Add(i64)` and a reference with two fields, and says what to write. They are in the feature `macros`,
   which is on by default ([define an actor type](docs/guide/core.md#define-an-actor-type)).
+- `cicada`, `typescript/` — A type can let its first message create the actor. Add
+  `fn create_on_send() -> Option<CounterState> { Some(CounterState::default()) }` to its `impl Actor`, or
+  `createOnSend: { count: 0 }` to its `defineActor`, and `send` no longer needs a `create` before it: from a node, a
+  turn, HTTP or the command line. A type that does not say so behaves as before, and its contract keeps its hash. For a
+  type that is registered already it is a changed contract: upgrade every node to this version first, then raise
+  `VERSION` ([create an actor](docs/guide/core.md#create-an-actor),
+  [ADR 0118](docs/adr/0118-a-message-can-create-its-actor.md)).
 - `cicada-containers` — Run a container in one call. Host `ContainerActor::generic(DockerRuntime::new(), settings)`,
   then write `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"])).await?` in a flow, or
   `Containers::new(&system).run(run).await?` in host code. Both wait for the end and return it, and the container is
@@ -149,6 +156,8 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada` — `api::TypeView` and `api::RegisterTypeRequest` have the new field `create_on_send`. Add
+  `create_on_send: None` to a literal of either.
 - **BREAKING** `cicada` — `TurnSource::list_types` returns a `SourceTypes`. In a source of your own, return
   `SourceTypes { types, replaces_contracts: false }` in place of `types`; one that wraps another source passes on what
   that gives. `cicada::api::TypeListView` has the new field `replaces_contracts`.

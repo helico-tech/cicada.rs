@@ -93,7 +93,7 @@ pub(crate) fn check_depth(what: &str, value: &Value) -> Result<(), String> {
 
 /// Checks a contract that is registered without hosting: the state and each message schema is an object or a boolean,
 /// at most [`MAX_SCHEMA_DEPTH`] deep and free of NUL characters, and each message name obeys the send limits of a type
-/// name, and its versions are within their bounds. Names the first problem it meets.
+/// name, its versions are within their bounds, and its first state can be stored. Names the first problem it meets.
 pub(crate) fn check_contract(contract: &crate::contract::Contract) -> Result<(), String> {
     crate::contract::check_versions(contract.version(), contract.base_version())?;
     check_schema("state schema", contract.state_schema())?;
@@ -101,7 +101,13 @@ pub(crate) fn check_contract(contract: &crate::contract::Contract) -> Result<(),
         field("message name", name, MAX_TYPE_LENGTH)?;
         check_schema(&format!("schema of message '{name}'"), schema)?;
     }
-    Ok(())
+    contract.create_on_send().map_or(Ok(()), check_first_state)
+}
+
+/// Checks that an actor can be created with the first state of its type (ADR 0118): what a create checks of a state.
+pub(crate) fn check_first_state(state: &Value) -> Result<(), String> {
+    crate::message::check_not_null("first state", state)?;
+    check_json("first state", Some(state))
 }
 
 fn check_schema(what: &str, schema: &Value) -> Result<(), String> {

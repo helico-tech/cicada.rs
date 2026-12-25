@@ -2,7 +2,7 @@
   "messages": {
     "Acquire": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Asks one permit for `request`, and names where its notices go. With room it grants at once; otherwise the request\nwaits in FIFO order; with the queue full it is refused and nothing is recorded. The answer, `granted`, `queued` or\n`refused`, goes to the target in this commit, so a target that is gone rejects it and nothing is recorded. A\nrepeated `Acquire` of a holder answers `granted` with the same number, one of a waiting request `queued` with its\nplace kept; both keep the target of the first. A request ID is forgotten at its release: use a fresh one per\nattempt.",
+      "description": "Asks one permit for `request`, and names where its notices go. With room it grants at once; otherwise the request\nwaits in FIFO order; with the queue full it is refused and nothing is recorded. The answer, `granted`, `queued` or\n`refused`, goes to the target in this commit, so a target that is gone, and that a message does not\ncreate, rejects it and nothing is recorded. A repeated `Acquire` of a holder answers `granted` with the same\nnumber, one of a waiting request `queued` with its place kept; both keep the target of the first. A request ID\nis forgotten at its release: use a fresh one per attempt.",
       "properties": {
         "messageType": {
           "description": "The message type of the notices, whose payload is a [`PermitNotice`]; not empty, at most 200 characters,\nwithout NUL.",

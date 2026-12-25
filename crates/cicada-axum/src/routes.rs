@@ -650,7 +650,8 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                     op,
                     "sendMessage",
                     "Sends a message, whose payload must match the registered schema of its message type. Idempotent \
-                     on its id.",
+                     on its id. An actor that does not exist is a 404, or is created first when its type is registered \
+                     with createOnSend.",
                 )
                 .input::<(Path<ActorPath>, Json<SendRequest>)>()
                 .response_with::<202, Json<SendResponse>, _>(|r| r.description("Accepted."))
@@ -727,7 +728,9 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                 described(
                     op,
                     "retryMessage",
-                    "Sends a failed or cancelled message again: a new message with a new id, caused by the original.",
+                    "Sends a failed or cancelled message again: a new message with a new id, caused by the original. A \
+                     target that no longer exists is a 404, or is created first when its type is registered with \
+                     createOnSend.",
                 )
                 .input::<Path<MessagePath>>()
                 .response_with::<202, Json<SendResponse>, _>(|r| r.description("Accepted."))

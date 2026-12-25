@@ -294,9 +294,19 @@ impl InMemoryStore {
             return Ok(EnqueueResult::Duplicate(message.id));
         }
         if !s.actors.contains_key(message.to.as_str()) {
-            return Ok(EnqueueResult::NoSuchInstance);
+            let Some(state) = Self::first_state(s, &message.to) else {
+                return Ok(EnqueueResult::NoSuchInstance);
+            };
+            // Nothing rolls back here: what can refuse the message comes before the create.
+            message.delivery.resolve(now).map_err(|e| StoreError::Invalid(e.0))?;
+            Self::create_locked(s, &message.to, state, None, None, BTreeMap::new(), now);
         }
         Ok(EnqueueResult::Enqueued(self.insert(s, message, now, false)?))
+    }
+
+    /// The state in which a message creates the instance at `address`, when its type has one (ADR 0118).
+    fn first_state(s: &State, address: &ActorAddress) -> Option<Value> {
+        support::first_state(&s.types.get(address.type_name().as_str())?.contract).cloned()
     }
 
     /// The page `query` asks for, of the visible outcomes that `keep` takes too.
@@ -1078,7 +1088,7 @@ impl Backend for InMemoryStore {
         })
     }
 
-    async fn commit(&self, commit: CommitRequest) -> StoreResult<CommitResult> {
+    async fn commit(&self, mut commit: CommitRequest) -> StoreResult<CommitResult> {
         support::check_creates(&commit.creates)?;
         support::check_controls(&commit.address, &commit.controls)?;
         support::check_watches(&commit.watches)?;
@@ -1111,6 +1121,16 @@ impl Backend for InMemoryStore {
                     return Ok(CommitResult::Rejected(support::ancestor_delete_reason(target, &commit.address)));
                 }
                 deleted.extend(tree);
+            }
+            // A send to an instance that is not there after the deletes creates it, when its type has a first state.
+            for send in &commit.sends {
+                let there = s.actors.contains_key(send.to.as_str()) && !deleted.contains(&send.to);
+                if !there
+                    && !commit.creates.iter().any(|c| c.address == send.to)
+                    && let Some(state) = Self::first_state(s, &send.to)
+                {
+                    commit.creates.push(support::create_of_send(&send.to, state));
+                }
             }
             // The labels of each create, a child's merged with this instance's (ADR 0098), whether it exists or not.
             let own = &s.actors[commit.address.as_str()].labels;

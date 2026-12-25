@@ -325,6 +325,9 @@ Problems seen outside the task at hand that did not become a task.
   task in `flow.rs`.
 - 2026-12-25, F07. F07. F06's step warning in the log prints a reason of more than one line over several lines
   (`crates/cicada-actors/src/flow.rs`).
+- 2026-12-25, K01. K01. The help of `cicada send --create` does not say that the actor stays when its payload is then
+  refused, only the app guide does; with `-o json` such a command prints the error alone, so a script does not learn
+  that the actor exists now (`crates/cicada-app/src/operator.rs`).
 
 ## Log
 
@@ -515,3 +518,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   A40 and A39. The loop stops here: every task that is left waits for an answer under For the owner.
 - 2026-12-25, F07. A failed run can be retried from the step that failed, from a node, a client or a message; what
   succeeded before is kept, and a run that cannot be retried says why.
+- 2026-12-25, K01. A type may name its first state with `create_on_send()`; a message to an actor that does not exist
+  then creates it, in one transaction, from Rust, HTTP, the command line and TypeScript (ADR 0118).

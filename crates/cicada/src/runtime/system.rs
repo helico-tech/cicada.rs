@@ -1742,10 +1742,12 @@ impl ActorSystem {
     /// Checks, in order: the id was not already accepted (then [`SendResult::Duplicate`] for the same target and type,
     /// whatever else changed, and [`SendResult::IdConflict`] for a different message); a registered type matches `to`
     /// (else [`SendResult::NoSuchType`], whether or not the instance exists); it accepts `message_type`; when this node
-    /// hosts the type with the registered contract, `payload` decodes (ADR 0121). Then the store enqueues it, refusing
-    /// an absent instance ([`SendResult::NoSuchInstance`]). Fields beyond the send limits, a payload with a NUL
-    /// character or nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH), and delivery times out of range are
-    /// [`OpError::Invalid`], before the repeated id. The payload is not checked against its schema;
+    /// hosts the type with the registered contract, `payload` decodes (ADR 0121). Then the store enqueues it. An absent
+    /// instance is created first, in the same transaction, when its type has a first state ([`Actor::create_on_send`],
+    /// ADR 0118; a node that hosts such a type with the registered contract refuses an address the ref cannot read with
+    /// [`OpError::Invalid`]), and refused otherwise ([`SendResult::NoSuchInstance`]). Fields beyond the send limits, a
+    /// payload with a NUL character or nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH), and delivery times
+    /// out of range are [`OpError::Invalid`], before the repeated id. The payload is not checked against its schema;
     /// [`Self::send_message_checked`] is this call with that check.
     pub async fn send_message(
         &self,
@@ -1797,6 +1799,12 @@ impl ActorSystem {
             && let Err(e) = own.actor.check_payload(message_type, &payload)
         {
             return Ok(SendResult::InvalidPayload { message_type: message_type.to_owned(), error: refusal(e) });
+        }
+        // The message may create the actor, so its address is checked as a create checks it.
+        if resolved.contract.create_on_send().is_some()
+            && let Some(problem) = own.and_then(|own| own.actor.address_problem(to))
+        {
+            return Err(OpError::Invalid(problem));
         }
         let outgoing = OutgoingMessage {
             to: to.clone(),
@@ -1939,7 +1947,8 @@ impl ActorSystem {
     /// Sends a message that ended `failed` or `cancelled` again (`POST /messages/{id}/retry`): a new message with a new
     /// id and `caused_by` the original, otherwise equal in target, type, payload, correlation id, headers, retry and
     /// retention. A retry is not idempotent: every call sends another message. It marks the original as retried, so that
-    /// [`Self::bulk_retry`] with a filter skips it. A stored payload nested deeper than
+    /// [`Self::bulk_retry`] with a filter skips it. A target that is gone is [`RetryResult::NoSuchInstance`], or is
+    /// created when its type has a first state ([`Actor::create_on_send`]). A stored payload nested deeper than
     /// [`MAX_DEPTH`](super::limits::MAX_DEPTH) is not sent again: [`RetryResult::TooDeep`].
     pub async fn retry_message(&self, id: &MessageId) -> Result<RetryResult, OpError> {
         let not_retryable = |state: &str| Ok(RetryResult::NotRetryable { state: state.to_owned() });
@@ -2111,8 +2120,9 @@ impl ActorSystem {
     ///
     /// Checks the contract first ([`RegisterContractResult::InvalidContract`], before any write): the state and each
     /// message schema is an object or a boolean, at most [`MAX_SCHEMA_DEPTH`](super::limits::MAX_SCHEMA_DEPTH) deep,
-    /// with no NUL character, and each message name obeys the send limits. Schemas are not compiled. Then it computes
-    /// the hash from the name, the versions and the schemas, ignoring a hash `contract` carries (as one made by
+    /// with no NUL character, each message name obeys the send limits, and a first state (ADR 0118) can be stored.
+    /// Schemas are not compiled, so the first state is not checked against its schema. Then it computes the hash from
+    /// the name, the versions, the schemas and the first state, ignoring a hash `contract` carries (as one made by
     /// [`Contract::of`] does), and registers it atomically. An equal hash answers the stored contract, with the
     /// descriptions it was first registered with. A different hash with a higher version or base version, and none
     /// lower, replaces the registration ([`RegisterContractResult::Replaced`], ADR 0100); any other different hash
@@ -2123,12 +2133,7 @@ impl ActorSystem {
         if let Err(why) = limits::check_contract(contract) {
             return Ok(RegisterContractResult::InvalidContract(why));
         }
-        let contract = Contract::new(
-            contract.type_name().clone(),
-            contract.state_schema().clone(),
-            contract.message_schemas().clone(),
-        )
-        .versioned(contract.version(), contract.base_version());
+        let contract = contract.clone().versioned(contract.version(), contract.base_version());
         let Inner { store, resolver, hosted, replace_contracts, .. } = &*self.inner;
         // A type of this node that `contract` would take from its handler.
         let taken = hosted

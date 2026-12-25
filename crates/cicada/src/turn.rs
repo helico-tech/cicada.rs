@@ -443,7 +443,8 @@ impl<A: Actor> Turn<A> {
     }
 
     /// Buffers `msg` for `to`, due now. The compiler checks that `to` accepts `msg`; the recipient must exist at
-    /// commit, or the whole turn fails. Returns the new message's id.
+    /// commit, or the whole turn fails, unless its type is [created by a message](Actor::create_on_send): then the
+    /// commit creates it. Returns the new message's id.
     pub fn send<R: ActorRef>(&mut self, to: &R, msg: impl Into<R::Message>) -> Result<MessageId, TurnError> {
         self.send_with(to, msg, SendOptions::default())
     }
@@ -476,7 +477,7 @@ impl<A: Actor> Turn<A> {
 
     /// Buffers `msg` (of any family) for the raw address `to`, such as the sender of the current message. The type name
     /// is checked against the TypeRegistry now, so the handler can handle a [`TurnError::SendRejected`]; the recipient
-    /// must exist at commit.
+    /// must exist at commit, as for [`Self::send`].
     pub async fn send_to<M: MessageFamily>(
         &mut self,
         to: &ActorAddress,
@@ -498,7 +499,13 @@ impl<A: Actor> Turn<A> {
     ) -> Result<MessageId, TurnError> {
         let id = check_send(message_type, &payload, &options)?;
         let options = self.with_turn_headers(to, options);
-        self.resolver.check_send(to, message_type).await?;
+        let resolved = self.resolver.check_send(to, message_type).await?;
+        // The message may create the actor, so its address is checked as `create_raw` checks it.
+        if resolved.contract.create_on_send().is_some()
+            && let Some(problem) = checker(&self.info.hosted, &resolved).and_then(|own| own.actor.address_problem(to))
+        {
+            return Err(TurnError::Invalid(format!("Send to {to}: {problem}")));
+        }
         self.push_send(to.clone(), message_type.to_owned(), payload, id.clone(), options);
         Ok(id)
     }
@@ -531,7 +538,7 @@ impl<A: Actor> Turn<A> {
     ///
     /// A child of this instance that exists already is left untouched. An actor that exists with another parent, or
     /// with none (created with [`Self::create`] or from outside a turn), is never taken over: the commit is rejected
-    /// and the turn's message ends `failed`, as for a send to an absent actor; so is a create of this instance itself.
+    /// and the turn's message ends `failed`; so is a create of this instance itself.
     /// Fails with [`TurnError::Invalid`] when this turn creates `r` with [`Self::create`] already.
     pub fn create_child<R: ActorRef, S: Serialize + ?Sized>(
         &mut self,
@@ -809,7 +816,9 @@ impl<A: Actor> Turn<A> {
     /// life, with the new state, an empty mailbox and no watches of its own, and a handler of the old life may still
     /// run for a moment, committing nothing. A parent restarts its child with [`Self::create_child`]; restarted with
     /// [`Self::create`] by another actor, the child loses its descendants and has no parent. A send to an actor that
-    /// is deleted and not created again rejects the commit, as for any absent actor.
+    /// is deleted and not created again rejects the commit, as for any absent actor, unless its type is
+    /// [created by a message](Actor::create_on_send): then the send starts the new life, with the first state and
+    /// without a parent.
     ///
     /// Fails with [`TurnError::Invalid`], and buffers nothing, for a ref that has no address, for this actor (a turn
     /// stops itself with [`Self::stop`]) and after a create of the same actor in this turn (a restart is a delete,

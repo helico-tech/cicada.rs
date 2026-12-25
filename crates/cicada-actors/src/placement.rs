@@ -218,12 +218,12 @@ pub enum PlacementMsg {
     /// the smaller node id; queued when only silent or full nodes have the needs, or the pool holds `maxHolders` or
     /// more; refused with `noNode` when no node of the pool has them, `lineFull` when it must wait and the line holds
     /// `maxWaiting` asks or more, and `poolFull` when a place fits but the pool holds `maxHolders` or more and the line
-    /// is full. The [`PlacementAnswer`] goes to the target in this commit, so a target that is gone fails the ask and
-    /// nothing is recorded. A repeated `Ask` of a holder answers `granted` with the same grant and node, one of a
-    /// waiting ask `queued`; both keep the first ask's needs and target. A holder id is forgotten at its release: use a
-    /// fresh one per attempt. The pool watches the target from the commit that records the ask, and when it is deleted
-    /// frees its places and takes its waiting asks out of the line; an ask whose target is the pool itself is refused
-    /// for good.
+    /// is full. The [`PlacementAnswer`] goes to the target in this commit, so a target that is gone, and that a
+    /// message does not create, fails the ask and nothing is recorded. A repeated `Ask` of a holder answers `granted`
+    /// with the same grant and node, one of a waiting ask `queued`; both keep the first ask's needs and target. A
+    /// holder id is forgotten at its release: use a fresh one per attempt. The pool watches the target from the commit
+    /// that records the ask, and when it is deleted frees its places and takes its waiting asks out of the line; an ask
+    /// whose target is the pool itself is refused for good.
     Ask {
         /// The holder: names this attempt, unique among the holders and waiting asks of the pool.
         #[schemars(length(min = 1, max = 200))]

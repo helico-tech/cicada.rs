@@ -401,8 +401,8 @@ pub struct SendArgs {
     /// A header `name=value`, passed through; repeatable.
     #[arg(long = "header", value_parser = pair)]
     pub headers: Vec<(String, String)>,
-    /// Create the actor with this state as JSON when it does not exist, `{}` without a value. An existing actor is left
-    /// untouched.
+    /// Create the actor with this state as JSON when it does not exist, `{}` without a value, also when its type has
+    /// `create_on_send`. An existing actor is left untouched.
     #[arg(
         long,
         value_name = "STATE",
@@ -463,12 +463,16 @@ pub enum Cancel {
 #[derive(Debug, Subcommand)]
 pub enum Retry {
     /// Send a failed or cancelled message again, as a new message.
+    ///
+    /// A target that no longer exists is an error, or is created first when its type has `create_on_send`.
     Message {
         /// The message id.
         #[arg(value_parser = message_id)]
         id: MessageId,
     },
     /// Retry messages by ids or by filter (over failed outcomes), at most 1000 per call.
+    ///
+    /// A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
     Messages(Selection),
 }
 

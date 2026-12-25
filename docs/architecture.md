@@ -42,7 +42,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Store | The shared durable backend: mailbox, state store, type registry, the atomic commit, and the only clock. |
 | Actor type | A definition: a ref type with its type name and its message family, a state type, and a handler that takes the messages of that family. In Rust: an implementation of the `Actor` trait. A type that keeps no data has the state `NoState`, stored as `{}`. A message the type cannot decode fails; there is no policy for it (ADR 0018). |
 | [Contract](#contract) | The published description of a type: type name, message type names, and the JSON Schemas generated from its types, the state's always among them. |
-| Actor instance | One name of a type, explicitly created with its initial state. Owns one state value, never absent and never JSON `null`, and one mailbox (ADR 0018). One life of an address, from its create to its removal: deleted and created again, the address holds a new instance (ADR 0024). |
+| Actor instance | One name of a type, created explicitly with its initial state, or by the first message to it when its type has a [first state](#first-state). Owns one state value, never absent and never JSON `null`, and one mailbox (ADR 0018). One life of an address, from its create to its removal: deleted and created again, the address holds a new instance (ADR 0024). |
 | Parent | The actor whose turn created an actor as a child (`turn.create_child`). Stored with the child and fixed for life; none for an independent actor (`turn.create`, or a create from outside a turn). Removing an actor, by a delete or by its own stop, removes its children, theirs, and so on: its descendants (ADR 0019). The address stays `type/key`. |
 | Claim owner | The node id or worker id a claim is made for. It is a routing identity, not an authenticated machine. |
 | Pin | An optional claim owner fixed for one life of an actor, chosen at creation and separate from its address and parent (ADR 0052). Only that owner may claim its turns; children do not inherit it. |
@@ -75,6 +75,14 @@ It has a version (`Actor::VERSION`, 1 to 2³¹−1, default 1) and a base versio
 what Cicada writes into the type, such as a flow's journal, 0 to 2³¹−1, default 0); its JSON form holds `version` only
 when it is not 1 and `baseVersion` only when it is not 0, and the hash is taken over that form, so a contract at the
 defaults keeps its hash (ADR 0100).
+
+#### First state
+
+A type can have a first state (`Actor::create_on_send`, ADR 0118): the state in which a message to an absent instance
+creates it. The contract's JSON form holds it as `createOnSend`, only when there is one, and the hash is taken over that
+form, so a type without it keeps its hash. The stores read it from the registered contract, so it works for a sender
+that does not host the type. A node does not start when the first state encodes to `null`, breaks the limits of a state
+(ADR 0029), cannot be decoded again, or differs between two calls of the function.
 
 ### Ref
 
@@ -264,6 +272,18 @@ address or a state its type cannot read fails every message with the cause `stat
 descendant, the children created in the same turn included, and purges their mailboxes, the turn's own sends to them
 included. A turn running on a removed descendant loses its lease and commits nothing.
 
+A message to an absent instance of a type with a [first state](#first-state) creates it, in the transaction that
+accepts the message (ADR 0118): from outside in the enqueue, after the check of a repeated id, also for an operator's
+retry; from a turn in its commit, where a send to an instance that is not there after the deletes counts as an
+independent create of the first state, unless the turn creates the instance itself. So a turn that deletes such an actor
+and sends to it starts a new life, a pause by the turn applies to the created actor, and a rejected commit creates
+nothing. The new instance has no parent, no pin and no labels. Transactions that race to create one instance take turns:
+one creates it, the others find it. A message refused for its id, type name, payload or delivery time creates nothing,
+and a notification never creates: one for a watcher that is gone is dropped. Because the message may create the actor, a
+node that hosts such a type with the registered contract refuses an address its ref cannot read, for a send from outside
+(`OpError::Invalid`) and for `turn.send_raw` and `send_to` (`TurnError::Invalid`); one whose contract was replaced does
+not check it (ADR 0121). The first state is always that of the registered contract.
+
 A turn controls other actors with the calls an operator has from outside (ADR 0024): `turn.pause`, `resume`, `purge`
 and `delete`, with a typed ref, and `pause_at`, `resume_at`, `purge_at` and `delete_at`, with an address. Each means
 what the same call from outside a turn means: a pause stops new turns and lets a running one finish, a purge ends every
@@ -271,9 +291,9 @@ pending message `purged` except one that is being handled, and a delete removes 
 descendants, voids a turn running on one of them (it commits nothing, and its message ends `purged`) and tells their
 watchers, with the turn's actor as `by`. No effect writes another actor's state. An effect on an actor that does not
 exist does nothing and does not fail the commit, as an actor can stop itself at any moment; a send to an absent actor
-still rejects it. A turn may control any actor, not only the ones it created. It may pause, resume and purge its own
-actor (a purge leaves the turn's own message), but not delete it (`TurnError::Invalid` at the call; it stops itself),
-and a delete of one of its ancestors rejects the commit.
+of a type without a first state still rejects it. A turn may control any actor, not only the ones it created. It may
+pause, resume and purge its own actor (a purge leaves the turn's own message), but not delete it (`TurnError::Invalid`
+at the call; it stops itself), and a delete of one of its ancestors rejects the commit.
 
 Deletes come before creates, so a turn restarts an actor with a delete and a create: the old actor, its mailbox and its
 descendants go, and a new one is created; an actor that is not there is only created, and nothing is removed. A parent
@@ -306,7 +326,7 @@ then of the watcher.
 | Handler fails (no retry left, or permanent), or state cannot be decoded | `failed`, error recorded | None |
 | Message cannot be decoded (unknown type name, payload that does not fit) | `failed`, reason recorded, never retried | None |
 | Handler returns, but its new state cannot be encoded (`State cannot be encoded: …`), or cannot be stored: it is JSON `null`, holds a NUL character, or is nested deeper than 64 levels (`State cannot be stored: …`, ADR 0029) | `failed`, error recorded, never retried | None |
-| Commit rejected: a send targets an absent instance (also one the turn deletes and does not create), a child create names an actor that exists with another parent or none, or a delete names an ancestor of the turn's actor | `failed`, reason recorded | None |
+| Commit rejected: a send targets an absent instance (also one the turn deletes and does not create) of a type without a first state, a child create names an actor that exists with another parent or none, or a delete names an ancestor of the turn's actor | `failed`, reason recorded | None |
 | Turn exceeds its maximum duration and is cut off | As a failing handler: retried by the policy, else `failed` (`timeout`) | None |
 | Handler returned, but only after its maximum duration (blocking code) | `failed` (`timeout`), never retried | None |
 | Node dies or loses the lease before commit, or its commit does not get through | None; message stays pending, and the claim that replaces the lease counts a lost claim | None |
@@ -743,8 +763,8 @@ Asks and grants:
   every need and the most free places, ties by id), `queued` or `refused` (`noNode`, `lineFull`, `poolFull`).
 - The bounded line is served in order, skipping asks it cannot place now (ADR 0068).
 - `Release` names its grant.
-- A grant from the line is told in a `Notify` turn of its own. It is freed when that is refused or its target is gone,
-  or told again after another failure.
+- A grant from the line is told in a `Notify` turn of its own. It is freed when that is refused or its target is gone
+  (and its type has no first state), or told again after another failure.
 - The pool watches each holder's and waiting ask's target with `watch_existing`, so a deleted target frees its places
   and leaves the line, once.
 - A flow run asks with a reply route (`AskWithReply`, ADR 0091), gets exactly one answer (`granted`, `refused`,
@@ -1281,25 +1301,27 @@ A contract is registered by the start of a node that hosts its type, or without 
 `ActorSystem::register_contract` and `PUT /types/{name}` on the full router (ADR 0036), for a type that runs elsewhere.
 The second works on any system, started or not, and adds no hosted type, node row or change hint; creates and sends are
 accepted at once and wait until a node that hosts the type claims them. Its body is `{state, messages}` with optional
-`version` and `baseVersion` (absent: 1 and 0) and nothing else: the name comes from the path, and the hash is computed
-from the name, the schemas and the versions, never taken from the caller. The store's atomic registration decides (ADR
+`version` and `baseVersion` (absent: 1 and 0) and an optional `createOnSend`, the [first state](#first-state) (absent or
+`null`: none), and nothing else: the name comes from the path, and the hash is computed from the name, the schemas, the
+versions and the first state, never taken from the caller. The store's atomic registration decides (ADR
 0100): an equal hash answers `200` with the stored type and its first descriptions; another hash whose version and
 base version are none lower and at least one higher replaces the registration and answers `200` with the new type;
 any other hash is `409 contract-conflict`, whose detail starts with the rule, with no replacement, even without
 actors. Of two concurrent replaces the higher numbers end registered. Type views always write `version` and
-`baseVersion`. A node's or a worker's start reads the registry and checks every hosted type before it registers any,
-so one conflict registers nothing; only a concurrent start in between can still leave part of a start registered, and
-that start then fails with the conflict. A node built with `ActorSystemBuilder::replace_contracts`, as `dev` is,
-skips that check for its hosted types and replaces every other contract, each with a warning (ADR 0114). This route does
-the same there, except for a type that the node hosts with another contract, whose `409` says so. `GET /types` writes
-`replacesContracts: true` on such a node and leaves the field out on any other; a worker that reads it registers without
-the check, and one that ignores it refuses by itself. Before the store, each
-schema must be an object or a boolean, NUL-free and at most 120 arrays and objects deep, so that the stored contract
-and its views fit parsers that allow 128 levels, and each message name obey the send limits; otherwise `422
-invalid-contract`. This bound is for schemas, apart from the 64 levels of a value, and a hosting node keeps its own
-rules. Schemas are not compiled: the door's fallback for an unusable schema applies later. The route is a trusted write
-behind the host's authentication. A node's resolver reuses a parsed contract only when both its hash and its stored
-JSON match, so descriptions that another system replaced after a removal are read fresh.
+`baseVersion`, and `createOnSend` only when there is one. A node's or a worker's start reads the registry and checks
+every hosted type before it registers any, so one conflict registers nothing; only a concurrent start in between can
+still leave part of a start registered, and that start then fails with the conflict. A node built with
+`ActorSystemBuilder::replace_contracts`, as `dev` is, skips that check for its hosted types and replaces every other
+contract, each with a warning (ADR 0114). This route does the same there, except for a type that the node hosts with
+another contract, whose `409` says so. `GET /types` writes `replacesContracts: true` on such a node and leaves the field
+out on any other; a worker that reads it registers without the check, and one that ignores it refuses by itself. Before
+the store, each schema must be an object or a boolean, NUL-free and at most 120 arrays and objects deep, so that the
+stored contract and its views fit parsers that allow 128 levels, each message name obey the send limits, and a first
+state obey the limits of a state and match the state schema (this last check is the route's, not `register_contract`'s);
+otherwise `422 invalid-contract`. This bound is for schemas, apart from the 64 levels of a value, and a hosting node
+keeps its own rules. Schemas are not compiled: the door's fallback for an unusable schema applies later. The route is a
+trusted write behind the host's authentication. A node's resolver reuses a parsed contract only when both its hash and
+its stored JSON match, so descriptions that another system replaced after a removal are read fresh.
 
 Contract hashes are `sha256:` followed by the lowercase hexadecimal SHA-256 digest of canonical UTF-8 JSON, after
 removing only schema `description` keywords, recursively under keywords that hold subschemas (ADR 0017). Names and

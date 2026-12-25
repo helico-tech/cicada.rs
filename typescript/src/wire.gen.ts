@@ -428,7 +428,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sends a message, whose payload must match the registered schema of its message type. Idempotent on its id. */
+        /** Sends a message, whose payload must match the registered schema of its message type. Idempotent on its id. An actor that does not exist is a 404, or is created first when its type is registered with createOnSend. */
         post: operations["sendMessage"];
         delete?: never;
         options?: never;
@@ -564,7 +564,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sends a failed or cancelled message again: a new message with a new id, caused by the original. */
+        /** Sends a failed or cancelled message again: a new message with a new id, caused by the original. A target that no longer exists is a 404, or is created first when its type is registered with createOnSend. */
         post: operations["retryMessage"];
         delete?: never;
         options?: never;
@@ -1076,6 +1076,11 @@ export interface components {
              * @default 0
              */
             baseVersion?: number;
+            /**
+             * @description The state in which a message to an absent instance creates it (ADR 0118); absent when instances are only created
+             *     explicitly.
+             */
+            createOnSend?: unknown;
         };
         WatchesQuery: {
             /** @description Only the watches of this watcher, `type/key`. */
@@ -1195,7 +1200,8 @@ export interface components {
         /**
          * @description Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`
          *     are required; the name comes from the path and the server computes the hash, so neither is a field. `version` and
-         *     `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.
+         *     `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them. `createOnSend` is
+         *     optional too (ADR 0118); an older server refuses it.
          */
         RegisterTypeRequest: {
             /** @description JSON Schema of the state: an object or a boolean. */
@@ -1214,6 +1220,11 @@ export interface components {
              * @description The version of what Cicada writes into the type, 0 to 2147483647; 0 when absent.
              */
             baseVersion?: number | null;
+            /**
+             * @description The state in which a message to an absent instance creates it (ADR 0118); absent or null when instances are only
+             *     created explicitly. It must match the schema `state`.
+             */
+            createOnSend?: unknown;
         };
         /** @description Body of `PUT /actors/{type}/{key}`. The state is required: a body without it, or an empty body, is a `400`. */
         CreateActorRequest: {
@@ -3331,7 +3342,8 @@ export interface operations {
         /**
          * @description Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`
          *     are required; the name comes from the path and the server computes the hash, so neither is a field. `version` and
-         *     `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them.
+         *     `baseVersion` are optional, 1 and 0 when absent (ADR 0100); a server before 0.34.0 refuses them. `createOnSend` is
+         *     optional too (ADR 0118); an older server refuses it.
          */
         requestBody: {
             content: {

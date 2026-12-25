@@ -197,6 +197,7 @@ impl From<&RegisteredType> for TypeView {
             messages: t.contract.message_schemas().clone(),
             version: t.definition.version,
             base_version: t.definition.base_version,
+            create_on_send: t.contract.create_on_send().cloned(),
         }
     }
 }

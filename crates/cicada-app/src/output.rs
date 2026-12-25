@@ -481,6 +481,7 @@ mod tests {
             messages: messages.clone().into(),
             version,
             base_version,
+            create_on_send: None,
         };
         assert_eq!(TypeView::headers(false), ["NAME", "VERSION", "MESSAGES"]);
         assert_eq!(view(1, 0).cells(false, now()), ["billing.invoice", "1", "2"]);

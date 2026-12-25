@@ -4,8 +4,8 @@ import { nanoseconds } from "../duration.ts";
 import { LONGEST_TIMER, pause } from "../pause.ts";
 import type { ActorDefinition, HandlerEnd } from "./actor.ts";
 import { contractHash } from "./canonical.ts";
-import { owner as ownerId, type TurnLease, type TurnReport } from "./leases.ts";
-import { HttpTurnSource, type RegisteredType, type TurnSource } from "./source.ts";
+import { owner as ownerId, type RegisteredType, type TurnLease, type TurnReport } from "./leases.ts";
+import { HttpTurnSource, type TurnSource } from "./source.ts";
 
 /** The settings of a {@link Worker}. */
 export interface WorkerOptions {

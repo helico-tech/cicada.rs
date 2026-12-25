@@ -86,9 +86,11 @@ macro_rules! transaction {
 /// `commit` locks the committing instance together with every instance it sends to, creates, pauses, resumes, purges or
 /// deletes, in address order, which avoids deadlocks between commits. A commit that deletes and creates one address
 /// restarts it in its row (a new life), so a transaction waiting for that row finds the actor; for an address that is
-/// absent, the row it inserts to hold the lock is the create. `claim_due` locks candidates with `FOR UPDATE SKIP
-/// LOCKED`, so concurrent claims from many nodes never wait for each other and never share an instance (S4).
-/// Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8 times.
+/// absent, the row it inserts to hold the lock is the create. An enqueue that creates its target (ADR 0118) inserts the
+/// row, or waits for the insert of another, before it reads the clock, as the creates of a commit do. `claim_due` locks
+/// candidates with `FOR UPDATE SKIP LOCKED`, so concurrent claims from many nodes never wait for each other and never
+/// share an instance (S4). Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8
+/// times.
 ///
 /// **Trees.** A removal (`delete`, or a commit that stops or deletes) locks the instance, then its children, then
 /// theirs, each level with its own statement. A child is created only in a commit that holds its parent's row lock, so
@@ -1028,6 +1030,29 @@ async fn lock_actor(tx: &mut Tx, addr: &str) -> Result<Option<String>, TxError> 
         .await?)
 }
 
+/// The state in which a message creates an instance of the type `name`, when it has one (ADR 0118). Holds the type's
+/// registration in place until this transaction ends, as [`create_in`] does.
+async fn first_state(tx: &mut Tx, name: &str) -> Result<Option<Value>, TxError> {
+    let contract: Option<Value> = sqlx::query_scalar("SELECT contract FROM actor_types WHERE name = $1 FOR SHARE")
+        .bind(name)
+        .fetch_optional(&mut *tx.c)
+        .await?;
+    Ok(contract.as_ref().and_then(support::first_state).cloned())
+}
+
+/// Locks the row of a message's target for the rest of the transaction and returns its type. An absent instance is
+/// created first when its type has a first state, else this is `None`. Two transactions that create one instance take
+/// turns: the second finds the row of the first. Runs before the transaction reads its clock; one that accepts no
+/// message afterwards must roll back.
+async fn lock_target(tx: &mut Tx, to: &ActorAddress) -> Result<Option<String>, TxError> {
+    if let Some(t) = lock_actor(tx, to.as_str()).await? {
+        return Ok(Some(t));
+    }
+    let Some(state) = first_state(tx, to.type_name().as_str()).await? else { return Ok(None) };
+    let create = support::create_of_send(to, state);
+    Ok(Some(create_and_lock(tx, &create, None, &create.labels).await?.0))
+}
+
 async fn create_in(
     tx: &mut Tx,
     address: &ActorAddress,
@@ -1357,9 +1382,10 @@ async fn insert(tx: &mut Tx, message: &OutgoingMessage, notification: bool) -> R
     Ok(Some(message.clone().into_message(deliver_at, seq, notification)))
 }
 
-/// Enqueues `message` under the row lock of its target.
+/// Enqueues `message` under the row lock of its target, which is created first when it is absent and its type has a
+/// first state.
 async fn enqueue_in(tx: &mut Tx, message: &OutgoingMessage) -> TxResult<EnqueueResult> {
-    let Some(t) = lock_actor(tx, message.to.as_str()).await? else {
+    let Some(t) = lock_target(tx, &message.to).await? else {
         return commit(if is_id_in_use(tx, &message.id).await? {
             EnqueueResult::Duplicate(message.id.clone())
         } else {
@@ -1878,14 +1904,14 @@ impl Backend for PostgresStore {
         transaction!(self, false, |tx| -> Option<EnqueueResult> {
             if once {
                 // The copy goes to the actor of the original, so its row lock makes concurrent retries take turns.
-                let locked = lock_actor(tx, copy.to.as_str()).await?.is_some();
+                let locked = lock_target(tx, &copy.to).await?.is_some();
                 let unmarked: Option<i32> =
                     sqlx::query_scalar("SELECT 1 FROM outcomes WHERE message_id = $1 AND retried_by IS NULL")
                         .bind(original.as_str())
                         .fetch_optional(&mut *tx.c)
                         .await?;
                 if unmarked.is_none() {
-                    return commit(None);
+                    return Ok(Done::Rollback(None)); // with the instance this created, if it did
                 }
                 // Without a row there was nothing to take turns on, also when the actor was created again by now.
                 if !locked {
@@ -2944,12 +2970,25 @@ impl Backend for PostgresStore {
                     deleted.extend(lock_tree(tx, target).await?);
                 }
             }
+            // A send to an instance that is not there after the deletes creates it, when its type has a first state.
+            let mut of_sends: Vec<ActorCreate> = Vec::new();
+            for send in &r.sends {
+                let to = send.to.as_str();
+                if (!types.contains_key(to) || deleted.contains(to))
+                    && !r.creates.iter().chain(&of_sends).any(|c| c.address == send.to)
+                    && let Some(state) = first_state(tx, send.to.type_name().as_str()).await?
+                {
+                    create_labels.insert(to, BTreeMap::new());
+                    of_sends.push(support::create_of_send(&send.to, state));
+                }
+            }
+            let all_creates: Vec<&ActorCreate> = r.creates.iter().chain(&of_sends).collect();
             // 4. creates: an instance that did not exist when locking is inserted and locked now, *before* the clock is
             // read. A concurrent transaction creating (and enqueueing to) the same instance is thus waited for here, so
             // the clock reading below follows it and our sends cannot sort before its messages. For an address that
             // the commit also deletes, the row this inserts is its own: it is the create, and nothing is removed. A
             // row that another caller created in between is locked now, removed with its tree and created again below.
-            let mut creates: Vec<&ActorCreate> = r.creates.iter().collect();
+            let mut creates = all_creates.clone();
             creates.sort_by(|a, b| a.address.as_str().cmp(b.address.as_str()));
             for create in creates {
                 let at = create.address.as_str();
@@ -3028,7 +3067,7 @@ impl Backend for PostgresStore {
             let mut send_ids = HashSet::new();
             for send in &r.sends {
                 let to = send.to.as_str();
-                let created = r.creates.iter().any(|c| c.address == send.to);
+                let created = all_creates.iter().any(|c| c.address == send.to);
                 if !types.contains_key(to) || (deleted.contains(to) && !created) {
                     return Ok(Done::Rollback(CommitResult::Rejected(format!("Send to absent instance {}", send.to))));
                 }
@@ -3097,7 +3136,7 @@ impl Backend for PostgresStore {
             // The stripes of every actor the commit removes, a stop's included, are locked first, in ascending order.
             tx.lock_sources(&removed).await?;
             let mut again: Vec<&ActorCreate> = Vec::new();
-            for create in r.creates.iter().filter(|c| deleted.contains(c.address.as_str())) {
+            for create in all_creates.iter().filter(|c| deleted.contains(c.address.as_str())) {
                 if !again.iter().any(|c| c.address == create.address) {
                     again.push(create);
                 }

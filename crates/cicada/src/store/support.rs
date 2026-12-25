@@ -103,6 +103,16 @@ pub fn check_creates(creates: &[ActorCreate]) -> StoreResult<()> {
     Ok(())
 }
 
+/// The state in which a message to an absent instance creates it, when the contract of the type has one (ADR 0118).
+pub fn first_state(contract: &Value) -> Option<&Value> {
+    contract.get("createOnSend").filter(|state| !state.is_null())
+}
+
+/// The create that a send to the absent instance at `address` stands for: independent, without a pin or labels.
+pub fn create_of_send(address: &ActorAddress, state: Value) -> ActorCreate {
+    ActorCreate { address: address.clone(), state, child: false, pinned_to: None, labels: BTreeMap::new() }
+}
+
 /// Checks the bounds of a pin (ADR 0052): [`StoreError::Invalid`] for more than 200 characters or a NUL.
 pub fn check_pin(pin: &NodeId) -> StoreResult<()> {
     crate::runtime::limits::check_pin(pin).map_err(StoreError::Invalid)
