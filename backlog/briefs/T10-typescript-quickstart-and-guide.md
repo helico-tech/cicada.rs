@@ -16,6 +16,11 @@ Source: ADR 0108. It comes after T07, T08 and T09.
    example; `examples/tests/skill.rs` checks the route.
 5. **E2E**: the quickstart runs in the Docker suite against the stock server's image.
 
+Take along, from the review of T07: `typescript/src/flow/engine.ts`, `#fail`: when the code ends on a `StepError` of a step
+without a journal entry (an id of a container that is too long, bad needs) after it caught a failed step `w`, `failedStep`
+stays unset; Rust saves `w`. Falling back to `#failedAtTheEnd()` would align them, with a test. And one line in "The id is
+at most 93 characters" of `docs/guide/typescript.md` is far too long.
+
 ## Done when
 
 - [ ] In an empty folder outside the repository, with the packed tarball installed, the quickstart runs by its
