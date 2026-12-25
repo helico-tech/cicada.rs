@@ -127,6 +127,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - K04 design: go. `#[cicada::actor_ref(..)]`, `#[cicada::message]` and `#[cicada::state]` expand to what a user writes by
   hand today, with the same contract hash; `state` does not add `Default`, as a third of the states here have none. The
   feature `macros` is on by default. ADR 0120, as the waiting branches hold 0118 (K01) and 0119 (K03).
+- L01 design: go. A node checks a create or a send with its own decoder only while its contract is the registered one;
+  after that it checks like a node without the type. A bad raw value then fails in its turn on the new node (ADR 0121).
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
