@@ -639,3 +639,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   rounds.
 - 2026-12-25, gate with E2E on `f04cc418` (A41, K07, T09, A07): all full checks green; the E2E run failed from 14:06 on,
   as Docker could not be reached any more (see Machine). Every class before that passed. It runs again.
+- 2026-12-25, gate on `f25624c1` (the same four and T07): red on `a_worker_handles_a_message_on_postgres` of
+  `cicada-app`, which had passed earlier in the same run: PostgreSQL could not be reached. Colima was restarted at 14:47,
+  not by the loop, but `lazydocker` stayed open and filled the new tunnel in about 15 minutes. The next run waits until it is closed.
