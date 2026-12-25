@@ -154,6 +154,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   own: ADR 0108 is corrected where it named a folder.
 - K03, after its first review: a message without a policy now follows its target's type, so a place that turned "no
   policy" into a policy of one attempt has to stop doing that; `Scheduler::ensure` was one.
+- F02 design: go. A host adds `App::routes(cicada_actors::flow_routes)`; `PUT` and `GET /flows/{type}/{key}`, and `signals`,
+  `cancel` and `retry` below it. All five take a `worker` token, as a worker can already create, send to and lease every
+  actor. `App::routes` is new because routes merged with `App::http_with` have no token check. The commands take one
+  argument `TYPE/KEY`, not two as the brief says, as every other command does. ADR 0122.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
