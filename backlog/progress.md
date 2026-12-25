@@ -152,13 +152,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
-- The Docker VM at 16 GB: the owner said yes on 2026-12-25, but the restart was held back the same morning, for a reason
-  that the question did not name. The dev stack of another project runs on that VM under `process-compose`, and it
-  stops a service with `docker compose rm -fsv`, which deletes the container with its unnamed volume. Its database is on
-  such a volume, so a restart under a running stack may cost that data. The way: the owner stops that stack, or says that
-  its data may go. Then `colima stop && colima start --memory 16`, and `docker start` for the containers of another project and
-  ours, which do not start by themselves. Home-manager writes `memory: 8` back at its next switch, so its setting has to
-  change too.
+- To know: the Docker VM has 16 GB since 2026-12-25 08:39. Home-manager still sets 8 for that profile, and its next
+  switch writes that back into `~/.colima/default/colima.yaml`; the owner changes it there.
 - To know for the push and the release: since K04 the README and `docs/how-to/install.md` name the tag `v0.41.0`, as their
   first example needs the macros of that version. They work once that release exists, so push `main` with the release,
   or shortly before it.
@@ -168,7 +163,7 @@ Questions, blocked tasks, and what waits for a yes.
   kernel killed the Java process of a FusionAuth container several times, which restarted by itself, and the Redpanda of
   another project once, which has no restart policy and was started again at 21:16, not by the loop. A server process
   of the PostgreSQL of another project was killed at 20:54 as well; it has a limit of its own of 3 GB, so the cause is not known. All
-  were up and healthy at 21:23. A34 makes the loop careful, and a larger VM is the entry above.
+  were up and healthy at 21:23. A34 makes the loop careful, and the VM has 16 GB now.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
@@ -196,6 +191,8 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   client tests and the advisories.
 - The gate's worktree was made anew on 2026-12-24: the old one carried the repository's former path, and its
   build cache of 244 GB went with it on the owner's word.
+- The Docker VM has 16 GB and 4 CPUs since 2026-12-25 (8 GB before), on the owner's word. The dev stack of
+  another project was stopped for that restart, on the owner's word too; it was not started again.
 - PostgreSQL in Colima is about 0.65 ms away from the host while the gate and three builders run, against 0.04 ms inside
   the container. A test that makes tens of thousands of round trips fails here on time alone; A15 has the one that does.
 
