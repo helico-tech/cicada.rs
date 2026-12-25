@@ -792,10 +792,10 @@ pub struct TypeDef {
     pub contract: Value,
     /// Stable hash of the contract; a registration with another hash replaces it only with a higher version (ADR 0100).
     pub contract_hash: String,
-    /// The type's version, 1 to 2³¹−1 ([`Contract::version`](crate::Contract::version)).
+    /// The type's version, 1 to 2³¹−1 ([`Contract::version`](crate::contract::Contract::version)).
     pub version: u32,
     /// The version of what Cicada writes into the type, 0 to 2³¹−1
-    /// ([`Contract::base_version`](crate::Contract::base_version)).
+    /// ([`Contract::base_version`](crate::contract::Contract::base_version)).
     pub base_version: u32,
 }
 

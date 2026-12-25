@@ -455,9 +455,45 @@ pub struct SpanLog(pub Events);
 impl SpanLog {
     /// Records into `events` on this thread while the guard lives. A `start_paused` test runs on one thread, so the
     /// tasks its turns spawn are recorded too.
-    pub fn install(events: &Events) -> tracing::subscriber::DefaultGuard {
+    pub fn install(events: &Events) -> LogGuard {
         use tracing_subscriber::layer::SubscriberExt;
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(SpanLog(events.clone())))
+        LogGuard::install(tracing_subscriber::registry().with(SpanLog(events.clone())))
+    }
+}
+
+/// Records the log of this thread while it lives.
+///
+/// With one dispatcher alive, tracing asks only the thread that first reaches a log line whether it is wanted, and the
+/// tests beside this one reach the same lines. With two it asks them all, so the guard holds a second one.
+pub struct LogGuard(#[allow(dead_code)] tracing::subscriber::DefaultGuard, #[allow(dead_code)] tracing::Dispatch);
+
+impl LogGuard {
+    /// Sends the log of this thread to `subscriber`.
+    pub fn install(subscriber: impl tracing::Subscriber + Send + Sync) -> Self {
+        let second = tracing::Dispatch::new(tracing_subscriber::registry());
+        Self(tracing::subscriber::set_default(subscriber), second)
+    }
+}
+
+/// A `tracing` layer that writes the message of each event that starts with a text into its events.
+pub struct MessageLog(Events, &'static str);
+
+impl MessageLog {
+    /// Records the messages that start with `start` into `events` on this thread while the guard lives.
+    pub fn install(events: &Events, start: &'static str) -> LogGuard {
+        use tracing_subscriber::layer::SubscriberExt;
+        LogGuard::install(tracing_subscriber::registry().with(MessageLog(events.clone(), start)))
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for MessageLog {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+            let text = format!("{value:?}");
+            if field.name() == "message" && text.starts_with(self.1) {
+                self.0.push(text);
+            }
+        });
     }
 }
 

@@ -119,7 +119,8 @@ async fn postgres_asked_for_tls_fails_on_a_server_without_it() {
     let url = format!("{url}{}sslmode=require", if url.contains('?') { '&' } else { '?' });
     let schema = format!("tls_{}_{}", std::process::id(), &MessageId::random().as_str()[..8]);
 
-    let Err(error) = Store::postgres(&url, PostgresOptions::for_schema(&schema)).await else {
+    let opened = pg::retrying(|| Store::postgres(&url, PostgresOptions::for_schema(&schema))).await;
+    let Err(error) = opened else {
         panic!("the test database offers no TLS, so a store that requires it does not open")
     };
 

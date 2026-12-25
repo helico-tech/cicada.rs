@@ -250,15 +250,18 @@ const SORTED_OUTCOMES: i64 = 10_000;
 /// `outcomes_finished`, or through `outcomes_failures` with a status, until it is full. `newest_first` reads the same
 /// index from its other end.
 fn outcome_page_sql(one_actor: bool, by_actor: bool, status: bool, unretried: bool, newest_first: bool) -> String {
-    let (after, order) = if newest_first {
-        // The first condition says nothing new: it lets a later page start at its place in the index.
-        ("finished_at <= ?4 AND (finished_at < ?4 OR (finished_at = ?4 AND message_id < ?5))", " DESC")
+    // The bound of `finished_at` lets a later page start at its place in the index; the condition after it says the
+    // rest. Oldest first it is one bound with `since`: SQLite starts at one lower bound and only filters by another. It
+    // can derive the bound of the cursor from the condition: 3.54.1 does, and starts at the cursor by itself. A page
+    // must not depend on that.
+    let (since, after, order) = if newest_first {
+        ("?1", "finished_at <= ?4 AND (finished_at < ?4 OR (finished_at = ?4 AND message_id < ?5))", " DESC")
     } else {
-        ("(finished_at > ?4 OR (finished_at = ?4 AND message_id > ?5))", "")
+        ("max(?1, ?4)", "(finished_at > ?4 OR (finished_at = ?4 AND message_id > ?5))", "")
     };
     let page = |index: &str, actors: &str| {
         format!(
-            "SELECT {} FROM outcomes {index} WHERE {}{}finished_at >= ?1 AND {}
+            "SELECT {} FROM outcomes {index} WHERE {}{}finished_at >= {since} AND {}
                AND {after}
                AND substr(actor_address, 1, ?6) = ?7{actors}",
             outcome_columns!(),

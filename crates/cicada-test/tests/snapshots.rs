@@ -131,6 +131,25 @@ fn snapshot(dir: &tempfile::TempDir) -> String {
     std::fs::read_to_string(dir.path().join("snap.json")).unwrap()
 }
 
+/// A description is not in the hash: a changed one passes, so a new text in a doc comment fails no build, and an update
+/// writes it.
+#[test]
+fn a_changed_description_passes_and_is_written_in_update_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    check_contracts(dir.path(), &[v1()], false).unwrap();
+    let current = snapshot(&dir);
+    let mut json: serde_json::Value = serde_json::from_str(&current).unwrap();
+    json["state"]["description"] = serde_json::json!("An older text.");
+    let old = serde_json::to_string_pretty(&json).unwrap() + "\n";
+    assert_eq!(Contract::from_json(&json).unwrap().hash(), v1().hash());
+    std::fs::write(dir.path().join("snap.json"), &old).unwrap();
+
+    check_contracts(dir.path(), &[v1()], false).unwrap();
+    assert_eq!(snapshot(&dir), old, "a check writes nothing");
+    check_contracts(dir.path(), &[v1()], true).unwrap();
+    assert_eq!(snapshot(&dir), current);
+}
+
 /// Scenario: A changed contract with the same version.
 #[test]
 fn a_changed_contract_with_the_same_version_fails_also_in_update_mode_and_writes_nothing() {

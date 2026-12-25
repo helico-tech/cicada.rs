@@ -13,6 +13,11 @@ struct WithoutType {
     id: String,
 }
 
+#[cicada::actor_ref(type = "counter")]
+struct WithoutMessage {
+    id: String,
+}
+
 #[cicada::actor_ref(name = "counter", message = CounterMsg)]
 struct OtherArgument {
     id: String,

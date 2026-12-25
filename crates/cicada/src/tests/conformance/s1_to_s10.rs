@@ -1405,13 +1405,19 @@ pub async fn s6_due_ness_follows_the_new_head_after_commit_cancel_and_enqueue<B:
     .await
 }
 
+/// A delivery in `n` hours. Hours, not ticks: a case that uses it waits for none of them, and no machine is so slow
+/// that a later send overtakes them.
+fn hours(n: u64) -> Delivery {
+    Delivery::After(Duration::from_secs(n * 3600))
+}
+
 /// S6 - pending lists the mailbox in delivery order across pages
 pub async fn s6_pending_lists_the_mailbox_in_delivery_order_across_pages<B: FixtureFactory>(backend: &B) {
     store_test(backend, async |t| {
         let a = t.new_actor(&TYPE, json!({})).await;
         let now = t.send(&a).await;
-        let in5 = t.send_at(&a, Delivery::After(t.ticks(5))).await;
-        let in2 = t.send_at(&a, Delivery::After(t.ticks(2))).await;
+        let in5 = t.send_at(&a, hours(5)).await;
+        let in2 = t.send_at(&a, hours(2)).await;
         let in2b = t.send_at(&a, Delivery::At(in2.deliver_at)).await;
         let now2 = t.send(&a).await;
         let listed = t.all_pending(&a, 2).await;
@@ -1450,9 +1456,9 @@ pub async fn s6_pending_of_all_instances_by_prefix_instance_by_instance_in_deliv
         let a = t.new_actor_named(&TYPE, "a", json!({})).await;
         let other = t.new_actor_named(&OTHER, "o", json!({})).await;
         let b_now = t.send(&b).await;
-        let a_later = t.send_at(&a, Delivery::After(t.ticks(3))).await;
+        let a_later = t.send_at(&a, hours(3)).await;
         let a_now = t.send(&a).await;
-        let a_soon = t.send_at(&a, Delivery::After(t.ticks(1))).await;
+        let a_soon = t.send_at(&a, hours(1)).await;
         let other_now = t.send(&other).await;
         t.new_actor_named(&TYPE, "empty", json!({})).await;
 

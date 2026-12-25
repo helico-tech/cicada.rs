@@ -591,15 +591,16 @@ fn the_fixtures_are_five_format_1_files_with_unique_names_and_resolving_referenc
     check_actor_api(&status["actorApi"]);
 }
 
-/// conformance-fixtures, Scenario: Status classification (the shape of the `actorApi` member of `status.json`: its three
+/// conformance-fixtures, Scenario: Status classification (the shape of the `actorApi` member of `status.json`: its four
 /// calls, its classes, and its `404` rows by problem type; `cicada-client` checks its classifier against it).
 fn check_actor_api(api: &Value) {
     let success = api["success"].as_object().expect("actorApi.success");
     let calls: Vec<&str> = success.keys().map(String::as_str).collect();
-    assert_eq!(calls, ["createActor", "sendMessage", "setWatch"]);
+    assert_eq!(calls, ["createActor", "readState", "sendMessage", "setWatch"]);
     for (call, row) in success {
         let statuses = row["statuses"].as_array().unwrap_or_else(|| panic!("{call}: statuses"));
-        assert_eq!(statuses.len(), 2, "{call}: created or new first, then existing");
+        let expected = if call == "readState" { 1 } else { 2 };
+        assert_eq!(statuses.len(), expected, "{call}: created or new first, then existing; a read has one");
         assert!(row["method"].is_string() && row["path"].is_string() && row["operationId"].is_string(), "{call}");
     }
     assert_eq!(api["malformedSuccess"], "fatal");

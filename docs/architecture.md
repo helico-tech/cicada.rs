@@ -257,9 +257,10 @@ new life that may choose another. The `create_with` and `create_child_with` vari
 are unpinned unless explicitly pinned. `turn.create_raw` and
 `turn.create_child_raw` are the same creates for an address and a state given as JSON, for a turn that does not know the
 type when it is compiled (ADR 0028). At the call the type of the address must be registered (`TurnError::Invalid`
-otherwise; `TurnError::Store` when the registry cannot be read), and a node that hosts the type refuses an address or a
-state that the type cannot read, as `create_actor` does from outside a turn. Another node cannot check them: an actor
-created there with an address or a state its type cannot read fails every message with the cause `state`. A stop removes the actor and every
+otherwise; `TurnError::Store` when the registry cannot be read), and a node that hosts the type with the registered
+contract refuses an address or a state that the type cannot read, as `create_actor` does from outside a turn. A node
+whose contract was replaced (ADR 0121) and one without the type cannot check them: an actor created there with an
+address or a state its type cannot read fails every message with the cause `state`. A stop removes the actor and every
 descendant, the children created in the same turn included, and purges their mailboxes, the turn's own sends to them
 included. A turn running on a removed descendant loses its lease and commits nothing.
 
@@ -426,11 +427,14 @@ or an event id: the serving system derives them, with the policy the local execu
   each call draws a new event id. Reasons get NUL replaced; a reschedule's error is cut to 1,000 characters.
 - **Validation.** A returned create with an out-of-bounds pin is `OpError::Invalid` before the store, leaving the
   lease held; it is not converted to a terminal failure. Otherwise the serving system checks storage limits, not types:
-  a send beyond the send limits or delivery bounds, or a create whose state is `null`, has a NUL or is too deep, commits the message `failed` without effects,
-  cause `commit`, `Commit refused: …`; a new own state that cannot be stored does the same with cause `handler`,
-  `State cannot be stored: …`. These derived failures commit in the same call. It compiles no schema, decodes no state
-  and ignores the types it hosts: registry lookups, type and state checks, watch permission, observer headers and the
-  buffering rules stay the executor's duty. The store's own checks (the claimed message, a self-cancel, child and
+  a send beyond the send limits or delivery bounds, or a create whose state is `null`, has a NUL or is too deep, commits
+  the message `failed` without effects, cause `commit`, `Commit refused: …`; a new own state that cannot be stored does
+  the same with cause `handler`, `State cannot be stored: …`. One check reads the registry: a report that sets a watch
+  for an actor whose registered type takes no `Failed` or no `Stopped` fails like a send beyond the limits, as the actor
+  would fail at its first notification. A type that is gone or cannot be read passes. These derived failures commit in
+  the same call. It compiles no schema, decodes no state and ignores the types it hosts: the other registry lookups,
+  type and state checks, the schemas of `Failed` and `Stopped`, observer headers and the buffering rules stay the
+  executor's duty. The store's own checks (the claimed message, a self-cancel, child and
   control conflicts, targets, ids, ancestors) still refuse a commit, some before the epoch is looked at.
 - **One attempt.** Each call makes one commit attempt. `Completed` returns the outcome, the cause of a failure, the
   version (before removal for a stop), the sent envelopes and the cancelled ids, and wakes the local dispatch loop;

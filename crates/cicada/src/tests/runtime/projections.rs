@@ -715,13 +715,17 @@ async fn a_node_refuses_to_start_with_a_projection_the_store_would_refuse() {
             0 => "zero",
             1 => "dashed",
             2 => "Upper",
-            _ => "badsource",
+            3 => "badsource",
+            _ => "external",
         };
         const VERSION: u32 = if CASE == 0 { 0 } else { 1 };
         const FILTERS: &'static [&'static str] = if CASE == 1 { &["a-b"] } else { &[] };
         type Row = serde_json::Value;
         fn sources(&self) -> &[&str] {
             if CASE == 3 { &["no/type"] } else { &["counter"] }
+        }
+        fn external_sources(&self) -> &[&str] {
+            if CASE == 4 { &["counter", "countr"] } else { &[] }
         }
         async fn rows(
             &self,
@@ -741,7 +745,43 @@ async fn a_node_refuses_to_start_with_a_projection_the_store_would_refuse() {
     let refused = problems(node(Store::memory(), "a").project(Bad::<2>).project(Bad::<3>).build()).await;
     assert!(refused[0].starts_with("Projection Upper: A projection name is"), "{refused:?}");
     assert!(refused[1].starts_with("Projection badsource: source 'no/type' is no type name"), "{refused:?}");
+    let refused = problems(node(Store::memory(), "a").project(Bad::<4>).build()).await;
+    assert_eq!(refused, ["Projection external: external source 'countr' is not one of its sources"]);
     let control = Control::default();
     let twice = node(Store::memory(), "a").project(Totals::<1>(control.clone())).project(Totals::<2>(control)).build();
     assert_eq!(problems(twice).await, vec!["Projection totals: declared twice"]);
+}
+
+/// A node that hosts types logs once which external sources the store does not know. A node without types logs nothing:
+/// it starts beside the nodes and workers that register them, and may be the first.
+#[tokio::test(start_paused = true)]
+async fn only_a_node_that_hosts_types_logs_a_source_that_is_not_registered() {
+    struct External;
+    impl crate::projection::Projection for External {
+        const NAME: &'static str = "external";
+        const VERSION: u32 = 1;
+        const FILTERS: &'static [&'static str] = &[];
+        type Row = serde_json::Value;
+        fn sources(&self) -> &[&str] {
+            &["counter", "billing.invoice"]
+        }
+        fn external_sources(&self) -> &[&str] {
+            self.sources()
+        }
+        async fn rows(
+            &self,
+            _: &crate::projection::SourceActor,
+        ) -> Result<crate::projection::Rows<serde_json::Value>, crate::HandlerError> {
+            Ok(crate::projection::Rows::new())
+        }
+    }
+    let lines = Events::default();
+    let _guard = MessageLog::install(&lines, "Projection external: ");
+    let store = virtual_store();
+    node(store.clone(), "plain").project(External).build().initialize().await.unwrap();
+    assert!(lines.all().is_empty(), "{:?}", lines.all());
+    node(store, "host").host(CounterActor).project(External).build().initialize().await.unwrap();
+    let line = "Projection external: no type billing.invoice is registered yet; its rows come once a worker registers \
+                it";
+    assert_eq!(lines.all(), [line]);
 }

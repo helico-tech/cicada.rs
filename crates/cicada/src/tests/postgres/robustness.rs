@@ -3,6 +3,7 @@
 use super::common::{RoundTrips, open_store, test_db, url_as};
 use super::connect::connect;
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
@@ -13,6 +14,7 @@ use crate::store::{
     OutgoingMessage, StateChange, StoreError, TurnOutcome,
 };
 use crate::tests::conformance::outcome_record;
+use futures::FutureExt;
 use serde_json::json;
 use sqlx::AssertSqlSafe;
 
@@ -121,16 +123,24 @@ async fn s2_a_commit_failing_half_way_applies_nothing() {
     db.cleanup().await;
 }
 
-/// A user with rights on the rows and sequences the schema has now, and no others; returns its name, which is its
-/// password too.
-async fn dml_role(db: &super::common::TestDb) -> String {
+/// Runs `block` with the URL of a user with rights on the rows and sequences the schema has now, and no others. Its
+/// password is `dml`. The user is dropped again also when `block` panics: a role belongs to the whole server, not to
+/// the schema of the test.
+async fn as_dml_role<T>(db: &super::common::TestDb, block: impl AsyncFnOnce(String) -> T) -> T {
     let s = &db.schema;
     let role = format!("dml_{s}");
     db.sql(&format!("CREATE ROLE \"{role}\" LOGIN PASSWORD 'dml'")).await;
-    db.sql(&format!("GRANT USAGE ON SCHEMA \"{s}\" TO \"{role}\"")).await;
-    db.sql(&format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
-    db.sql(&format!("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
-    role
+    let result = AssertUnwindSafe(async {
+        db.sql(&format!("GRANT USAGE ON SCHEMA \"{s}\" TO \"{role}\"")).await;
+        db.sql(&format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
+        db.sql(&format!("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
+        block(url_as(&db.url, &role, "dml")).await
+    })
+    .catch_unwind()
+    .await;
+    db.sql(&format!("DROP OWNED BY \"{role}\"")).await;
+    db.sql(&format!("DROP ROLE \"{role}\"")).await;
+    result.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -138,9 +148,7 @@ async fn a_node_can_start_as_a_user_without_create_privileges_once_the_schema_is
     let db = test_db!("r");
     db.open().await;
     db.close_stores().await;
-    let role = dml_role(&db).await;
-    let result = async {
-        let url = url_as(&db.url, &role, "dml");
+    let result = as_dml_role(&db, async |url| {
         let store = open_store(&url, db.config()).await?;
         store.register(crate::tests::conformance::type_def(a().type_name(), "test")).await.unwrap();
         store.create(&a(), serde_json::json!({}), None).await?;
@@ -149,10 +157,8 @@ async fn a_node_can_start_as_a_user_without_create_privileges_once_the_schema_is
         let committed = store.commit(CommitRequest::new(a(), claim.epoch, claim.message.id, TurnOutcome::Done)).await?;
         store.close().await;
         Ok::<_, StoreError>((enqueued, committed))
-    }
+    })
     .await;
-    db.sql(&format!("DROP OWNED BY \"{role}\"")).await;
-    db.sql(&format!("DROP ROLE \"{role}\"")).await;
     let (enqueued, committed) = result.expect("a DML-only user can run the store");
     assert!(matches!(enqueued, EnqueueResult::Enqueued(_)));
     assert!(matches!(committed, CommitResult::Committed { .. }));
@@ -169,11 +175,9 @@ async fn a_user_granted_at_schema_version_17_creates_restarts_and_projects_at_18
     let db = test_db!("r");
     let s = &db.schema;
     schema::migrate_to(&mut db.connect().await, s, 17).await.unwrap();
-    let role = dml_role(&db).await;
-    schema::migrate(&mut db.connect().await, s).await.unwrap();
     let old = ActorAddress::parse("pgr/old").unwrap();
-    let result = async {
-        let url = url_as(&db.url, &role, "dml");
+    let result = as_dml_role(&db, async |url| {
+        schema::migrate(&mut db.connect().await, s).await.unwrap();
         let store = open_store(&url, db.config()).await?;
         store.register(crate::tests::conformance::type_def(a().type_name(), "test")).await?;
         // The statement of a node of version 17, which does not name the new column.
@@ -207,10 +211,8 @@ async fn a_user_granted_at_schema_version_17_creates_restarts_and_projects_at_18
         let current = store.replace_rows("pg.list", 1, &old, after, 0, row()).await?;
         store.close().await;
         Ok::<_, StoreError>((created, before.id, after.id, committed, late, current))
-    }
+    })
     .await;
-    db.sql(&format!("DROP OWNED BY \"{role}\"")).await;
-    db.sql(&format!("DROP ROLE \"{role}\"")).await;
     let (created, before, after, committed, late, current) = result.expect("the old grants are enough");
     assert_eq!(created, CreateResult::Created);
     assert!(0 < before && before < after, "{before}, {after}");

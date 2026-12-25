@@ -1,7 +1,8 @@
-//! A host registers a contract without hosting its type (`ActorSystem::register_contract`): on an unstarted system, with
-//! a computed hash, first registration wins, the stored descriptions stay, and invalid or over-deep contracts are refused
-//! before the store, on memory, SQLite and PostgreSQL (when `CICADA_PG_URL` is set); a test node registers a type it
-//! does not host (`TestActorsBuilder::register`). Public API only.
+//! A host registers a contract without hosting its type (`ActorSystem::register_contract`): on an unstarted system,
+//! with a computed hash; the same contract again keeps the stored descriptions, a raised version replaces the
+//! registration, any other contract is a conflict, and invalid or over-deep contracts are refused before the store, on
+//! memory, SQLite and PostgreSQL (when `CICADA_PG_URL` is set); a test node registers a type it does not host
+//! (`TestActorsBuilder::register`). Public API only.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

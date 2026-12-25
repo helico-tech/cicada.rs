@@ -4,8 +4,15 @@ error: the key of an actor is one string: keep one field, or convert the parts w
 11 |     number: String,
    |     ^^^^^^^^^^^^^^
 
-error: the key of an actor is one string: make this a struct with one field, or convert the parts with `#[serde(into = "String", try_from = "String")]`
-  --> tests/refused/ref_with_two_fields.rs:15:6
+error: the key of an actor is one string: keep one field, or convert the parts with `#[serde(into = "String", try_from = "String")]`
+  --> tests/refused/ref_with_two_fields.rs:17:5
    |
-15 | enum Kind {
+17 | /     #[serde(skip_deserializing)]
+18 | |     number: String,
+   | |__________________^
+
+error: the key of an actor is one string: make this a struct with one field, or convert the parts with `#[serde(into = "String", try_from = "String")]`
+  --> tests/refused/ref_with_two_fields.rs:22:6
+   |
+22 | enum Kind {
    |      ^^^^

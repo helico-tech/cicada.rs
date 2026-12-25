@@ -2,8 +2,8 @@
 //!
 //! Every instant a store hands out has microsecond precision (the precision of every backend). Delivery times are
 //! bounded by [`MAX_INSTANT`], so every backend stores them without overflow. Instants travel as ISO-8601 strings in
-//! UTC (`2026-01-01T00:00:00Z`, fractions in groups of three digits); durations are written as ISO-8601 durations (`PT5S`)
-//! and read in the forms of [`serde_duration`].
+//! UTC (`2026-01-01T00:00:00Z`, fractions in groups of three digits); durations are written as ISO-8601 durations
+//! (`PT5S`) and read in the forms of [`serde_duration`].
 
 use std::time::Duration;
 
@@ -326,6 +326,16 @@ pub mod serde_duration {
                         Err(_) => Err(E::invalid_value(serde::de::Unexpected::Signed(millis), &self)),
                     }
                 }
+
+                // JSON Schema counts `1000.0` as an `integer`, and some clients write every number so. 2^64 is the
+                // first float past a `u64`.
+                fn visit_f64<E: Error>(self, millis: f64) -> Result<AnyForm, E> {
+                    if millis.fract() == 0.0 && (0.0..18_446_744_073_709_551_616.0).contains(&millis) {
+                        self.visit_u64(millis as u64)
+                    } else {
+                        Err(E::invalid_value(serde::de::Unexpected::Float(millis), &self))
+                    }
+                }
             }
             deserializer.deserialize_any(Forms)
         }
@@ -481,13 +491,27 @@ mod tests {
             most: Option<Duration>,
         }
         let read = |time: &str| serde_json::from_str::<Wait>(&format!(r#"{{"time": {time}, "most": {time}}}"#));
-        for form in [r#""PT2S""#, r#""2s""#, r#""2000ms""#, "2000"] {
+        for form in [r#""PT2S""#, r#""2s""#, r#""2000ms""#, "2000", "2000.0", "2e3"] {
             let wait = read(form).unwrap();
             assert_eq!(wait, Wait { time: Duration::from_secs(2), most: Some(Duration::from_secs(2)) }, "{form}");
             assert_eq!(serde_json::to_string(&wait).unwrap(), r#"{"time":"PT2S","most":"PT2S"}"#);
         }
         assert_eq!(serde_json::from_str::<Wait>(r#"{"time": 0, "most": null}"#).unwrap().most, None);
-        for bad in ["-1", "1.5", "1e30", r#""1 week""#, r#""""#, r#""1000""#, r#""-5s""#, "true", "[1]", "{}"] {
+        assert_eq!(read("-0.0").unwrap().time, Duration::ZERO);
+        for bad in [
+            "-1",
+            "-1.0",
+            "1.5",
+            "1e30",
+            "18446744073709551616",
+            r#""1 week""#,
+            r#""""#,
+            r#""1000""#,
+            r#""-5s""#,
+            "true",
+            "[1]",
+            "{}",
+        ] {
             let error = read(bad).unwrap_err().to_string();
             for form in ["PT5S", "30s", "a whole number of milliseconds"] {
                 assert!(error.contains(form), "{bad}: {error}");

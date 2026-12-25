@@ -1129,8 +1129,8 @@ async fn lock_tree(tx: &mut Tx, root: &str) -> Result<Vec<String>, TxError> {
     Ok(locked)
 }
 
-/// How many actors one statement of [`remove_tree`] covers: it bounds the pending messages held in memory at once,
-/// while a large tree still takes few round trips.
+/// How many actors one statement of [`remove_tree`] covers, so that a large tree takes few round trips. It bounds the
+/// actors of a part, not the pending messages in their mailboxes, which are held in memory together.
 const TREE_PART: usize = 1_000;
 
 /// Removes every instance of `tree`, whose rows the caller has locked, purges their mailboxes, removes the watches they

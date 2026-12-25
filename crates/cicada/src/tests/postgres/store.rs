@@ -59,7 +59,7 @@ async fn refuses_a_schema_written_by_a_newer_version() {
     let db = test_db!("s");
     db.open().await.close().await;
     db.sql(&format!("INSERT INTO \"{}\".cicada_schema_version (version) VALUES (999)", db.schema)).await;
-    match PostgresStore::connect(&db.url, db.config()).await {
+    match super::connect::retrying(|| PostgresStore::connect(&db.url, db.config())).await {
         Err(StoreError::Invalid(message)) => assert!(message.contains("newer"), "{message}"),
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -489,7 +489,8 @@ async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
 
 /// Removing a tree, by a delete and by a turn that stops its root, takes a number of round trips to PostgreSQL that does
 /// not grow with every actor, also when the root watches them all, so a large tree goes over a slow way to the server
-/// too. Each pending message in the tree still ends `purged`, in whichever part of the tree its actor is, and a delete returns their number.
+/// too. Each pending message in the tree still ends `purged`, in whichever part of the tree its actor is, and a delete
+/// returns their number.
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_tree_takes_few_round_trips_and_purges_the_pending_messages_of_all_its_actors() {
     use super::common::RoundTrips;

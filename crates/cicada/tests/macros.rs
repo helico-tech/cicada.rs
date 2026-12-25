@@ -264,6 +264,41 @@ fn a_ref_with_the_macro_has_the_address_of_the_same_ref_by_hand() {
     assert_eq!(Tenant("acme".into()).address().unwrap().as_str(), "tenant/acme");
 }
 
+/// A field that serde leaves out both ways is no part of the key, whether one option says so or two.
+#[test]
+fn a_ref_with_a_field_that_serde_skips_both_ways_has_the_key_of_its_other_field() {
+    #[cicada::actor_ref(type = "tenant", message = counter::CounterMsg)]
+    struct Skipped {
+        id: String,
+        #[serde(skip)]
+        _seen: u32,
+    }
+
+    #[cicada::actor_ref(type = "tenant", message = counter::CounterMsg)]
+    struct SkippedInTwo {
+        id: String,
+        #[serde(skip_serializing, skip_deserializing)]
+        _seen: u32,
+    }
+
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+    struct ByHand {
+        id: String,
+        #[serde(skip_serializing, skip_deserializing)]
+        _seen: u32,
+    }
+
+    impl ActorRef for ByHand {
+        const TYPE: &'static str = "tenant";
+        type Message = counter::CounterMsg;
+    }
+
+    let by_hand = ByHand { id: "acme".into(), _seen: 1 }.address().unwrap();
+    assert_eq!(by_hand.as_str(), "tenant/acme");
+    assert_eq!(Skipped { id: "acme".into(), _seen: 1 }.address().unwrap(), by_hand);
+    assert_eq!(SkippedInTwo { id: "acme".into(), _seen: 1 }.address().unwrap(), by_hand);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_actor_with_the_macros_runs() {
     let test = TestActors::builder().with(|node| node.host(counter::CounterActor)).build().await.unwrap();

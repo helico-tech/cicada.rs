@@ -187,7 +187,11 @@ fn no_key(item: &DeriveInput) -> Option<Error> {
     let convert = "convert the parts with `#[serde(into = \"String\", try_from = \"String\")]`";
     match &item.data {
         Data::Struct(data) => {
-            let second = data.fields.iter().filter(|f| serde_options::find(&f.attrs, "skip").is_none()).nth(1)?;
+            let is_skipped = |attrs: &[syn::Attribute]| {
+                let has = |option| serde_options::find(attrs, option).is_some();
+                has("skip") || (has("skip_serializing") && has("skip_deserializing"))
+            };
+            let second = data.fields.iter().filter(|f| !is_skipped(&f.attrs)).nth(1)?;
             Some(Error::new_spanned(second, format!("the key of an actor is one string: keep one field, or {convert}")))
         }
         _ => Some(Error::new(

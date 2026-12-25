@@ -14,7 +14,7 @@ pub const UPDATE_CONTRACTS_ENV: &str = "CICADA_UPDATE_CONTRACTS";
 /// Asserts that `contracts` equal the snapshots in `directory`, so that a contract change shows up in a test run instead
 /// of failing node start against the registry during a deploy (a node refuses a contract that differs from the one
 /// registered for its type name at the same version). With `CICADA_UPDATE_CONTRACTS=true` it records a changed
-/// contract whose version was raised.
+/// contract whose version was raised, and a changed description.
 ///
 /// Each type has one file, `<directory>/<type name>.json`, holding its contract as `GET /types` serves it
 /// (pretty printed, keys sorted), with its version and base version when they are not 1 and 0. A missing file is
@@ -23,8 +23,9 @@ pub const UPDATE_CONTRACTS_ENV: &str = "CICADA_UPDATE_CONTRACTS";
 /// contract also follows the rule of [`version_problem`]: one whose versions were raised fails with a request to
 /// record it, which update mode does; any other change fails also in update mode and writes nothing, so raise
 /// `VERSION` first. A snapshot of an earlier version with a `key` entry, or without version fields, reads as the same
-/// contract at version 1 and base version 0. Formatting does not matter: contracts are compared by their hash. Get a
-/// type's contract with [`cicada::actor::contract_of`].
+/// contract at version 1 and base version 0. Formatting and descriptions (the doc comments of the types) do not matter:
+/// contracts are compared by their hash, which leaves them out. Update mode writes every file whose text differs, so it
+/// also brings a changed description into its snapshot. Get a type's contract with [`cicada::actor::contract_of`].
 ///
 /// ```no_run
 /// # use cicada::actor::contract_of;
@@ -58,7 +59,9 @@ pub fn check_contracts(directory: &Path, contracts: &[Contract], update: bool) -
         let file = directory.join(snapshot_file_name(contract));
         let recorded = if file.exists() { Some(read_snapshot(&file)?) } else { None };
         let problem = match &recorded {
-            Some(r) if r.hash() == contract.hash() => continue,
+            // Descriptions are not in the hash: only an update writes a file that differs in them alone.
+            Some(r) if r.hash() == contract.hash() && !update => continue,
+            Some(r) if r.hash() == contract.hash() => None,
             Some(r) => match version_problem(r, contract) {
                 Some(problem) => Some((problem, r)),
                 None if update => None,
@@ -85,6 +88,9 @@ pub fn check_contracts(directory: &Path, contracts: &[Contract], update: bool) -
             )),
             None => {
                 let text = serde_json::to_string_pretty(&sorted(&contract.to_json())).expect("JSON") + "\n";
+                if recorded.is_some() && fs::read_to_string(&file).is_ok_and(|old| old == text) {
+                    continue;
+                }
                 fs::write(&file, text).map_err(|e| format!("Cannot write {}: {e}", file.display()))?;
             }
         }

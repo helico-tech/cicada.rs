@@ -30,7 +30,8 @@ pub fn root_schema<T: JsonSchema>() -> Value {
 }
 
 /// One schema per type name of the message family `M` (an enum with `#[serde(tag = "type")]`), each without the
-/// tag property, as a standalone document titled with the type name.
+/// tag property, as a standalone document titled with the type name. A newtype variant that holds a number or a list
+/// is an error, as serde cannot write it.
 pub fn message_schemas<M: JsonSchema>() -> Result<BTreeMap<String, Value>, MessageError> {
     let family = std::any::type_name::<M>();
     let not_tagged = || {
@@ -89,6 +90,15 @@ pub fn message_schemas<M: JsonSchema>() -> Result<BTreeMap<String, Value>, Messa
             if let Some(d) = own_description {
                 alt.entry("description").or_insert(d);
             }
+        }
+        // schemars merges what a newtype variant holds into the object of the variant, so a number or a list leaves its
+        // keywords there. serde cannot write such a variant: it would fail at the first send. A string, a bool, an
+        // `Option` of either and an `Option` of an object leave nothing that tells.
+        if ["format", "items", "prefixItems"].iter().any(|keyword| alt.contains_key(*keyword)) {
+            return Err(MessageError::new(format!(
+                "{family}: a message is stored as a JSON object, so the value of the variant '{name}' needs a field \
+                 name: write `{name} {{ value: .. }}`"
+            )));
         }
         if alt.get("properties").and_then(Value::as_object).is_some_and(Map::is_empty) {
             alt.insert("properties".into(), Value::Object(Map::new()));
@@ -294,6 +304,45 @@ mod tests {
         assert_eq!(schemas["Charge"]["properties"]["amount"]["type"], "integer");
         assert!(schemas["Charge"].get("$defs").is_none());
         assert_eq!(message_schemas::<Single>().unwrap().keys().collect::<Vec<_>>(), vec!["Only"]);
+    }
+
+    /// serde writes a newtype variant only when it holds an object, and says so at the first send. The schema tells it
+    /// for a number and for a list, before a node starts.
+    #[test]
+    fn refuses_a_newtype_variant_that_holds_a_number_or_a_list() {
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        struct Amount(i64);
+        macro_rules! refused {
+            ($($value:expr => $of:ty),*) => {$({
+                #[derive(Serialize, Deserialize, JsonSchema)]
+                #[serde(tag = "type")]
+                enum Family {
+                    Run,
+                    Add($of),
+                }
+                let sent = serde_json::to_value(Family::Add($value)).unwrap_err().to_string();
+                assert!(sent.contains("cannot serialize tagged newtype variant"), "{sent}");
+                let e = message_schemas::<Family>().unwrap_err().to_string();
+                assert!(e.ends_with(
+                    "a message is stored as a JSON object, so the value of the variant 'Add' needs a field name: \
+                     write `Add { value: .. }`"
+                ), "{e}");
+            })*};
+        }
+        refused!(1 => i64, 1.5 => f64, vec![1] => Vec<i64>, vec![Charge { amount: 1 }] => Vec<Charge>,
+            [1, 2] => [u8; 2], (1, "a".to_owned()) => (i64, String), Amount(1) => Amount);
+
+        // What serde can write stays a message: a map, any JSON, an enum, a boxed struct and a field named `items`.
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        #[serde(tag = "type")]
+        enum Fine {
+            Map(BTreeMap<String, i64>),
+            Any(Value),
+            Color(Color),
+            Boxed(Box<Charge>),
+            Named { items: Vec<i64>, format: String },
+        }
+        assert_eq!(message_schemas::<Fine>().unwrap().len(), 5);
     }
 
     #[test]

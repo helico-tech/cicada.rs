@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cicada::actor::contract_of;
+use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::{
     CompleteTurnResult, LeaseTurnsResult, NodeConfig, StateReport, TurnCompletion, TurnEffects, TurnFailure, TurnLease,
@@ -612,6 +613,54 @@ async fn effects_beyond_the_storage_limits_fail_the_message_with_cause_commit_an
         assert!(mailbox(&server, "c2").await.is_empty());
         assert!(server.get_actor(&address("c9")).await.unwrap().is_none());
         assert_eq!(state(&server, "c1").await, (json!({"total": 0}), 0), "still there, unchanged");
+    }
+}
+
+/// An actor whose type takes no `Failed` would fail at its first notification, so the turn that sets the watch fails. A
+/// `Failed` and a `Stopped` of another schema pass: a worker of another release may have them.
+#[tokio::test(start_paused = true)]
+async fn a_watch_of_a_type_without_failed_and_stopped_fails_the_message_with_the_reason_and_no_effects() {
+    let store = store();
+    let server = server(&store);
+    setup(&server, &["c1"]).await;
+    let watch = |set: bool| TurnEffects {
+        watches: vec![WatchChange { target: WatchTarget::from(address("c1")), set, existing: false }],
+        ..sends(vec![add("c1", 1)])
+    };
+    let refusal = |ty: &str, missing: &str| {
+        TurnOutcome::Failed(format!(
+            "Commit refused: {ty} cannot watch: it takes no message {missing}; an actor that watches takes Failed and \
+             Stopped"
+        ))
+    };
+    let cases = [
+        ("deaf", vec!["Add"], true, refusal("deaf", "Failed")),
+        ("half", vec!["Add", "Failed"], true, refusal("half", "Stopped")),
+        ("quiet", vec!["Add"], false, TurnOutcome::Done),
+        ("own", vec!["Add", "Failed", "Stopped"], true, TurnOutcome::Done),
+    ];
+    for (name, messages, set, expected) in cases {
+        let ty = TypeName::parse(name).unwrap();
+        let schemas = messages.iter().map(|m| ((*m).to_owned(), json!({"type": "object"}))).collect();
+        let contract = Contract::new(ty.clone(), json!({"type": "object"}), schemas);
+        server.register_contract(&contract).await.unwrap();
+        let actor = ActorAddress::of(&ty, "a").unwrap();
+        server.create_actor(&actor, json!({"total": 0})).await.unwrap();
+        server.send_message(&actor, "Add", json!({}), SendOptions::default()).await.unwrap();
+        let types = BTreeMap::from([(ty, contract.hash().to_owned())]);
+        let LeaseTurnsResult::Leased(leases) = server.lease_turns(&worker(), &types, 10).await.unwrap() else {
+            panic!("{name}: no lease")
+        };
+
+        let report = returned(StateReport::Set(json!({"total": 1})), watch(set));
+        let done = completed(complete(&server, &leases[0], report).await);
+
+        let ok = expected == TurnOutcome::Done;
+        assert_eq!(done.outcome, expected, "{name}");
+        assert_eq!(done.cause, (!ok).then_some(FailureCause::Commit), "{name}");
+        assert_eq!((done.version, done.sent.len()), if ok { (1, 1) } else { (0, 0) }, "{name}: all effects or none");
+        let watches = server.watches(Some(&actor), None, None, 10).await.unwrap().items;
+        assert_eq!(watches.len(), usize::from(ok && set), "{name}");
     }
 }
 

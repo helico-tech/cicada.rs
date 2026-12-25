@@ -12,8 +12,16 @@ error: actor_ref needs the name of the actor type and its messages: write `#[cic
    |
    = note: this error originates in the attribute macro `cicada::actor_ref` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error: not an argument of actor_ref: it takes `type` and `message`
-  --> tests/refused/ref_arguments.rs:16:21
+error: actor_ref needs the name of the actor type and its messages: write `#[cicada::actor_ref(type = "counter", message = CounterMsg)]`
+  --> tests/refused/ref_arguments.rs:16:1
    |
-16 | #[cicada::actor_ref(name = "counter", message = CounterMsg)]
+16 | #[cicada::actor_ref(type = "counter")]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `cicada::actor_ref` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: not an argument of actor_ref: it takes `type` and `message`
+  --> tests/refused/ref_arguments.rs:21:21
+   |
+21 | #[cicada::actor_ref(name = "counter", message = CounterMsg)]
    |                     ^^^^

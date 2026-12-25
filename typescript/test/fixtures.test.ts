@@ -228,13 +228,18 @@ describe("status.json", () => {
   const actor = { type: "counter", key: "a" };
   const starts = {
     createActor: { path: "/actors/counter/a", good: '{"address":"counter/a","created":true}' },
+    readState: { path: "/actors/counter/a", good: '{"address":"counter/a","state":{"total":1}}' },
     sendMessage: { path: "/actors/counter/a/messages", good: '{"id":"m","deliverAt":null}' },
     setWatch: { path: "/watches", good: '{"target":"billing","watcher":"counter/a"}' },
   };
+  it("actorApi: every call of the fixture is checked", () => {
+    assert.deepEqual(Object.keys(actorApi.success).sort(), Object.keys(starts).sort());
+  });
   for (const [operation, { path, good }] of Object.entries(starts)) {
     const start = (status: number, body: string) => {
       const { cicada, seen } = fake(new Response(status === 304 ? null : body, { status }), { sendAttempts: 1 });
       if (operation === "createActor") return { seen, done: cicada.create(actor, {}) };
+      if (operation === "readState") return { seen, done: cicada.state(actor) };
       if (operation === "sendMessage") return { seen, done: cicada.send(actor, "Add", {}) };
       return { seen, done: cicada.watch(actor, "billing") };
     };
@@ -246,6 +251,7 @@ describe("status.json", () => {
         assert.deepEqual([seen.length, seen[0]?.method, seen[0]?.path], [1, method, path]);
         // The first status says that it is new.
         if (typeof answer === "boolean") assert.equal(answer, index === 0);
+        if (operation === "readState") assert.deepEqual(answer, { total: 1 });
       }
       const malformed = await start(statuses[0], "no JSON").done.catch(kindOf);
       assert.equal(malformed, actorApi.malformedSuccess);
@@ -257,6 +263,10 @@ describe("status.json", () => {
       }
       for (const [type, meant] of Object.entries(actorApi.notFound)) {
         const error = await start(404, problem(type, 404)).done.catch(e => e);
+        if (operation === "readState" && meant === "noSuchInstance") {
+          assert.equal(error, null, "an actor that does not exist has no state");
+          continue;
+        }
         assert.ok(error instanceof NotFoundError);
         const slug = error.problem.type;
         const names: Record<string, string> = {

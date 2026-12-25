@@ -3,6 +3,7 @@
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -156,6 +157,59 @@ async fn the_outcomes_of_one_actor_alone_are_read_in_order_without_a_sort() {
     assert_eq!(plan_of(&store, true, "x/busy", done).await, BY_STATUS, "it may have few of the status");
     assert_eq!(plan_of(&store, true, "x/a", Some(OutcomeStatus::Failed)).await, BY_STATUS);
     assert_eq!(plan(&store, "x/a", None).await, BY_TIME, "by prefix the longer addresses count");
+    store.close().await;
+}
+
+/// A later page starts at its place in the index, in both orders, by actor, by time and by status: it does not walk the
+/// rows of the pages before it. A plan does not tell which lower bound it starts at, so this counts SQLite's steps.
+/// SQLite 3.54.1 starts at the cursor by itself, also without the bound that the statement names: a walk would show
+/// here with a version that does not.
+#[tokio::test]
+async fn a_page_in_the_middle_of_the_outcomes_reads_a_page_of_the_index() {
+    const ROWS: i64 = 20_000;
+    let db = TempDb::new();
+    let (store, _) = open(&db).await;
+    add_outcomes(&db, "busy", ROWS).await;
+    let middle: i64 = db
+        .text(&format!("SELECT finished_at FROM outcomes WHERE message_id = 'busy-{}'", ROWS / 2))
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut tx = store.read().await.unwrap();
+    for newest_first in [false, true] {
+        for (by_actor, status) in [(true, false), (false, false), (false, true)] {
+            let steps = Arc::new(AtomicU32::new(0));
+            let counted = steps.clone();
+            let mut handle = tx.conn().lock_handle().await.unwrap();
+            handle.set_progress_handler(100, move || {
+                counted.fetch_add(100, Ordering::SeqCst);
+                true
+            });
+            drop(handle);
+            let sql = outcome_page_sql(true, by_actor, status, false, newest_first);
+            let mut page = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(0_i64)
+                .bind(0_i64)
+                .bind(middle + ROWS)
+                .bind(middle)
+                .bind(format!("busy-{}", ROWS / 2))
+                .bind(6_i64)
+                .bind("x/busy")
+                .bind(11_i64);
+            if status {
+                page = page.bind("done");
+            }
+            let rows = page.fetch_all(tx.conn()).await.unwrap();
+            tx.conn().lock_handle().await.unwrap().remove_progress_handler();
+            let next = if newest_first { ROWS / 2 - 1 } else { ROWS / 2 + 1 };
+            assert_eq!(rows.len(), 11);
+            assert_eq!(rows[0].get::<String, _>("message_id"), format!("busy-{next}"));
+            let steps = steps.load(Ordering::SeqCst);
+            assert!(steps < 5_000, "{steps} steps: newest first {newest_first}, by actor {by_actor}, status {status}");
+        }
+    }
+    tx.end(Ok(())).await.unwrap();
     store.close().await;
 }
 

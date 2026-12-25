@@ -496,7 +496,16 @@ keep it. The lines your handlers log now carry the span `turn{actor msg}`, unles
 run without the log, call `App::quiet_turns()` or pass `--turn-log off`.
 
 **A node you build without an `App` and without `TurnLog` no longer logs a message that does not decode** at `info`; that
-line is `debug` now. Add `.observe(TurnLog)` to the builder: it logs this and every other failed turn.
+line is `debug` now, and so is the runtime's own warning for a message at the claim limit. Add `.observe(TurnLog)` to
+the builder: it logs these and every other failed turn.
+
+**A message variant written by hand that holds a number or a list fails the start of its node**, as in `Add(i64)` or
+`Add(Vec<String>)`. Every send of it failed already. Give the value a name, `Add { value: i64 }`, and raise the type's
+`VERSION`, as its contract changes.
+
+**A turn of a worker over HTTP that watches needs `Failed` and `Stopped`** among the messages of its actor's type. Without
+them the turn fails now, and the actor used to fail at its first notification. Add both to the type and raise its
+`VERSION`. Workers in Rust and TypeScript refused such a watch already.
 
 **The permit and the placement pool have a new contract, version 2** (`cicada.permits` and `cicada.placement`,
 [ADR 0111](../adr/0111-a-flow-withdraws-its-request-from-a-pool.md)). The first new node replaces the registration, and

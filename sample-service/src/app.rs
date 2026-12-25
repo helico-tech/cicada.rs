@@ -1,7 +1,7 @@
 //! The sample node on `cicada-app`: every type of the [`Catalog`], picked with `--types`, its routes and its bearer
-//! token through `App::http`, and its singletons and the watch of its dead letters through `App::on_start`, also as a
-//! worker over HTTP. [`Sample::executor`] is the same `App` without that `on_start` work; both binaries start through
-//! [`run_process`].
+//! token through `App::http_with`, and its singletons and the watch of its dead letters through `App::on_start`, also
+//! as a worker over HTTP. [`Sample::executor`] is the same `App` without that `on_start` work; both binaries start
+//! through [`run_process`].
 
 use std::ffi::OsString;
 use std::process::ExitCode;

@@ -11,6 +11,13 @@ struct Order {
     number: String,
 }
 
+#[cicada::actor_ref(type = "order.half", message = OrderMsg)]
+struct SkippedOneWay {
+    shop: String,
+    #[serde(skip_deserializing)]
+    number: String,
+}
+
 #[cicada::actor_ref(type = "order.kind", message = OrderMsg)]
 enum Kind {
     Large,

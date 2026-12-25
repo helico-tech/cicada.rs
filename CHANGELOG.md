@@ -99,7 +99,8 @@ moves: a correction is a new version.
   flows your host has no Rust type of, such as those of a worker in another language. They mix with `of` and `flow`
   ([list the runs](docs/guide/actors.md#list-the-runs)).
 - `cicada`, `cicada-app` — `Projection::external_sources` names the sources of a projection that another program hosts.
-  An `App` starts with them, and still refuses any other source that no `App::host` names. The default is none
+  An `App` starts with them, and still refuses any other source that no `App::host` names. A name there that is not one
+  of the `sources` fails the start of the node. The default is none
   ([projections in an app](docs/guide/app.md#projections-in-an-app)).
 - `cicada-sandbox` — `cicada-sandbox door` says on stderr where it listens, so `--listen 127.0.0.1:0` can take a free
   port and you can read which one it got.
@@ -135,6 +136,7 @@ moves: a correction is a new version.
   `time::serde_duration` read the short form too, so a state or message of yours that uses them does. Nodes before
   0.41.0 refuse the new forms ([send over HTTP](docs/guide/http.md#http-api)).
 - `cicada-app` — `send --delay` takes `5s` as well as `PT5S`.
+- `fixtures/` — `status.json` has the call `readState` under `actorApi`, with the success status of reading an actor.
 
 ### Changed
 
@@ -247,6 +249,20 @@ moves: a correction is a new version.
 - `cicada-sandbox` — The door counts a message request from its start, at an estimate of its input (one token per 4
   bytes of its body, without inline base64 data), until its answer reports its own. So `usage.json` holds the requests
   under way, and a budget that several requests at once would pass refuses the next one sooner. Rebuild your door image.
+- **BREAKING** `cicada` — A message variant written by hand that holds a number or a list, such as `Add(i64)` or
+  `Add(Vec<String>)`, fails the start of the node and says what to write: `Add { value: i64 }`. serde could not write
+  such a message, so every send of it failed. A variant that holds a `String` or a `bool`, an `Option` of either or an
+  `Option` of an object still fails at its first send only; `#[cicada::message]` refuses it when it compiles.
+- **BREAKING** `cicada` — A turn of a worker over HTTP that watches fails when its actor's type takes no `Failed` or no
+  `Stopped`, and the error says so. The watch was set before, and the actor failed at its first notification. Add both
+  messages to the type; the workers in Rust and TypeScript refuse such a watch themselves
+  ([ADR 0038](docs/adr/0038-completing-leased-turns.md)).
+- **BREAKING** `cicada` — `time::serde_duration` reads only a format that describes itself, such as JSON. A type of
+  yours that uses it no longer decodes from bincode or postcard.
+- `cicada` — A message that reaches the claim limit gives one warning, that of `TurnLog`, which an `App` has by default.
+  A node you build without `TurnLog` logs it at `debug` only: watch the actor, or add `.observe(TurnLog)`.
+- `cicada-test` — `CICADA_UPDATE_CONTRACTS=true` also rewrites a contract snapshot in which only a description changed.
+  It kept the old text until you deleted the file. Without the variable such a change still passes.
 
 ### Fixed
 
@@ -255,12 +271,8 @@ moves: a correction is a new version.
 - `cicada-client` — A successful answer that is not UTF-8 is a `ClientError::Body`, as in the TypeScript client. Its
   broken bytes used to become U+FFFD, so a state you read could differ from the stored one. A change stream ends with
   `ChangeStreamError::Malformed` at any line that is not UTF-8.
-- `cicada-app` — `send --wait -o json` that times out after a failed attempt gives the error of that attempt in `error`,
-  as its `error:` line does. It used to give `null`.
 - `cicada-app` — The terminal UI says with a `+` after the count, as in `actors(all)[1000+]`, that the list of actors,
   messages or turns, a mailbox or the messages that a message caused has more rows than it shows.
-- `cicada-app` — With `ctx.refuse_web_pages` on some routes of a host, a path without a route is a `404` again. A node
-  with tokens answered it with a `403` that named `--allowed-hosts`.
 - `cicada`, `cicada-axum` — During a rolling upgrade, an old node no longer refuses what only the new version of a type
   takes. Once a newer contract replaced its own, it checks creates and sends of the type like a node without it: by the
   registered contract, not with its old decoder. A new message or field sent to it is stored, and a new node runs it. It
@@ -285,10 +297,9 @@ moves: a correction is a new version.
   target is gone, frees it as before.
 - `cicada-actors` — A flow run that gets a grant of a pool for a request it did not make gives it back. The request of a
   deleted run could be granted to a new run at the same address, and the pool then kept a holder that never released.
-- `cicada-actors` — A run cancelled while its request for a permit or a place waits at the pool for a retry, or after
-  the request failed for good, ends at once. It used to stay `cancelling` until the pool granted the request: for ever with
-  a paused pool or a failed request. [Upgrading](docs/how-to/upgrading.md#upgrade-to-0410) says how to end a run that
-  hangs there already.
+- `cicada-actors` — A run cancelled after its request for a permit or a place failed at the pool ends at once. It used
+  to stay `cancelling` for ever. [Upgrading](docs/how-to/upgrading.md#upgrade-to-0410) says how to end a run that hangs
+  there already.
 - `cicada-actors` — The node-down monitor no longer reports every healthy node after a store outage of two minutes or
   more. A node is reported once two good samples in a row found it silent, so about ten seconds later than before. The
   first sample of a new monitor, and the first after a gap of two minutes, reports nothing.
@@ -316,10 +327,6 @@ moves: a correction is a new version.
   user owns. The run used to end `badInput` with `detected dubious ownership in repository`, on a Linux host and for a
   bare mirror on Colima: git did not pass the runner's trust in the mount on to the process that checks it. Rebuild
   your agent images to get the fix, as the runner is in them.
-- `cicada-sandbox` — A checkout whose git config the runner could not write, as on a full `/tmp`, ended the run
-  `badInput`, as if the repository were at fault. It ends `runnerFailed` now. Rebuild the agent images.
-- `cicada-agents` — An unknown key under the catalog's `llm` is answered with the keys `llm` has, without the three that
-  moved to `door`. The text of an `LlmError` says "the door section" when that is where the fault is.
 - `cicada-sandbox` — Nine large requests at once could take a run's door past its memory and kill it: the door read a
   body of up to 32 MiB before the request had one of its 8 places. It now takes the place first. A door that was killed
   also lost the cost of up to 8 requests under way; what they started at now stays in `usage.json`. Rebuild your door
@@ -347,9 +354,10 @@ moves: a correction is a new version.
   most 5,000 outcomes in one transaction, oldest first. It used to do all of them in one: on PostgreSQL a backlog that
   took more than 30 seconds failed at every sweep and only grew, and on SQLite every commit of the node, and its stop,
   waited for the whole sweep.
-- `cicada` — A sweep no longer reads the hidden outcomes it stripped before, which stay until the retention ends. With
-  millions of them a sweep could take seconds without anything to do, on SQLite too. Schema migration 17 replaces the
-  index it uses; it is additive. See [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+- `cicada` — A sweep no longer reads the hidden outcomes it stripped before, which stay until the retention ends. A
+  sweep used to read them all, also with nothing to do. Schema migration 17 replaces the index it uses; it is
+  additive, but a 0.40.2 node cannot open the migrated database. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - `cicada` — A turn whose task panics after its handler no longer renews its lease for ever: the lease expires and the
   message runs again. No such panic is known.
 - `cicada` — An actor whose messages use `Keep::Last` no longer slows down its own commits, and on SQLite those of every
@@ -366,7 +374,6 @@ moves: a correction is a new version.
   sending to itself without a delay now counts per due time, not over the whole call.
 - `cicada-app` — The terminal UI shows the newest outcomes of an actor, and in `:outcomes`. With more than 1,000 it showed
   the oldest 1,000, without a word. A `+` after the count, as in `outcomes[1000+]`, says that there are more.
-- `cicada` — On PostgreSQL the first page of one actor's outcomes reads a page of rows, not all of that actor's.
 - `cicada` — A projection no longer stores the rows of a deleted actor for one created again at the same address. That
   could happen when `rows` was still running and both were created at the same time by the store's clock, as when it
   stood still or stepped back, and the wrong rows stayed until the new actor changed. Schema migration 18 gives each

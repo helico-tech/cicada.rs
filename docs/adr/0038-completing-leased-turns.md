@@ -7,6 +7,12 @@ Date: 2026-11-13
 Accepted for `complete-leased-turns`. The owner delegated technical decisions to an Opus 5.5 adviser. The design
 retains server-derived policy and makes the rejected-to-failed transition explicit at the caller to preserve retries.
 
+Amended 2026-12-25 (task `A39`): the server checks one thing of a watch as well. A report that sets a watch for an actor
+whose registered type takes no `Failed` or no `Stopped` fails the message with the cause `commit` and the reason, as one
+beyond the storage limits does. The actor would fail at its first notification otherwise, long after the mistake. It
+reads the registry for that, not the hosted types. Whether the schemas of the two messages are the right ones stays the
+executor's check, so a worker of another release still ends its turns.
+
 ## Context
 
 ADR 0037 leases turns without hosting their handlers. Those trusted executors next need to submit a finished handler

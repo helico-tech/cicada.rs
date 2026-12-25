@@ -508,7 +508,8 @@ impl ActorSystemBuilder {
 
     /// Declares `projection` on this node (ADR 0102; see [`crate::projection`]): once started, the node keeps its rows
     /// current, whether or not it hosts the source types. [`ActorSystem::initialize`] refuses a name or a filter the
-    /// store's bounds refuse, a `VERSION` of 0, a source that is no type name and a name declared twice.
+    /// store's bounds refuse, a `VERSION` of 0, a source that is no type name, an external source that is not one of
+    /// the sources and a name declared twice.
     pub fn project<P: Projection>(mut self, projection: P) -> Self {
         self.projections.push(projection::declare(projection));
         self
@@ -1263,13 +1264,14 @@ impl ActorSystem {
     ///
     /// In order, before the store: a [`TurnFailure`] that is retryable with a cause other than `handler`, `node` or
     /// `timeout`, or has the cause `claim-limit`, is [`OpError::Invalid`], and so is a create whose pin is beyond its
-    /// bounds (ADR 0052). A returned report whose send breaks the send
-    /// limits or delivery bounds, or whose create has a `null`, NUL-containing or too deep state, fails the message
-    /// instead, without effects and without retry: cause `commit`, `Commit refused: …`. So does a new own state that
-    /// cannot be stored, with cause `handler` and `State cannot be stored: …`. These derived failures are committed in
-    /// this call. A retryable failure reads the message once: when it is pending or running for `actor`, its retry policy
-    /// and failures decide between a reschedule and `failed`, as for a local turn; a failed read is the store's error,
-    /// with nothing committed. Every send gets `actor` as sender and `message_id` as cause, and keeps its id.
+    /// bounds (ADR 0052). A returned report whose send breaks the send limits or delivery bounds, whose create has a
+    /// `null`, NUL-containing or too deep state, or that sets a watch while the registered type of `actor` takes no
+    /// `Failed` or no `Stopped`, fails the message instead, without effects and without retry: cause `commit`, `Commit
+    /// refused: …`. So does a new own state that cannot be stored, with cause `handler` and `State cannot be stored:
+    /// …`. These derived failures are committed in this call. A retryable failure reads the message once: when it is
+    /// pending or running for `actor`, its retry policy and failures decide between a reschedule and `failed`, as for a
+    /// local turn; a failed read is the store's error, with nothing committed. Every send gets `actor` as sender and
+    /// `message_id` as cause, and keeps its id.
     ///
     /// Then exactly one commit attempt. [`CompleteTurnResult::Completed`] when it applied;
     /// [`CompleteTurnResult::LeaseLost`] when the epoch is no longer held, also for a report repeated after its commit
@@ -1290,9 +1292,13 @@ impl ActorSystem {
             completion::check_failure(failure).map_err(OpError::Invalid)?;
         }
         completion::check_pins(&report).map_err(OpError::Invalid)?;
-        let report = match completion::check_effect_limits(&report) {
-            Ok(()) => report,
-            Err(e) => TurnReport::Failed(TurnFailure {
+        let refused = match completion::check_effect_limits(&report) {
+            Ok(()) => self.watch_refusal(actor, &report).await?,
+            Err(e) => Some(e),
+        };
+        let report = match refused {
+            None => report,
+            Some(e) => TurnReport::Failed(TurnFailure {
                 cause: FailureCause::Commit,
                 retryable: false,
                 reason: format!("Commit refused: {e}"),
@@ -1338,6 +1344,29 @@ impl ActorSystem {
                 Err(OpError::Store(e))
             }
         }
+    }
+
+    /// Why the watches a returned `report` sets are refused: the registered type of `actor` takes no `Failed` or no
+    /// `Stopped`, so `actor` would fail at its first notification. A `Failed` or `Stopped` of another schema passes, as
+    /// a worker of another release may have one, and so does a type that is gone or whose contract cannot be read:
+    /// neither may keep a turn from ending.
+    async fn watch_refusal(&self, actor: &ActorAddress, report: &TurnReport) -> Result<Option<String>, OpError> {
+        let TurnReport::Returned { effects, .. } = report else {
+            return Ok(None);
+        };
+        if !effects.watches.iter().any(|w| w.set) {
+            return Ok(None);
+        }
+        let contract = match self.inner.resolver.resolve(actor).await {
+            Ok(Some(registered)) => registered.contract,
+            Ok(None) | Err(StoreError::Corrupt(_)) => return Ok(None),
+            Err(e) => return Err(OpError::Store(e)),
+        };
+        let missing = [watch::FAILED, watch::STOPPED].into_iter().find(|name| !contract.accepts(name));
+        Ok(missing.map(|name| {
+            let ty = contract.type_name();
+            format!("{ty} cannot watch: it takes no message {name}; an actor that watches takes Failed and Stopped")
+        }))
     }
 
     /// [`StoreError::Unavailable`] when the system is stopping or stopped: it leases nothing more.
@@ -1432,9 +1461,9 @@ impl ActorSystem {
     ///
     /// The type is resolved through the TypeRegistry. Any node refuses a state that is `null`; a node that hosts the
     /// type with the registered contract also refuses an address the ref does not accept, and a `state` that the state
-    /// type does not decode. A node whose contract was replaced checks like one without the type (ADR 0121). A state with a NUL character or
-    /// nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH) is [`OpError::Invalid`]. The state is not checked
-    /// against its schema; [`Self::create_actor_checked`] is this call with that check.
+    /// type does not decode. A node whose contract was replaced checks like one without the type (ADR 0121). A state
+    /// with a NUL character or nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH) is [`OpError::Invalid`]. The
+    /// state is not checked against its schema; [`Self::create_actor_checked`] is this call with that check.
     pub async fn create_actor(&self, address: &ActorAddress, state: Value) -> Result<CreateActorResult, OpError> {
         self.create_actor_checked_with(address, state, CreateOptions::default(), &|_, _| true).await
     }
@@ -1713,11 +1742,11 @@ impl ActorSystem {
     /// Checks, in order: the id was not already accepted (then [`SendResult::Duplicate`] for the same target and type,
     /// whatever else changed, and [`SendResult::IdConflict`] for a different message); a registered type matches `to`
     /// (else [`SendResult::NoSuchType`], whether or not the instance exists); it accepts `message_type`; when this node
-    /// hosts the type with the registered contract, `payload` decodes (ADR 0121). Then the store enqueues it, refusing an absent instance
-    /// ([`SendResult::NoSuchInstance`]). Fields beyond the send limits, a payload with a NUL character or nested deeper
-    /// than [`MAX_DEPTH`](super::limits::MAX_DEPTH), and delivery times out of range are [`OpError::Invalid`], before
-    /// the repeated id. The payload is not checked against its schema; [`Self::send_message_checked`] is this call
-    /// with that check.
+    /// hosts the type with the registered contract, `payload` decodes (ADR 0121). Then the store enqueues it, refusing
+    /// an absent instance ([`SendResult::NoSuchInstance`]). Fields beyond the send limits, a payload with a NUL
+    /// character or nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH), and delivery times out of range are
+    /// [`OpError::Invalid`], before the repeated id. The payload is not checked against its schema;
+    /// [`Self::send_message_checked`] is this call with that check.
     pub async fn send_message(
         &self,
         to: &ActorAddress,
@@ -2084,8 +2113,8 @@ impl ActorSystem {
     /// message schema is an object or a boolean, at most [`MAX_SCHEMA_DEPTH`](super::limits::MAX_SCHEMA_DEPTH) deep,
     /// with no NUL character, and each message name obeys the send limits. Schemas are not compiled. Then it computes
     /// the hash from the name, the versions and the schemas, ignoring a hash `contract` carries (as one made by
-    /// [`Contract::of`] does), and registers it atomically: the first registration wins. An equal hash answers the
-    /// stored contract, with its first descriptions. A different hash with a higher version or base version, and none
+    /// [`Contract::of`] does), and registers it atomically. An equal hash answers the stored contract, with the
+    /// descriptions it was first registered with. A different hash with a higher version or base version, and none
     /// lower, replaces the registration ([`RegisterContractResult::Replaced`], ADR 0100); any other different hash
     /// answers [`RegisterContractResult::Conflict`] and changes nothing. On a system with
     /// [`ActorSystemBuilder::replace_contracts`] such a hash replaces the registration too, with a warning, unless the

@@ -1,4 +1,4 @@
-//! How a test opens a plain connection to PostgreSQL, or a store that must open. The tests in `tests/` include this file by its path.
+//! How a test opens a plain connection to PostgreSQL, or a store. The tests in `tests/` include this file by its path.
 
 use std::time::Duration;
 
@@ -14,7 +14,8 @@ pub async fn connect(url: &str) -> Result<PgConnection, sqlx::Error> {
 }
 
 /// Calls `open`, which opens a connection or a store, again a few times and briefly while it fails with
-/// [`never_answered`]. Any other error is returned at once. Not for a test that expects `open` to fail.
+/// [`never_answered`]. Any other error is returned at once, so a test that expects a refusal of the store can use it
+/// too.
 pub async fn retrying<T, E, Fut>(open: impl Fn() -> Fut) -> Result<T, E>
 where
     E: std::error::Error + 'static,
@@ -30,9 +31,11 @@ where
     open().await
 }
 
-/// Whether `error` is, or comes from, a connection that failed before PostgreSQL answered: refused, reset or garbled, as
-/// a port forwarder does now and then. Of a store's errors only an unavailable store has such a source. An error of
-/// PostgreSQL itself, such as a wrong password, is none.
+/// Whether `error` is, or comes from, a connection that failed below PostgreSQL's own answers: refused, reset or
+/// garbled, as a port forwarder does now and then. Around a plain connection that is before PostgreSQL answered.
+/// Around a store it is also a connection lost later in the open, such as in the middle of a migration, which the
+/// next try starts again. Of a store's errors only an unavailable store has such a source. An error of PostgreSQL
+/// itself, such as a wrong password, is none.
 fn never_answered(error: &(dyn std::error::Error + 'static)) -> bool {
     std::iter::successors(Some(error), |e| e.source())
         .any(|e| matches!(e.downcast_ref(), Some(sqlx::Error::Io(_) | sqlx::Error::Protocol(_))))

@@ -211,10 +211,11 @@ pub(crate) fn at_claim_limit(max_lost_claims: Option<u32>, claim: &Claim) -> boo
 }
 
 /// The outcome and the commit that fail a message at the claim limit without running it: `failed` with the error
-/// `claim limit: <n> lost claims` and cause `ClaimLimit`, fenced by the claim's epoch. Logs why.
+/// `claim limit: <n> lost claims` and cause `ClaimLimit`, fenced by the claim's epoch. It logs nothing above `debug`:
+/// once the commit applied, the failure is a warning of [`TurnLog`](crate::observer::TurnLog), as of any failed turn.
 pub(crate) fn claim_limit_commit(claim: &Claim) -> (TurnOutcome, CommitRequest) {
     let lost = claim.message.lost_claims;
-    tracing::warn!(
+    tracing::debug!(
         actor = %claim.actor,
         message = %claim.message.id,
         lost_claims = lost,

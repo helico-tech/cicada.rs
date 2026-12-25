@@ -39,8 +39,8 @@ context travels without code in handlers, and `cicada_otel::trace_headers` is go
 
 **Wire format.**
 
-- (Amended, see Status.) Durations are ISO-8601 strings only (`PT5S`). The short form (`5s`) and a number of milliseconds are not accepted,
-  and a negative duration is refused (`400`), also as a send's `delay`.
+- (Amended, see Status.) Durations are ISO-8601 strings only (`PT5S`). The short form (`5s`) and a number of
+  milliseconds are not accepted, and a negative duration is refused (`400`), also as a send's `delay`.
 - Retry and retention policies have one decoder, strict everywhere: an unknown key is an error in a request (`400`)
   and makes a stored policy read as none.
 - Twelve endpoints. `GET /messages/{id}/chain` and `GET /types?uri=` are gone. Every message still carries

@@ -23,7 +23,8 @@ pub enum CreateActorResult {
     /// or it matches and cannot be decoded (checked on nodes that host the type with the registered contract). Why.
     InvalidState(String),
     /// The address cannot be an instance of its type, checked on nodes that host the type with the registered contract:
-    /// the ref does not accept its name (a singleton accepts only `_`, a ref with a reader of its own may refuse a name).
+    /// the ref does not accept its name (a singleton accepts only `_`, a ref with a reader of its own may refuse a
+    /// name).
     InvalidAddress(String),
 }
 
@@ -32,7 +33,7 @@ pub enum CreateActorResult {
 #[derive(Debug, Clone)]
 pub enum RegisterContractResult {
     /// The type is registered: newly, or it already was with the same hash. The stored contract, which keeps the
-    /// descriptions of the first registration.
+    /// descriptions it was first registered with.
     Registered(RegisteredType),
     /// The contract has a higher version or base version than the registered one, and none lower: it replaced the
     /// registration (ADR 0100). A system that replaces contracts answers this for any other contract too (ADR 0114).

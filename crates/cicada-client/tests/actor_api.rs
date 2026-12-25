@@ -223,7 +223,8 @@ fn the_success_statuses_of_the_actor_api_fixture_are_the_documented_ones() {
     let data: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let success = data["actorApi"]["success"].as_object().unwrap();
     let document = cicada_axum::openapi_document();
-    let expected = [("createActor", [201, 200]), ("sendMessage", [202, 200]), ("setWatch", [201, 200])];
+    let expected: [(&str, &[u16]); 4] =
+        [("createActor", &[201, 200]), ("readState", &[200]), ("sendMessage", &[202, 200]), ("setWatch", &[201, 200])];
     assert_eq!(success.len(), expected.len());
     for (name, statuses) in expected {
         let row = &success[name];

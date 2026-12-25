@@ -135,14 +135,14 @@ impl Old {
         version
     }
 
-    /// Opens the store once, for a test that expects a refusal; the others use [`Self::open`].
+    /// Opens the store, or gives its refusal, for a test that expects one; the others use [`Self::open`].
     async fn try_open(&self) -> Result<PostgresStore, crate::store::StoreError> {
         let config = PostgresOptions { schema: self.name.clone(), max_pool_size: 2, ..Default::default() };
-        PostgresStore::connect(&self.url, config).await
+        crate::tests::postgres::connect::retrying(|| PostgresStore::connect(&self.url, config.clone())).await
     }
 
     async fn open(&self) -> PostgresStore {
-        crate::tests::postgres::connect::retrying(|| self.try_open()).await.expect("the store opens")
+        self.try_open().await.expect("the store opens")
     }
 }
 
@@ -249,7 +249,8 @@ async fn an_old_literal_colon() {
         assert_eq!(store.get(&moved).await.unwrap().unwrap().address.as_str(), "notes/a:b");
         let mailbox = store.pending(&moved, None, 10).await.unwrap().items;
         assert_eq!(mailbox.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m2"]);
-        let outcomes = store.outcomes(&OutcomesQuery::new().prefix("notes/a:b").since(time::from_micros(0)).limit(10)).await.unwrap().items;
+        let of_moved = OutcomesQuery::new().prefix("notes/a:b").since(time::from_micros(0)).limit(10);
+        let outcomes = store.outcomes(&of_moved).await.unwrap().items;
         let found: Vec<_> = outcomes.iter().map(|o| (&o.message_id, o.actor.as_str())).collect();
         assert_eq!(found, [(&earlier.id, "notes/a:b")]);
         assert_eq!(outcomes[0].envelope.to, moved);
@@ -895,10 +896,16 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
             .await
             .unwrap();
         let now = chrono::Utc::now();
-        for (actor, newest_first) in [("quiet", false), ("quiet", true), ("busy", false), ("busy", true)] {
+        let middle: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT finished_at FROM outcomes WHERE message_id = 'm10040'")
+                .fetch_one(&mut c)
+                .await
+                .unwrap();
+        let pages = [("quiet", false), ("busy", false), ("busy", true)];
+        for ((actor, later), newest_first) in pages.into_iter().flat_map(|page| [(page, false), (page, true)]) {
             for of in [OutcomesOf::Actor, OutcomesOf::ActorAndLonger] {
                 let prefix = format!("notes/{actor}");
-                let sql = outcome_page_sql(of, false, false, false, newest_first);
+                let sql = outcome_page_sql(of, false, false, later, newest_first);
                 let explain = AssertSqlSafe(format!("EXPLAIN (ANALYZE, COSTS OFF) {sql}"));
                 let mut query = sqlx::query_scalar(explain)
                     .bind(since)
@@ -908,11 +915,16 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
                 if matches!(of, OutcomesOf::ActorAndLonger) {
                     query = query.bind(format!("{prefix}{}", char::MAX)).bind(&prefix);
                 }
+                if later {
+                    query = query.bind(middle).bind("m10040");
+                }
                 let plan: Vec<String> = query.bind(11_i64).fetch_all(&mut c).await.unwrap();
                 // The busy actor's page comes from the index in order: nothing reads its other rows to sort them.
                 let rows = if actor == "busy" { "rows=11" } else { "rows=2" };
                 let read = plan.iter().find(|step| step.contains("outcomes_by_actor"));
                 assert!(read.is_some_and(|step| step.contains(rows)), "{prefix} {newest_first}: {plan:#?}");
+                // A later page starts at its place in the index, and does not read the rows before it.
+                assert!(!plan.iter().any(|s| s.contains("Rows Removed")), "{prefix} {newest_first}: {plan:#?}");
                 // The planner may sort the two rows of the quiet one.
                 if matches!(of, OutcomesOf::Actor) && actor == "busy" {
                     assert!(!plan.iter().any(|step| step.contains("Sort")), "{newest_first}: {plan:#?}");
@@ -950,6 +962,8 @@ async fn a_database_of_schema_version_14_is_opened_and_a_sweep_skips_what_it_str
 
         let mut c = Old::connect(&db.url).await;
         let s = quote(&db.name);
+        // It rules out a bitmap scan followed by a sort: that uses the new index as well, and the planner may choose
+        // it, but only the scan in the order of the index has the name that the assertion looks for.
         sqlx::raw_sql(AssertSqlSafe(format!("SET search_path TO {s}; SET enable_sort = off; ANALYZE outcomes")))
             .execute(&mut c)
             .await

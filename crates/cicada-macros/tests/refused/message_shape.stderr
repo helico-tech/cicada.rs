@@ -21,3 +21,15 @@ error: `message` takes no arguments: write the options of serde below it, as `#[
    |
 17 | #[cicada::message(tag = "kind")]
    |                   ^^^
+
+error: remove `untagged`: `#[cicada::message]` writes `#[serde(tag = "type")]` itself
+  --> tests/refused/message_shape.rs:23:9
+   |
+23 | #[serde(untagged)]
+   |         ^^^^^^^^
+
+error: `state` takes no arguments: write the options of serde below it, as `#[serde(..)]`
+  --> tests/refused/message_shape.rs:28:17
+   |
+28 | #[cicada::state(default)]
+   |                 ^^^^^^^

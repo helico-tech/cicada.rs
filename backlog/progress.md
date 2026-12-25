@@ -320,6 +320,10 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, K02. For T10: `sendAndWait` in `typescript/src/client.ts`, near `:267`, counts its `timeoutMs` from the end
   of the send; in Rust one deadline covers the send and the wait. `crates/cicada-containers/src/calls.rs` has three
   loops of its own that wait for a state; `cicada::runtime::wait` could serve them.
+- 2026-12-25, A39. A39. The gate does not run `cargo doc` with `-D warnings`; two broken links stayed unseen for days,
+  and are fixed now. A check of its own would find the next ones. Two lines of 122 columns:
+  `docs/how-to/upgrading.md`, "A turn of a worker over HTTP that watches needs", and `docs/guide/core.md:905` breaks
+  early.
 
 ## Log
 
@@ -503,3 +507,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   0 failed. It covers K02, K04, K06, L01 and L02.
 - 2026-12-25, A40. Small leftovers of the app and HTTP: a timed-out `send --wait -o json` names the last attempt's
   error, the terminal UI says when a list stops at 1,000 rows, and the client refuses an answer that is not UTF-8.
+- 2026-12-25, A39. Small leftovers of the core: a message variant that serde cannot write is refused at the start of a
+  node and not at its first send, `1000.0` is a whole number of milliseconds, and tests that failed on a busy machine
+  have room.

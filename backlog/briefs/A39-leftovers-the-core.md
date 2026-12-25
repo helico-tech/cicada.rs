@@ -72,14 +72,29 @@ point was written: search for the text.
     it.
 74. Found by A15. `s6_pending_lists_the_mailbox_in_delivery_order_across_pages` on PostgreSQL needs its sends to land
     within 400 ms and failed once beside a build. Take the time out of it, or give it room.
+78. Found by A40's builder. `crates/cicada/src/runtime/system.rs`, the doc of `register_contract`: "the first
+    registration wins" is not true for a raised version (ADR 0100) and on a `dev` node (ADR 0114). The same words are near
+    `RegisterContractResult::Registered` in `crates/cicada/src/runtime/results.rs` and at the top of
+    `crates/cicada/tests/registration.rs`: see whether they are still true there.
+79. From the review of A40, with `cicada-axum` and `sample-service` free for these lines only.
+    `crates/cicada-axum/src/schema_check.rs`, near `:86`: with `{"type":"number","minimum":-9223372036854775808}` the
+    value `-9.223372036854775808e18` gets a `422`, although it equals the minimum, so the comment "a schema of floats
+    takes both" is untrue. Correct it, and add the exception in one line to ADR 0026, which says that the door is never
+    stricter than the schema. `CHANGELOG.md`, Fixed: drop the entries on `send --wait` ("It used to give `null`") and on
+    `refuse_web_pages` ("is a `404` again"), as no release had these faults, and look for others of that kind.
+    `sample-service/src/app.rs:2` says `App::http`; the code uses `App::http_with`.
+80. Found by this task. `crates/cicada/src/tests/conformance/s1_to_s10.rs`, near `:1455`, the by-prefix case of S6: it
+    needs its sends within some ticks, as in 74. `crates/cicada/src/tests/runtime/observer.rs`, near `:1012`,
+    `TurnLines`: it may miss a line, as in 72. `docs/guide/core.md`, Contract snapshots: update mode also writes changed
+    descriptions.
 
 Leave the files of `cicada-app`, `cicada-axum`, `cicada-client`, `cicada-conformance`, `sample-service` and
-`docs/guide/` alone: A40 has them at the same time.
+`docs/guide/` alone: A40 has them at the same time. (A40 has landed: 53, 79 and 80 name what is free.)
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
-- [ ] A test for each point that changes behaviour: 45, 51, 68, 69 and 70.
+- [x] Each point is done, or the report says why not.
+- [x] A test for each point that changes behaviour: 45, 51, 68, 69 and 70.
 
 ## Check
 

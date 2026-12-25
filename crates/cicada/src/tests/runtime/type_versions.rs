@@ -515,20 +515,6 @@ fn bill(name: &str) -> ActorAddress {
     ActorAddress::parse(&format!("bill/{name}")).unwrap()
 }
 
-/// A `tracing` layer that writes the message of each event at info of this crate that names the type `bill`.
-struct BillLines(Events);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for BillLines {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-            let text = format!("{value:?}");
-            if field.name() == "message" && text.starts_with("Type bill ") {
-                self.0.push(text);
-            }
-        });
-    }
-}
-
 /// The state of the bill `name`.
 async fn bill_state(system: &ActorSystem, name: &str) -> serde_json::Value {
     system.get_actor(&bill(name)).await.unwrap().expect("the bill").state
@@ -540,12 +526,8 @@ async fn bill_state(system: &ActorSystem, name: &str) -> serde_json::Value {
 /// The old host logs once why it stopped checking.
 #[tokio::test(start_paused = true)]
 async fn a_host_whose_type_was_replaced_checks_creates_and_sends_like_a_node_without_the_type() {
-    use tracing_subscriber::layer::SubscriberExt;
     let lines = Events::default();
-    // With one dispatcher alive, tracing asks only the thread that first reaches a log line whether it is wanted, and
-    // the tests beside this one reach the same line. With two it asks them all.
-    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(BillLines(lines.clone())));
+    let _guard = MessageLog::install(&lines, "Type bill ");
     let store = virtual_store();
     let a = node(store.clone(), "node-a").host(BillV1).build();
     a.initialize().await.unwrap();
@@ -596,6 +578,62 @@ async fn a_host_whose_type_was_replaced_checks_creates_and_sends_like_a_node_wit
     assert!(line.starts_with(&format!("Type bill has the contract {} registered", v2.hash())), "{line}");
     assert!(line.contains(&format!("hosts it with {}: ", v1.hash())), "{line}");
     assert!(line.contains("checks creates and sends of the type like a process without it"), "{line}");
+}
+
+/// [`BillV2`] at version 1: its contract is another one than that of [`BillV1`] at the same version.
+struct BillOther;
+
+impl Actor for BillOther {
+    type Ref = BillV2Ref;
+    type State = BillV2State;
+
+    async fn handle(&self, _: &mut Turn<Self>, _: BillV2Msg) -> HandlerResult {
+        Ok(())
+    }
+}
+
+/// ADR 0114 and ADR 0121: a node with `replace_contracts` replaces a contract at the same version and at a higher one,
+/// and warns which. The replaced host compares the hashes, not the versions: it checks nothing more, whether the
+/// registered contract has its own version or a lower one.
+#[tokio::test(start_paused = true)]
+async fn a_contract_replaced_at_the_same_or_a_lower_version_is_warned_of_and_its_old_host_checks_no_more() {
+    let (v1, other, v2) =
+        (contract_of::<BillV1>().unwrap(), contract_of::<BillOther>().unwrap(), contract_of::<BillV2>().unwrap());
+    assert_eq!((v1.version(), other.version(), v2.version()), (1, 1, 2));
+    let advice = "A stored state or message that no longer fits it fails its turn; raise VERSION before a node with \
+                  real data runs it";
+    let lines = Events::default();
+    let _guard = MessageLog::install(&lines, "Type bill: ");
+
+    let store = virtual_store();
+    let old = node(store.clone(), "old").host(BillV1).build();
+    old.initialize().await.unwrap();
+    let dated = json!({"total": 1, "due": "soon"});
+    let refused = old.create_actor(&bill("1"), dated.clone()).await.unwrap();
+    assert!(matches!(refused, CreateActorResult::InvalidState(_)), "its own contract is registered: {refused:?}");
+    let dev = node(store, "dev").host(BillOther).replace_contracts().build();
+    dev.initialize().await.unwrap();
+    assert_eq!(old.create_actor(&bill("1"), dated.clone()).await.unwrap(), CreateActorResult::Created);
+    let change = format!(
+        "Type bill: the contract changed at version 1 and replaces the registered one ({} by {}). {advice}",
+        v1.hash(),
+        other.hash()
+    );
+    assert_eq!(lines.all(), [change]);
+
+    lines.clear();
+    let store = virtual_store();
+    let newer = node(store.clone(), "newer").host(BillV2).build();
+    newer.initialize().await.unwrap();
+    let dev = node(store, "dev").host(BillV1).replace_contracts().build();
+    dev.initialize().await.unwrap();
+    assert_eq!(newer.create_actor(&bill("x"), json!({"total": "many"})).await.unwrap(), CreateActorResult::Created);
+    let change = format!(
+        "Type bill: version 1 base 0 replaces the registered version 2 base 0 ({} by {}). {advice}",
+        v2.hash(),
+        v1.hash()
+    );
+    assert_eq!(lines.all(), [change]);
 }
 
 /// ADR 0121: a message only version 2 knows is stored once under its id, whichever host takes it first.

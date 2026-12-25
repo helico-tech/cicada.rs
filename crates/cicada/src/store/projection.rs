@@ -63,7 +63,8 @@ pub(crate) struct StoredRow {
 /// PostgreSQL in place without a new one, and creates an actor of SQLite with the number 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Life {
-    /// The number: from 1, or 0 for an actor made before schema version 18.
+    /// The number: 1 or more, or 0 for an actor made before schema version 18. On PostgreSQL it comes from the sequence
+    /// of the epochs, `epoch_seq`, so the first one of a database with claims is higher.
     pub id: i64,
     /// The creation time.
     pub created_at: Timestamp,

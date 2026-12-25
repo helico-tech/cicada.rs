@@ -124,7 +124,7 @@ pub trait Projection: Send + Sync + Sized + 'static {
     /// Those of [`Self::sources`] that another program hosts, such as a worker in another language: none by default.
     /// An `App` of `cicada-app` refuses to start with a source it does not host, as that is most often a mistyped name;
     /// it takes the ones named here. A node that hosts types logs at its start which of them the store does not know
-    /// yet.
+    /// yet. A name that is not one of the sources fails the start.
     fn external_sources(&self) -> &[&str] {
         &[]
     }
@@ -452,10 +452,14 @@ pub(crate) fn problems(declared: &[Arc<dyn Declared>]) -> Vec<String> {
                 problem(e);
             }
         }
-        for source in projection.sources() {
-            if let Err(e) = TypeName::parse(&source) {
+        let sources = projection.sources();
+        for source in &sources {
+            if let Err(e) = TypeName::parse(source) {
                 problem(format!("source '{}' is no type name: {e}", source.escape_debug()));
             }
+        }
+        for source in projection.external_sources().iter().filter(|source| !sources.contains(source)) {
+            problem(format!("external source '{}' is not one of its sources", source.escape_debug()));
         }
     }
     problems

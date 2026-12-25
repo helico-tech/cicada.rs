@@ -81,7 +81,9 @@ pub(crate) fn check(schema: &Value, value: &Value, what: &str) -> bool {
 
 /// `value` for the validator, with each float of -2^63 one step lower. `serde_json` reads an integer below the range of
 /// `i64` as a float, and up to 1,024 below it that float is -2^63: a schema with that `minimum` would take it, rounded.
-/// -2^63 itself is read as an integer. The steps of floats are 2,048 apart there, so a schema of floats takes both.
+/// -2^63 itself is read as an integer. The steps of floats are 2,048 apart there, so a schema of floats takes both,
+/// unless its bound is -2^63 itself: `{"type": "number", "minimum": -9223372036854775808}` refuses the float
+/// `-9.223372036854775808e18`, which equals the minimum. Written as an integer it passes.
 fn below_i64(value: &Value) -> Cow<'_, Value> {
     const LOWEST: f64 = i64::MIN as f64;
     fn has(value: &Value) -> bool {

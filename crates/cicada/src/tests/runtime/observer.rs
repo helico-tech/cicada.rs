@@ -1007,9 +1007,9 @@ struct TurnLines(Events);
 
 impl TurnLines {
     /// Records into `events` on this thread while the guard lives; no global state.
-    fn install(events: &Events) -> tracing::subscriber::DefaultGuard {
+    fn install(events: &Events) -> LogGuard {
         use tracing_subscriber::layer::SubscriberExt;
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(TurnLines(events.clone())))
+        LogGuard::install(tracing_subscriber::registry().with(TurnLines(events.clone())))
     }
 }
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, resume_unwind};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -84,7 +84,7 @@ pub async fn store_test_with<B: FixtureFactory>(
         let late = started.elapsed().saturating_sub(env.waited());
         match ended {
             Ok(Ok(())) => {
-                let raced = !env.peers.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                let raced = env.raced.load(Ordering::SeqCst);
                 assert!(!raced || !env.notes_the_clock(), "a case that races calls must not depend on the clock");
                 return env.fixture.close().await;
             }
@@ -129,6 +129,8 @@ pub struct Env<F: StoreFixture> {
     counter: AtomicU64,
     /// The peers of [`Self::concurrently`], opened once and reused by every later call of the case.
     peers: Mutex<Vec<Arc<dyn Backend>>>,
+    /// True once the case raced calls with [`Self::concurrently`]; a reopen forgets the peers and keeps this.
+    raced: AtomicBool,
 }
 
 impl<F: StoreFixture> Env<F> {
@@ -141,6 +143,7 @@ impl<F: StoreFixture> Env<F> {
             waited: Mutex::new(Duration::ZERO),
             counter: AtomicU64::new(0),
             peers: Mutex::new(Vec::new()),
+            raced: AtomicBool::new(false),
         }
     }
 
@@ -368,6 +371,7 @@ impl<F: StoreFixture> Env<F> {
         T: Send + 'static,
     {
         assert!(count <= MAX_PEERS, "concurrently({count}) needs more than the {MAX_PEERS} peers a case may hold");
+        self.raced.store(true, Ordering::SeqCst);
         let opened = self.peers.lock().unwrap_or_else(|e| e.into_inner()).len();
         let mut new = Vec::new();
         for _ in opened..count {

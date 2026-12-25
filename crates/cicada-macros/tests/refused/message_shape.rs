@@ -19,4 +19,15 @@ enum Arguments {
     Reset,
 }
 
+#[cicada::message]
+#[serde(untagged)]
+enum Untagged {
+    Add { amount: i64 },
+}
+
+#[cicada::state(default)]
+struct StateArguments {
+    total: i64,
+}
+
 fn main() {}

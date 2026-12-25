@@ -151,8 +151,9 @@ pub struct CounterState {
 
 Both forms have the same contract and the same stored JSON, so you can change a type from one to the other without a
 new `VERSION`, and mix them in one program. Write a type by hand when it needs something the macros do not give, such as
-a `Debug` that hides a field, or a `TYPE` that a trait computes. The compiler then checks less: a message like
-`Add(i64)` compiles and fails when it is sent, and a ref with two fields fails when the node starts.
+a `Debug` that hides a field, or a `TYPE` that a trait computes. The compiler then checks less. A message like
+`Add(i64)` and a ref with two fields compile, and fail when the node starts. `Add(String)` and `Add(bool)` fail only
+when they are sent.
 
 ### Design an actor
 
@@ -901,8 +902,9 @@ Implementors must read the complete [lease protocol](../architecture.md#leases-o
 | Store/transport uncertainty | Repeat the current report within the lease and completion budget |
 | `LeaseLost` | Abandon; the earlier commit may have applied |
 
-Never rerun a finished handler or restore effects after a rejection. The server checks storage limits; the executor
-owns type checks and buffering. Read [the protocol](../architecture.md#leases-outside-the-node) before implementing it.
+Never rerun a finished handler or restore effects after a rejection. The server checks storage limits
+and that an actor that watches takes `Failed` and `Stopped`; the executor owns the other type checks and buffering.
+Read [the protocol](../architecture.md#leases-outside-the-node) before implementing it.
 
 ### Run actors in a worker
 
@@ -1250,6 +1252,9 @@ Missing snapshots are written; commit them. A changed contract must come with a 
 | Its `VERSION` and base version stayed | Fails, also with `CICADA_UPDATE_CONTRACTS=true`, and writes nothing: raise `VERSION` to the next number, or give the type a new name |
 | A number went down | Fails, also with `CICADA_UPDATE_CONTRACTS=true`, and names both pairs |
 | A number went up and none down | Fails until you record the snapshot with `CICADA_UPDATE_CONTRACTS=true` |
+
+A changed description, the doc comment of a type or a field, is no change of the contract: the check passes.
+`CICADA_UPDATE_CONTRACTS=true` writes the new text into the snapshot.
 
 Each failure lists what changed: the state schema, and the messages added, removed or changed. Review it before you
 record the snapshot. An older snapshot without a version reads as version 1 and base version 0, so it needs no change.

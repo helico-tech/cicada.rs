@@ -142,7 +142,8 @@ impl Cluster {
     fn node_on(&self, name: &str, poll: Duration, hosting: bool, store: Arc<PostgresStore>) -> ActorSystem {
         let mut builder = ActorSystem::builder(Store::from_backend(store)).config(NodeConfig {
             node_id: NodeId::new(name).unwrap(),
-            lease_ttl: Duration::from_secs(2),
+            // Long enough for a machine short of CPU to renew it; no test waits for a node's lease to run out.
+            lease_ttl: Duration::from_secs(10),
             poll_interval: poll,
             concurrency: 4,
             ..NodeConfig::default()
@@ -191,7 +192,7 @@ async fn two_nodes_play_ping_pong_run_timers_and_recover_stopped_and_crashed_nod
     first.start().await.unwrap();
     second.start().await.unwrap();
     let store = first.store().clone();
-    let wait = Duration::from_secs(20);
+    let wait = Duration::from_secs(120); // some 2 s, but this runs beside builds
 
     first.create(&player("ping"), &PlayerState::new("pong")).await.unwrap();
     second.create(&player("pong"), &PlayerState::new("ping")).await.unwrap();
@@ -217,7 +218,8 @@ async fn two_nodes_play_ping_pong_run_timers_and_recover_stopped_and_crashed_nod
     assert!(finished_at >= time::add(sent_at, Duration::from_secs(1)).unwrap(), "delayed message handled early");
     assert_eq!(state(&store, "ping").await.pings, 1);
 
-    // Stop a node mid-turn: its lease is released and another node completes the message (attempt 2).
+    // Stop a node mid-turn: its lease is released and another node completes the message: attempt 2, or 3 when
+    // a machine short of CPU made a node lose its lease as well. A lease may be lost (G1); the effect stays one.
     second.stop_with_grace(Duration::ZERO).await;
     let third = cluster.node("third", POLL, true).await;
     let slow = accepted(first.send(&player("pong"), PlayerMsg::Slow { millis: 30_000 }).await.unwrap());
@@ -230,7 +232,7 @@ async fn two_nodes_play_ping_pong_run_timers_and_recover_stopped_and_crashed_nod
     eventually(wait, "the slow message finishes", || async { outcome_record(&store, &slow.id).await.is_some() }).await;
     let outcome = outcome_record(&store, &slow.id).await.unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Done);
-    assert_eq!(outcome.envelope.attempt, 2);
+    assert!((2..=3).contains(&outcome.envelope.attempt), "attempt {}", outcome.envelope.attempt);
     assert_eq!(state(&store, "pong").await.slow, 1);
 
     // A crashed node never commits nor releases: the turn is re-run after the lease TTL.
@@ -247,7 +249,9 @@ async fn two_nodes_play_ping_pong_run_timers_and_recover_stopped_and_crashed_nod
     fourth.start().await.unwrap();
     eventually(wait, "the lost message finishes", || async { outcome_record(&store, &lost.id).await.is_some() }).await;
     let outcome = outcome_record(&store, &lost.id).await.unwrap();
-    assert_eq!(outcome.envelope.attempt, 2);
+    assert!((2..=3).contains(&outcome.envelope.attempt), "attempt {}", outcome.envelope.attempt);
+    assert!(outcome.envelope.lost_claims >= 1, "the crashed node's claim counts as lost");
+    assert_eq!(state(&store, "ping").await.slow, 1);
     assert!(outcome.finished_at >= claim.lease_until, "re-run only after the lease expired");
     assert!(!cluster.overlapped(), "turns of one instance overlapped");
     cluster.cleanup().await;

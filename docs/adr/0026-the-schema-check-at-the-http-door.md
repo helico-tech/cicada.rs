@@ -29,6 +29,8 @@ wire format recorded.
   as before.
 - **The door is never stricter than the schema.** Formats are not asserted. A schema that the validator cannot use
   is not enforced; a warning is logged. The check loads nothing from outside the schema document.
+  One exception (2026-12-25, task `A39`): a float of -2^63 does not match a `minimum` of exactly -2^63, as such a float
+  may be an integer below the range, rounded; written as an integer the value matches.
 - **The door can be looser than serde.** A node that does not host a type lets through what only serde refuses, and
   the message fails in its turn. serde stays the judge at the turn.
 - **The validator and its test are in `cicada-axum`.** The core has no validator: it takes the check from its
