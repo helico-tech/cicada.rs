@@ -607,3 +607,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   0x00", the fault of the forwarded port, on a connection that A30 does not cover. A41 does; the gate runs again.
 - 2026-12-25, A41. A call on an open PostgreSQL store tries again, briefly, when a new connection of its pool gets a
   broken answer or none; one such answer had made two gates red.
+- 2026-12-25, gate with E2E on `2cb8f492` (F09, F02, T06, S01, T08): green, all full checks, and E2E 114 passed, 0 failed,
+  in 24 minutes with three builders beside it.

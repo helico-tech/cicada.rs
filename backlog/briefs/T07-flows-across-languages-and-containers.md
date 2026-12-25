@@ -20,6 +20,10 @@ Source: ADR 0108, decisions 3 and 7. It comes after T06, C02 and S01.
 4. **An E2E class** in `e2e/` that starts the stock server's image (S01) with a TypeScript worker, and runs: the
    container step against real Docker; a TypeScript parent with a Rust child; a Rust parent with a TypeScript child.
 
+5. **In a test without a node.** `testFlow` of T09 scripts steps of code and answers no request, so a flow with a
+   container step, a pool step, a child flow or a `step.request` waits forever in it. Let a test script those too, with
+   the same calls (`run.step("scan").returns({ exitCode: 0, … })`), or one more if that cannot be.
+
 ## Done when
 
 - [ ] Tests with a fake node for the container step and the pool steps: the messages sent equal those the Rust
