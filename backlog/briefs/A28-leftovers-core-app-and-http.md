@@ -82,6 +82,10 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     `#[serde(skip_serializing, skip_deserializing)]` is valid by hand, and the macro refuses it, as it knows `skip` alone.
     The refusals of `untagged`, of `state` with arguments and of an `actor_ref` without `message` have no compile-fail
     case. (`cicada-macros` belongs to this task's area.)
+70. After K06. `serde_duration` in `crates/cicada/src/time.rs`: `1000.0` is refused, while JSON Schema counts it as an
+    `integer`, so a client that writes whole floats fits the schema and gets a `400`. Take a float without a fraction. The
+    changelog says that a type that uses `serde_duration` no longer decodes from a format that does not describe itself
+    (bincode, postcard). Lines over 120 columns: `docs/guide/http.md:317`, ADR 0012 line 42, `time.rs:5`.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
