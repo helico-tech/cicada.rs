@@ -45,6 +45,9 @@ await new Worker({ server, token, flows: [onboarding] }).run(signal);
 - **The same refusals**: a step id used twice, a replay that does not match the journal, a journal over its cap,
   with the reasons the Rust engine gives.
 
+- **What no case can show**, found in the review of F09: a pin or a label on a target that the send does not create fails
+  for good. `docs/flow-cases.md` lists the other things that the cases leave out; add this one there.
+
 ## Done when
 
 - [ ] Every shared case passes in TypeScript. Name the count; it equals the Rust count.
