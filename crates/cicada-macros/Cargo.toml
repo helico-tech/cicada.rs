@@ -1,0 +1,25 @@
+[package]
+name = "cicada-macros"
+description = "The attributes actor_ref, message and state of cicada, which re-exports them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+# No serde and no schemars here: tests/actor.rs shows that a crate with the macros needs neither.
+cicada = { workspace = true, features = ["macros"] }
+trybuild.workspace = true
+
+[lints]
+workspace = true

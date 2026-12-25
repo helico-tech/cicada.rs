@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/cicada",
+    "crates/cicada-macros",
     "crates/cicada-test",
     "crates/cicada-axum",
     "crates/cicada-client",
@@ -26,7 +27,9 @@ publish = false
 repository = "https://github.com/helico-tech/cicada.rs"
 
 [workspace.dependencies]
-cicada = { path = "crates/cicada" }
+# Without the macros, which no crate here needs: a user who turns them off on `cicada` then builds without them.
+cicada = { path = "crates/cicada", default-features = false }
+cicada-macros = { path = "crates/cicada-macros" }
 cicada-test = { path = "crates/cicada-test" }
 cicada-axum = { path = "crates/cicada-axum" }
 cicada-client = { path = "crates/cicada-client" }
@@ -68,7 +71,9 @@ object_store = "0.14.2"
 opentelemetry = "0.33.0"
 opentelemetry_sdk = "0.33.0"
 peak_alloc = "0.3.0"
+proc-macro2 = "1.0.107"
 proptest = "1.12.0"
+quote = "1.0.47"
 ratatui = "0.30.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 schemars = { version = "1.2.3", features = ["preserve_order", "chrono04"] }
@@ -78,6 +83,8 @@ serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtr
 sha2 = "0.11.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "json", "chrono"] }
 subtle = "2.6.1"
+# The version of serde_derive, so that cicada-macros adds no second copy.
+syn = { version = "3.0.10", features = ["full"] }
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 thiserror = "2.0.21"
@@ -89,6 +96,8 @@ tower = { version = "0.5", features = ["util"] }
 tracing = "0.1.44"
 tracing-log = "0.2.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+# The compile-fail tests of cicada-macros.
+trybuild = "1.0.128"
 # The upstream URL rule of cicada-sandbox's door, which the agent run's catalog checks too; reqwest uses the same version.
 url = "2.5.9"
 uuid = { version = "1.27.0", features = ["v4"] }

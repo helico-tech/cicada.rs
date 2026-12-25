@@ -47,6 +47,17 @@ pub use store::{ActorFilter, OutcomesQuery, Store};
 pub use turn::{CreateOptions, HandlerError, HandlerResult, SendOptions, Turn};
 pub use watch::{Failed, FailureCause, StopCause, Stopped, WatchTarget};
 
+// At the root alone: in the prelude, `message` and `state` would be in the way of a user's own names.
+#[cfg(feature = "macros")]
+pub use cicada_macros::{actor_ref, message, state};
+
+/// What the macros' expansion names, so that a user's crate needs no line for them. Not for use by hand.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub mod __private {
+    pub use {schemars, serde};
+}
+
 /// Everything needed to define actor types.
 pub mod prelude {
     pub use schemars::JsonSchema;

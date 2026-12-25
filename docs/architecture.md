@@ -515,17 +515,14 @@ in-memory store reads its clock from `tokio::time::Instant` (`TokioClock`).
 ## Definition API
 
 ```rust
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cicada::actor_ref(type = "sync", message = SyncMsg)] // the message family, declared once: the handler takes it
 struct Sync { tenant: String }
 
-impl ActorRef for Sync {
-    const TYPE: &'static str = "sync";
-    type Message = SyncMsg;   // the message family, declared once: the handler takes it
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type")]
+#[cicada::message]
 enum SyncMsg { Run, FetchPage { cursor: Option<String> } }
+
+#[cicada::state]
+struct SyncState { imported: u64 }
 
 struct SyncActor { api: ApiClient }
 
@@ -543,6 +540,9 @@ impl Actor for SyncActor {
 }
 ```
 
+The attributes write the trait `ActorRef` with its `TYPE` and `Message`, the derives of serde and schemars and the tag
+of the message enum, all of which a host may write itself; both forms have one contract (ADR 0120).
+
 ## Crates
 
 A linked crate has a section with its details below the table.
@@ -550,6 +550,7 @@ A linked crate has a section with its details below the table.
 | Crate | Contents |
 | --- | --- |
 | [`cicada`](#cicada) | The core: addressing, definition API, runtime, watches, store, contracts, policies, projections and the HTTP wire model |
+| `cicada-macros` | The attributes `actor_ref`, `message` and `state` (ADR 0120), which `cicada` re-exports |
 | `cicada-test` | Exports the test support of `cicada` (`TestActors`, clocks, `claim_and_abandon`) and `Probe`, a fake actor that records and answers; contract snapshots and state samples |
 | [`cicada-axum`](#cicada-axum) | The HTTP API as axum routers |
 | [`cicada-client`](#cicada-client) | Typed HTTP client (reqwest) |
@@ -577,6 +578,8 @@ A linked crate has a section with its details below the table.
 
 Behind features:
 
+- `macros`, on by default: the attributes of `cicada-macros` at the root, `cicada::actor_ref`, `cicada::message` and
+  `cicada::state` (ADR 0120). The other crates do not turn it on.
 - `sqlite`: the SQLite store (sqlx, one file, WAL, one writer).
 - `postgres`: the PostgreSQL store (sqlx, `FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wake-ups).
 - `testing`: the test support (the in-memory store, clocks, `TestActors`, `claim_and_abandon`).

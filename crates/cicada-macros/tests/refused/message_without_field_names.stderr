@@ -1,0 +1,29 @@
+error: a message is stored as a JSON object, so this `i64` needs a field name: write `Add { value: i64 }`
+ --> tests/refused/message_without_field_names.rs:5:9
+  |
+5 |     Add(i64),
+  |         ^^^
+
+error: a message is stored as a JSON object, so this `String` needs a field name: write `Rename { value: String }`
+ --> tests/refused/message_without_field_names.rs:6:12
+  |
+6 |     Rename(String),
+  |            ^^^^^^
+
+error: a message is stored as a JSON object, so this `Vec<(i64, String)>` needs a field name: write `Import { value: Vec<(i64, String)> }`
+ --> tests/refused/message_without_field_names.rs:7:12
+  |
+7 |     Import(Vec<(i64, String)>),
+  |            ^^^^^^^^^^^^^^^^^^
+
+error: a message is stored as a JSON object, so this `Option<i64>` needs a field name: write `Limit { value: Option<i64> }`
+ --> tests/refused/message_without_field_names.rs:8:11
+  |
+8 |     Limit(Option<i64>),
+  |           ^^^^^^^^^^^
+
+error: a message is stored as a JSON object, so its fields need names: write `Move { field1: i64, field2: i64 }`
+ --> tests/refused/message_without_field_names.rs:9:9
+  |
+9 |     Move(i64, i64),
+  |         ^^^^^^^^^^

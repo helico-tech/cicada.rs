@@ -482,3 +482,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   0 failed. It covers C04, A36, A37 and A38. Its Docker tests first waited for memory, as another project built an image.
 - 2026-12-25, K02. Host code waits for a result without a loop of its own: `send_and_wait`, `wait_outcome` and
   `wait_state`, the same on a node and on a client, each with one deadline.
+- 2026-12-25, K04. Three macros replace the derive lists of a small actor: `#[cicada::actor_ref]`,
+  `#[cicada::message]` and `#[cicada::state]`, with the same contract as by hand and errors that say what to write; a
+  crate needs no `serde` or `schemars` of its own (ADR 0120).

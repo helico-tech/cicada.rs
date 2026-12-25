@@ -9,8 +9,14 @@ For an app binary backed by SQLite:
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.40.1" }
-cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.40.1", features = ["sqlite"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0" }
+cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["sqlite"] }
+```
+
+The [macros](../guide/core.md#define-an-actor-type) for references, messages and states need no more. If you name serde
+or schemars yourself, as in a type [without the macros](../guide/core.md#without-the-macros), add them:
+
+```toml
 serde = { version = "1", features = ["derive"] }
 schemars = "1.2.3"
 ```
@@ -27,8 +33,10 @@ schemars = "1.2.3"
 | Run agents in containers | From 0.36.0, add `cicada-agents` from the same tag, with `cicada-containers` for the runtime and the output store ([guide](../guide/agents.md)) |
 | Test actors | Add `cicada-test` as a dev dependency and `tokio` with `test-util` |
 | Use the terminal UI | Enable `tui` on `cicada-app` |
+| Leave out the macros | Set `default-features = false` on `cicada`; the other crates do not turn them on |
 
-No store, terminal, Docker, object store or testing feature is enabled by default. An HTTP worker needs no store feature.
+No store, terminal, Docker, object store or testing feature is enabled by default; only the macros of `cicada` are.
+An HTTP worker needs no store feature.
 In a workspace, place shared entries under `[workspace.dependencies]` and inherit them from each package.
 
 ## Dependencies and lockfiles

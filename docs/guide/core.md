@@ -12,25 +12,19 @@ With the [SQLite app dependencies](../how-to/install.md#choose-the-crates), put 
 
 ```rust,no_run
 use cicada::prelude::*;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cicada::actor_ref(type = "counter", message = CounterMsg)]
 pub struct Counter {
     pub name: String,
 }
 
-impl ActorRef for Counter {
-    const TYPE: &'static str = "counter";
-    type Message = CounterMsg;
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type")]
+#[cicada::message]
 pub enum CounterMsg {
     Add { amount: i64 },
 }
 
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[cicada::state]
+#[derive(Default)]
 pub struct CounterState {
     #[serde(default)]
     pub total: i64,
@@ -72,12 +66,93 @@ message types, start it again: it takes the new contract without a higher `VERSI
 ([dev](app.md#start-a-node-while-you-develop)). To run the node anywhere else, use `serve`, with tokens from
 [`App::tokens`](app.md#authentication).
 
+**The macros.** They add what serde and the contract need, and nothing else:
+
+| Macro | On | Adds |
+| --- | --- | --- |
+| `actor_ref` | The ref | `Debug`, `Clone`, `Serialize`, `Deserialize` and the trait `ActorRef`; `type` is a text or a constant |
+| `message` | The enum of messages | `Debug`, `Serialize`, `Deserialize`, `JsonSchema` and `#[serde(tag = "type")]` |
+| `state` | The state, and each type inside a message or a state | `Debug`, `Serialize`, `Deserialize`, `JsonSchema` |
+
+- **The macro goes first.** Put `#[derive(..)]`, `#[serde(..)]` and `#[schemars(..)]` below it. A `#[derive(Debug)]`
+  above it gives the error "conflicting implementations".
+- **`Default` is your own line**, because not every state has a sensible empty value. With it, Rust code can create the
+  counter with `CounterState::default()`.
+- **A message has named fields**, `Add { amount: i64 }`, holds one struct, `Import(Import)`, or is empty, `Reset`. The
+  compiler refuses `Add(i64)` and says what to write.
+- **You need no `serde` or `schemars`** in your `Cargo.toml`, until you name one of them yourself.
+
+You can also write all of it [without the macros](#without-the-macros).
+
 **Addressing.** The ref serializes as one string: a struct with one string field or a string newtype.
 A unit ref is a singleton at `type/_`. Keys are non-empty; reserved characters are percent-encoded, and `:` is literal.
 For a composite key, implement conversion to one string; see [fanout.rs](../../examples/src/fanout.rs).
 
 **State.** Every actor has state. Use `NoState {}` for an actor without data; state cannot be JSON `null`.
 Use defaults for new fields and keep [state samples](#state-samples) from earlier versions.
+
+### Without the macros
+
+The macros write what you can write yourself. This is the same `Counter`, `CounterMsg` and `CounterState`, with `serde`
+and `schemars` in your `Cargo.toml`:
+
+<!-- doctest
+# use cicada::prelude::*;
+@@23
+# struct CounterActor;
+# impl Actor for CounterActor {
+#     type Ref = Counter;
+#     type State = CounterState;
+#     async fn handle(&self, _: &mut Turn<Self>, _: CounterMsg) -> HandlerResult { Ok(()) }
+# }
+# mod with_macros {
+#     use cicada::prelude::*;
+#     #[cicada::actor_ref(type = "counter", message = CounterMsg)]
+#     pub struct Counter { pub name: String }
+#     #[cicada::message]
+#     pub enum CounterMsg { Add { amount: i64 } }
+#     #[cicada::state]
+#     pub struct CounterState { #[serde(default)] pub total: i64 }
+#     pub struct CounterActor;
+#     impl Actor for CounterActor {
+#         type Ref = Counter;
+#         type State = CounterState;
+#         async fn handle(&self, _: &mut Turn<Self>, _: CounterMsg) -> HandlerResult { Ok(()) }
+#     }
+# }
+# use cicada::actor::contract_of;
+# assert_eq!(contract_of::<CounterActor>().unwrap(), contract_of::<with_macros::CounterActor>().unwrap());
+-->
+```rust
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Counter {
+    pub name: String,
+}
+
+impl ActorRef for Counter {
+    const TYPE: &'static str = "counter";
+    type Message = CounterMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+pub enum CounterMsg {
+    Add { amount: i64 },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CounterState {
+    #[serde(default)]
+    pub total: i64,
+}
+```
+
+Both forms have the same contract and the same stored JSON, so you can change a type from one to the other without a
+new `VERSION`, and mix them in one program. Write a type by hand when it needs something the macros do not give, such as
+a `Debug` that hides a field, or a `TYPE` that a trait computes. The compiler then checks less: a message like
+`Add(i64)` compiles and fails when it is sent, and a ref with two fields fails when the node starts.
 
 ### Design an actor
 

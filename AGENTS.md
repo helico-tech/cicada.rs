@@ -31,7 +31,7 @@ npm run gen --prefix typescript        # rewrites typescript/src/wire.gen.ts aft
 cargo clippy --workspace --all-targets
 cargo fmt --all                        # rustfmt.toml: 120 columns; the gate checks it
 cargo deny check advisories           # RustSec advisories in Cargo.lock; deny.toml lists accepted ones
-cargo check -p cicada [--features sqlite|postgres|testing]   # the gate builds the core with each feature alone
+cargo check -p cicada [--no-default-features | --features sqlite|postgres|testing]   # the gate builds the core with each feature alone
 cargo check -p cicada-app [--features sqlite|postgres|tui]   # the gate builds the app layer the same way
 cargo test -p cicada-app               # the crate alone: without the terminal UI, and without the check of docs/reference/cli.md
 CICADA_UPDATE_CLI=true cargo test --workspace         # rewrites docs/reference/cli.md (or -p cicada-app --features tui)
@@ -58,6 +58,7 @@ The `advisories` check needs `cargo-deny` 0.20.2 and network access; see the rel
 | Path | What |
 | --- | --- |
 | `crates/cicada` | Core: `address`, `message`, `actor` (the `Actor` trait), `turn`, `watch` (`WatchTarget`, the notifications `Failed` and `Stopped`, the `FailureCause` of a `Failed`, the check of a watcher), `observer` (`TurnObserver`), `projection` (`Projection`, `Rows`, `SourceActor`, `DeclaredProjection`, the read `RowsQuery` in `read.rs`, the hints in `changes.rs`, the runner and `Work` in `runner.rs`; ADR 0102), `runtime` (node, `Worker` and its `TurnSource`, executor, the claim limit; `actor_api`, the traits `ActorCalls` and `ActorApi`; `wait`, hidden: the polling that the waits of `ActorSystem`, `ActorClient` and `FlowHandle` share), `store` (`Store`, the private `Backend` trait, model, support; `sqlite` and `postgres` behind their features), `testing` (feature `testing`: in-memory store, clocks, `TestActors`), `contract`, `schema`, `retry`, `retention`, `task` (private: a task that ends with its handle), `time`, `api` (HTTP wire model; `leases`, the bodies of the remote turn routes), `tests` (the conformance suite, the store, fuzz and runtime tests that need the private trait; the runtime tests of projections in `src/tests/runtime/projections.rs` and `projection_changes.rs`, the reads on every store in `src/tests/projection_reads.rs`) |
+| `crates/cicada-macros` | The attributes `actor_ref`, `message` and `state` (ADR 0120), which `cicada` re-exports behind its default feature `macros`; `expand`, what they write and refuse; `tests/actor.rs`, an actor in a crate without `serde` and `schemars`; `tests/refused/`, the mistakes with their messages (`TRYBUILD=overwrite` rewrites them); the comparison with the types written by hand is in `crates/cicada/tests/macros.rs` |
 | `crates/cicada-test` | Exports `TestActors`, the clocks, `claim_and_abandon` and `Probe`, a fake actor that records and answers; contract snapshots and state samples |
 | `crates/cicada-axum` | HTTP API routers |
 | `crates/cicada-client` | Typed HTTP client; `turns`, its `TurnSource` for a worker over HTTP; `actor_api`, its `ActorCalls` and the `HttpActorApi` of a worker |

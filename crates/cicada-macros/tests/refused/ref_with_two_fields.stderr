@@ -1,0 +1,11 @@
+error: the key of an actor is one string: keep one field, or convert the parts with `#[serde(into = "String", try_from = "String")]`
+  --> tests/refused/ref_with_two_fields.rs:11:5
+   |
+11 |     number: String,
+   |     ^^^^^^^^^^^^^^
+
+error: the key of an actor is one string: make this a struct with one field, or convert the parts with `#[serde(into = "String", try_from = "String")]`
+  --> tests/refused/ref_with_two_fields.rs:15:6
+   |
+15 | enum Kind {
+   |      ^^^^

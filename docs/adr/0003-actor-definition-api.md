@@ -5,7 +5,7 @@ Date: 2026-10-07
 ## Status
 
 Accepted. ADR 0018 removes the required `UNHANDLED` and the unhandled policy: a message that cannot be decoded fails.
-The message type is declared once, on the ref.
+The message type is declared once, on the ref. ADR 0120 replaces the last decision, "no proc macro".
 
 ## Context
 

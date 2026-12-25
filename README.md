@@ -8,13 +8,75 @@ If a node dies, an [eligible executor](docs/guide/core.md#pin-an-actor-to-an-exe
 
 ## Quick start
 
-[Build your first actor](docs/guide/core.md#define-an-actor-type), or try the runnable sample from this checkout:
+In a project of your own (`cargo new counter`), with
+[access to this repository](docs/how-to/install.md#authenticate-cargo), put this in `Cargo.toml`:
+
+```toml
+[dependencies]
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0" }
+cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["sqlite"] }
+```
+
+and this in `src/main.rs`:
+
+```rust,no_run
+use cicada::prelude::*;
+
+#[cicada::actor_ref(type = "counter", message = CounterMsg)]
+struct Counter {
+    id: String,
+}
+
+#[cicada::message]
+enum CounterMsg {
+    Add { amount: i64 },
+}
+
+#[cicada::state]
+struct CounterState {
+    #[serde(default)]
+    total: i64,
+}
+
+struct CounterActor;
+
+impl Actor for CounterActor {
+    type Ref = Counter;
+    type State = CounterState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: CounterMsg) -> HandlerResult {
+        match message {
+            CounterMsg::Add { amount } => turn.state_mut().total += amount,
+        }
+        Ok(())
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    cicada_app::App::new().host(CounterActor).run()
+}
+```
+
+Start a node, and from another terminal create a counter, send it a message and read it:
+
+```sh
+cargo run -- dev
+# In another terminal:
+cargo run -- send counter/a --type Add --payload '{"amount":5}' --create --wait
+cargo run -- get actor counter/a -o json
+```
+
+The state's `total` is 5 once the send prints `done`. `dev` starts a node for one developer: on `127.0.0.1:8080`, with
+its store in `./.cicada/dev.db` and without tokens. The [core guide](docs/guide/core.md#define-an-actor-type) explains
+the parts and goes on from here.
+
+### Run the sample
+
+From this checkout, without a project of your own:
 
 ```sh
 cargo run -p cicada-sample-service -- dev
 ```
-
-`dev` starts a node for one developer: on `127.0.0.1:8080`, with its store in `./.cicada/dev.db` and without tokens.
 
 In another terminal, create a counter and send it a message:
 
@@ -49,15 +111,8 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 
 ## Using a release in another project
 
-The crates are private Git dependencies. Use the **same tag for every Cicada crate**:
-
-```toml
-[dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.40.2" }
-cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.40.2", features = ["sqlite"] }
-serde = { version = "1", features = ["derive"] }
-schemars = "1"
-```
+The crates are private Git dependencies, as in the [quick start](#quick-start). Use the **same tag for every Cicada
+crate**.
 
 [Installation](docs/how-to/install.md) covers repository access, store features, workspaces and CI.
 Read the [changelog](CHANGELOG.md) and [upgrade procedure](docs/how-to/upgrading.md) when changing tags.

@@ -1,0 +1,23 @@
+error: the messages of an actor are an enum with one variant per message: write `enum CounterMsg { .. }`, and use `#[cicada::state]` for a struct inside a message
+ --> tests/refused/message_shape.rs:2:8
+  |
+2 | struct CounterMsg {
+  |        ^^^^^^^^^^
+
+error: remove `tag`: `#[cicada::message]` writes `#[serde(tag = "type")]` itself
+ --> tests/refused/message_shape.rs:7:9
+  |
+7 | #[serde(tag = "kind")]
+  |         ^^^
+
+error: a stored message has its own name, `Add`, under `type`: give this field another name
+  --> tests/refused/message_shape.rs:14:11
+   |
+14 |     Add { r#type: String },
+   |           ^^^^^^
+
+error: `message` takes no arguments: write the options of serde below it, as `#[serde(..)]`
+  --> tests/refused/message_shape.rs:17:19
+   |
+17 | #[cicada::message(tag = "kind")]
+   |                   ^^^

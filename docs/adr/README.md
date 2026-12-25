@@ -7,7 +7,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | --- | --- |
 | [0001](0001-port-keeps-the-contract.md) | Superseded by 0008. |
 | [0002](0002-crate-stack.md) | Crate stack: tokio, axum 0.8, sqlx 0.9 (one store per backend), serde, schemars, chrono, thiserror/anyhow, async-trait, reqwest, tracing and opentelemetry. |
-| [0003](0003-actor-definition-api.md) | Actor definitions: a ref struct implementing `ActorRef`, a tagged serde enum, and the `Actor` trait with one `handle`; no proc macro. Its unhandled policy is gone (0018). |
+| [0003](0003-actor-definition-api.md) | Actor definitions: a ref struct implementing `ActorRef`, a tagged serde enum, and the `Actor` trait with one `handle`. Its "no proc macro" is replaced by 0120. Its unhandled policy is gone (0018). |
 | [0004](0004-shared-store-schema.md) | Superseded by 0008. |
 | [0005](0005-reuse-the-console.md) | Superseded by 0011. |
 | [0006](0006-console-in-sensus-design.md) | Superseded by 0011. |
@@ -121,6 +121,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0115](0115-outcomes-newest-first.md) | `GET /outcomes` takes `order=desc`, the newest first, with the same cursors: a cursor is a place without a direction. `order` in TypeScript, `--desc` on the command line. Adds to 0014; its Rust method was replaced by 0117. |
 | [0116](0116-a-container-in-one-call-and-a-request-that-is-stopped-with-its-run.md) | `ContainerActor::generic` hosts the ready-made job `cicada.container`, whose request is a `Run`; `step.container(id, run)` runs it in a flow and `Containers::run` in host code. `Target::on_cancel(message)` saves a message with a request (`onCancel` in its journal entry): the cleanup of a cancelled or failed run sends it once to each such request without a reply, waits for the replies, and then runs `Flow::on_cancel`. Extends 0044. |
 | [0117](0117-outcomes-of-one-actor.md) | `GET /outcomes` takes `address`, one actor without the longer addresses a prefix matches; not together with `prefix`. In Rust `outcomes` takes one `OutcomesQuery`, in place of five arguments and `outcomes_newest_first`; `actor` in TypeScript, `--address` on the command line. A client refuses the answer of a server that ignored the address. Adds to 0014, amends 0115. |
+| [0120](0120-macros-for-references-messages-and-state.md) | `#[cicada::actor_ref]`, `#[cicada::message]` and `#[cicada::state]` in the crate `cicada-macros`, behind the default feature `macros`: they write the long form, with the same contract, and refuse shapes that would fail later; replaces "no proc macro" of 0003. |
 
 ## Design questions
 

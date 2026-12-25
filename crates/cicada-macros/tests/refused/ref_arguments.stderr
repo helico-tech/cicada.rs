@@ -1,0 +1,19 @@
+error: `Counter` is not a type name: it starts with a-z, goes on with a-z, 0-9, `.`, `_` or `-`, and has at most 100 characters
+ --> tests/refused/ref_arguments.rs:6:28
+  |
+6 | #[cicada::actor_ref(type = "Counter", message = CounterMsg)]
+  |                            ^^^^^^^^^
+
+error: actor_ref needs the name of the actor type and its messages: write `#[cicada::actor_ref(type = "counter", message = CounterMsg)]`
+  --> tests/refused/ref_arguments.rs:11:1
+   |
+11 | #[cicada::actor_ref(message = CounterMsg)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `cicada::actor_ref` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: not an argument of actor_ref: it takes `type` and `message`
+  --> tests/refused/ref_arguments.rs:16:21
+   |
+16 | #[cicada::actor_ref(name = "counter", message = CounterMsg)]
+   |                     ^^^^

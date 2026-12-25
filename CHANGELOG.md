@@ -11,6 +11,12 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada` — Three macros write what every actor repeats: `#[cicada::actor_ref(type = "counter", message = CounterMsg)]`
+  on the reference, `#[cicada::message]` on the enum of messages and `#[cicada::state]` on the state and the types
+  inside it. A crate that uses them needs no `serde` or `schemars` of its own. The contract is that of the same type
+  written by hand, which stays supported, so you can change a type without a new `VERSION`. The compiler refuses a
+  message like `Add(i64)` and a reference with two fields, and says what to write. They are in the feature `macros`,
+  which is on by default ([define an actor type](docs/guide/core.md#define-an-actor-type)).
 - `cicada-containers` — Run a container in one call. Host `ContainerActor::generic(DockerRuntime::new(), settings)`,
   then write `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"])).await?` in a flow, or
   `Containers::new(&system).run(run).await?` in host code. Both wait for the end and return it, and the container is
