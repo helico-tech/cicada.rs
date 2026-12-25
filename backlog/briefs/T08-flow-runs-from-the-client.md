@@ -19,6 +19,10 @@ const outcome = await run.result({ timeoutMs: 60_000 });   // done with its outp
   among the contracts.
 - A start of a run that exists attaches to it. `result` has a deadline and its own error for a timeout.
 
+- Take along, found in the last review of T06: `ExecuteSettings` is not exported from `typescript/src/worker/index.ts`,
+  though the exported `ActorDefinition` uses it; and the doc of `runOnce` in `typescript/src/worker/worker.ts` says "Asks
+  once", but with a run that is held back it asks again.
+
 ## Done when
 
 - [ ] Unit tests against a fake `fetch` for each call and each answer.
