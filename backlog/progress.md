@@ -499,3 +499,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   contract is replaced, it checks a create or a send like a node without the type (ADR 0121).
 - 2026-12-25, L02. A projection never keeps a row of a deleted actor for one created again at the same address,
   whatever the clock says (migration 18).
+- 2026-12-25, gate with E2E on `faeb56f1`: green in 21 minutes, beside two builders: all full checks, and E2E 110 passed,
+  0 failed. It covers K02, K04, K06, L01 and L02.
