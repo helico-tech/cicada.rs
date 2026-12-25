@@ -14,7 +14,7 @@ use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::projection::{ProjectedRow, Projection, ProjectionState};
 use cicada::runtime::{
-    ActorApi, CompleteTurnResult, CreateActorResult, LeaseTurnsResult, RegisterContractResult, StateReport,
+    ActorApi, CompleteTurnResult, CreateActorResult, LeaseTurnsResult, RegisterContractResult, SendResult, StateReport,
     TurnEffects, TurnReport,
 };
 use cicada::store::NodeId;
@@ -369,7 +369,8 @@ async fn start_onboarding(test: &TestActors, key: &str) -> ActorAddress {
 
 /// Runs the next turn of `run` as its worker does, over a lease: it saves `state`.
 async fn worker_turn(test: &TestActors, run: &ActorAddress, state: Value) {
-    test.send_raw(run, "Continue", json!({}), SendOptions::default()).await;
+    let sent = test.send_raw(run, "Continue", json!({}), SendOptions::default()).await;
+    assert!(matches!(sent, SendResult::Accepted(_)), "{sent:?}");
     let types = BTreeMap::from([(run.type_name().clone(), onboarding().hash().to_owned())]);
     let worker = NodeId::new("worker").unwrap();
     let lease = match test.system().lease_turns(&worker, &types, 1).await.unwrap() {

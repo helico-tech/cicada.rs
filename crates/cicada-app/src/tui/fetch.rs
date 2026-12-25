@@ -356,7 +356,7 @@ mod tests {
     use axum::extract::Request;
     use axum::middleware::{self, Next};
     use cicada::contract::Contract;
-    use cicada::runtime::SendResult;
+    use cicada::runtime::{CreateActorResult, RegisterContractResult, SendResult};
     use cicada::store::MessageId;
     use cicada::{ActorSystem, SendOptions, Store};
 
@@ -372,7 +372,9 @@ mod tests {
     async fn node_that_knows(param: fn(&str) -> bool) -> (ActorSystem, ActorClient, Arc<Mutex<Vec<String>>>) {
         let system = ActorSystem::builder(Store::memory()).build();
         let messages = [("Note".to_owned(), json!({}))].into();
-        system.register_contract(&Contract::new("order".parse().unwrap(), json!({}), messages)).await.unwrap();
+        let contract = Contract::new("order".parse().unwrap(), json!({}), messages);
+        let registered = system.register_contract(&contract).await.unwrap();
+        assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = ActorClient::new(format!("http://{}", listener.local_addr().unwrap()));
         let reads = Arc::new(Mutex::new(Vec::new()));
@@ -393,7 +395,7 @@ mod tests {
 
     async fn order(system: &ActorSystem, key: &str) -> ActorAddress {
         let address = ActorAddress::parse(&format!("order/{key}")).unwrap();
-        system.create_actor(&address, json!({})).await.unwrap();
+        assert_eq!(system.create_actor(&address, json!({})).await.unwrap(), CreateActorResult::Created);
         address
     }
 

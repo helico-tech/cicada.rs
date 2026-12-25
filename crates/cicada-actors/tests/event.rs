@@ -13,7 +13,7 @@ use std::time::Duration;
 use cicada::prelude::*;
 use cicada::runtime::RetryResult;
 use cicada::store::{Message, OutcomeStatus};
-use cicada::{FailureCause, SendResult, WatchTarget};
+use cicada::{FailureCause, WatchTarget};
 use cicada_actors::{
     Batcher, BatcherActor, BatcherMsg, BatcherState, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState,
     Debouncer, DebouncerActor, DebouncerMsg, DebouncerState, Event, EventActor, EventMsg, EventState, Flow, FlowActor,
@@ -578,7 +578,7 @@ async fn a_repeated_id_inside_the_retention_adds_nothing() {
     test.run_until_idle().await;
     let version = test.version(&email("e1")).await;
     let again = test.system().send_with(&ev(), EventMsg::publish(2).unwrap(), SendOptions::new().id(id("e1"))).await;
-    assert!(matches!(again.unwrap(), SendResult::Duplicate(_)));
+    assert!(again.unwrap().duplicate);
     assert_eq!(test.run_until_idle().await, 0, "no turn, so no create and no Continue");
     assert_eq!(test.version(&email("e1")).await, version);
 }

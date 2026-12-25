@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use cicada::observer::{ObservedTurn, TurnObserver, TurnStart};
 use cicada::prelude::*;
+use cicada::runtime::CreateActorResult;
 use cicada::store::SqliteOptions;
 use cicada::{ActorCalls, ActorSystem, Store};
 use cicada_actors::{Flow, FlowActor, FlowRun, Step};
@@ -72,7 +73,8 @@ async fn turn_of(
 ) -> Option<String> {
     let (node, store) = outside(db).await;
     let actor = ActorAddress::parse(actor).unwrap();
-    node.create_actor(&actor, state).await.unwrap();
+    let created = node.create_actor(&actor, state).await.unwrap();
+    assert!(matches!(created, CreateActorResult::Created | CreateActorResult::Exists(_)), "{created:?}");
     let (message_type, payload) = message;
     let sent = node.send_message(&actor, message_type, payload, options).await.unwrap();
     let cicada::SendResult::Accepted(sent) = sent else { panic!("{sent:?}") };

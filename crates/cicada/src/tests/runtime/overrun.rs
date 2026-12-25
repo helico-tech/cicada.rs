@@ -105,7 +105,7 @@ impl Scenario {
     }
 
     async fn accepted(&self, message: LaggardMsg) -> Message {
-        accepted(self.system.send_with(&slow(), message, SendOptions::new().retry(policy())).await.unwrap())
+        sent(&self.system, &slow(), message, SendOptions::new().retry(policy())).await
     }
 
     async fn run(&self) {

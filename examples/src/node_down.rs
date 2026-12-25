@@ -29,7 +29,7 @@
 //! ```
 
 use cicada::prelude::*;
-use cicada::{Failed, OpError, Stopped, WatchTarget};
+use cicada::{ActorApiError, Failed, Stopped, WatchTarget};
 use cicada_actors::{
     NodeDown, NodeDownMonitor, NodeDownMonitorMsg, NodeDownMonitorState, NodeReadProblem, Topic, TopicMsg, TopicState,
 };
@@ -46,7 +46,7 @@ pub fn alerts() -> Topic {
 /// Sets up node-down alerts on a store: the topic with the pager subscribed, the pager's watch of the monitor, and the
 /// monitor, started. Safe to repeat: a create of an actor that exists changes nothing, and `Rearm` keeps what the
 /// monitor already alerted.
-pub async fn start(system: &ActorSystem) -> Result<(), OpError> {
+pub async fn start(system: &ActorSystem) -> Result<(), ActorApiError> {
     system.create(&Pager, &PagerState::default()).await?;
     subscribe(system).await?;
     system.watch(&WatchTarget::Actor(address(&NodeDownMonitor)?), &address(&Pager)?).await?;
@@ -58,31 +58,31 @@ pub async fn start(system: &ActorSystem) -> Result<(), OpError> {
 
 /// Puts the topic back with the pager subscribed, and arms the monitor's timer again: the repair after the pager was
 /// told that a poll failed.
-pub async fn repair(system: &ActorSystem) -> Result<(), OpError> {
+pub async fn repair(system: &ActorSystem) -> Result<(), ActorApiError> {
     subscribe(system).await?;
     system.send(&NodeDownMonitor, NodeDownMonitorMsg::Rearm).await?;
     Ok(())
 }
 
 /// Why the monitor's last read of the node table gave nothing, if it did: the part of its health that no watch shows.
-pub async fn read_problem(system: &ActorSystem) -> Result<Option<NodeReadProblem>, OpError> {
+pub async fn read_problem(system: &ActorSystem) -> Result<Option<NodeReadProblem>, ActorApiError> {
     let Some(snapshot) = system.get_actor(&address(&NodeDownMonitor)?).await? else { return Ok(None) };
     let state: NodeDownMonitorState = serde_json::from_value(snapshot.state).map_err(invalid)?;
     Ok(state.last_problem)
 }
 
-async fn subscribe(system: &ActorSystem) -> Result<(), OpError> {
+async fn subscribe(system: &ActorSystem) -> Result<(), ActorApiError> {
     system.create(&alerts(), &TopicState::default()).await?;
     system.send(&alerts(), TopicMsg::subscribe(address(&Pager)?)).await?;
     Ok(())
 }
 
-fn address<R: ActorRef>(r: &R) -> Result<ActorAddress, OpError> {
+fn address<R: ActorRef>(r: &R) -> Result<ActorAddress, ActorApiError> {
     r.address().map_err(invalid)
 }
 
-fn invalid(e: impl std::fmt::Display) -> OpError {
-    OpError::Invalid(e.to_string())
+fn invalid(e: impl std::fmt::Display) -> ActorApiError {
+    ActorApiError::Invalid(e.to_string())
 }
 
 /// The on-call pager, `ops.pager/_`.

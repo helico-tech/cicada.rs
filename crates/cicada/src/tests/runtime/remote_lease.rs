@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::common::*;
 use super::remote_claim_limit::*;
 use crate::address::{ActorAddress, TypeName};
-use crate::runtime::{LeaseTurnsResult, NodeConfig, OpError, RenewTurnResult, TurnLease};
+use crate::runtime::{LeaseTurnsResult, NodeConfig, OpError, RegisterContractResult, RenewTurnResult, TurnLease};
 use crate::store::{Backend, Claim, CommitRequest, CommitResult, Message, NodeId, StoreError, StoreResult};
 use crate::testing::{VirtualClock, default_start};
 use crate::time::Timestamp;
@@ -31,7 +31,8 @@ fn plus(instant: Timestamp, duration: Duration) -> Timestamp {
 async fn server_with(store: impl IntoStore, name: &str, ttl: Duration, events: &Events) -> ActorSystem {
     let config = NodeConfig { lease_ttl: ttl, max_lost_claims: Some(3), ..node_config(name) };
     let system = node(store, name).config(config).observe(Recorder::new(events)).build();
-    system.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     system
 }
 
@@ -42,7 +43,7 @@ async fn server(store: impl IntoStore, events: &Events) -> ActorSystem {
 /// Creates `job/<id>` and sends it `Run`.
 async fn runnable(system: &ActorSystem, id: &str) -> Message {
     system.create(&job(id), &JobState::default()).await.unwrap();
-    accepted(system.send(&job(id), JobMsg::Run).await.unwrap())
+    sent(system, &job(id), JobMsg::Run, SendOptions::new()).await
 }
 
 /// A message `job/limited` at the limit and a message `job/runnable` below it.

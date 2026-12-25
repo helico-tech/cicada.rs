@@ -7,7 +7,7 @@ use super::common::*;
 use crate::ActorSystem;
 use crate::address::ActorAddress;
 use crate::contract::Contract;
-use crate::runtime::{CreateActorResult, SendResult};
+use crate::runtime::{CreateActorResult, RegisterContractResult, SendResult};
 use crate::schema;
 use crate::store::{
     Backend, CancelResult, DeleteResult, Delivery, MessageId, MessageStatus, OutcomeStatus, OutcomesQuery,
@@ -34,8 +34,9 @@ fn parse(uri: &str) -> ActorAddress {
 async fn create_created_exists_no_such_type_invalid_state() {
     let test = harness().await;
     let system = test.system();
-    assert_eq!(system.create(&a(), &CounterState::total(1)).await.unwrap(), CreateActorResult::Created);
-    match system.create(&a(), &CounterState::total(2)).await.unwrap() {
+    assert!(system.create(&a(), &CounterState::total(1)).await.unwrap(), "created");
+    assert!(!system.create(&a(), &CounterState::total(2)).await.unwrap(), "it exists");
+    match system.create_actor(&a().address(), json!({"total": 2})).await.unwrap() {
         CreateActorResult::Exists(record) => assert_eq!(record.state["total"], 1),
         other => panic!("{other:?}"),
     }
@@ -214,14 +215,14 @@ async fn a_node_that_does_not_host_the_type_accepts_any_payload_and_the_hosting_
     host.initialize().await.unwrap();
     let send_only = ActorSystem::builder(store.clone()).build();
     let addr = a().address();
-    assert_eq!(send_only.create(&a(), &CounterState::default()).await.unwrap(), CreateActorResult::Created);
+    assert!(send_only.create(&a(), &CounterState::default()).await.unwrap());
     // The type name is still checked through the registry ...
     assert_eq!(
         send_only.send_message(&addr, "Nope", json!({}), SendOptions::new()).await.unwrap(),
         SendResult::UnknownType { message_type: "Nope".into(), type_name: type_name::<Counter>() }
     );
     // ... but the payload is not.
-    let bad = accepted(send_only.send_message(&addr, "Add", json!({"n": "x"}), SendOptions::new()).await.unwrap());
+    let bad = accepted_raw(send_only.send_message(&addr, "Add", json!({"n": "x"}), SendOptions::new()).await.unwrap());
     let refused = host.send_message(&addr, "Add", json!({"n": "x"}), SendOptions::new()).await.unwrap();
     assert!(matches!(refused, SendResult::InvalidPayload { .. }), "{refused:?}");
     // A send-only node also accepts a state it cannot decode (it does not know the state type), but never null.
@@ -274,7 +275,7 @@ async fn the_check_gets_the_schema_of_the_message_type_or_the_state_and_the_valu
         .send_message_checked(&a().address(), "Add", json!({"n": 1}), SendOptions::new(), &calls.check(true))
         .await
         .unwrap();
-    accepted(sent);
+    accepted_raw(sent);
     let add = schema::message_schemas::<CounterMsg>().unwrap().remove("Add").unwrap();
     assert_eq!(calls.all(), vec![(add, json!({"n": 1}))]);
 
@@ -317,7 +318,7 @@ async fn the_check_is_not_called_for_a_repeated_id_an_unknown_type_an_unknown_me
     let check = calls.check(false);
     let (to, id) = (a().address(), MessageId::random());
     let first = system.send_message(&to, "Add", json!({"n": 1}), SendOptions::new().id(id.clone())).await;
-    let first = accepted(first.unwrap());
+    let first = accepted_raw(first.unwrap());
     // A repeat whose payload the check would refuse is answered as a repeat.
     let repeated = system.send_message_checked(&to, "Add", json!({"n": "x"}), SendOptions::new().id(id), &check);
     assert_eq!(repeated.await.unwrap(), SendResult::Duplicate(Some(first)));
@@ -406,7 +407,7 @@ async fn delivery_time_is_store_time_and_a_past_instant_is_clamped() {
     let now = test.now();
     let mut options = SendOptions::new();
     options.delivery = Delivery::At(time::sub(now, Duration::from_secs(300)));
-    let past = accepted(test.system().send_message(&a().address(), "Add", json!({"n": 1}), options).await.unwrap());
+    let past = accepted_raw(test.system().send_message(&a().address(), "Add", json!({"n": 1}), options).await.unwrap());
     assert_eq!(past.deliver_at, now);
     let at = time::add(now, Duration::from_secs(300)).unwrap();
     let future = test.send_with(&a(), CounterMsg::Add { n: 1 }, SendOptions::new().at(at)).await;
@@ -623,7 +624,7 @@ async fn get_actor_and_list_actors_with_state_carry_the_time_of_a_local_turn() {
     test.advance_time_by(Duration::from_secs(5)).await;
     let m = test.send(&a(), CounterMsg::Add { n: 1 }).await;
     test.run_until_idle().await;
-    let finished = test.outcome(&m).await.expect("done").finished_at;
+    let finished = system.outcome(&m.id).await.unwrap().expect("done").finished_at;
     assert_eq!(last_turn(system, &a().address()).await, Some(finished));
 }
 
@@ -636,7 +637,8 @@ async fn a_complete_turn_sets_the_last_turn_and_a_release_turn_does_not() {
 
     let test = harness().await;
     let system = test.system();
-    system.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     system.create(&job("j"), &JobState::default()).await.unwrap();
     let address = parse("job/j");
     let m = accepted(system.send(&job("j"), JobMsg::Run).await.unwrap());
@@ -652,6 +654,6 @@ async fn a_complete_turn_sets_the_last_turn_and_a_release_turn_does_not() {
     let report = TurnReport::Returned { state: StateReport::Unchanged, effects: TurnEffects::default() };
     let result = system.complete_turn(&address, leased.epoch, &leased.message.id, report).await.unwrap();
     assert!(matches!(result, CompleteTurnResult::Completed(_)), "{result:?}");
-    let finished = test.outcome(&m).await.expect("done").finished_at;
+    let finished = system.outcome(&m.id).await.unwrap().expect("done").finished_at;
     assert_eq!(last_turn(system, &address).await, Some(finished), "the completed turn's commit");
 }

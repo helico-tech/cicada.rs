@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::common::*;
 use crate::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use crate::prelude::*;
-use crate::runtime::{NodeConfig, SendResult};
+use crate::runtime::NodeConfig;
 use crate::store::{Backend, Delivery, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage, TurnOutcome};
 use crate::testing::TestActors;
 use crate::time::{self, MAX_DELAY, Timestamp};
@@ -591,7 +591,7 @@ async fn a_duplicate_send_with_a_different_policy_is_accepted_and_ignored() {
         )
         .await
         .unwrap();
-    assert!(matches!(again, SendResult::Duplicate(_)), "{again:?}");
+    assert!(again.duplicate, "{again:?}");
     assert_eq!(h.test.pending(&chore("j")).await[0].retry, Some(exponential4()), "the first accepted send stands");
 }
 

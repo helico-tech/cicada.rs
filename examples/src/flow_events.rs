@@ -40,7 +40,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::{OpError, WatchTarget};
+use cicada::{ActorApiError, WatchTarget};
 use cicada_actors::{
     Batcher, BatcherState, DeadLetters, DeadLettersState, Event, EventMsg, EventState, Flow, FlowRun, Step,
 };
@@ -71,7 +71,7 @@ pub fn orders_batcher_settings() -> BatcherState {
 /// Creates the events, the batcher and the dead letters, subscribes the flows, and has the dead letters watch the
 /// events and the flows. Safe to repeat: a create of an actor that exists and a subscription held already change
 /// nothing.
-pub async fn set_up(system: &ActorSystem) -> Result<(), OpError> {
+pub async fn set_up(system: &ActorSystem) -> Result<(), ActorApiError> {
     system.create(&order_placed(), &EventState::default()).await?;
     system.create(&orders_digest(), &EventState::default()).await?;
     system.create(&orders_batcher(), &orders_batcher_settings()).await?;

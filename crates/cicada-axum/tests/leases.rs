@@ -18,7 +18,7 @@ use cicada::actor::contract_of;
 use cicada::api::problem_types as pt;
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
-use cicada::runtime::NodeConfig;
+use cicada::runtime::{NodeConfig, RegisterContractResult};
 use cicada::store::{MessageStatus, OutcomeStatus};
 use cicada::{FailureCause, Store, TypeName};
 use cicada_axum::{ApiConfig, actor_api, actor_api_read, actor_api_with};
@@ -54,7 +54,8 @@ fn config(ttl: Duration) -> NodeConfig {
 /// An unstarted system that hosts nothing, with the counter contract registered.
 async fn server(store: &Store, config: NodeConfig, heard: &Heard) -> ActorSystem {
     let system = ActorSystem::builder(store.clone()).config(config).observe(heard.clone()).build();
-    system.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     system
 }
 
@@ -69,10 +70,7 @@ fn lease_body(limit: usize) -> String {
 /// Creates `counter/<id>` and sends it `Add(n)`; the message id.
 async fn pending_add(system: &ActorSystem, id: &str, n: i32) -> MessageId {
     system.create(&Counter { id: id.into() }, &CounterState::default()).await.unwrap();
-    match system.send(&Counter { id: id.into() }, CounterMsg::Add { n }).await.unwrap() {
-        cicada::SendResult::Accepted(m) => m.id,
-        other => panic!("not accepted: {other:?}"),
-    }
+    system.send(&Counter { id: id.into() }, CounterMsg::Add { n }).await.unwrap().id
 }
 
 /// Leases through `app` and returns the one lease.

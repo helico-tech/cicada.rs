@@ -13,7 +13,9 @@ use super::remote_claim_limit::{JobActor, JobMsg, JobState, job, selection, work
 use crate::ActorSystem;
 use crate::actor::contract_of;
 use crate::address::TypeName;
-use crate::runtime::{LeaseTurnsResult, NodeConfig, NodeHealth, OpError, Worker, WorkerConfig, WorkerInfo};
+use crate::runtime::{
+    LeaseTurnsResult, NodeConfig, NodeHealth, OpError, RegisterContractResult, Worker, WorkerConfig, WorkerInfo,
+};
 use crate::store::{Backend, NodeId, StoreResult};
 
 fn secs(n: u64) -> Duration {
@@ -42,7 +44,8 @@ impl Faults for CountRecords {
 async fn server(store: impl IntoStore, ttl: Duration) -> ActorSystem {
     let config = NodeConfig { lease_ttl: ttl, ..node_config("server") };
     let system = node(store, "server").config(config).build();
-    system.register_contract(&contract_of::<JobActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&contract_of::<JobActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     system
 }
 

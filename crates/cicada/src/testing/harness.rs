@@ -6,9 +6,8 @@ use std::time::Duration;
 use crate::actor::{Actor, DefinitionError, contract_of};
 use crate::address::{ActorAddress, ActorRef};
 use crate::contract::Contract;
-use crate::runtime::{
-    ActorSystemBuilder, CreateActorResult, SendResult, StartError, StartProblem, limits, register_for_start,
-};
+use crate::message;
+use crate::runtime::{ActorSystemBuilder, SendResult, StartError, StartProblem, limits, register_for_start};
 use crate::store::{Backend, Message, MessageStatus, OutcomeRecord, OutcomeStatus, OutcomesQuery, PageCursor, Store};
 use crate::time::{self, Timestamp};
 use crate::{ActorSystem, SendOptions};
@@ -167,15 +166,13 @@ impl TestActors {
         time::truncate(crate::store::Clock::now(&*self.clock))
     }
 
-    /// Creates `r` with `initial_state`; panics when the create is refused.
-    pub async fn create<R: ActorRef, S: Serialize + ?Sized>(&self, r: &R, initial_state: &S) -> CreateActorResult {
-        let result = self.system.create(r, initial_state).await.expect("create failed");
-        assert!(
-            matches!(result, CreateActorResult::Created | CreateActorResult::Exists(_)),
-            "Create of {:?} refused: {result:?}",
-            r.address()
-        );
-        result
+    /// Creates `r` with `initial_state`: `true` when it was created, `false` when it existed and was left untouched.
+    /// Panics when the create is refused.
+    pub async fn create<R: ActorRef, S: Serialize + ?Sized>(&self, r: &R, initial_state: &S) -> bool {
+        self.system
+            .create(r, initial_state)
+            .await
+            .unwrap_or_else(|e| panic!("Create of {:?} refused: {e}", r.address()))
     }
 
     /// Sends `msg` to `to` from outside an actor; returns the accepted message and panics when the send is refused.
@@ -185,9 +182,12 @@ impl TestActors {
 
     /// Sends `msg` to `to` with `options`; returns the accepted message and panics when the send is refused.
     pub async fn send_with<R: ActorRef>(&self, to: &R, msg: impl Into<R::Message>, options: SendOptions) -> Message {
-        match self.system.send_with(to, msg, options).await.expect("send failed") {
+        // The raw send, as it gives the whole message.
+        let address = to.address().expect("the address of the target");
+        let encoded = message::encode(&msg.into()).expect("the message as JSON");
+        match self.send_raw(&address, &encoded.message_type, encoded.payload, options).await {
             SendResult::Accepted(message) => message,
-            other => panic!("Send to {:?} refused: {other:?}", to.address()),
+            other => panic!("Send to {address} refused: {other:?}"),
         }
     }
 

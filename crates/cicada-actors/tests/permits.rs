@@ -9,7 +9,7 @@ mod common;
 
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
-use cicada::runtime::ActorApi;
+use cicada::runtime::{ActorApi, RetryResult};
 use cicada::store::{Message, OutcomeStatus};
 use cicada::{FailureCause, OutcomesQuery, WatchTarget};
 use cicada::{StopCause, Stopped};
@@ -1520,7 +1520,8 @@ async fn an_ended_run_gives_back_a_grant_for_the_request_it_withdrew() {
     let m1 = take_failed(&test, "t1").await;
     cancel_taker(&test, "t1").await;
     let version = test.version(&taker("t1")).await;
-    test.system().retry_message(&m1.id).await.unwrap();
+    let copy = test.system().retry_message(&m1.id).await.unwrap();
+    assert!(matches!(copy, RetryResult::Accepted(_)), "{copy:?}");
     test.run_until_idle().await;
     assert_eq!(state(&test).await.next_grant, 2, "the copy was granted");
     assert!(holders(&test).await.is_empty());
@@ -1530,7 +1531,8 @@ async fn an_ended_run_gives_back_a_grant_for_the_request_it_withdrew() {
     let m2 = take_failed(&test, "t2").await;
     cancel_taker(&test, "t2").await;
     ask(&test, "a").await;
-    test.system().retry_message(&m2.id).await.unwrap();
+    let copy = test.system().retry_message(&m2.id).await.unwrap();
+    assert!(matches!(copy, RetryResult::Accepted(_)), "{copy:?}");
     test.run_until_idle().await;
     assert_eq!(waiting(&test).await, [m2.id.to_string()]);
     release(&test, "a", 2).await;

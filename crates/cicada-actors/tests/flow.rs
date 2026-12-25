@@ -39,8 +39,8 @@ use cicada::contract::Contract;
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::runtime::{
-    ActorApi, CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RenewTurnResult, RetryResult, SourceError,
-    SourceTypes, StateReport, TurnFailure, TurnReport, TurnSource,
+    ActorApi, ActorApiError, CompleteTurnResult, CreateActorResult, LeaseTurnsResult, RegisterContractResult,
+    RenewTurnResult, RetryResult, SourceError, SourceTypes, StateReport, TurnFailure, TurnReport, TurnSource,
 };
 use cicada::store::{DeliverNowResult, Message, NodeId, OutcomeStatus, TurnOutcome};
 use cicada::time::{self, MAX_DELAY, Timestamp};
@@ -2786,7 +2786,7 @@ async fn a_labelled_send_creates_its_target_with_labels_and_a_label_without_a_cr
     ];
     let run_labels = CreateOptions::new().label("repo", "monorepo").label("finding", "run");
     let created = test.system().create_with(&run("k"), &FlowState::<_>::new(script(ops)), run_labels).await;
-    assert_eq!(created.unwrap(), cicada::runtime::CreateActorResult::Created);
+    assert!(created.unwrap());
     test.send(&run("k"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
@@ -3446,7 +3446,8 @@ async fn progress_saved_by_an_earlier_release_replays_and_goes_on() {
         "status": "running",
         "armed": "0b9f6a52-5c1e-4a55-9d0c-3f1f8f0f2a13",
     });
-    test.system().create_actor(&addr(&run("k")), old).await.unwrap();
+    let created = test.system().create_actor(&addr(&run("k")), old).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     test.send(&run("k"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     let done = state(&test, "k").await;
@@ -4837,7 +4838,8 @@ async fn single_waits_saved_by_0_18_2_replay_through_joins_of_one_request() {
         "replies": [{"request": "m1", "value": "from-0.18.2"}],
         "cleanup": [],
     });
-    test.system().create_actor(&addr(&run("k")), old).await.unwrap();
+    let created = test.system().create_actor(&addr(&run("k")), old).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     test.send(&run("k"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert_eq!(state(&test, "k").await.status, FlowStatus::Done);
@@ -5524,8 +5526,8 @@ async fn delete_purges_a_queued_cancel_an_absent_run_refuses_one_and_a_create_wi
     assert_ne!(outcome(&test, &cancel.id).await.map(|o| o.status), Some(OutcomeStatus::Done));
     assert!(!test.exists(&run("deleted")).await);
 
-    let refused = test.system().send(&run("deleted"), FlowMsg::Cancel).await.unwrap();
-    assert!(matches!(refused, cicada::SendResult::NoSuchInstance), "{refused:?}");
+    let refused = test.system().send(&run("deleted"), FlowMsg::Cancel).await;
+    assert!(matches!(refused, Err(ActorApiError::NoSuchInstance(_))), "{refused:?}");
     let turn = test.send(&Producer, ProducerMsg::Cancel { key: "absent".into(), create: None }).await;
     test.run_until_idle().await;
     let record = outcome(&test, &turn.id).await.unwrap();

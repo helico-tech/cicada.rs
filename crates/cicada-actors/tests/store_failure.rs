@@ -9,7 +9,7 @@ use std::path::Path;
 
 use cicada::prelude::*;
 use cicada::store::{Message, MessageStatus, OutcomeStatus, SqliteOptions};
-use cicada::{ActorAddress, FailureCause, SendResult, Store, WatchTarget};
+use cicada::{ActorAddress, FailureCause, Store, WatchTarget};
 use cicada_actors::{
     Batcher, BatcherActor, BatcherMsg, BatcherState, Child, Debouncer, DebouncerActor, DebouncerMsg, DebouncerState,
     Event, EventActor, EventMsg, EventState, Flow, FlowActor, FlowRun, FlowState, FlowStatus, HeartbeatStatus,
@@ -79,10 +79,10 @@ impl Sqlite {
         self.system.pending(address, None, 100).await.unwrap().map(|page| page.items).unwrap_or_default()
     }
 
-    async fn outcome(&self, message: &Message) -> (OutcomeStatus, String) {
-        match self.system.status(&message.id).await.unwrap() {
+    async fn outcome(&self, message: &MessageId) -> (OutcomeStatus, String) {
+        match self.system.status(message).await.unwrap() {
             Some(MessageStatus::Finished(o)) => (o.status, o.error.unwrap_or_default()),
-            other => panic!("{} has no outcome: {other:?}", message.id),
+            other => panic!("{message} has no outcome: {other:?}"),
         }
     }
 
@@ -124,14 +124,13 @@ async fn a_read_of_the_store_that_fails_during_a_restart_commits_nothing_and_the
     assert_eq!(db.system.run_due_turns(1).await.unwrap(), 1);
     db.registry(true).await;
 
-    let (status, error) = db.outcome(&failed[0]).await;
+    let (status, error) = db.outcome(&failed[0].id).await;
     assert_eq!(status, OutcomeStatus::Failed, "the Failed ends failed: a failed read of the store, the cause node");
     assert!(error.contains(REGISTRY_ERROR), "{error}");
     let held: SupervisorState = db.state(&addr(&sup)).await;
     let entry = &held.children[&addr(&worker("a"))];
     assert!(entry.restarts.is_empty() && entry.restart_id.is_none() && entry.running, "nothing committed: {entry:?}");
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.n, 1, "the child keeps running");
-    let SendResult::Accepted(pending) = pending else { panic!("{pending:?}") };
     assert!(matches!(db.system.status(&pending.id).await.unwrap(), Some(MessageStatus::Pending(_))), "its mailbox");
     db.close().await;
 }
@@ -163,7 +162,7 @@ async fn a_delivery_whose_read_of_the_store_fails_is_tried_again_and_arrives_onc
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, ["shipped"], "once, from a later attempt");
-    assert_eq!(db.outcome(&deliver[0]).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&deliver[0].id).await.0, OutcomeStatus::Done);
     db.close().await;
 }
 
@@ -195,7 +194,7 @@ async fn a_run_of_a_scheduler_whose_read_of_the_store_fails_is_tried_again_and_d
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, ["n"], "once, from a later attempt");
-    assert_eq!(db.outcome(&run).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&run.id).await.0, OutcomeStatus::Done);
     assert_eq!(db.state::<SchedulerState>(&addr(&nightly)).await.runs, 1);
     db.close().await;
 }
@@ -212,11 +211,7 @@ async fn a_submission_to_a_rate_limiter_whose_read_of_the_store_fails_is_tried_a
     db.system.create(&worker("a"), &WorkerState::default()).await.unwrap();
     let submit = RateLimiterMsg::submit(&worker("a"), WorkerMsg::Note { text: "n".into() }, None).unwrap();
     let policy = RetryPolicy::new(2, Backoff::fixed(second).unwrap()).unwrap();
-    let SendResult::Accepted(submission) =
-        db.system.send_with(&api, submit, SendOptions::new().retry(policy)).await.unwrap()
-    else {
-        panic!("not accepted")
-    };
+    let submission = db.system.send_with(&api, submit, SendOptions::new().retry(policy)).await.unwrap();
 
     db.registry(false).await;
     assert_eq!(db.system.run_due_turns(1).await.unwrap(), 1, "the first attempt of the submission");
@@ -230,9 +225,9 @@ async fn a_submission_to_a_rate_limiter_whose_read_of_the_store_fails_is_tried_a
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, ["n"], "once, from a later attempt");
-    assert_eq!(db.outcome(&submission).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&submission.id).await.0, OutcomeStatus::Done);
     let idle_at = db.state::<RateLimiterState>(&addr(&api)).await.idle_at.expect("a reservation");
-    assert!(idle_at > submission.deliver_at + second, "a slot of the retry's store time: {idle_at}");
+    assert!(idle_at > submission.deliver_at.unwrap() + second, "a slot of the retry's store time: {idle_at}");
     db.close().await;
 }
 
@@ -258,7 +253,7 @@ async fn a_flush_of_a_debouncer_whose_read_of_the_store_fails_is_tried_again_and
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, ["n"], "once, from a later attempt");
-    assert_eq!(db.outcome(&timer).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&timer.id).await.0, OutcomeStatus::Done);
     let held: DebouncerState = db.state(&addr(&deb)).await;
     assert!(held.pending.is_none() && held.first_at.is_none() && held.armed.is_none(), "cleared: {held:?}");
     db.close().await;
@@ -278,7 +273,7 @@ async fn a_submit_cancels_a_flush_that_waits_for_its_retry_and_arms_its_own() {
     let submit = DebouncerMsg::submit(&worker("a"), WorkerMsg::Note { text: "m".into() }, None).unwrap();
     db.system.send(&deb, submit).await.unwrap();
     db.run_until_idle().await;
-    assert_eq!(db.outcome(&timer).await.0, OutcomeStatus::Cancelled, "the retry is cancelled");
+    assert_eq!(db.outcome(&timer.id).await.0, OutcomeStatus::Cancelled, "the retry is cancelled");
     let pending = db.pending(&addr(&deb)).await;
     let held: DebouncerState = db.state(&addr(&deb)).await;
     assert_eq!(pending.len(), 1, "only the replacement timer");
@@ -314,7 +309,7 @@ async fn a_flush_of_a_batcher_whose_read_of_the_store_fails_is_tried_again_and_f
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, [r#"["n"]"#], "once, from a later attempt");
-    assert_eq!(db.outcome(&timer).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&timer.id).await.0, OutcomeStatus::Done);
     let held: BatcherState = db.state(&addr(&bat)).await;
     assert!(held.items.is_empty() && held.first_at.is_none() && held.armed.is_none(), "cleared: {held:?}");
     db.close().await;
@@ -357,7 +352,7 @@ async fn a_timer_of_a_heartbeat_watch_whose_read_of_the_store_fails_is_tried_aga
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, ["silent"], "once, from a later attempt");
-    assert_eq!(db.outcome(&timer).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&timer.id).await.0, OutcomeStatus::Done);
     let held: HeartbeatWatchState = db.state(&addr(&watch)).await;
     assert_eq!((held.status, held.armed, held.last_beat_at), (HeartbeatStatus::Silent, None, before.last_beat_at));
     db.close().await;
@@ -376,7 +371,7 @@ async fn a_rearm_cancels_a_timer_that_waits_for_its_retry_and_a_retry_of_the_old
 
     db.system.send(&watch, HeartbeatWatchMsg::Rearm).await.unwrap();
     assert_eq!(db.system.run_due_turns(1).await.unwrap(), 1, "the rearm, before the retry is due");
-    assert_eq!(db.outcome(&timer).await.0, OutcomeStatus::Cancelled, "the retry is cancelled");
+    assert_eq!(db.outcome(&timer.id).await.0, OutcomeStatus::Cancelled, "the retry is cancelled");
     let pending = db.pending(&addr(&watch)).await;
     let held: HeartbeatWatchState = db.state(&addr(&watch)).await;
     assert_eq!(pending.len(), 1, "only the replacement timer");
@@ -388,7 +383,7 @@ async fn a_rearm_cancels_a_timer_that_waits_for_its_retry_and_a_retry_of_the_old
     assert_eq!(db.system.run_due_turns(1).await.unwrap(), 1, "the replacement, which is ahead of the copy");
     let version = db.system.get_actor(&addr(&watch)).await.unwrap().unwrap().version;
     db.run_until_idle().await;
-    assert_eq!(db.outcome(&copy).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&copy.id).await.0, OutcomeStatus::Done);
     assert_eq!(db.system.get_actor(&addr(&watch)).await.unwrap().unwrap().version, version, "the copy is ignored");
     assert_eq!(db.state::<WorkerState>(&addr(&worker("a"))).await.log, ["silent"], "one alarm");
     let held: HeartbeatWatchState = db.state(&addr(&watch)).await;
@@ -437,11 +432,7 @@ async fn a_publication_whose_read_of_the_store_fails_starts_no_run_and_its_retry
     let second = std::time::Duration::from_secs(1);
     let policy = RetryPolicy::new(2, Backoff::fixed(second).unwrap()).unwrap();
     let publish = EventMsg::publish(serde_json::json!({"order": 7})).unwrap();
-    let SendResult::Accepted(publication) =
-        db.system.send_with(&event, publish, SendOptions::new().retry(policy)).await.unwrap()
-    else {
-        panic!("not accepted")
-    };
+    let publication = db.system.send_with(&event, publish, SendOptions::new().retry(policy)).await.unwrap();
     let mail = addr(&FlowRun::<Mail>::named(publication.id.as_str()));
     let ship = addr(&FlowRun::<Ship>::named(publication.id.as_str()));
 
@@ -457,7 +448,7 @@ async fn a_publication_whose_read_of_the_store_fails_starts_no_run_and_its_retry
 
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     db.run_until_idle().await;
-    assert_eq!(db.outcome(&publication).await.0, OutcomeStatus::Done);
+    assert_eq!(db.outcome(&publication.id).await.0, OutcomeStatus::Done);
     for run in [&mail, &ship] {
         let state: FlowState<serde_json::Value> = db.state(run).await;
         assert_eq!((state.status, state.journal.len()), (FlowStatus::Done, 1), "started once: {run}");

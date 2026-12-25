@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use cicada::contract::Contract;
 use cicada::prelude::*;
+use cicada::runtime::RegisterContractResult;
 use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowState, ReplyRoute, Step, flow_openapi_document,
     flow_routes,
@@ -364,7 +365,9 @@ async fn a_type_that_is_no_flow_is_not_found_on_every_route() {
     let container: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let messages = serde_json::from_value(container["messages"].clone()).unwrap();
     let name = cicada::TypeName::parse("cicada.container").unwrap();
-    test.system().register_contract(&Contract::new(name, container["state"].clone(), messages)).await.unwrap();
+    let contract = Contract::new(name, container["state"].clone(), messages);
+    let registered = test.system().register_contract(&contract).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     test.create(&Counter { name: "c1".into() }, &json!({})).await;
 
     for (at, detail) in [

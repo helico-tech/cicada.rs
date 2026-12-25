@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::runtime::SendResult;
 use cicada::store::NodeId;
 use cicada::time::format_duration;
 use serde::{Deserialize, Serialize};
@@ -449,10 +448,8 @@ where
             self.logged = Some(host.clone());
         }
         let report = PlacementMsg::Duplicate { node: node.to_owned(), host };
-        match system.send(&self.pool, report).await {
-            Ok(SendResult::Accepted(_)) => {}
-            Ok(other) => tracing::warn!(pool, "placement member: the duplicate report was not accepted: {other:?}"),
-            Err(e) => tracing::warn!(pool, "placement member: the duplicate report failed: {e}"),
+        if let Err(e) = system.send(&self.pool, report).await {
+            tracing::warn!(pool, "placement member: the duplicate report failed: {e}");
         }
     }
 
@@ -471,10 +468,8 @@ where
             }
         };
         let options = SendOptions::new().retention(Retention::REMOVE_ON_DONE);
-        match system.send_with(&self.pool, offer, options).await {
-            Ok(SendResult::Accepted(_)) => {}
-            Ok(other) => tracing::warn!(pool, "placement member: the offer was not accepted: {other:?}"),
-            Err(e) => tracing::warn!(pool, "placement member: the offer failed: {e}"),
+        if let Err(e) = system.send_with(&self.pool, offer, options).await {
+            tracing::warn!(pool, "placement member: the offer failed: {e}");
         }
     }
 

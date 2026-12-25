@@ -9,6 +9,7 @@ use axum::Router;
 use axum::http::{StatusCode, header};
 use cicada::api::problem_types as pt;
 use cicada::prelude::*;
+use cicada::runtime::RegisterContractResult;
 use cicada::time::{Timestamp, parse_instant};
 use cicada::{Store, TypeName};
 use cicada_axum::actor_api;
@@ -447,7 +448,8 @@ async fn the_view_and_the_state_row_write_the_time_of_the_last_turn_null_before_
 #[tokio::test(start_paused = true)]
 async fn a_turn_completed_over_http_sets_the_last_turn_and_one_released_leaves_it() {
     let system = ActorSystem::builder(memory_store()).build();
-    system.register_contract(&cicada::actor::contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&cicada::actor::contract_of::<CounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let app = actor_api(system.clone());
     put(&app, "/actors/counter/w", r#"{"state": {}}"#).await;
     let sent = post(&app, "/actors/counter/w/messages", r#"{"type": "Add", "payload": {"n": 1}}"#).await.json();
@@ -479,7 +481,8 @@ async fn a_turn_completed_over_http_sets_the_last_turn_and_one_released_leaves_i
 #[tokio::test(start_paused = true)]
 async fn put_takes_labels_get_shows_them_and_a_child_created_over_http_inherits() {
     let system = ActorSystem::builder(memory_store()).build();
-    system.register_contract(&cicada::actor::contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&cicada::actor::contract_of::<CounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let app = actor_api(system.clone());
     let created =
         put(&app, "/actors/counter/w", r#"{"state": {}, "labels": {"repo": "monorepo", "kind": "run"}}"#).await;

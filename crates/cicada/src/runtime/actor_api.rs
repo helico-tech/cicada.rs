@@ -183,7 +183,7 @@ impl dyn ActorCalls + '_ {
     ) -> Result<bool, ActorApiError> {
         let address = r.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
         let state = serde_json::to_value(initial_state)
-            .map_err(|e| ActorApiError::Invalid(format!("The initial state cannot be encoded: {e}")))?;
+            .map_err(|e| not_created(&address, &format!("The initial state cannot be encoded: {e}")))?;
         self.create_actor_with(&address, state, options).await
     }
 
@@ -201,7 +201,7 @@ impl dyn ActorCalls + '_ {
         options: SendOptions,
     ) -> Result<SendReceipt, ActorApiError> {
         let address = to.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
-        let encoded = message::encode(&msg.into()).map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        let encoded = message::encode(&msg.into()).map_err(|e| refused_message(&address, &e.to_string()))?;
         self.send_message(&address, &encoded.message_type, encoded.payload, options).await
     }
 
@@ -260,7 +260,7 @@ impl dyn ActorApi + '_ {
 }
 
 /// The node on the store: the unchecked [`ActorSystem::create_actor_with`], [`ActorSystem::send_message`] and
-/// [`ActorSystem::watch`], their refusals as errors, the state of [`ActorSystem::get_actor`], and
+/// [`ActorSystem::set_watch`], their refusals as errors, the state of [`ActorSystem::get_actor`], and
 /// [`ActorSystem::delete_actor`].
 #[async_trait]
 impl ActorCalls for ActorSystem {
@@ -270,12 +270,13 @@ impl ActorCalls for ActorSystem {
         state: Value,
         options: CreateOptions,
     ) -> Result<bool, ActorApiError> {
-        match ActorSystem::create_actor_with(self, address, state, options).await? {
+        let created = ActorSystem::create_actor_with(self, address, state, options).await;
+        match created.map_err(|e| of_actor(e, |why| not_created(address, why)))? {
             CreateActorResult::Created => Ok(true),
             CreateActorResult::Exists(_) => Ok(false),
             CreateActorResult::NoSuchType => Err(no_such_type(address)),
             CreateActorResult::InvalidState(why) | CreateActorResult::InvalidAddress(why) => {
-                Err(ActorApiError::Invalid(why))
+                Err(not_created(address, &why))
             }
         }
     }
@@ -289,29 +290,36 @@ impl ActorCalls for ActorSystem {
     ) -> Result<SendReceipt, ActorApiError> {
         // The id is fixed here, so that a duplicate whose original is no longer known still has it.
         let id = options.id.get_or_insert_with(MessageId::random).clone();
-        match ActorSystem::send_message(self, to, message_type, payload, options).await? {
+        let sent = ActorSystem::send_message(self, to, message_type, payload, options).await;
+        match sent.map_err(|e| of_actor(e, |why| refused_message(to, why)))? {
             SendResult::Accepted(m) => Ok(SendReceipt { id: m.id, deliver_at: Some(m.deliver_at), duplicate: false }),
             SendResult::Duplicate(m) => Ok(SendReceipt { id, deliver_at: m.map(|m| m.deliver_at), duplicate: true }),
-            SendResult::IdConflict(m) => Err(ActorApiError::Invalid(format!(
-                "The id {} was already accepted for a '{}' message to {}",
-                m.id, m.message_type, m.to
+            SendResult::IdConflict(m) => Err(refused_message(
+                to,
+                &format!("The id {} was already accepted for a '{}' message to {}", m.id, m.message_type, m.to),
+            )),
+            SendResult::NoSuchInstance => Err(ActorApiError::NoSuchInstance(format!(
+                "{to} does not exist: create it first, or let its type do that with `Actor::create_on_send`"
             ))),
-            SendResult::NoSuchInstance => Err(no_such_instance(to)),
             SendResult::NoSuchType => Err(no_such_type(to)),
             SendResult::UnknownType { message_type, type_name } => {
-                Err(ActorApiError::Invalid(format!("The type {type_name} does not accept '{message_type}' messages")))
+                Err(other_version(to, &format!("The type {type_name} does not accept '{message_type}' messages")))
             }
-            SendResult::InvalidPayload { error, .. } => Err(ActorApiError::Invalid(error)),
+            SendResult::InvalidPayload { error, .. } => Err(other_version(to, &error)),
         }
     }
 
     async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<bool, ActorApiError> {
-        match ActorSystem::watch(self, target, watcher).await? {
+        match self.set_watch(target, watcher).await? {
             WatchResult::Created => Ok(true),
             WatchResult::Exists => Ok(false),
             WatchResult::NoSuchType => Err(no_such_type(watcher)),
-            WatchResult::NoSuchInstance => Err(no_such_instance(watcher)),
-            WatchResult::NotAWatcher(why) => Err(ActorApiError::Invalid(why)),
+            WatchResult::NoSuchInstance => {
+                Err(ActorApiError::NoSuchInstance(format!("The watcher {watcher} does not exist: create it first")))
+            }
+            WatchResult::NotAWatcher(why) => {
+                Err(ActorApiError::Invalid(format!("The watcher {watcher} is refused: {why}")))
+            }
         }
     }
 
@@ -340,7 +348,31 @@ impl ActorApi for ActorSystem {
 }
 
 fn no_such_type(address: &ActorAddress) -> ActorApiError {
-    ActorApiError::NoSuchType(format!("No registered type matches {address}"))
+    let name = address.type_name();
+    ActorApiError::NoSuchType(format!(
+        "No registered type matches {address}: first start a node or a worker that hosts '{name}'"
+    ))
+}
+
+/// `e` as an [`ActorApiError`], with the text of an invalid request from `named`, which names the actor.
+fn of_actor(e: OpError, named: impl FnOnce(&str) -> ActorApiError) -> ActorApiError {
+    match e.into() {
+        ActorApiError::Invalid(why) => named(&why),
+        other => other,
+    }
+}
+
+fn not_created(address: &ActorAddress, why: &str) -> ActorApiError {
+    ActorApiError::Invalid(format!("{address} was not created: {why}"))
+}
+
+pub(super) fn refused_message(to: &ActorAddress, why: &str) -> ActorApiError {
+    ActorApiError::Invalid(format!("{to} refused the message: {why}"))
+}
+
+/// The type of `to` does not take the message: the sender and the registered contract disagree on it.
+fn other_version(to: &ActorAddress, why: &str) -> ActorApiError {
+    refused_message(to, &format!("{why}: build the sender and the host from the same version of the type"))
 }
 
 pub(super) fn no_such_instance(address: &ActorAddress) -> ActorApiError {

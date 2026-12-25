@@ -21,7 +21,9 @@ use crate::observer::{CopyHeaders, ObservedTurn, TurnObserver, TurnStart};
 use crate::prelude::*;
 use crate::retention::Retention;
 use crate::retry::{Backoff, RetryPolicy};
-use crate::runtime::{CompleteTurnResult, NodeConfig, TurnFailure, TurnReport, Worker, WorkerConfig};
+use crate::runtime::{
+    CompleteTurnResult, NodeConfig, RegisterContractResult, TurnFailure, TurnReport, Worker, WorkerConfig,
+};
 use crate::store::{MessageStatus, NodeId, OutcomeStatus};
 use crate::{ActorSystem, Failed, FailureCause, Stopped};
 
@@ -217,7 +219,7 @@ async fn scenario(remote: bool) -> (Vec<String>, Vec<(String, Value, i64, Vec<St
     let options = SendOptions::new().correlation_id("corr-1").header("h", "v");
     to_a(accepted(system.send_with(&a, CounterMsg::Inspect, options).await.unwrap()).id);
     let raw = rig.sender.send_message(&a.address(), "Add", json!({"n": "x"}), SendOptions::new()).await.unwrap();
-    to_a(accepted(raw).id);
+    to_a(accepted_raw(raw).id);
     let probe = |m: ProbeMsg| {
         let system = system.clone();
         let p = p.clone();
@@ -357,7 +359,8 @@ async fn a_lost_acknowledgement_is_retried_with_the_same_report_and_never_runs_t
 async fn the_observer_ends_with_the_failure_the_server_derived_from_a_returned_report() {
     let store = virtual_store();
     let server = server(&store, "server", TTL);
-    server.register_contract(&crate::actor::contract_of::<ProbeActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&crate::actor::contract_of::<ProbeActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     server.create(&Probe { id: "p".into() }, &ProbeState::default()).await.unwrap();
     let m = accepted(server.send(&Probe { id: "p".into() }, ProbeMsg::Deepen).await.unwrap());
     let source = Scripted::new(&server);
@@ -445,21 +448,22 @@ async fn malformed_completion_results_abandon_the_turn_without_release() {
     for (message, undecodable, rejection) in cases {
         let f = fixture().await;
         let m = if undecodable {
-            accepted(
+            accepted_raw(
                 f.server
                     .send_message(&Counter::new("a").address(), "Add", json!({"n": "x"}), SendOptions::new())
                     .await
                     .unwrap(),
             )
+            .id
         } else {
-            send(&f.server, "a", message).await
+            send(&f.server, "a", message).await.id
         };
         f.source.script([Complete::Answer(CompleteTurnResult::Rejected(rejection.clone()))]);
         f.worker.run_due_turns(10).await.unwrap();
         assert_eq!(Scripted::count(&f.source.completes), 1, "{rejection:?}: no further attempt");
         assert_eq!(Scripted::count(&f.source.releases), 0, "{rejection:?}");
         assert!(f.events.last().starts_with("dropped:"), "{rejection:?}");
-        assert!(matches!(f.server.status(&m.id).await.unwrap(), Some(MessageStatus::Running { .. })));
+        assert!(matches!(f.server.status(&m).await.unwrap(), Some(MessageStatus::Running { .. })));
     }
 }
 

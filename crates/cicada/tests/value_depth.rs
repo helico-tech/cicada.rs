@@ -5,7 +5,7 @@
 
 use cicada::prelude::*;
 use cicada::runtime::limits::{MAX_DEPTH, NotStorable, storable_value};
-use cicada::runtime::{CreateActorResult, OpError, SendResult};
+use cicada::runtime::{ActorApiError, CreateActorResult, OpError, SendResult};
 use cicada::store::OutcomeStatus;
 use cicada::testing::TestActors;
 use cicada::turn::TurnError;
@@ -181,8 +181,8 @@ fn invalid<T: std::fmt::Debug>(result: Result<T, OpError>) -> String {
 const TOO_DEEP_PAYLOAD: &str = "The payload is nested deeper than 64 levels";
 const TOO_DEEP_STATE: &str = "The state is nested deeper than 64 levels";
 
-/// Scenario of the limit, from outside a turn: a payload and a state of 64 levels are taken, of 65 refused with
-/// `OpError::Invalid`, by an address and by a typed ref, and nothing is stored.
+/// Scenario of the limit, from outside a turn: a payload and a state of 64 levels are taken, of 65 refused as
+/// `Invalid`, by an address and by a typed ref, and nothing is stored.
 #[tokio::test(start_paused = true)]
 async fn a_send_and_a_create_from_outside_a_turn_are_refused_beyond_64_levels() {
     let test = test().await;
@@ -190,10 +190,12 @@ async fn a_send_and_a_create_from_outside_a_turn_are_refused_beyond_64_levels() 
     let a = deep("a").address().unwrap();
     let sent = system.send_message(&a, "Keep", keep(nested(MAX_DEPTH)), SendOptions::new()).await;
     assert_eq!(invalid(sent), TOO_DEEP_PAYLOAD);
-    assert_eq!(invalid(system.send(&deep("a"), DeepMsg::Keep { v: nested(MAX_DEPTH) }).await), TOO_DEEP_PAYLOAD);
+    let refused = system.send(&deep("a"), DeepMsg::Keep { v: nested(MAX_DEPTH) }).await.unwrap_err();
+    assert_eq!(refused, ActorApiError::Invalid(format!("deep/a refused the message: {TOO_DEEP_PAYLOAD}")));
     let b = deep("b").address().unwrap();
     assert_eq!(invalid(system.create_actor(&b, nested(MAX_DEPTH + 1)).await), TOO_DEEP_STATE);
-    assert_eq!(invalid(system.create(&deep("b"), &nested(MAX_DEPTH + 1)).await), TOO_DEEP_STATE);
+    let refused = system.create(&deep("b"), &nested(MAX_DEPTH + 1)).await.unwrap_err();
+    assert_eq!(refused, ActorApiError::Invalid(format!("deep/b was not created: {TOO_DEEP_STATE}")));
     assert!(test.pending(&deep("a")).await.is_empty() && !test.exists(&deep("b")).await, "nothing is stored");
 
     let sent = system.send_message(&a, "Keep", keep(nested(MAX_DEPTH - 1)), SendOptions::new()).await.unwrap();

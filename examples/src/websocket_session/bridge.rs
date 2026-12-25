@@ -17,7 +17,7 @@ use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
-use cicada::{ActorChange, ActorRef, ActorSystem, SendResult};
+use cicada::{ActorChange, ActorRef, ActorSystem};
 use futures::stream::BoxStream;
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -126,10 +126,7 @@ impl SessionStore for ActorSystem {
     }
 
     async fn send_ack(&self, session: &Session, stream: String, through: i64) -> Result<(), String> {
-        match self.send(session, SessionMsg::Ack { stream, through }).await.map_err(|e| e.to_string())? {
-            SendResult::Accepted(_) => Ok(()),
-            refused => Err(format!("The ack was refused: {refused:?}")),
-        }
+        self.send(session, SessionMsg::Ack { stream, through }).await.map(drop).map_err(|e| e.to_string())
     }
 
     fn follow(&self, session: &Session) -> BoxStream<'static, ActorChange> {

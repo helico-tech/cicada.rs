@@ -18,7 +18,7 @@ use cicada::actor::contract_of;
 use cicada::api::MessageState;
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::prelude::*;
-use cicada::runtime::NodeConfig;
+use cicada::runtime::{NodeConfig, RegisterContractResult};
 use cicada::{HandlerResult, Store, Turn};
 use cicada_app::{App, AppError, Env};
 use cicada_client::ActorClient;
@@ -336,7 +336,8 @@ async fn a_refused_token_fails_the_worker_on_the_first_try() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conflicting_contract_fails_the_start_and_is_read_with_the_token() {
     let server = Server::start().await;
-    server.system.register_contract(&contract_of::<OtherCounterActor>().unwrap()).await.unwrap();
+    let registered = server.system.register_contract(&contract_of::<OtherCounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     *server.behaviour.require.lock().unwrap() = Some("s3cret".into());
     let mut env = http_env();
     env.insert("CICADA_SERVER".into(), server.base.clone());
@@ -447,10 +448,7 @@ async fn a_stop_without_a_grace_period_releases_the_lease_of_an_unfinished_handl
     server.registers("gated").await;
     let gated = Gated { name: "g".into() };
     server.system.create(&gated, &NoState {}).await.unwrap();
-    let id = match server.system.send(&gated, GatedMsg::Wait).await.unwrap() {
-        cicada::SendResult::Accepted(m) => m.id,
-        other => panic!("not accepted: {other:?}"),
-    };
+    let id = server.system.send(&gated, GatedMsg::Wait).await.unwrap().id;
     gate.began.notified().await;
     node.signal();
     node.ended().await.expect("exit code 0");

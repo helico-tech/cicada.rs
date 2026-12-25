@@ -11,7 +11,7 @@ use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use cicada::store::{MessageStatus, OutcomeStatus};
 use cicada::time::Timestamp;
-use cicada::{ActorSystem, NoState, SendResult, Store};
+use cicada::{ActorSystem, NoState, Store};
 use cicada_examples::remote_worker::start_cleanup_worker;
 use cicada_examples::singleton::{Cleanup, CleanupMsg, TempFiles};
 
@@ -47,10 +47,7 @@ async fn a_worker_without_database_access_runs_the_singleton_over_http() {
     let files = FakeFiles::default();
     let worker = start_cleanup_worker(&base, "secret", files.clone()).await.unwrap();
     server.create(&Cleanup, &NoState {}).await.unwrap();
-    let SendResult::Accepted(purge) = server.send(&Cleanup, CleanupMsg::Purge { retention_hours: 6 }).await.unwrap()
-    else {
-        panic!("accepted")
-    };
+    let purge = server.send(&Cleanup, CleanupMsg::Purge { retention_hours: 6 }).await.unwrap();
     for _ in 0..500 {
         if let Some(MessageStatus::Finished(outcome)) = server.status(&purge.id).await.unwrap() {
             assert_eq!(outcome.status, OutcomeStatus::Done);

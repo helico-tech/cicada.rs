@@ -242,7 +242,7 @@ async fn notes(test: &TestActors, key: &str) -> Notes {
 }
 
 async fn watch_from_outside(test: &TestActors, target: WatchTarget, watcher: &Supervisor) {
-    assert_eq!(test.system().watch(&target, &address(watcher)).await.unwrap(), WatchResult::Created);
+    assert!(test.system().watch(&target, &address(watcher)).await.unwrap());
 }
 
 /// The retained outcomes of `actor`, oldest first.
@@ -474,7 +474,7 @@ async fn a_delete_wakes_the_node_of_the_watcher() {
     system.start().await.unwrap();
     system.create(&supervisor("a"), &Notes::default()).await.unwrap();
     system.create(&worker("w1"), &NoState {}).await.unwrap();
-    assert_eq!(system.watch(&on(&worker("w1")), &address(&supervisor("a"))).await.unwrap(), WatchResult::Created);
+    assert!(system.watch(&on(&worker("w1")), &address(&supervisor("a"))).await.unwrap());
     tokio::time::sleep(Duration::from_millis(10)).await; // the dispatch loop sleeps for its poll interval now
     system.delete_actor(&address(&worker("w1"))).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -493,18 +493,18 @@ async fn a_watch_from_outside_needs_an_existing_watcher_whose_type_may_watch() {
     test.create(&Imposter, &NoState {}).await;
     let system = test.system();
     let target = on(&worker("w1"));
-    assert_eq!(system.watch(&target, &address(&supervisor("nosuch"))).await.unwrap(), WatchResult::NoSuchInstance);
+    assert_eq!(system.set_watch(&target, &address(&supervisor("nosuch"))).await.unwrap(), WatchResult::NoSuchInstance);
     let unregistered = ActorAddress::parse("nosuch/x").unwrap();
-    assert_eq!(system.watch(&target, &unregistered).await.unwrap(), WatchResult::NoSuchType);
-    let lacks = system.watch(&target, &address(&worker("w1"))).await.unwrap();
+    assert_eq!(system.set_watch(&target, &unregistered).await.unwrap(), WatchResult::NoSuchType);
+    let lacks = system.set_watch(&target, &address(&worker("w1"))).await.unwrap();
     assert!(matches!(&lacks, WatchResult::NotAWatcher(why) if why.contains("has no message type Failed")), "{lacks:?}");
-    let own = system.watch(&target, &address(&Imposter)).await.unwrap();
+    let own = system.set_watch(&target, &address(&Imposter)).await.unwrap();
     assert!(matches!(&own, WatchResult::NotAWatcher(why) if why.contains("not cicada::Failed")), "{own:?}");
     assert!(watches(&test).await.is_empty(), "no watch is stored");
 
     let watcher = address(&supervisor("a"));
-    assert_eq!(system.watch(&target, &watcher).await.unwrap(), WatchResult::Created);
-    assert_eq!(system.watch(&target, &watcher).await.unwrap(), WatchResult::Exists, "idempotent");
+    assert_eq!(system.set_watch(&target, &watcher).await.unwrap(), WatchResult::Created);
+    assert_eq!(system.set_watch(&target, &watcher).await.unwrap(), WatchResult::Exists, "idempotent");
     assert_eq!(system.watches(Some(&watcher), Some(&target), None, 10).await.unwrap().items.len(), 1);
     assert!(system.unwatch(&target, &watcher).await.unwrap());
     assert!(!system.unwatch(&target, &watcher).await.unwrap());

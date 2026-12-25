@@ -11,6 +11,7 @@ use crate::time::Timestamp;
 /// Result of creating an instance (`PUT /actors/{type}/{key}`). HTTP: `201`, `200`, `404`, `422`, `422`.
 #[allow(clippy::large_enum_variant)] // as the store's `CreateResult`: boxing the record would change the API
 #[derive(Debug, Clone, PartialEq)]
+#[must_use = "a refusal is a value here, not an error"]
 pub enum CreateActorResult {
     /// The instance was created.
     Created,
@@ -31,6 +32,7 @@ pub enum CreateActorResult {
 /// Result of [`ActorSystem::register_contract`](super::ActorSystem::register_contract) (`PUT /types/{name}`). HTTP:
 /// `200`, `409`, `422`.
 #[derive(Debug, Clone)]
+#[must_use = "a refusal is a value here, not an error"]
 pub enum RegisterContractResult {
     /// The type is registered: newly, or it already was with the same hash. The stored contract, which keeps the
     /// descriptions it was first registered with.
@@ -63,6 +65,7 @@ pub enum RegisterContractResult {
 
 /// Result of setting a watch from outside a turn (`PUT /watches`). HTTP: `201`, `200`, `404`, `404`, `422`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a refusal is a value here, not an error"]
 pub enum WatchResult {
     /// The watch was stored.
     Created,
@@ -80,6 +83,7 @@ pub enum WatchResult {
 /// Result of a send from outside an actor (`POST /actors/{type}/{key}/messages`).
 /// HTTP: `202`, `200`, `409`, `404`, `404`, `422`, `422`.
 #[derive(Debug, Clone, PartialEq)]
+#[must_use = "a refusal is a value here, not an error"]
 pub enum SendResult {
     /// The message was enqueued, with its store-assigned `seq` and effective `deliver_at`.
     Accepted(Message),
@@ -209,6 +213,7 @@ pub struct MailboxEntry {
 /// Result of [`super::ActorSystem::retry_message`]. HTTP: `202`, `404`, `404`, `409`, `409`.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
+#[must_use = "a refusal is a value here, not an error"]
 pub enum RetryResult {
     /// A new message with a new id was enqueued.
     Accepted(Message),

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use cicada::observer::{ObservedTurn, TurnObserver, TurnStart};
 use cicada::prelude::*;
-use cicada::runtime::ActorSystemBuilder;
+use cicada::runtime::{ActorSystemBuilder, SendResult};
 use cicada::{CreateActorResult, WatchTarget};
 use cicada_actors::{
     DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, Flow, FlowActor, FlowMsg, FlowRun, FlowState,
@@ -269,7 +269,8 @@ async fn the_parent_comes_from_the_message_headers_also_when_the_name_is_not_low
     let t = Telemetry::new().await;
     let parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
     let options = SendOptions::new().header("Traceparent", parent);
-    t.test.send_raw(&traced().address().unwrap(), "Hop", json!({ "left": 0 }), options).await;
+    let sent = t.test.send_raw(&traced().address().unwrap(), "Hop", json!({ "left": 0 }), options).await;
+    assert!(matches!(sent, SendResult::Accepted(_)), "{sent:?}");
     t.test.run_until_idle().await;
     let spans = t.spans();
     assert_eq!(spans.len(), 1);
@@ -311,7 +312,8 @@ async fn a_turn_whose_state_cannot_be_decoded_gets_a_span_from_its_claim_with_th
     let address = cicada::ActorAddress::parse("traced/bad").unwrap();
     let planter = ActorSystem::builder(t.test.store().clone()).build();
     assert_eq!(planter.create_actor(&address, json!("not a state")).await.unwrap(), CreateActorResult::Created);
-    t.test.send_raw(&address, "Hop", json!({ "left": 0 }), SendOptions::new()).await;
+    let sent = t.test.send_raw(&address, "Hop", json!({ "left": 0 }), SendOptions::new()).await;
+    assert!(matches!(sent, SendResult::Accepted(_)), "{sent:?}");
     t.test.run_until_idle().await;
     let spans = t.spans();
     assert_eq!(spans.len(), 1);

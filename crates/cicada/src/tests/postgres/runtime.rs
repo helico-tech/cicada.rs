@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use super::common::{TestDb, eventually};
 use crate::prelude::*;
 use crate::runtime::CreateActorResult;
+use crate::runtime::SendReceipt;
 use crate::runtime::{NodeConfig, NodeState, take_pool_warnings};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 use crate::store::{Backend, MessageStatus, NodeId, OutcomeStatus, RemoveTypeResult, Store};
 use crate::tests::conformance::outcome_record;
-use crate::{SendResult, time};
+use crate::time;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,11 +178,9 @@ async fn state(store: &dyn Backend, name: &str) -> PlayerState {
     serde_json::from_value(record.state).unwrap()
 }
 
-fn accepted(result: SendResult) -> crate::store::Message {
-    match result {
-        SendResult::Accepted(message) => message,
-        other => panic!("expected accepted, got {other:?}"),
-    }
+fn accepted(receipt: SendReceipt) -> SendReceipt {
+    assert!(!receipt.duplicate, "{receipt:?}");
+    receipt
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

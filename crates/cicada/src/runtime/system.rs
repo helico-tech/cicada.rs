@@ -14,7 +14,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::actor_api::ActorApiError;
+use super::actor_api::{ActorApiError, ActorCalls, SendReceipt, refused_message};
 use super::completion::{self, CompleteTurnResult, Refusal, TurnCompletion, TurnFailure, TurnReport};
 use super::executor::{
     Holder, HostedType, LeaseSettings, LeaseTiming, TurnExecutor, at_claim_limit, checker, claim_limit_commit,
@@ -1554,11 +1554,20 @@ impl ActorSystem {
         Ok(result)
     }
 
-    /// Sets the watch of `watcher` on `target` from outside a turn (`PUT /watches`; ADR 0023). Idempotent. Refused when
+    /// Sets the watch of `watcher` on `target` from outside a turn (ADR 0023): `true` when the watch is new, `false` when
+    /// it was stored already. The target need not exist. The watcher must: [`ActorApiError::NoSuchType`] when no
+    /// registered type matches it, [`ActorApiError::NoSuchInstance`] when it does not exist, and
+    /// [`ActorApiError::Invalid`] when its type's message family does not declare `Failed(cicada::Failed)` and
+    /// `Stopped(cicada::Stopped)`. [`Self::set_watch`] is this call with a variant for each refusal.
+    pub async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<bool, ActorApiError> {
+        ActorCalls::watch(self, target, watcher).await
+    }
+
+    /// [`Self::watch`] with every refusal as a value, as the HTTP layer needs it (`PUT /watches`). Refused when
     /// no registered type matches the watcher ([`WatchResult::NoSuchType`]), when the watcher does not exist
     /// ([`WatchResult::NoSuchInstance`]), and when its type's message family does not declare `Failed(cicada::Failed)`
     /// and `Stopped(cicada::Stopped)` ([`WatchResult::NotAWatcher`]). The target is not checked: it need not exist.
-    pub async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<WatchResult, OpError> {
+    pub async fn set_watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> Result<WatchResult, OpError> {
         let Some(registered) = self.inner.resolver.resolve(watcher).await? else {
             return Ok(WatchResult::NoSuchType);
         };
@@ -2304,55 +2313,61 @@ impl ActorSystem {
 
     // ---- typed conveniences ----
 
-    /// Creates `r` with `initial_state`; see [`Self::create_actor`].
+    /// Creates `r` with `initial_state`: `true` when it was created, `false` when it existed and was left untouched. A
+    /// refusal is an error. [`Self::create_actor`] is the call with every answer as a value.
     pub async fn create<R: ActorRef, S: serde::Serialize + ?Sized>(
         &self,
         r: &R,
         initial_state: &S,
-    ) -> Result<CreateActorResult, OpError> {
-        self.create_with(r, initial_state, CreateOptions::default()).await
+    ) -> Result<bool, ActorApiError> {
+        self.calls().create(r, initial_state).await
     }
 
-    /// Creates `r` with `initial_state` and `options`; see [`Self::create_actor_with`].
+    /// [`Self::create`] with `options`, such as a pin or labels; see [`Self::create_actor_with`].
     pub async fn create_with<R: ActorRef, S: serde::Serialize + ?Sized>(
         &self,
         r: &R,
         initial_state: &S,
         options: CreateOptions,
-    ) -> Result<CreateActorResult, OpError> {
-        options.check().map_err(OpError::Invalid)?;
-        let address = r.address().map_err(|e| OpError::Invalid(e.to_string()))?;
-        let state = serde_json::to_value(initial_state)
-            .map_err(|e| OpError::Invalid(format!("The initial state cannot be encoded: {e}")))?;
-        self.create_actor_with(&address, state, options).await
+    ) -> Result<bool, ActorApiError> {
+        self.calls().create_with(r, initial_state, options).await
     }
 
-    /// Sends `msg` to `to`, due now; the compiler checks that `to` accepts it. See [`Self::send_message`].
-    pub async fn send<R: ActorRef>(&self, to: &R, msg: impl Into<R::Message>) -> Result<SendResult, OpError> {
-        self.send_with(to, msg, SendOptions::default()).await
+    /// Sends `msg` to `to`, due now; the compiler checks that `to` accepts it.
+    ///
+    /// A refusal is an error whose text names the actor, and what to do where there is a cure, so `?` is enough. An actor that does not exist
+    /// is [`ActorApiError::NoSuchInstance`], unless its type has a first state
+    /// ([`Actor::create_on_send`](crate::Actor::create_on_send)): then the message creates it. A type that no node has
+    /// registered is [`ActorApiError::NoSuchType`], and a message that the registered type does not take is
+    /// [`ActorApiError::Invalid`]. [`Self::send_message`] is the call with a variant for each refusal.
+    pub async fn send<R: ActorRef>(&self, to: &R, msg: impl Into<R::Message>) -> Result<SendReceipt, ActorApiError> {
+        self.calls().send(to, msg).await
     }
 
-    /// Sends `msg` to `to` with `options`. See [`Self::send_message`].
+    /// [`Self::send`] with `options`. A repeated id ([`SendOptions::id`]) is a receipt with
+    /// [`duplicate`](SendReceipt::duplicate) set.
     pub async fn send_with<R: ActorRef>(
         &self,
         to: &R,
         msg: impl Into<R::Message>,
         options: SendOptions,
-    ) -> Result<SendResult, OpError> {
-        let address = to.address().map_err(|e| OpError::Invalid(e.to_string()))?;
-        let encoded = message::encode(&msg.into()).map_err(|e| OpError::Invalid(e.to_string()))?;
-        self.send_message(&address, &encoded.message_type, encoded.payload, options).await
+    ) -> Result<SendReceipt, ActorApiError> {
+        self.calls().send_with(to, msg, options).await
     }
 
-    /// Sends a message of any family to a raw address. See [`Self::send_message`].
+    /// Sends a message of any family to a raw address; the refusals are those of [`Self::send`].
     pub async fn send_to<M: MessageFamily>(
         &self,
         to: &ActorAddress,
         msg: &M,
         options: SendOptions,
-    ) -> Result<SendResult, OpError> {
-        let encoded = message::encode(msg).map_err(|e| OpError::Invalid(e.to_string()))?;
-        self.send_message(to, &encoded.message_type, encoded.payload, options).await
+    ) -> Result<SendReceipt, ActorApiError> {
+        let encoded = message::encode(msg).map_err(|e| refused_message(to, &e.to_string()))?;
+        ActorCalls::send_message(self, to, &encoded.message_type, encoded.payload, options).await
+    }
+
+    fn calls(&self) -> &dyn ActorCalls {
+        self
     }
 
     // ---- waits ----

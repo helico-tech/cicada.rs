@@ -14,8 +14,8 @@ use crate::address::ActorAddress;
 use crate::retention::Retention;
 use crate::retry::{Backoff, RetryPolicy};
 use crate::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, NodeConfig, OpError, StateReport, TurnEffects, TurnFailure, TurnLease,
-    TurnReport, TurnSend,
+    CompleteTurnResult, LeaseTurnsResult, NodeConfig, OpError, RegisterContractResult, SendReceipt, StateReport,
+    TurnEffects, TurnFailure, TurnLease, TurnReport, TurnSend,
 };
 use crate::store::sqlite::CommitFault;
 use crate::store::{
@@ -115,10 +115,11 @@ impl Faults for Chaos {
 async fn server(store: impl IntoStore, name: &str, events: &Events) -> ActorSystem {
     let config = NodeConfig { lease_ttl: LEASE, ..node_config(name) };
     let system = node(store, name).config(config).observe(Recorder::new(events)).build();
-    system
+    let registered = system
         .register_contract(&crate::actor::contract_of::<super::remote_claim_limit::JobActor>().unwrap())
         .await
         .unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     system
 }
 
@@ -139,7 +140,7 @@ async fn create(system: &ActorSystem, id: &str) {
     system.create(&job(id), &JobState::default()).await.unwrap();
 }
 
-async fn send_with(system: &ActorSystem, id: &str, options: SendOptions) -> Message {
+async fn send_with(system: &ActorSystem, id: &str, options: SendOptions) -> SendReceipt {
     accepted(system.send_with(&job(id), super::remote_claim_limit::JobMsg::Run, options).await.unwrap())
 }
 
@@ -262,10 +263,11 @@ async fn a_remote_completion_wakes_the_local_dispatch_loop_also_when_its_answer_
     let faulty = Faulty::new(memory.clone(), Chaos::default());
     let config = NodeConfig { lease_ttl: LEASE, poll_interval: POLL, ..node_config("local") };
     let local = node(faulty.clone(), "local").config(config).host(CounterActor).observe(Recorder::new(&events)).build();
-    local
+    let registered = local
         .register_contract(&crate::actor::contract_of::<super::remote_claim_limit::JobActor>().unwrap())
         .await
         .unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     local.start().await.unwrap();
     create(&local, "a").await;
     let counter = Counter::new("c");

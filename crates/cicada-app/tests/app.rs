@@ -793,10 +793,7 @@ async fn a_worker_handles_a_message_on_postgres() {
     let sender = ActorSystem::builder(store.clone()).build();
     let counter = Counter { name: "pg".into() };
     sender.create(&counter, &CounterState::default()).await.unwrap();
-    let cicada::SendResult::Accepted(receipt) = sender.send(&counter, CounterMsg::Add { amount: 3 }).await.unwrap()
-    else {
-        panic!("accepted")
-    };
+    let receipt = sender.send(&counter, CounterMsg::Add { amount: 3 }).await.unwrap();
     eventually("done", || async {
         matches!(sender.status(&receipt.id).await.unwrap(), Some(MessageStatus::Finished(o)) if o.status == OutcomeStatus::Done)
     })

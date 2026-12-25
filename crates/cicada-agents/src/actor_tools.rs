@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use cicada::ActorCalls;
 use cicada::message::{self, EncodedMessage};
 use cicada::prelude::*;
-use cicada::{CreateActorResult, OpError, SendResult};
 use cicada_actors::ReplyRoute;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -302,9 +302,10 @@ impl ToolProvider for ActorTools {
             Ok(set) => set?,
             Err(why) => return Err(failed(&call, "create its inbox", &why.to_string())),
         }
-        let sent = self.system.send_message(&target, &message.message_type, message.payload, SendOptions::new()).await;
-        if let Some(cause) = refusal(sent) {
-            return Err(failed(&call, &format!("send its message to {target}"), &cause));
+        let actors: &dyn ActorCalls = &self.system;
+        let sent = actors.send_message(&target, &message.message_type, message.payload, SendOptions::new()).await;
+        if let Err(cause) = sent {
+            return Err(failed(&call, &format!("send its message to {target}"), &cause.to_string()));
         }
         self.wait(tool, &call, &inbox_address).await
     }
@@ -320,12 +321,12 @@ async fn set_up(
     delay: Duration,
 ) -> Result<(), ToolError> {
     match system.create(&inbox, &ToolInboxState::default()).await {
-        Ok(CreateActorResult::Created) => {}
-        Ok(refused) => return Err(failed(&call, "create its inbox", &format!("{refused:?}"))),
+        Ok(true) => {}
+        Ok(false) => return Err(failed(&call, "create its inbox", "it exists already")),
         Err(why) => return Err(failed(&call, "create its inbox", &why.to_string())),
     }
     let expire = SendOptions::new().delay(delay);
-    if let Some(cause) = refusal(system.send_with(&inbox, ToolInboxMsg::Expire, expire).await) {
+    if let Err(cause) = system.send_with(&inbox, ToolInboxMsg::Expire, expire).await {
         let deleted = system.delete_actor(&address).await;
         tracing::error!(
             tool = %call.tool,
@@ -354,23 +355,6 @@ fn log_read(logged: &mut bool, call: &ToolCall, inbox: &ActorAddress, cause: &st
         tracing::warn!(%tool, %run, %inbox, %cause, "a tool call could not read its inbox; it reads on to its limit");
     }
     false
-}
-
-/// Why a send was not accepted, or `None` when it was.
-fn refusal(sent: Result<SendResult, OpError>) -> Option<String> {
-    match sent {
-        Ok(SendResult::Accepted(_)) => None,
-        Ok(SendResult::Duplicate(_) | SendResult::IdConflict(_)) => Some("the message id was taken".to_owned()),
-        Ok(SendResult::NoSuchInstance) => Some("the actor does not exist".to_owned()),
-        Ok(SendResult::NoSuchType) => Some("no registered type matches the actor".to_owned()),
-        Ok(SendResult::UnknownType { message_type, type_name }) => {
-            Some(format!("the type {type_name} does not take {message_type:?}"))
-        }
-        Ok(SendResult::InvalidPayload { message_type, error }) => {
-            Some(format!("the payload of {message_type:?} was refused: {error}"))
-        }
-        Err(why) => Some(why.to_string()),
-    }
 }
 
 /// `limit` in words: `1 second`, `30 seconds`, `1.5 seconds`.

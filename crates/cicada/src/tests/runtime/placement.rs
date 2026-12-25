@@ -14,7 +14,10 @@ use serde_json::json;
 use super::common::*;
 use crate::address::{ActorAddress, TypeName};
 use crate::prelude::*;
-use crate::runtime::{CreateActorResult, LeaseTurnsResult, NodeConfig, OpError, Worker, WorkerConfig};
+use crate::runtime::{
+    ActorApiError, CreateActorResult, LeaseTurnsResult, NodeConfig, OpError, RegisterContractResult, Worker,
+    WorkerConfig,
+};
 use crate::store::{Backend, Claim, NodeId, OutcomeStatus, StoreResult};
 use crate::turn::TurnError;
 use crate::{ActorSystem, CreateOptions};
@@ -175,7 +178,7 @@ async fn only_the_node_a_spot_is_pinned_to_runs_it_and_the_others_do_not_wait_fo
     a.initialize().await.unwrap();
     b.initialize().await.unwrap();
     let created = a.create_with(&spot("s"), &SpotState::default(), pin("node-b")).await.unwrap();
-    assert_eq!(created, CreateActorResult::Created);
+    assert!(created);
     assert_eq!(pin_of(&a, &spot("s")).await, Some(NodeId::new("node-b").unwrap()));
     a.create(&spot("free"), &SpotState::default()).await.unwrap();
     let m = accepted(a.send(&spot("s"), SpotMsg::Hello).await.unwrap());
@@ -300,7 +303,7 @@ async fn creates_from_outside_check_the_pin_first_and_keep_an_existing_one() {
     let long = pin(&"x".repeat(201));
     // Checked before the node initializes or reads the store.
     let refused = a.create_with(&spot("s"), &SpotState::default(), long.clone()).await;
-    assert!(matches!(refused, Err(OpError::Invalid(_))), "{refused:?}");
+    assert!(matches!(refused, Err(ActorApiError::Invalid(_))), "{refused:?}");
     let address = spot("s").address().unwrap();
     let refused = a.create_actor_with(&address, json!({}), pin("a\0b")).await;
     assert!(matches!(refused, Err(OpError::Invalid(_))), "{refused:?}");
@@ -316,7 +319,7 @@ async fn creates_from_outside_check_the_pin_first_and_keep_an_existing_one() {
     let again = a.create_actor_with(&address, json!({"seen_by": ["x"]}), pin("node-c")).await.unwrap();
     let CreateActorResult::Exists(existing) = again else { panic!("{again:?}") };
     assert_eq!(existing.pinned_to, Some(NodeId::new("node-b").unwrap()), "the existing actor keeps its pin");
-    assert_eq!(a.create(&spot("s"), &SpotState::default()).await.unwrap(), CreateActorResult::Exists(existing));
+    assert!(!a.create(&spot("s"), &SpotState::default()).await.unwrap(), "and a typed create says that it exists");
 
     a.delete_actor(&address).await.unwrap();
     assert_eq!(a.create_actor_with(&address, json!({}), pin("node-c")).await.unwrap(), CreateActorResult::Created);
@@ -330,7 +333,8 @@ async fn creates_from_outside_check_the_pin_first_and_keep_an_existing_one() {
 async fn a_worker_claims_under_its_own_id_not_the_servers() {
     let store = virtual_store();
     let server = node(store.clone(), "server-a").build();
-    server.register_contract(&crate::actor::contract_of::<SpotActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&crate::actor::contract_of::<SpotActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     server.create_with(&spot("mine"), &SpotState::default(), pin("worker-b")).await.unwrap();
     server.create_with(&spot("servers"), &SpotState::default(), pin("server-a")).await.unwrap();
     server.create(&spot("free"), &SpotState::default()).await.unwrap();

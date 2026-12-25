@@ -7,7 +7,7 @@ use std::time::Duration;
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
 use cicada::turn::TurnError;
-use cicada::{ActorChange, OpError, SendResult};
+use cicada::{ActorApiError, ActorChange};
 use cicada_examples::websocket_session::bridge::{
     ClientMessage, Closed, IO_TIMEOUT, Inbound, POLL_INTERVAL, ServerMessage, SessionStore, serve,
 };
@@ -202,9 +202,9 @@ async fn an_uncertain_send_repeats_its_id_and_appends_once() {
     let id = MessageId::random();
     let enqueue = || SessionMsg::Enqueue { body: "once".into(), reply_to: producer() };
     let first = test.system().send_with(&session(), enqueue(), SendOptions::new().id(id.clone())).await.unwrap();
-    assert!(matches!(first, SendResult::Accepted(_)));
+    assert!(!first.duplicate, "{first:?}");
     let again = test.system().send_with(&session(), enqueue(), SendOptions::new().id(id)).await.unwrap();
-    assert!(matches!(again, SendResult::Duplicate(_)), "{again:?}");
+    assert!(again.duplicate, "{again:?}");
     test.run_until_idle().await;
     assert_eq!(session_state(&test).await.frames, [Frame { seq: 1, body: "once".into() }]);
 }
@@ -248,7 +248,7 @@ async fn nul_is_refused_at_submission_before_the_session_can_answer() {
     let test = with_session(SessionState::default()).await;
     let enqueue = SessionMsg::Enqueue { body: "a\0b".into(), reply_to: producer() };
     let refused = test.system().send(&session(), enqueue).await;
-    assert!(matches!(refused, Err(OpError::Invalid(_))), "{refused:?}");
+    assert!(matches!(refused, Err(ActorApiError::Invalid(_))), "{refused:?}");
 
     test.create(&NulSenderRef, &NulSenderState::default()).await;
     test.send(&NulSenderRef, NulSenderMsg::Try).await;
@@ -777,7 +777,8 @@ async fn the_demo_emit_waits_for_the_answer_to_its_own_emit_when_turns_run_late(
 async fn the_demo_emit_reports_a_refused_or_failed_emit_and_the_limit() {
     let test = harness().await;
     let refused = emit_and_wait(test.system(), &producer(), "x", POLL, Duration::from_secs(30)).await;
-    assert!(refused.unwrap_err().starts_with("The emit was refused: NoSuchInstance"));
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("ws.producers/p-1 does not exist: create it first"), "{refused}");
 
     test.create(&session(), &SessionState::default()).await;
     let busy = Pending { request: MessageId::random(), body: "earlier".into() };

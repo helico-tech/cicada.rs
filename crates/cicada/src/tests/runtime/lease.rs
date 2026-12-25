@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::common::*;
 use crate::ActorSystem;
 use crate::address::ActorAddress;
+use crate::runtime::RegisterContractResult;
 use crate::store::{
     Backend, CommitRequest, CommitResult, MessageStatus, OutcomeStatus, RenewResult, StoreError, StoreResult,
 };
@@ -181,7 +182,8 @@ async fn a_lease_whose_worker_record_fails_still_returns_its_turns_and_the_next_
     let memory = virtual_store();
     let store = Faulty::new(memory.clone(), FailFirstRecord::default());
     let server = node(store.clone(), "server").build();
-    server.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&crate::actor::contract_of::<JobActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     server.create(&job("a"), &JobState::default()).await.unwrap();
     accepted(server.send(&job("a"), JobMsg::Run).await.unwrap());
     let leased = server.lease_turns(&worker(), &selection(), 10).await.unwrap();

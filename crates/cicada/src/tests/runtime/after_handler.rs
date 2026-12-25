@@ -11,10 +11,10 @@ use std::time::Duration;
 use super::common::*;
 use crate::address::{ActorAddress, TypeName};
 use crate::prelude::*;
-use crate::runtime::{CreateActorResult, NodeConfig, OpError};
+use crate::runtime::{CreateActorResult, NodeConfig, OpError, SendReceipt};
 use crate::store::{
-    Backend, Claim, CommitRequest, CommitResult, Message, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage,
-    RenewResult, Store, StoreError, StoreResult, TurnOutcome, TypeDef,
+    Backend, Claim, CommitRequest, CommitResult, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage, RenewResult,
+    Store, StoreError, StoreResult, TurnOutcome, TypeDef,
 };
 use crate::{ActorSystem, ActorType};
 use async_trait::async_trait;
@@ -169,7 +169,7 @@ impl Fixture {
     }
 }
 
-async fn accepted_by(system: &ActorSystem, message: TallyMsg) -> Message {
+async fn accepted_by(system: &ActorSystem, message: TallyMsg) -> SendReceipt {
     accepted(system.send(&t(), message).await.unwrap())
 }
 
@@ -527,7 +527,8 @@ async fn a_cicada_header_is_an_ordinary_header_accepted_and_delivered() {
     // From outside ...
     let options = SendOptions::new().header("cicada-trace", "x");
     let tag = accepted(system.send_with(&t(), TallyMsg::Tag { headers: headers.clone() }, options).await.unwrap());
-    assert_eq!(tag.headers, headers);
+    let sent = system.status(&tag.id).await.unwrap().expect("the message is pending");
+    assert_eq!(sent.envelope().headers, headers);
     // ... and from a handler.
     assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
     assert_eq!(tally_state(&memory, &t()).await.note, "sent");

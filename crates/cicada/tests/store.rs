@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
+use cicada::Store;
 use cicada::prelude::*;
 use cicada::store::{MessageStatus, OutcomeStatus, PostgresOptions, SqliteOptions};
-use cicada::{SendResult, Store};
 use serde::{Deserialize, Serialize};
 use sqlx::Connection;
 
@@ -54,9 +54,7 @@ fn counter() -> Counter {
 /// Creates the counter, sends it `Add(n)`, runs due turns until the message is done, and returns the total.
 async fn add(system: &ActorSystem, n: i64) -> i64 {
     system.create(&counter(), &CounterState::default()).await.unwrap();
-    let SendResult::Accepted(message) = system.send(&counter(), CounterMsg::Add { n }).await.unwrap() else {
-        panic!("the send is accepted")
-    };
+    let message = system.send(&counter(), CounterMsg::Add { n }).await.unwrap();
     for _ in 0..200 {
         system.run_due_turns(10).await.unwrap();
         if let Some(MessageStatus::Finished(outcome)) = system.status(&message.id).await.unwrap() {
@@ -137,9 +135,7 @@ async fn two_systems_on_clones_of_one_store_share_it() {
     let sender = ActorSystem::builder(store.clone()).build();
 
     sender.create(&counter(), &CounterState::default()).await.unwrap();
-    let SendResult::Accepted(message) = sender.send(&counter(), CounterMsg::Add { n: 5 }).await.unwrap() else {
-        panic!("the send is accepted")
-    };
+    let message = sender.send(&counter(), CounterMsg::Add { n: 5 }).await.unwrap();
     assert_eq!(host.run_due_turns(10).await.unwrap(), 1);
 
     assert!(matches!(sender.status(&message.id).await.unwrap(), Some(MessageStatus::Finished(_))));

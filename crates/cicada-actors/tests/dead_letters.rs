@@ -697,7 +697,7 @@ async fn handled<R: ActorRef>(
     to: &R,
     message: impl Into<R::Message>,
 ) -> (OutcomeStatus, Option<String>) {
-    let cicada::SendResult::Accepted(m) = system.send(to, message).await.unwrap() else { panic!("not accepted") };
+    let m = system.send(to, message).await.unwrap();
     while system.run_due_turns(10).await.unwrap() > 0 {}
     match system.status(&m.id).await.unwrap() {
         Some(MessageStatus::Finished(o)) => (o.status, o.error),

@@ -15,7 +15,10 @@ use super::common::*;
 use crate::actor::contract_of;
 use crate::address::TypeName;
 use crate::prelude::*;
-use crate::runtime::{CreateActorResult, LeaseTurnsResult, OpError, SendResult, StartProblem, Worker, WorkerConfig};
+use crate::runtime::{
+    CreateActorResult, LeaseTurnsResult, OpError, RegisterContractResult, SendResult, StartProblem, Worker,
+    WorkerConfig,
+};
 use crate::store::{NodeId, OutcomeStatus};
 
 /// type `billing.invoice`, key `{id}`.
@@ -284,7 +287,8 @@ async fn a_node_that_replaces_contracts_starts_with_any_contract() {
     let store = virtual_store();
     let first = node(store.clone(), "first").host(InvoiceV2).host(NoteActor).build();
     first.initialize().await.unwrap();
-    first.create_actor(&invoice("a").address().unwrap(), serde_json::json!({"total": 1})).await.unwrap();
+    let created = first.create_actor(&invoice("a").address().unwrap(), serde_json::json!({"total": 1})).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     accepted(first.send(&invoice("a"), InvoiceMsg::Add { amount: 2 }).await.unwrap());
 
     let refused = node(store.clone(), "refused").host(InvoiceV1::default()).host(NoteChanged).build();
@@ -315,7 +319,8 @@ async fn a_node_that_replaces_contracts_takes_those_of_its_workers() {
     dev.initialize().await.unwrap();
     let raised = worker(&dev, "raised").host(InvoiceV2).build();
     raised.initialize().await.unwrap();
-    dev.create_actor(&invoice("a").address().unwrap(), serde_json::json!({"total": 1})).await.unwrap();
+    let created = dev.create_actor(&invoice("a").address().unwrap(), serde_json::json!({"total": 1})).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     accepted(dev.send(&invoice("a"), InvoiceMsg::Add { amount: 2 }).await.unwrap());
 
     let lower = worker(&dev, "lower").host(InvoiceV1::default()).build();
@@ -356,9 +361,11 @@ async fn a_node_that_replaces_contracts_keeps_the_types_it_hosts() {
     let v1 = contract_of::<InvoiceV1>().unwrap();
     assert_eq!(registered(&dev, &invoice_type()).await, (1, v1.hash().to_owned()));
 
-    dev.register_contract(&contract_of::<InvoiceV2>().unwrap()).await.unwrap();
+    let answer = dev.register_contract(&contract_of::<InvoiceV2>().unwrap()).await.unwrap();
+    assert!(matches!(answer, RegisterContractResult::Replaced { .. }), "{answer:?}");
     assert_eq!(registered(&dev, &invoice_type()).await.0, 2, "a higher version replaces, as on any node");
-    dev.register_contract(&v1).await.unwrap();
+    let answer = dev.register_contract(&v1).await.unwrap();
+    assert!(matches!(answer, RegisterContractResult::Replaced { .. }), "{answer:?}");
     assert_eq!(registered(&dev, &invoice_type()).await, (1, v1.hash().to_owned()), "the contract of the node itself");
 }
 
@@ -547,12 +554,12 @@ async fn a_host_whose_type_was_replaced_checks_creates_and_sends_like_a_node_wit
     let b = node(store, "node-b").host(BillV2).build();
     b.initialize().await.unwrap();
     let started = lines.all().len();
-    accepted(send(&a, "Void", json!({})).await);
-    accepted(send(&a, "Add", noted).await);
+    accepted_raw(send(&a, "Void", json!({})).await);
+    accepted_raw(send(&a, "Add", noted).await);
     accepted(a.send(&BillV1Ref(1), BillV1Msg::Add { amount: 3 }).await.unwrap());
     assert_eq!(a.create_actor(&bill("2"), dated).await.unwrap(), CreateActorResult::Created);
     assert_eq!(a.create_actor(&bill("x"), json!({"total": 0})).await.unwrap(), CreateActorResult::Created);
-    assert_eq!(a.create(&BillV1Ref(3), &BillV1State { total: 9 }).await.unwrap(), CreateActorResult::Created);
+    assert!(a.create(&BillV1Ref(3), &BillV1State { total: 9 }).await.unwrap());
     let unknown = send(&a, "Burn", json!({})).await;
     assert!(matches!(unknown, SendResult::UnknownType { .. }), "the registered contract still decides: {unknown:?}");
 
@@ -567,7 +574,7 @@ async fn a_host_whose_type_was_replaced_checks_creates_and_sends_like_a_node_wit
     assert!(matches!(refused, SendResult::InvalidPayload { .. }), "the registered host decodes: {refused:?}");
     let refused = b.create_actor(&bill("4"), json!({"total": "x"})).await.unwrap();
     assert!(matches!(refused, CreateActorResult::InvalidState(_)), "{refused:?}");
-    let wrong = accepted(send(&a, "Add", json!({"amount": "x"})).await);
+    let wrong = accepted_raw(send(&a, "Add", json!({"amount": "x"})).await);
     assert_eq!(b.run_due_turns(10).await.unwrap(), 1);
     let ended = b.outcome(&wrong.id).await.unwrap().expect("an outcome");
     assert_eq!(ended.status, OutcomeStatus::Failed, "what the old host let through fails in its turn: {ended:?}");
@@ -650,7 +657,7 @@ async fn a_repeated_id_across_an_old_and_a_new_host_is_one_message() {
             let options = SendOptions::new().id(MessageId::new(id).unwrap());
             system.send_message(&bill("1"), "Void", json!({}), options).await.unwrap()
         };
-        accepted(send(first).await);
+        accepted_raw(send(first).await);
         let pending = send(second).await;
         assert!(matches!(&pending, SendResult::Duplicate(Some(m)) if m.id.as_str() == id), "{id}: {pending:?}");
         assert_eq!(b.run_due_turns(10).await.unwrap(), 1, "{id}");
@@ -757,12 +764,12 @@ async fn a_message_through_a_replaced_host_creates_the_actor_with_the_new_first_
     let add = async |name: &str| a.send_message(&bill(name), "Add", json!({"amount": 1}), SendOptions::new()).await;
     let refused = add("x").await;
     assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("bill/x")), "{refused:?}");
-    accepted(add("1").await.unwrap());
+    accepted_raw(add("1").await.unwrap());
     assert_eq!(bill_state(&a, "1").await, json!({"total": 1}));
 
     let b = node(store, "node-b").host(FirstV2).build();
     b.initialize().await.unwrap();
-    accepted(add("x").await.unwrap());
+    accepted_raw(add("x").await.unwrap());
     let second = json!({"total": 2, "due": null, "voids": 0});
     assert_eq!(bill_state(&a, "x").await, second);
 

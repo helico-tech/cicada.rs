@@ -287,9 +287,11 @@ async fn retry_sends_a_failed_or_cancelled_message_again_as_a_new_message_and_re
     let system = slow_node(memory.clone(), "n1");
     system.create(&a(), &CounterState::default()).await.unwrap();
     let options = SendOptions::new().id(crate::store::MessageId::new("orig").unwrap()).correlation_id("corr");
-    let failed = accepted(system.send_with(&a(), CounterMsg::Boom { reason: "no".into() }, options).await.unwrap());
+    let sent = accepted(system.send_with(&a(), CounterMsg::Boom { reason: "no".into() }, options).await.unwrap());
     system.run_due_turns(1).await.unwrap();
-    assert_eq!(outcome_of(&memory, &failed.id).await.unwrap().status, OutcomeStatus::Failed);
+    let outcome = outcome_of(&memory, &sent.id).await.unwrap();
+    assert_eq!(outcome.status, OutcomeStatus::Failed);
+    let failed = outcome.envelope;
 
     let again = match system.retry_message(&failed.id).await.unwrap() {
         RetryResult::Accepted(m) => m,

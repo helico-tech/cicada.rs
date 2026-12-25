@@ -637,7 +637,9 @@ ended, a closure answers or the time runs out, asking again while the node is un
 three on the store, with the same polling (`cicada::runtime::wait`). The waits only read; `send_and_wait` first makes an
 ordinary send, with an id of its own, under the same deadline. They add no guarantee.
 The client implements `ActorCalls` (create, send, watch, read, delete), as `ActorSystem` does, so `ensure` and
-`FlowRun::start` run with either.
+`FlowRun::start` run with either. The typed `create` and `send` of `ActorSystem`, and its `watch`, go through the same
+trait: every refusal is an `ActorApiError` (`OpError::Invalid` becomes `ActorApiError::Invalid`). Only its raw calls
+(`create_actor…`, `send_message…`, `set_watch`), which the HTTP layer uses, give a refusal as a value.
 
 ### `cicada-app`
 

@@ -12,8 +12,8 @@ use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, NodeConfig, StateReport, TurnCompletion, TurnEffects, TurnFailure, TurnLease,
-    TurnReport, TurnSend,
+    CompleteTurnResult, CreateActorResult, LeaseTurnsResult, NodeConfig, RegisterContractResult, SendReceipt,
+    SendResult, StateReport, TurnCompletion, TurnEffects, TurnFailure, TurnLease, TurnReport, TurnSend,
 };
 use cicada::store::{
     ActorCreate, Control, ControlEffect, Delivery, Message, MessageStatus, NodeId, OutcomeStatus, PostgresOptions,
@@ -22,7 +22,7 @@ use cicada::store::{
 use cicada::testing::{TokioClock, default_start};
 use cicada::time::{self, MAX_DELAY, MAX_INSTANT};
 use cicada::watch::WatchChange;
-use cicada::{Failed, FailureCause, OpError, SendResult, Stopped, Store, TypeName, WatchTarget};
+use cicada::{Failed, FailureCause, OpError, Stopped, Store, TypeName, WatchTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::advance;
@@ -104,20 +104,20 @@ fn selection() -> BTreeMap<TypeName, String> {
 
 /// Registers the counter's contract and creates the counters `ids`.
 async fn setup(system: &ActorSystem, ids: &[&str]) {
-    system.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     for id in ids {
         system.create(&counter(id), &CounterState::default()).await.unwrap();
     }
 }
 
-async fn send_with(system: &ActorSystem, id: &str, options: SendOptions) -> Message {
-    match system.send_with(&counter(id), CounterMsg::Add { n: 1 }, options).await.unwrap() {
-        SendResult::Accepted(m) => m,
-        other => panic!("expected Accepted, got {other:?}"),
-    }
+async fn send_with(system: &ActorSystem, id: &str, options: SendOptions) -> SendReceipt {
+    let receipt = system.send_with(&counter(id), CounterMsg::Add { n: 1 }, options).await.unwrap();
+    assert!(!receipt.duplicate, "{receipt:?}");
+    receipt
 }
 
-async fn send(system: &ActorSystem, id: &str) -> Message {
+async fn send(system: &ActorSystem, id: &str) -> SendReceipt {
     send_with(system, id, SendOptions::default()).await
 }
 
@@ -675,10 +675,13 @@ async fn a_watch_of_a_type_without_failed_and_stopped_fails_the_message_with_the
         let ty = TypeName::parse(name).unwrap();
         let schemas = messages.iter().map(|m| ((*m).to_owned(), json!({"type": "object"}))).collect();
         let contract = Contract::new(ty.clone(), json!({"type": "object"}), schemas);
-        server.register_contract(&contract).await.unwrap();
+        let registered = server.register_contract(&contract).await.unwrap();
+        assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
         let actor = ActorAddress::of(&ty, "a").unwrap();
-        server.create_actor(&actor, json!({"total": 0})).await.unwrap();
-        server.send_message(&actor, "Add", json!({}), SendOptions::default()).await.unwrap();
+        let created = server.create_actor(&actor, json!({"total": 0})).await.unwrap();
+        assert_eq!(created, CreateActorResult::Created);
+        let sent = server.send_message(&actor, "Add", json!({}), SendOptions::default()).await.unwrap();
+        assert!(matches!(sent, SendResult::Accepted(_)), "{sent:?}");
         let types = BTreeMap::from([(ty, contract.hash().to_owned())]);
         let LeaseTurnsResult::Leased(leases) = server.lease_turns(&worker(), &types, 10).await.unwrap() else {
             panic!("{name}: no lease")

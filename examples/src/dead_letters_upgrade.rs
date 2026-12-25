@@ -26,9 +26,9 @@ use std::collections::BTreeSet;
 use cicada::actor::contract_of;
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_DEPTH;
-use cicada::runtime::{OpError, RegisterContractResult, WatchResult};
+use cicada::runtime::{OpError, RegisterContractResult};
 use cicada::store::RemoveTypeResult;
-use cicada::{TypeName, WatchTarget};
+use cicada::{ActorApiError, ActorCalls, TypeName, WatchTarget};
 use cicada_actors::{DeadLetters, DeadLettersActor, DeadLettersState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -101,6 +101,12 @@ pub enum UpgradeError {
 
 impl From<OpError> for UpgradeError {
     fn from(e: OpError) -> Self {
+        Self::Node(e.to_string())
+    }
+}
+
+impl From<ActorApiError> for UpgradeError {
+    fn from(e: ActorApiError) -> Self {
         Self::Node(e.to_string())
     }
 }
@@ -246,17 +252,15 @@ pub async fn reset(system: &ActorSystem, export: &Export) -> Result<(), UpgradeE
 /// Creates each actor of the converted `export` again at its address, pauses the mailboxes that were paused and sets
 /// the watches again, then reads each back and compares. The actors are new instances: version 0, a new creation time.
 pub async fn restore(system: &ActorSystem, export: &Export) -> Result<(), UpgradeError> {
+    let actors: &dyn ActorCalls = system;
     for saved in &export.actors {
         let address = &saved.address;
-        system.create_actor(address, saved.state.clone()).await?;
+        actors.create_actor_with(address, saved.state.clone(), CreateOptions::default()).await?;
         if saved.paused {
             system.pause_mailbox(address).await?;
         }
         for target in &saved.watches {
-            match system.watch(target, address).await? {
-                WatchResult::Created | WatchResult::Exists => {}
-                other => return Err(UpgradeError::Node(format!("the watch of {address} on {target}: {other:?}"))),
-            }
+            system.watch(target, address).await?;
         }
     }
     for saved in &export.actors {

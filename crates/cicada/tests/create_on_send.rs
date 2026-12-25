@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use cicada::actor::contract_of;
 use cicada::prelude::*;
+use cicada::runtime::ActorApiError;
 use cicada::store::{MessageId, OutcomeStatus};
 use cicada::testing::TestActors;
 use cicada::turn::TurnError;
@@ -146,7 +147,7 @@ async fn a_send_creates_the_actor_with_its_first_state_and_delivers() {
     let test = actors().await;
     let pens = tally("acme", "pen");
     let sent = test.system().send(&pens, TallyMsg::Add { n: 1 }).await.unwrap();
-    assert!(matches!(sent, SendResult::Accepted(_)), "{sent:?}");
+    assert!(!sent.duplicate, "{sent:?}");
     assert_eq!(total(&test, &pens).await, 100, "it exists before its first turn");
     test.run_until_idle().await;
     assert_eq!(total(&test, &pens).await, 101);
@@ -181,7 +182,7 @@ async fn two_sends_at_the_same_moment_create_one_actor_and_both_are_delivered() 
         test.system().send(&pens, TallyMsg::Add { n: 1 }),
         test.system().send(&pens, TallyMsg::Add { n: 10 })
     );
-    assert!(matches!((one.unwrap(), two.unwrap()), (SendResult::Accepted(_), SendResult::Accepted(_))));
+    assert!(!one.unwrap().duplicate && !two.unwrap().duplicate);
     test.run_until_idle().await;
     assert_eq!(total(&test, &pens).await, 111);
     assert_eq!(test.list("tally/").await.len(), 1);
@@ -211,7 +212,7 @@ async fn a_node_that_does_not_host_the_type_creates_the_actor_too() {
     let other = ActorSystem::builder(test.store().clone()).build();
     let pens = tally("acme", "pen");
     let sent = other.send(&pens, TallyMsg::Add { n: 1 }).await.unwrap();
-    assert!(matches!(sent, SendResult::Accepted(_)), "{sent:?}");
+    assert!(!sent.duplicate, "{sent:?}");
     test.run_until_idle().await;
     assert_eq!(total(&test, &pens).await, 101);
 }
@@ -230,8 +231,8 @@ async fn a_refused_send_creates_nothing() {
     assert!(matches!(refused, SendResult::InvalidPayload { .. }), "{refused:?}");
     let refused = system.send_message(&address, "Nope", json!({}), SendOptions::new()).await.unwrap();
     assert!(matches!(refused, SendResult::UnknownType { .. }), "{refused:?}");
-    let refused = system.send_with(&absent, TallyMsg::Add { n: 1 }, id()).await.unwrap();
-    assert!(matches!(refused, SendResult::IdConflict(_)), "{refused:?}");
+    let refused = system.send_with(&absent, TallyMsg::Add { n: 1 }, id()).await.unwrap_err();
+    assert!(matches!(&refused, ActorApiError::Invalid(why) if why.contains("already accepted")), "{refused:?}");
     assert_eq!(test.list("tally/").await, [ActorRef::address(&there).unwrap()]);
 }
 

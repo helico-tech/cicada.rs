@@ -4,7 +4,6 @@
 use std::time::Duration;
 
 use futures::StreamExt;
-use serde_json::json;
 
 use super::common::*;
 use crate::change::{ActorChange, ActorChanges};
@@ -87,8 +86,8 @@ async fn operators_report_creates_pauses_resumes_and_deletes_and_idempotent_call
     let mut changes = system.changes("counter/");
     assert_eq!(next(&mut changes).await, Some(Some(ActorChange::Resync)));
     let a = Counter::new("a");
-    system.create_actor(&a.address(), json!({"total": 1})).await.unwrap();
-    system.create_actor(&a.address(), json!({"total": 2})).await.unwrap(); // exists: nothing
+    assert!(system.create(&a, &CounterState::total(1)).await.unwrap());
+    assert!(!system.create(&a, &CounterState::total(2)).await.unwrap()); // exists: nothing
     system.pause_mailbox(&a.address()).await.unwrap();
     system.resume_mailbox(&a.address()).await.unwrap();
     system.pause_mailbox(&Counter::new("absent").address()).await.unwrap();

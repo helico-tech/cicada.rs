@@ -514,7 +514,8 @@ async fn registration_recomputes_the_requested_hash_and_listing_keeps_served_def
         json!({"type": "object", "description": "The state."}),
         BTreeMap::from([("Go".to_owned(), json!({"type": "object", "description": "Go."}))]),
     );
-    client.register_contract(&described).await.unwrap();
+    let registered = client.register_contract(&described).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let listed = client.list_types().await.unwrap();
     assert!(!listed.replaces_contracts, "not sent by a node that keeps the version rule");
     let served = listed.types.iter().find(|d| d.name.as_str() == "described").unwrap();

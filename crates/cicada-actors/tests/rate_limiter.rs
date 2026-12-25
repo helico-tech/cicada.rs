@@ -9,7 +9,7 @@ use cicada::prelude::*;
 use cicada::runtime::RetryResult;
 use cicada::store::{Message, OutcomeStatus};
 use cicada::time::{self, MAX_DELAY, MAX_INSTANT, Timestamp};
-use cicada::{Failed, FailureCause, SendResult, WatchTarget};
+use cicada::{Failed, FailureCause, WatchTarget};
 use cicada_actors::{
     DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, RateLimiter, RateLimiterActor, RateLimiterMsg,
     RateLimiterState, StoredMessage,
@@ -396,7 +396,7 @@ async fn a_repeated_submission_id_forwards_and_reserves_once() {
     test.run_until_idle().await;
     let before = held(&test).await;
     let again = test.system().send_with(&api(), note("a", "x"), SendOptions::new().id(id)).await.unwrap();
-    assert!(matches!(again, SendResult::Duplicate(_)), "{again:?}");
+    assert!(again.duplicate, "{again:?}");
     test.run_until_idle().await;
     assert_eq!(test.pending(&worker("a")).await.len(), 1);
     assert_eq!(held(&test).await, before);
@@ -466,7 +466,7 @@ async fn a_submit_takes_a_payload_of_62_levels_and_refuses_63() {
         }
     };
     let ok = test.system().send(&api(), deep(62)).await;
-    assert!(matches!(ok, Ok(SendResult::Accepted(_))), "{ok:?}");
+    assert!(ok.is_ok(), "{ok:?}");
     let refused = test.system().send(&api(), deep(63)).await;
-    assert!(matches!(&refused, Err(cicada::OpError::Invalid(why)) if why.contains("64")), "{refused:?}");
+    assert!(matches!(&refused, Err(cicada::ActorApiError::Invalid(why)) if why.contains("64")), "{refused:?}");
 }

@@ -577,6 +577,34 @@ A run cancelled before the upgrade may still wait in its cleanup for a pool that
 The pool answers, the cleanup goes on and the run ends `cancelled`. Code that used `acquire_with` or `ask_with` puts its
 own request ID or holder id in the first field; `reply.request` stays the message id.
 
+**A send, a create or a watch that is refused is an error now**, on `ActorSystem` too. One change your compiler does not
+tell: a refusal that passed a `?` or an `.unwrap()` unseen, such as a send to an actor that does not exist, now stops
+your code there. Before, the line looked finished and nothing was sent. When it happens, create the actor first or
+[let its type do that](../guide/core.md#create-an-actor); do not catch the error.
+
+Lines that only use `?` stay as they are. Where you read the result, edit it:
+
+| | Before | Now |
+| --- | --- | --- |
+| Send | `match system.send(&r, msg).await? { SendResult::Accepted(m) => m.id, other => … }` | `system.send(&r, msg).await?.id` |
+| | `SendResult::Duplicate(_)` | `receipt.duplicate` |
+| | `SendResult::NoSuchInstance` | `Err(ActorApiError::NoSuchInstance(_))` |
+| | `SendResult::UnknownType { .. }`, `InvalidPayload { .. }`, `IdConflict(_)` | `Err(ActorApiError::Invalid(_))` |
+| Create | `CreateActorResult::Created`, `Exists(_)` | `true`, `false` |
+| | `CreateActorResult::InvalidState(_)`, `InvalidAddress(_)` | `Err(ActorApiError::Invalid(_))` |
+| Watch | `WatchResult::Created`, `Exists` | `true`, `false` |
+| | `WatchResult::NoSuchInstance`, `NotAWatcher(_)` | `Err(ActorApiError::NoSuchInstance(_))`, `Err(ActorApiError::Invalid(_))` |
+| All three | `NoSuchType` | `Err(ActorApiError::NoSuchType(_))` |
+| | `Err(OpError::Store(StoreError::Unavailable(_)))` | `Err(ActorApiError::Unavailable(_))` |
+
+- This holds for `send`, `send_with`, `send_to`, `create`, `create_with` and `watch`. A receipt has `id`, `deliver_at`
+  and `duplicate`; `system.status(&receipt.id)` has the rest of the message.
+- A function of yours that returns `OpError` and uses `?` on them returns `ActorApiError`: the other calls of
+  `ActorSystem` convert into it.
+- The raw calls `send_message` and `create_actor` still give each refusal as a value, and `set_watch` is the raw `watch`.
+  The compiler warns when you ignore their answer, also that of `retry_message` and `register_contract`.
+- `TestActors::create` returns `true` or `false` too: `assert!(test.create(&r, &state).await)`.
+
 **`outcomes` takes one value in Rust.** `ActorSystem::outcomes` and `ActorClient::outcomes` take an
 [`OutcomesQuery`](../guide/http.md#list-outcomes). What you leave out keeps its default: every actor and status, the
 oldest first, 100 a page.

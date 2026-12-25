@@ -11,11 +11,12 @@ use std::time::Duration;
 use cicada::observer::{ObservedTurn, Sends, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, NodeConfig, RetryResult, StateReport, TurnEffects, TurnReport, TurnSend,
+    ActorApiError, CompleteTurnResult, LeaseTurnsResult, NodeConfig, RetryResult, StateReport, TurnEffects, TurnReport,
+    TurnSend,
 };
 use cicada::store::{Message, OutcomeStatus};
 use cicada::time::{self, MAX_INSTANT, Timestamp};
-use cicada::{Failed, FailureCause, OpError, WatchTarget};
+use cicada::{Failed, FailureCause, WatchTarget};
 use cicada_actors::{
     DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, HeartbeatStatus, HeartbeatWatch,
     HeartbeatWatchActor, HeartbeatWatchMsg, HeartbeatWatchState, StoredMessage,
@@ -836,10 +837,10 @@ async fn the_create_takes_an_alarm_of_62_levels_and_refuses_63_and_a_nul() {
     assert_eq!(test.pending(&worker("a")).await.pop().expect("the alarm").payload, nested(62));
     state.alarm.payload = nested(63);
     let refused = test.system().create(&HeartbeatWatch::named("deeper"), &state).await;
-    assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("64")), "{refused:?}");
+    assert!(matches!(&refused, Err(ActorApiError::Invalid(why)) if why.contains("64")), "{refused:?}");
     let nul = HeartbeatWatchState::new(secs(10), &worker("a"), WorkerMsg::Note { text: "a\0b".into() }).unwrap();
     let refused = test.system().create(&HeartbeatWatch::named("nul"), &nul).await;
-    assert!(matches!(&refused, Err(OpError::Invalid(_))), "{refused:?}");
+    assert!(matches!(&refused, Err(ActorApiError::Invalid(_))), "{refused:?}");
 }
 
 /// Scenario: Failure and uncertain commit: a claim of the timer that is abandoned is recovered by the core under the

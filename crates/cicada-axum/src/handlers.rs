@@ -567,7 +567,7 @@ pub(crate) async fn put_watch(State(api): Shared, req: Request) -> Response {
             .await?
             .ok_or_else(|| ApiProblem::bad_request(r#"A watch needs a body: {"target": ..., "watcher": ...}"#))?;
         let view = WatchView { target: body.target.clone(), watcher: body.watcher.clone() };
-        match api.system.watch(&body.target, &body.watcher).await? {
+        match api.system.set_watch(&body.target, &body.watcher).await? {
             WatchResult::Created => Ok(json(StatusCode::CREATED, &view)),
             WatchResult::Exists => Ok(json(StatusCode::OK, &view)),
             WatchResult::NoSuchType => Err(no_such_type(&body.watcher).into()),

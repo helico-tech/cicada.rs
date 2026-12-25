@@ -19,8 +19,8 @@ use crate::address::{ActorAddress, TypeName};
 use crate::contract::Contract;
 use crate::runtime::executor::{Holder, MIN_GRANT};
 use crate::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, NodeConfig, NodeState, RegisterContractResult, RenewTurnResult, SourceError,
-    SourceTypes, TurnLease, TurnReport, TurnSource, Worker, WorkerConfig, WorkerError,
+    CompleteTurnResult, LeaseTurnsResult, NodeConfig, NodeState, RegisterContractResult, RenewTurnResult, SendReceipt,
+    SourceError, SourceTypes, TurnLease, TurnReport, TurnSource, Worker, WorkerConfig, WorkerError,
 };
 use crate::store::{Message, MessageId, MessageStatus, NodeId, OutcomeStatus, Store};
 
@@ -235,13 +235,14 @@ pub(super) fn worker(source: &Arc<Scripted>, events: &Events) -> Worker {
 
 /// Registers the counter's contract and creates the counters `ids`.
 pub(super) async fn setup(server: &ActorSystem, ids: &[&str]) {
-    server.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     for id in ids {
         server.create(&Counter::new(id), &CounterState::default()).await.unwrap();
     }
 }
 
-pub(super) async fn send(server: &ActorSystem, id: &str, message: CounterMsg) -> Message {
+pub(super) async fn send(server: &ActorSystem, id: &str, message: CounterMsg) -> SendReceipt {
     accepted(server.send(&Counter::new(id), message).await.unwrap())
 }
 
@@ -675,7 +676,8 @@ impl crate::Actor for BlockerActor {
 async fn stop_returns_while_non_yielding_work_runs_on_and_nothing_is_released_under_it() {
     let store = Store::memory();
     let server = ActorSystem::builder(store.clone()).build();
-    server.register_contract(&contract_of::<BlockerActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&contract_of::<BlockerActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let blocker = Blocker { id: "b".into() };
     server.create(&blocker, &crate::NoState {}).await.unwrap();
     let m = accepted(server.send(&blocker, BlockerMsg::Block { millis: 2_000 }).await.unwrap());
@@ -713,7 +715,8 @@ async fn a_cancelled_completion_after_a_shutdown_stays_within_the_confirmed_leas
     let server = ActorSystem::builder(store.clone())
         .config(NodeConfig { lease_ttl: Duration::from_millis(1_500), ..NodeConfig::default() })
         .build();
-    server.register_contract(&contract_of::<BlockerActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&contract_of::<BlockerActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let blocker = Blocker { id: "b".into() };
     server.create(&blocker, &crate::NoState {}).await.unwrap();
     let m = accepted(server.send(&blocker, BlockerMsg::Block { millis: 1_200 }).await.unwrap());
@@ -758,7 +761,8 @@ async fn work_that_outlives_the_cancel_timeout_is_no_longer_renewed_and_its_leas
         .config(NodeConfig { lease_ttl: Duration::from_millis(600), ..NodeConfig::default() })
         .build();
     let contract = contract_of::<BlockerActor>().unwrap();
-    server.register_contract(&contract).await.unwrap();
+    let registered = server.register_contract(&contract).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let blocker = Blocker { id: "b".into() };
     server.create(&blocker, &crate::NoState {}).await.unwrap();
     // Blocked for more than four TTLs, ignoring cancellation.
@@ -851,7 +855,8 @@ impl crate::Actor for ClockActor {
 async fn a_handlers_now_is_the_claim_and_current_time_counts_from_the_worker_lease_request() {
     let store = virtual_store();
     let server = server(&store, "server", TTL);
-    server.register_contract(&contract_of::<ClockActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&contract_of::<ClockActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let clock = Clock { id: "c".into() };
     server.create(&clock, &ClockState::default()).await.unwrap();
     accepted(server.send(&clock, ClockMsg::Read { millis: 2_000 }).await.unwrap());

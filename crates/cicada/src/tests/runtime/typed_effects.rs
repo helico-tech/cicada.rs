@@ -330,7 +330,7 @@ async fn a_ref_that_declares_a_field_and_writes_none_fails_at_the_call() {
     let outcome = test.outcome(&make).await.unwrap();
     assert_eq!(outcome.status, OutcomeStatus::Done, "{:?}", outcome.error);
     match test.system().create(&SkipEmpty { name: String::new() }, &NoState {}).await {
-        Err(crate::OpError::Invalid(e)) => assert!(e.contains("skips its field name"), "{e}"),
+        Err(crate::ActorApiError::Invalid(e)) => assert!(e.contains("skips its field name"), "{e}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(test.system().get_actor(&parse("skip-empty/_")).await.unwrap(), None);

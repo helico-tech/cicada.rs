@@ -207,6 +207,15 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada` — A send that is refused is an error: `system.send(&counter, msg).await?` stops when the actor
+  does not exist, and says which one and what to do. It used to give `Ok(SendResult::NoSuchInstance)`, so the line looked
+  finished and did nothing. `ActorSystem::send`, `send_with` and `send_to` return a `SendReceipt`, `create`,
+  `create_with` and `watch` a `bool`, and all of them an `ActorApiError`, as over HTTP. Lines that only use `?` stay as
+  they are, but **a refusal that went unseen now stops your code**. In place of `SendResult::Accepted(m)` use the
+  receipt, in place of `CreateActorResult::Created` and `WatchResult::Created` `true`, and for an absent actor match
+  `Err(ActorApiError::NoSuchInstance(_))`. The raw `send_message` and `create_actor` stay, `set_watch` is the raw
+  `watch`, and the compiler warns when their answer is ignored. `TestActors::create` returns a `bool`
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-app` — `run` and `signal` are built-in commands. A command of your own with one of these names, in
   `App::command`, makes the binary exit with code 2 on every command line: give it another name, such as `launch`
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).

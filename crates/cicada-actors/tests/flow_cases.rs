@@ -920,7 +920,8 @@ async fn run(file: &File, case: &Value) -> Result<(), String> {
     for (name, messages) in TYPES.iter().filter(|(name, _)| *name != CaseFlow::TYPE) {
         let messages: Map<String, Value> = messages.iter().map(|name| ((*name).to_owned(), json!({}))).collect();
         let contract = Contract::from_json(&json!({"type": name, "state": {}, "messages": messages})).unwrap();
-        types.register_contract(&contract).await.unwrap();
+        let registered = types.register_contract(&contract).await.unwrap();
+        assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     }
     let source = Arc::new(OneTurn { types, lease: Mutex::new(Some(lease)), report: Mutex::default() });
     let world = Arc::new(Mutex::new(World { script: calls, made: Vec::new() }));

@@ -13,6 +13,12 @@ Refined on 2026-12-24: the calls on actors (`create_actor_with`, `send_message`,
 implements `ActorCalls`, and code that only calls actors, such as `FlowRun::start` and `Permits::ensure`, takes a
 `&dyn ActorCalls`. Hooks still get an `Arc<dyn ActorApi>`. `ActorApiError` has the kind `TimedOut`, for waits built on
 these calls.
+Refined on 2026-12-25 (task K07): the typed `create`, `create_with`, `send`, `send_with` and `send_to` of `ActorSystem`,
+and its `watch`, go through `ActorCalls`: they return `bool` and `SendReceipt`, and every refusal is an `ActorApiError`
+whose text names the actor, and what to do where there is a cure. `?` on the old `Ok(SendResult::NoSuchInstance)` hid a
+send that did nothing. The raw `create_actor…` and `send_message…` keep their result enums, for the HTTP layer and for
+code that must tell the refusals apart; the raw watch is `set_watch`. These enums are `#[must_use]`. The answers over
+HTTP do not change.
 
 ## Context
 

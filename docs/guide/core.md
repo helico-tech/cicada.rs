@@ -176,8 +176,26 @@ There are two ways an actor comes into being:
 | First state | The same for every actor of the type | Any state, such as the customer of an order |
 | Parent, [pin](#pin-an-actor-to-an-executor), [labels](#label-an-actor) | None | As you give them |
 
-Without `create_on_send` a message to an actor that does not exist is refused: `send` returns
-`SendResult::NoSuchInstance`, and a turn that sends one fails and commits nothing.
+Without `create_on_send` a message to an actor that does not exist is refused: `system.send(..).await?` stops with an
+error that names the actor, and a turn that sends one fails and commits nothing. Where an absent actor is no fault,
+match on the variant ([all kinds of refusals](#the-actor-api-of-start-up-code)):
+
+<!-- doctest
+# async fn example(system: &cicada::ActorSystem) -> anyhow::Result<()> {
+@@9
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::ActorApiError;
+use cicada_examples::sync::{Reports, ReportsMsg};
+
+let reports = Reports { tenant: "acme".into() };
+match system.send(&reports, ReportsMsg::SyncFinished { imported: 5 }).await {
+    Ok(receipt) => println!("sent as {}", receipt.id),
+    Err(ActorApiError::NoSuchInstance(_)) => println!("the tenant is gone"),
+    Err(e) => return Err(e.into()),
+}
+```
 
 With it ([ADR 0118](../adr/0118-a-message-can-create-its-actor.md)):
 
@@ -413,8 +431,10 @@ Two traits hold the calls that work the same on a node and over HTTP
 | `store_node()` | `Some(ActorSystem)` on a node on the store, otherwise `None` |
 
 The typed `create`, `create_with`, `send`, `send_with` and `delete` are methods of `dyn ActorCalls` and `dyn ActorApi`
-themselves, so an `Arc<dyn ActorApi>` needs no import. On the struct, `ActorSystem`'s own methods win and still return
-`CreateActorResult`, `SendResult` and `DeleteResult`; through the traits they return `bool` and `SendReceipt`:
+themselves, so an `Arc<dyn ActorApi>` needs no import. The `create`, `send` and `watch` of `ActorSystem` itself give the
+same results. Its raw calls, `create_actor`, `send_message` and `set_watch`, give each refusal as a value instead, in a
+`CreateActorResult`, `SendResult` or `WatchResult`: use them to tell an unknown message type, a payload that does not
+match and a repeated id apart.
 
 <!-- doctest
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -464,7 +484,7 @@ for it, for at most the time you give:
 
 <!-- doctest
 # async fn example(system: &cicada::ActorSystem) -> anyhow::Result<()> {
-@@21
+@@20
 # let _ = runs;
 # Ok(()) }
 -->
@@ -472,7 +492,7 @@ for it, for at most the time you give:
 use std::time::Duration;
 
 use cicada::store::OutcomeStatus;
-use cicada::{ActorApiError, ActorCalls};
+use cicada::ActorApiError;
 use cicada_examples::sync::{Reports, ReportsMsg, ReportsState};
 
 let reports = Reports { tenant: "acme".into() };
@@ -485,8 +505,7 @@ match system.send_and_wait(&reports, ReportsMsg::SyncFinished { imported: 5 }, p
 }
 
 // In two steps, which keeps the id.
-let calls: &dyn ActorCalls = system;
-let sent = calls.send(&reports, ReportsMsg::SyncFinished { imported: 7 }).await?;
+let sent = system.send(&reports, ReportsMsg::SyncFinished { imported: 7 }).await?;
 let outcome = system.wait_outcome(&sent.id, patience).await?; // None: there is no record
 let seen = |s: ReportsState| (s.runs.len() >= 2).then_some(s.runs);
 let runs = system.wait_state(&reports, patience, seen).await?;
@@ -558,9 +577,9 @@ claiming or changing its counters; it waits indefinitely if that owner never ret
 executing worker's id on a worker, including over HTTP, and never the server's id. Duplicate ids can run the actor on
 different machines, one lease at a time; a pin is not authentication or a fence for outside effects.
 
-A pin is non-blank, at most 200 characters and NUL-free. Invalid options return `OpError::Invalid` from the system
-or `TurnError::Invalid` at a turn call. Repeated creates leave an existing actor's state, parent and pin untouched;
-`Exists` holds its snapshot. Creates of one address in one turn must agree on pin and child status. A child never
+A pin is non-blank, at most 200 characters and NUL-free. Invalid options return `ActorApiError::Invalid` from the
+system or `TurnError::Invalid` at a turn call. Repeated creates leave an existing actor's state, parent and pin
+untouched, and return `false`. Creates of one address in one turn must agree on pin and child status. A child never
 inherits a pin. To move an actor, [delete and recreate](#control-effects) it as a new life; deletion removes its
 mailbox and descendants. The raw variants are `create_actor_with` / `create_actor_checked_with` outside a turn and
 `create_raw_with` / `create_child_raw_with` inside. The ready-made supervisor and event create protocols have no
@@ -600,7 +619,7 @@ assert_eq!(actor.labels["repo"], "monorepo");
   independent create, and a create outside a turn, inherit nothing.
 - **Bounds.** A name matches `[a-z][a-z0-9._-]*`, the rule of a type name, at most 100 characters. A value has 1 to 100
   characters and no control character. An actor has at most 16 (`cicada::runtime::limits::MAX_LABELS`), inherited ones
-  included. A bad label fails the call, `TurnError::Invalid` in a turn and `OpError::Invalid` outside one, and nothing
+  included. A bad label fails the call, `TurnError::Invalid` in a turn and `ActorApiError::Invalid` outside one, and nothing
   is created. A child whose own and inherited labels are more than 16 makes the commit rejected, so the turn fails.
 - **Fixed for a life.** An actor that exists keeps its labels on a later create, as it keeps its pin: keep a changing
   fact in state. Creates of one address in one turn must agree on their labels. A delete and create starts a new life

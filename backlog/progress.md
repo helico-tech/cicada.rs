@@ -609,3 +609,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   broken answer or none; one such answer had made two gates red.
 - 2026-12-25, gate with E2E on `2cb8f492` (F09, F02, T06, S01, T08): green, all full checks, and E2E 114 passed, 0 failed,
   in 24 minutes with three builders beside it.
+- 2026-12-25, K07. **BREAKING.** A typed `send`, `create` or `watch` on `ActorSystem` that is refused is an error
+  (`ActorApiError`) that names the actor and the cure, so `?` is enough; before, a message to an absent actor was an
+  `Ok` that was easy to miss. The raw calls keep their result enums, now `#[must_use]`.

@@ -1388,7 +1388,8 @@ mod worker_tests {
     #[tokio::test(start_paused = true)]
     async fn a_conflicting_contract_fails_the_start_with_its_diagnostics() {
         let fake = Fake::new();
-        fake.system.register_contract(&contract_of::<OtherTickActor>().unwrap()).await.unwrap();
+        let registered = fake.system.register_contract(&contract_of::<OtherTickActor>().unwrap()).await.unwrap();
+        assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
         let fake = Arc::new(fake);
         let error = http_worker(parts(), settings(), fake.clone(), api_of(), never()).await.unwrap_err();
         assert_eq!(error.exit_code(), 1);
@@ -1603,10 +1604,7 @@ mod worker_tests {
             }
             let gated = Gated { id: "g".into() };
             self.system.create(&gated, &NoState {}).await.unwrap();
-            match self.system.send(&gated, GatedMsg::Wait).await.unwrap() {
-                cicada::SendResult::Accepted(m) => m.id,
-                other => panic!("not accepted: {other:?}"),
-            }
+            self.system.send(&gated, GatedMsg::Wait).await.unwrap().id
         }
 
         async fn finished(&self, id: &MessageId) -> Option<cicada::store::OutcomeStatus> {

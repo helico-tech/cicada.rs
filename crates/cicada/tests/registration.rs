@@ -11,10 +11,10 @@ use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_SCHEMA_DEPTH;
-use cicada::runtime::{CreateActorResult, NodeState, RegisterContractResult, RegisteredType};
+use cicada::runtime::{NodeState, RegisterContractResult, RegisteredType};
 use cicada::store::{MessageStatus, PostgresOptions, RemoveTypeResult, SqliteOptions, TypeDef};
 use cicada::testing::TestActors;
-use cicada::{ActorChange, SendResult, StartProblem, Store, TypeName};
+use cicada::{ActorChange, StartProblem, Store, TypeName};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -153,9 +153,7 @@ async fn an_unstarted_system_without_handlers_registers_a_generated_contract() {
 
     // A send-only system accepts the counter's messages and leaves them for a host.
     system.create(&counter(), &CounterState::default()).await.unwrap();
-    let SendResult::Accepted(message) = system.send(&counter(), CounterMsg::Add { n: 2 }).await.unwrap() else {
-        panic!("the send is accepted")
-    };
+    let message = system.send(&counter(), CounterMsg::Add { n: 2 }).await.unwrap();
     assert_eq!(system.run_due_turns(10).await.unwrap(), 0);
     assert!(matches!(system.status(&message.id).await.unwrap(), Some(MessageStatus::Pending(_))));
 }
@@ -314,7 +312,7 @@ async fn a_local_host_started_later_accepts_the_same_contract_and_refuses_anothe
 async fn a_test_node_registers_a_type_it_does_not_host_and_runs_no_turn_of_it() {
     let test = TestActors::builder().register::<CounterActor>().build().await.unwrap();
     assert!(test.system().hosted_types().is_empty());
-    assert_eq!(test.create(&counter(), &CounterState::default()).await, CreateActorResult::Created);
+    assert!(test.create(&counter(), &CounterState::default()).await);
     test.send(&counter(), CounterMsg::Add { n: 3 }).await;
     assert_eq!(test.run_until_idle().await, 0, "no turn of a type the node does not host");
     assert_eq!(test.pending(&counter()).await.len(), 1);

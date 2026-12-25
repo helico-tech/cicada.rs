@@ -277,7 +277,7 @@ async fn an_inbox_without_its_expiry_is_deleted_and_the_call_fails() {
     assert!(inboxes(&test).await.is_empty(), "the inbox is deleted");
     assert!(desk(&test).await.asked.is_empty(), "the desk got nothing");
     let log = log.text();
-    assert!(log.contains("could not get its expiry") && log.contains("does not take \"expire\""), "{log}");
+    assert!(log.contains("could not get its expiry") && log.contains("does not accept 'expire' messages"), "{log}");
     assert!(log.contains("Deleted"), "{log}");
 }
 
@@ -376,7 +376,7 @@ async fn a_failing_target_send_is_a_tool_error_without_its_cause() {
     let absent = ask(&test, &tools, "lookup", json!({"desk": "absent"})).await;
     let text = "the tool lookup could not send its message to test.desk/absent; see the node's log";
     assert_eq!(absent, Err(ToolError::new(text)));
-    assert!(log.text().contains("the actor does not exist"), "{}", log.text());
+    assert!(log.text().contains("test.desk/absent does not exist"), "{}", log.text());
 
     let nul = ask(&test, &tools, "lookup", json!({"id": "a\u{0}b"})).await;
     let text = "the tool lookup could not send its message to test.desk/desk; see the node's log";

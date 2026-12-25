@@ -2867,7 +2867,8 @@ async fn an_ended_run_gives_back_a_place_for_the_ask_it_withdrew() {
     let test = one_place().await;
     let m1 = place_failed(&test, "p1").await;
     cancel_placer(&test, "p1").await;
-    test.system().retry_message(&m1.id).await.unwrap();
+    let copy = test.system().retry_message(&m1.id).await.unwrap();
+    assert!(matches!(copy, RetryResult::Accepted(_)), "{copy:?}");
     test.run_until_idle().await;
     assert_eq!(held(&test).await.next_grant, 2, "the copy was granted");
     assert!(holders(&test).await.is_empty());

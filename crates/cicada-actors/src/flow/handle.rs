@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use cicada::api::flows::{FlowRunStatus, FlowRunView};
 use cicada::runtime::wait::{self, Wait};
-use cicada::runtime::{ActorApiError, ActorCalls};
+use cicada::runtime::{ActorApiError, ActorCalls, SendReceipt};
 use cicada::store::MessageId;
 use cicada::time::Timestamp;
 use cicada::{ActorAddress, ActorRef};
@@ -131,7 +131,7 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// turn, runs its cleanup, [`Flow::on_cancel`], and is cancelled when that succeeded: [`Self::result`] waits for
     /// that. A run that ended first keeps its end, so the result can still be done or failed.
     pub async fn cancel(&self) -> Result<(), ActorApiError> {
-        self.api.send(&self.run, FlowMsg::Cancel).await?;
+        self.send(FlowMsg::Cancel).await?;
         Ok(())
     }
 
@@ -190,7 +190,7 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
         if let Some(refusal) = seen.retry_refusal {
             return Err(ActorApiError::Invalid(refusal));
         }
-        self.api.send(&self.run, FlowMsg::Retry).await?;
+        self.send(FlowMsg::Retry).await?;
         *self.retried.lock().unwrap() = Some((seen.retries, seen.ended_at));
         Ok(())
     }
@@ -209,7 +209,18 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// ([`SendOptions::id`](cicada::SendOptions::id)): the store takes one message per id.
     pub async fn signal<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> Result<MessageId, ActorApiError> {
         let signal = FlowMsg::signal(name, value).map_err(|e| ActorApiError::Invalid(e.to_string()))?;
-        Ok(self.api.send(&self.run, signal).await?.id)
+        Ok(self.send(signal).await?.id)
+    }
+
+    /// Sends the run `message`. The error of a missing run says no more than that: the cure that a send names, to create
+    /// the actor, is none for a run.
+    async fn send(&self, message: FlowMsg) -> Result<SendReceipt, ActorApiError> {
+        self.api.send(&self.run, message).await.map_err(|e| match (e, self.address()) {
+            (ActorApiError::NoSuchInstance(_), Ok(run)) => {
+                ActorApiError::NoSuchInstance(format!("{run} does not exist"))
+            }
+            (e, _) => e,
+        })
     }
 
     /// Whether the end that was `seen` is the one that this handle, or a clone of it, sent a retry for.

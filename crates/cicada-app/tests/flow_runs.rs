@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::projection::{Projection, Rows, SourceActor};
+use cicada::runtime::{CreateActorResult, RegisterContractResult};
 use cicada::store::SqliteOptions;
 use cicada::{ActorSystem, Store, TypeName};
 use cicada_actors::{Flow, FlowActor, FlowRun, FlowRuns, Step};
@@ -45,9 +46,11 @@ fn capture() -> (Out, tracing::subscriber::DefaultGuard) {
 async fn register_onboarding(node: &ActorSystem) -> anyhow::Result<()> {
     let messages = BTreeMap::from([("Continue".to_owned(), json!({"type": "object"}))]);
     let contract = Contract::new(TypeName::parse("flows.onboarding")?, json!({"type": "object"}), messages);
-    node.register_contract(&contract).await?;
+    let registered = node.register_contract(&contract).await?;
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let run = ActorAddress::parse("flows.onboarding/u1")?;
-    node.create_actor(&run, json!({"input": null, "status": "running"})).await?;
+    let created = node.create_actor(&run, json!({"input": null, "status": "running"})).await?;
+    assert_eq!(created, CreateActorResult::Created);
     Ok(())
 }
 

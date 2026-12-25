@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use cicada::prelude::*;
+use cicada::runtime::CreateActorResult;
 use cicada::store::{DeleteResult, Message, MessageStatus, OutcomeStatus};
 use cicada::testing::TestActors;
 use cicada::turn::TurnError;
@@ -205,7 +206,8 @@ async fn an_independent_actor_is_created() {
     assert_eq!(parent_of(&test, &item("solo")).await, None, "a create in a turn");
     assert_eq!(parent_of(&test, &batch("b1")).await, None, "a create from outside a turn");
     assert!(children_of(&test, &batch("b1")).await.is_empty());
-    test.system().create_actor(&address(&item("put")), json!({})).await.unwrap();
+    let put = test.system().create_actor(&address(&item("put")), json!({})).await.unwrap();
+    assert_eq!(put, CreateActorResult::Created);
     assert_eq!(parent_of(&test, &item("put")).await, None, "a create of the API");
 }
 

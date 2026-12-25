@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::store::NodeId;
-use cicada::{CreateActorResult, OpError, SendResult, Store};
+use cicada::{ActorApiError, Store};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -606,10 +606,8 @@ pub async fn create_run(system: &ActorSystem, host: &ProcessHost, key: &str) -> 
     }
     let run = Run { key: key.to_owned() };
     let options = CreateOptions::new().pinned_to(host.node_id().clone());
-    match system.create_with(&run, &RunState::new(host.epoch()), options).await.map_err(|e| e.to_string())? {
-        CreateActorResult::Created => {}
-        CreateActorResult::Exists(_) => return Err(format!("The run '{key}' exists; a new run needs a new key")),
-        other => return Err(format!("The run '{key}' was not created: {other:?}")),
+    if !system.create_with(&run, &RunState::new(host.epoch()), options).await.map_err(|e| e.to_string())? {
+        return Err(format!("The run '{key}' exists; a new run needs a new key"));
     }
     let address = run.address().map_err(|e| e.to_string())?;
     let snapshot = system.get_actor(&address).await.map_err(|e| e.to_string())?;
@@ -621,16 +619,18 @@ pub async fn create_run(system: &ActorSystem, host: &ProcessHost, key: &str) -> 
 
 /// Sends `Refresh` to every run pinned to `node`, paging through the type; returns how many. Run at host startup: a
 /// run of an earlier host process that was not terminal shows [`Observed::NeedsReconciliation`] once refreshed.
-pub async fn reconcile(system: &ActorSystem, node: &NodeId) -> Result<usize, OpError> {
+pub async fn reconcile(system: &ActorSystem, node: &NodeId) -> Result<usize, ActorApiError> {
     let prefix = format!("{}/", Run::TYPE);
     let (mut cursor, mut sent) = (None, 0);
     loop {
         let page = system.list_actors_with_state(&prefix, cursor.as_ref(), 100).await?;
         for snapshot in page.items.into_iter().filter(|s| s.pinned_to.as_ref() == Some(node)) {
             let run = Run { key: snapshot.address.name() };
-            // A run deleted since the listing has nothing to refresh.
-            if let SendResult::Accepted(_) = system.send(&run, RunMsg::Refresh).await? {
-                sent += 1;
+            match system.send(&run, RunMsg::Refresh).await {
+                Ok(_) => sent += 1,
+                // A run deleted since the listing has nothing to refresh.
+                Err(ActorApiError::NoSuchInstance(_)) => {}
+                Err(e) => return Err(e),
             }
         }
         match page.next {
@@ -659,10 +659,10 @@ pub trait ObservationSink: Send + Sync + 'static {
 impl ObservationSink for ActorSystem {
     fn deliver<'a>(&'a self, run: &'a Run, id: MessageId, message: RunMsg) -> BoxFuture<'a, Result<Delivered, String>> {
         Box::pin(async move {
-            match self.send_with(run, message, SendOptions::new().id(id)).await.map_err(|e| e.to_string())? {
-                SendResult::Accepted(_) | SendResult::Duplicate(_) => Ok(Delivered::Accepted),
-                SendResult::NoSuchInstance => Ok(Delivered::Absent),
-                refused => Err(format!("The observation was refused: {refused:?}")),
+            match self.send_with(run, message, SendOptions::new().id(id)).await {
+                Ok(_) => Ok(Delivered::Accepted),
+                Err(ActorApiError::NoSuchInstance(_)) => Ok(Delivered::Absent),
+                Err(e) => Err(e.to_string()),
             }
         })
     }

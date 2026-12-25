@@ -10,7 +10,7 @@ use super::common::*;
 use crate::actor::contract_of;
 use crate::address::{ActorAddress, TypeName};
 use crate::prelude::*;
-use crate::runtime::{LeaseTurnsResult, NodeConfig, TurnLease};
+use crate::runtime::{LeaseTurnsResult, NodeConfig, RegisterContractResult, TurnLease};
 use crate::store::{Backend, CommitRequest, CommitResult, Message, MessageStatus, NodeId, StoreError, StoreResult};
 use crate::testing::claim_and_abandon;
 use crate::{ActorSystem, Failed, FailureCause, Stopped, Store, WatchTarget};
@@ -74,7 +74,8 @@ pub(super) fn worker() -> NodeId {
 async fn server(store: impl IntoStore, limit: Option<u32>, events: &Events) -> ActorSystem {
     let config = NodeConfig { max_lost_claims: limit, ..node_config("server") };
     let system = node(store, "server").config(config).observe(Recorder::new(events)).build();
-    system.register_contract(&contract_of::<JobActor>().unwrap()).await.unwrap();
+    let registered = system.register_contract(&contract_of::<JobActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     system
 }
 
@@ -88,7 +89,7 @@ pub(super) async fn job_with_lost_claims(
     options: SendOptions,
 ) -> Message {
     system.create(&job(id), &JobState::default()).await.unwrap();
-    let m = accepted(system.send_with(&job(id), JobMsg::Run, options).await.unwrap());
+    let m = sent(system, &job(id), JobMsg::Run, options).await;
     for _ in 0..lost {
         assert_eq!(claim_and_abandon(memory, &types(), LEASE, 1).await.unwrap().len(), 1);
         sleep(LEASE + Duration::from_secs(1)).await;
@@ -128,7 +129,7 @@ async fn a_mixed_batch_returns_only_the_runnable_message_and_fails_the_one_at_th
         system.watch(&WatchTarget::from(addr(&job("limited"))), &addr(&job(watcher))).await.unwrap();
     }
     system.create(&job("runnable"), &JobState::default()).await.unwrap();
-    let runnable = accepted(system.send(&job("runnable"), JobMsg::Run).await.unwrap());
+    let runnable = sent(&system, &job("runnable"), JobMsg::Run, SendOptions::new()).await;
 
     let leases = lease(&system).await;
 

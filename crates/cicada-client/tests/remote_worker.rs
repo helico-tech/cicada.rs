@@ -297,7 +297,8 @@ async fn setup(first_store: Store, second_store: Store, peer_ttl: Duration) -> S
         .build();
     let second =
         ActorSystem::builder(second_store).config(NodeConfig { lease_ttl: peer_ttl, ..NodeConfig::default() }).build();
-    first.register_contract(&contract_of::<LedgerActor>().unwrap()).await.unwrap();
+    let registered = first.register_contract(&contract_of::<LedgerActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let balancer = Arc::new(Balancer {
         first: actor_api(first.clone()),
         second: actor_api(second.clone()),
@@ -334,10 +335,7 @@ async fn ledger(system: &ActorSystem, id: &str) {
 }
 
 async fn send(system: &ActorSystem, id: &str, message: LedgerMsg) -> MessageId {
-    match system.send(&Ledger { id: id.into() }, message).await.unwrap() {
-        cicada::SendResult::Accepted(m) => m.id,
-        other => panic!("not accepted: {other:?}"),
-    }
+    system.send(&Ledger { id: id.into() }, message).await.unwrap().id
 }
 
 async fn total(system: &ActorSystem, id: &str) -> i64 {
@@ -427,10 +425,7 @@ async fn a_type_hosted_by_a_worker_over_http_retries_by_its_own_policy() {
     let s = setup(store.clone(), store, Duration::from_secs(2)).await;
     let mailer = Mailer { id: "a".into() };
     s.first.create(&mailer, &NoState {}).await.unwrap();
-    let sent = async |options| match s.first.send_with(&mailer, MailerMsg::Welcome, options).await.unwrap() {
-        cicada::SendResult::Accepted(m) => m.id,
-        other => panic!("not accepted: {other:?}"),
-    };
+    let sent = async |options| s.first.send_with(&mailer, MailerMsg::Welcome, options).await.unwrap().id;
     let reports = || -> Vec<Value> {
         s.balancer.bodies("/leases/complete").into_iter().map(|mut body| body["report"].take()).collect()
     };

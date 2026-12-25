@@ -11,10 +11,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post as post_route;
+use cicada::ActorSystem;
 use cicada::api::problem_types as pt;
 use cicada::runtime::NodeConfig;
 use cicada::store::NodeId;
-use cicada::{ActorSystem, SendResult};
 use cicada_axum::{PROBLEM_JSON, actor_api, actor_health};
 use common::*;
 use tokio::time::Instant;
@@ -49,8 +49,8 @@ async fn the_system_is_the_in_process_sdk_next_to_the_api() {
     async fn bump(State(system): State<ActorSystem>, Path(id): Path<String>) -> Response {
         // Service code sends without the HTTP hop.
         match system.send(&Counter { id }, CounterMsg::Add { n: 10 }).await {
-            Ok(SendResult::Accepted(_)) => "ok".into_response(),
-            other => format!("{other:?}").into_response(),
+            Ok(_) => "ok".into_response(),
+            Err(e) => e.to_string().into_response(),
         }
     }
     let app =
@@ -58,10 +58,7 @@ async fn the_system_is_the_in_process_sdk_next_to_the_api() {
 
     assert_eq!(get_json(&app, "/health").await["node"], "node-x");
     system.create(&Counter { id: "a".into() }, &CounterState::default()).await.unwrap();
-    assert!(matches!(
-        system.send(&Counter { id: "a".into() }, CounterMsg::Add { n: 2 }).await,
-        Ok(SendResult::Accepted(_))
-    ));
+    system.send(&Counter { id: "a".into() }, CounterMsg::Add { n: 2 }).await.unwrap();
     assert_eq!(post(&app, "/bump/a", "").await.text, "ok");
     eventually(async || get_json(&app, "/actors/counter/a").await["version"] == 2).await;
     assert_eq!(get_json(&app, "/actors/counter/a").await["state"]["total"], 12);

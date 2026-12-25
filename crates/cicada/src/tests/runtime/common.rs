@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use crate::prelude::*;
-use crate::runtime::{ActorSystemBuilder, NodeConfig, SendResult};
+use crate::runtime::{ActorSystemBuilder, NodeConfig, SendReceipt, SendResult};
 use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
 use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
@@ -297,12 +297,29 @@ pub fn addr<R: ActorRef>(r: &R) -> ActorAddress {
     r.address().unwrap()
 }
 
-/// The accepted message of a send result.
-pub fn accepted(result: SendResult) -> Message {
+/// The receipt of a send that is not a duplicate.
+pub fn accepted(receipt: SendReceipt) -> SendReceipt {
+    assert!(!receipt.duplicate, "{receipt:?}");
+    receipt
+}
+
+/// The accepted message of a raw send.
+pub fn accepted_raw(result: SendResult) -> Message {
     match result {
         SendResult::Accepted(m) => m,
         other => panic!("send refused: {other:?}"),
     }
+}
+
+/// Sends `message` with the raw call, which gives the whole message.
+pub async fn sent<R: ActorRef>(
+    system: &ActorSystem,
+    to: &R,
+    message: impl Into<R::Message>,
+    options: SendOptions,
+) -> Message {
+    let encoded = crate::message::encode(&message.into()).unwrap();
+    accepted_raw(system.send_message(&addr(to), &encoded.message_type, encoded.payload, options).await.unwrap())
 }
 
 /// Enqueues directly into the store, as a node that does not host the type would.

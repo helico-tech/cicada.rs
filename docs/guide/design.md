@@ -161,7 +161,7 @@ For the session:
 | Any | Other `Ack` | No change |
 
 Distinguish submission validation from application refusal. Cicada refuses NUL in a payload and values deeper than
-64 nested arrays/objects at send time: `ActorSystem` returns `OpError::Invalid`, a turn returns `TurnError::Invalid`,
+64 nested arrays/objects at send time: `ActorSystem::send` returns `ActorApiError::Invalid`, a turn returns `TurnError::Invalid`,
 and the receiver gets nothing and sends no reply. The session's 1024-byte application limit instead produces
 `Rejected { reason: InvalidBody, .. }`. See [value limits](core.md#how-deep-a-value-can-be).
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
-use cicada::runtime::RegisterContractResult;
+use cicada::runtime::{CreateActorResult, RegisterContractResult};
 use cicada::{Store, time};
 use cicada_actors::JournalEntry;
 use cicada_actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus};
@@ -215,7 +215,8 @@ async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_js
     let manage = ActorSystem::builder(store.clone()).build();
     assert!(matches!(manage.register_contract(&old).await.unwrap(), RegisterContractResult::Registered(_)));
     let old_run = bob().address().unwrap();
-    manage.create_actor(&old_run, saved.clone()).await.unwrap();
+    let created = manage.create_actor(&old_run, saved.clone()).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     let decoded: State = serde_json::from_value(saved).unwrap();
     assert_eq!(decoded.result::<String>("create-account").unwrap().unwrap(), "acc-1", "the old state decodes");
 

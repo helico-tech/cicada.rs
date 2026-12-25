@@ -14,14 +14,13 @@ use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::{
-    CompleteTurnResult, LeaseTurnsResult, NodeConfig, NodeState, RegisterContractResult, RenewTurnResult, TurnReport,
-    WorkerConfig,
+    CompleteTurnResult, LeaseTurnsResult, NodeConfig, NodeState, RegisterContractResult, RenewTurnResult, SendReceipt,
+    TurnReport, WorkerConfig,
 };
 use cicada::store::{MessageId, NodeId, OutcomeStatus, StoreError};
 use cicada::testing::{TokioClock, default_start};
 use cicada::{
-    OpError, SendResult, SourceError, SourceTypes, StartError, StartProblem, Store, TurnSource, TypeName, Worker,
-    WorkerError,
+    OpError, SourceError, SourceTypes, StartError, StartProblem, Store, TurnSource, TypeName, Worker, WorkerError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -135,11 +134,10 @@ fn config(concurrency: usize) -> WorkerConfig {
     }
 }
 
-async fn send(system: &ActorSystem, id: &str, message: CounterMsg) -> cicada::store::Message {
-    match system.send(&counter(id), message).await.unwrap() {
-        SendResult::Accepted(m) => m,
-        other => panic!("expected Accepted, got {other:?}"),
-    }
+async fn send(system: &ActorSystem, id: &str, message: CounterMsg) -> SendReceipt {
+    let receipt = system.send(&counter(id), message).await.unwrap();
+    assert!(!receipt.duplicate, "{receipt:?}");
+    receipt
 }
 
 async fn total(system: &ActorSystem, id: &str) -> i64 {
@@ -255,7 +253,8 @@ fn worker(probe: &Arc<Probe>, concurrency: usize) -> Worker {
 
 /// Registers the counter's contract on `server` and creates the counters `ids`.
 async fn setup(server: &ActorSystem, ids: &[&str]) {
-    server.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&contract_of::<CounterActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     for id in ids {
         server.create(&counter(id), &CounterState::default()).await.unwrap();
     }
@@ -339,7 +338,8 @@ async fn a_worker_registers_its_contract_leases_and_runs_the_unchanged_handler_t
 async fn a_conflicting_contract_fails_initialization_with_the_existing_conflict_fields() {
     let store = store();
     let server = server(&store);
-    server.register_contract(&contract_of::<OtherActor>().unwrap()).await.unwrap();
+    let registered = server.register_contract(&contract_of::<OtherActor>().unwrap()).await.unwrap();
+    assert!(matches!(registered, RegisterContractResult::Registered(_)), "{registered:?}");
     let worker = Worker::builder(server.clone()).host(CounterActor(Arc::default())).build();
     let error = worker.initialize().await.unwrap_err();
     match error.problems.as_slice() {

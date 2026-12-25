@@ -19,7 +19,7 @@
 //!   this order: an oversized body, a full buffer, an exhausted sequence; nothing changes and nothing is retried. A
 //!   reply actor that no longer exists rejects the commit, as its type has no `create_on_send`: no frame is kept.
 //! - **NUL is refused before the session sees it.** Cicada refuses a NUL character in a payload when it is sent:
-//!   `ActorSystem::send` returns `OpError::Invalid` and `Turn::send` returns `TurnError::Invalid`, with no message
+//!   `ActorSystem::send` returns `ActorApiError::Invalid` and `Turn::send` returns `TurnError::Invalid`, with no message
 //!   queued and so no reply. Only a storable body longer than [`MAX_BODY_BYTES`] gets the session's
 //!   [`Refusal::InvalidBody`].
 //! - **A sent message is not an accepted frame.** Only the reply says the session accepted a body. A producer may send
@@ -36,7 +36,6 @@ pub mod bridge;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use cicada::SendResult;
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
 use serde::{Deserialize, Serialize};
@@ -301,10 +300,7 @@ pub async fn emit_and_wait(
 ) -> Result<Answer, String> {
     let id = MessageId::random();
     let emit = ProducerMsg::Emit { body: body.into() };
-    match system.send_with(producer, emit, SendOptions::new().id(id.clone())).await.map_err(|e| e.to_string())? {
-        SendResult::Accepted(_) => {}
-        refused => return Err(format!("The emit was refused: {refused:?}")),
-    }
+    system.send_with(producer, emit, SendOptions::new().id(id.clone())).await.map_err(|e| e.to_string())?;
     let wait = async {
         loop {
             tokio::time::sleep(poll).await;

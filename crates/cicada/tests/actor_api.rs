@@ -222,6 +222,130 @@ async fn refusals_of_the_request_are_invalid() {
     assert!(matches!(not_a_watcher, Err(ActorApiError::Invalid(_))), "{not_a_watcher:?}");
 }
 
+/// `CounterMsg` as another version of the type has it: `amount` is a text, and `Reset` is new.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum NewerCounterMsg {
+    Add { amount: String },
+    Reset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct NewerCounter {
+    id: String,
+}
+
+impl ActorRef for NewerCounter {
+    const TYPE: &'static str = "counter";
+    type Message = NewerCounterMsg;
+}
+
+/// `ActorSystem::send` itself, so that `system.send(..).await?` is enough: each text names the actor and the cure.
+#[tokio::test(start_paused = true)]
+async fn a_refused_send_of_the_system_is_an_error_that_names_the_actor_and_the_cure() {
+    async fn send<R: ActorRef>(system: &ActorSystem, to: &R, msg: R::Message) -> Result<(), ActorApiError> {
+        system.send(to, msg).await?;
+        Ok(())
+    }
+    let test = node().await;
+    let a = counter("a");
+
+    let absent = send(test.system(), &a, CounterMsg::Add { amount: 1 }).await.unwrap_err();
+    assert_eq!(
+        absent.to_string(),
+        "no such instance: counter/a does not exist: create it first, or let its type do that with \
+         `Actor::create_on_send`"
+    );
+
+    let empty = ActorSystem::builder(Store::memory()).build();
+    let unknown = send(&empty, &a, CounterMsg::Add { amount: 1 }).await.unwrap_err();
+    assert!(matches!(unknown, ActorApiError::NoSuchType(_)), "{unknown:?}");
+    assert_eq!(
+        unknown.to_string(),
+        "no such type: No registered type matches counter/a: first start a node or a worker that hosts 'counter'"
+    );
+
+    let newer = NewerCounter { id: "a".into() };
+    let cure = "build the sender and the host from the same version of the type";
+    let payload = send(test.system(), &newer, NewerCounterMsg::Add { amount: "two".into() }).await.unwrap_err();
+    assert!(matches!(payload, ActorApiError::Invalid(_)), "{payload:?}");
+    let text = payload.to_string();
+    let start = "invalid request: counter/a refused the message: Payload of 'Add' cannot be decoded: ";
+    assert!(text.starts_with(start) && text.ends_with(&format!(": {cure}")), "{text}");
+
+    let message = send(test.system(), &newer, NewerCounterMsg::Reset).await.unwrap_err();
+    assert!(matches!(message, ActorApiError::Invalid(_)), "{message:?}");
+    assert_eq!(
+        message.to_string(),
+        format!(
+            "invalid request: counter/a refused the message: The type counter does not accept 'Reset' messages: {cure}"
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_that_expects_an_absent_actor_matches_the_variant() {
+    let test = node().await;
+    test.create(&counter("here"), &CounterState::default()).await;
+    let mut absent = Vec::new();
+    for id in ["here", "gone"] {
+        match test.system().send(&counter(id), CounterMsg::Add { amount: 1 }).await {
+            Ok(receipt) => assert!(!receipt.duplicate),
+            Err(ActorApiError::NoSuchInstance(_)) => absent.push(id),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(absent, ["gone"]);
+}
+
+/// `ActorSystem::send_to`, a message of any family to an address: the receipt and the refusals of `send`.
+#[tokio::test(start_paused = true)]
+async fn a_send_to_an_address_gives_a_receipt_and_the_same_refusals() {
+    let test = node().await;
+    let system = test.system();
+    let to = address("counter/a");
+    let add = CounterMsg::Add { amount: 2 };
+    let absent = system.send_to(&to, &add, SendOptions::new()).await.unwrap_err();
+    assert!(matches!(&absent, ActorApiError::NoSuchInstance(why) if why.starts_with("counter/a ")), "{absent:?}");
+
+    test.create(&counter("a"), &CounterState::default()).await;
+    let first = system.send_to(&to, &add, with_id("m-1")).await.unwrap();
+    assert_eq!((first.id.as_str(), first.duplicate), ("m-1", false));
+    assert!(system.send_to(&to, &add, with_id("m-1")).await.unwrap().duplicate);
+    let taken = system.send_to(&address("counter/b"), &add, with_id("m-1")).await.unwrap_err();
+    let text = "counter/b refused the message: The id m-1 was already accepted for a 'Add' message to counter/a";
+    assert_eq!(taken, ActorApiError::Invalid(text.to_owned()));
+    let unknown = system.send_to(&to, &NewerCounterMsg::Reset, SendOptions::new()).await.unwrap_err();
+    assert!(matches!(&unknown, ActorApiError::Invalid(why) if why.contains("does not accept 'Reset'")), "{unknown:?}");
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, CounterState>(&counter("a")).await.total, 2, "delivered once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_create_or_watch_of_the_system_is_an_error_too() {
+    let test = node().await;
+    let system = test.system();
+    assert!(system.create(&counter("a"), &CounterState::default()).await.unwrap(), "created");
+    assert!(!system.create(&counter("a"), &CounterState::default()).await.unwrap(), "it existed");
+    let bad = system.create(&counter("b"), &json!({ "total": "many" })).await.unwrap_err();
+    let start = "invalid request: counter/b was not created: State cannot be decoded: ";
+    assert!(matches!(bad, ActorApiError::Invalid(_)) && bad.to_string().starts_with(start), "{bad}");
+    let empty = ActorSystem::builder(Store::memory()).build();
+    let unknown = empty.create(&counter("a"), &CounterState::default()).await.unwrap_err();
+    assert!(matches!(unknown, ActorApiError::NoSuchType(_)), "{unknown:?}");
+
+    let absent = system.watch(&WatchTarget::Every, &address("guard/g")).await.unwrap_err();
+    let unfit = system.watch(&WatchTarget::Every, &address("counter/a")).await.unwrap_err();
+    let start = "invalid request: The watcher counter/a is refused: counter cannot watch: ";
+    assert!(unfit.to_string().starts_with(start), "{unfit}");
+    assert_eq!(absent.to_string(), "no such instance: The watcher guard/g does not exist: create it first");
+    assert!(matches!(absent, ActorApiError::NoSuchInstance(_)), "{absent:?}");
+    let guard = Guard { id: "g".into() };
+    assert!(system.create(&guard, &NoState {}).await.unwrap());
+    assert!(system.watch(&WatchTarget::Every, &address("guard/g")).await.unwrap(), "new");
+    assert!(!system.watch(&WatchTarget::Every, &address("guard/g")).await.unwrap(), "stored already");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_watch_of_every_type_is_true_then_false() {
     let test = node().await;

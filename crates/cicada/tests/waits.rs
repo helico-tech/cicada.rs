@@ -95,7 +95,7 @@ async fn send_and_wait_on_an_absent_actor_is_no_such_instance_at_once() {
     let started = test.now();
     let absent = Counter { id: "absent".to_owned() };
     let error = test.system().send_and_wait(&absent, CounterMsg::Explode, HOUR).await.unwrap_err();
-    assert_eq!(error, ActorApiError::NoSuchInstance("counter/absent does not exist".to_owned()));
+    assert!(matches!(&error, ActorApiError::NoSuchInstance(why) if why.starts_with("counter/absent does not exist: ")));
     assert_eq!(test.now(), started);
 }
 

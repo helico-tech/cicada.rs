@@ -9,7 +9,7 @@ use std::time::Duration;
 use cicada::actor::contract_of;
 use cicada::contract::Contract;
 use cicada::prelude::*;
-use cicada::runtime::{LeaseTurnsResult, RegisterContractResult, WatchResult};
+use cicada::runtime::{CreateActorResult, LeaseTurnsResult, RegisterContractResult};
 use cicada::store::NodeId;
 use cicada::{Store, TypeName, WatchTarget};
 use cicada_actors::{DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, LetterPayload};
@@ -117,12 +117,14 @@ async fn as_0_16_left_it() -> (Store, ActorSystem, ActorSystem) {
     let workers = ActorSystem::builder(store.clone()).host(WorkActor).build();
     workers.initialize().await.unwrap();
     workers.create(&w(), &NoState {}).await.unwrap();
-    manage.create_actor(&at("cicada.dead-letters/_"), letters_of_underscore()).await.unwrap();
+    let created = manage.create_actor(&at("cicada.dead-letters/_"), letters_of_underscore()).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     let ops = json!({"letters": {"m-ops": letter_of_0_16(json!({"to": "ops"}), None)}});
-    manage.create_actor(&at("cicada.dead-letters/ops"), ops).await.unwrap();
-    assert_eq!(manage.watch(&WatchTarget::Every, &at("cicada.dead-letters/_")).await.unwrap(), WatchResult::Created);
+    let created = manage.create_actor(&at("cicada.dead-letters/ops"), ops).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
+    assert!(manage.watch(&WatchTarget::Every, &at("cicada.dead-letters/_")).await.unwrap());
     let worker_type = WatchTarget::parse("worker").unwrap();
-    assert_eq!(manage.watch(&worker_type, &at("cicada.dead-letters/ops")).await.unwrap(), WatchResult::Created);
+    assert!(manage.watch(&worker_type, &at("cicada.dead-letters/ops")).await.unwrap());
     manage.pause_mailbox(&at("cicada.dead-letters/ops")).await.unwrap();
     (store, manage, workers)
 }
@@ -191,7 +193,7 @@ async fn the_upgrade_keeps_every_letter_pause_and_watch_and_the_new_actors_recor
 
     let node = node_of_0_17(&store);
     node.initialize().await.unwrap();
-    let cicada::SendResult::Accepted(failed) = node.send(&w(), WorkMsg::Fail).await.unwrap() else { panic!() };
+    let failed = node.send(&w(), WorkMsg::Fail).await.unwrap();
     run(&node).await;
     assert!(letters(&node, "cicada.dead-letters/_").await.letters.contains_key(&failed.id), "a new failure");
     assert!(!letters(&node, "cicada.dead-letters/ops").await.letters.contains_key(&failed.id), "ops is paused");
@@ -222,9 +224,7 @@ async fn the_export_refuses_a_watched_a_busy_and_a_child_dead_letters_actor() {
     manage.unwatch(&on, &at("cicada.dead-letters/ops")).await.unwrap();
 
     let discard = DeadLettersMsg::Discard { message_id: id("m-ops") };
-    let cicada::SendResult::Accepted(m) = manage.send(&DeadLetters::named("ops"), discard).await.unwrap() else {
-        panic!()
-    };
+    let m = manage.send(&DeadLetters::named("ops"), discard).await.unwrap();
     assert!(matches!(export(&manage).await.unwrap_err(), UpgradeError::Busy(a) if a == at("cicada.dead-letters/ops")));
     manage.cancel(&m.id).await.unwrap();
     assert!(export(&manage).await.is_ok(), "idle again");
@@ -242,7 +242,8 @@ async fn the_export_refuses_a_watched_a_busy_and_a_child_dead_letters_actor() {
 async fn the_reset_refuses_an_incomplete_or_stale_export_and_deletes_nothing() {
     let (_, manage, _) = as_0_16_left_it().await;
     let exported = export(&manage).await.unwrap();
-    manage.create_actor(&at("cicada.dead-letters/late"), json!({"letters": {}})).await.unwrap();
+    let created = manage.create_actor(&at("cicada.dead-letters/late"), json!({"letters": {}})).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
     assert!(matches!(reset(&manage, &exported).await.unwrap_err(), UpgradeError::Stale(why) if why.contains("late")));
     assert_eq!(manage.list_actors("cicada.dead-letters/", None, 10).await.unwrap().items.len(), 3, "nothing deleted");
 

@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
-use cicada::runtime::{ActorApi, NodeConfig, RetryResult};
+use cicada::runtime::{ActorApi, ActorApiError, NodeConfig, RetryResult};
 use cicada::store::{Message, OutcomeStatus};
 use cicada::time::Timestamp;
-use cicada::{Failed, FailureCause, OpError, WatchTarget};
+use cicada::{Failed, FailureCause, WatchTarget};
 use cicada_actors::{
     DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, SLOT_HEADER, Schedule, Scheduler, SchedulerActor,
     SchedulerMsg, SchedulerState, StoredMessage,
@@ -896,7 +896,7 @@ async fn the_create_takes_a_payload_of_62_levels_and_refuses_63() {
     test.system().create(&nightly(), &state).await.unwrap();
     state.message = deep(63);
     let refused = test.system().create(&Scheduler::named("deeper"), &state).await;
-    assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("64")), "{refused:?}");
+    assert!(matches!(&refused, Err(ActorApiError::Invalid(why)) if why.contains("64")), "{refused:?}");
 }
 
 /// An `Update` holds its message as deep as the state does.
@@ -917,7 +917,7 @@ async fn an_update_takes_a_payload_of_62_levels_and_refuses_63() {
             },
         )
         .await;
-    assert!(matches!(ok, Ok(cicada::SendResult::Accepted(_))), "{ok:?}");
+    assert!(ok.is_ok(), "{ok:?}");
     let refused = test
         .system()
         .send(
@@ -931,7 +931,7 @@ async fn an_update_takes_a_payload_of_62_levels_and_refuses_63() {
             },
         )
         .await;
-    assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("64")), "{refused:?}");
+    assert!(matches!(&refused, Err(ActorApiError::Invalid(why)) if why.contains("64")), "{refused:?}");
 }
 
 // Ensure: set a scheduler up from start-up code.

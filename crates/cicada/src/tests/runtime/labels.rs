@@ -10,7 +10,7 @@ use serde_json::json;
 use super::common::*;
 use crate::address::ActorAddress;
 use crate::prelude::*;
-use crate::runtime::{CreateActorResult, OpError};
+use crate::runtime::{ActorApiError, CreateActorResult, OpError};
 use crate::store::OutcomeStatus;
 use crate::turn::TurnError;
 use crate::{ActorFilter, ActorSystem, CreateOptions};
@@ -122,7 +122,7 @@ async fn a_turn_creates_labelled_children_that_inherit_and_independent_actors_th
     let a = node(virtual_store(), "node-a").host(TagActor).build();
     a.initialize().await.unwrap();
     let root = labelled(&[("repo", "monorepo"), ("kind", "run")]);
-    assert_eq!(a.create_with(&tag("run"), &TagState::default(), root).await.unwrap(), CreateActorResult::Created);
+    assert!(a.create_with(&tag("run"), &TagState::default(), root).await.unwrap());
     assert_eq!(labels_of(&a, "run").await, labels(&[("repo", "monorepo"), ("kind", "run")]));
 
     let m = accepted(
@@ -167,7 +167,7 @@ async fn creates_from_outside_check_the_labels_first_and_keep_existing_ones() {
     let a = node(virtual_store(), "node-a").host(TagActor).build();
     let address = tag("s").address().unwrap();
     let refused = a.create_with(&tag("s"), &TagState::default(), labelled(&[("repo", "")])).await;
-    assert!(matches!(refused, Err(OpError::Invalid(_))), "{refused:?}");
+    assert!(matches!(refused, Err(ActorApiError::Invalid(_))), "{refused:?}");
     let refused = a.create_actor_with(&address, json!({}), labelled(&[("9", "x")])).await;
     assert!(matches!(refused, Err(OpError::Invalid(_))), "{refused:?}");
     assert!(a.get_actor(&address).await.unwrap().is_none());

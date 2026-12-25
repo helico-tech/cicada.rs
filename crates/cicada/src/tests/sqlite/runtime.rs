@@ -219,8 +219,7 @@ async fn two_nodes_on_one_sqlite_file_play_ping_pong_run_timers_and_recover_a_st
     // Stop a node mid-turn: its lease is released and another node completes the message (attempt 2).
     second.stop_with_grace(Duration::ZERO).await;
     let third = cluster.node("third").await;
-    let sent = first.send(&player("pong"), PlayerMsg::Slow { millis: 30_000 }).await.unwrap();
-    let SendResult::Accepted(slow) = sent else { panic!("accepted, got {sent:?}") };
+    let slow = first.send(&player("pong"), PlayerMsg::Slow { millis: 30_000 }).await.unwrap();
     eventually(|| {
         let (store, id) = (store.clone(), slow.id.clone());
         async move { matches!(store.status(&id).await.unwrap(), Some(MessageStatus::Running { .. })) }

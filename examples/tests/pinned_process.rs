@@ -458,8 +458,7 @@ async fn a_spawn_whose_commit_is_lost_is_found_by_the_replayed_turn() {
 async fn a_stop_whose_commit_is_lost_still_keeps_the_run_from_starting() {
     let (fake, host, test, source, _worker) = worker_setup(Some(1), 0).await;
     create_run(test.system(), &host, "r1").await.unwrap();
-    let stop = test.system().send(&run("r1"), RunMsg::Stop).await.unwrap();
-    let cicada::SendResult::Accepted(stop) = stop else { panic!("accepted") };
+    let stop = test.send(&run("r1"), RunMsg::Stop).await;
     *source.message.lock().unwrap() = Some(stop.id.clone());
     let start = test.send(&run("r1"), RunMsg::Start).await;
 
