@@ -331,6 +331,8 @@ fn required_paths(root: &Path) -> Vec<String> {
         "docs/operations.md",
         "docs/openapi.json",
         "docs/reference/contracts/",
+        "docs/tutorial.md",
+        "examples/examples/quickstart.rs",
         "examples/tests/",
         "sample-service/",
         "typescript/examples/quickstart/README.md",

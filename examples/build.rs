@@ -26,6 +26,7 @@ fn main() {
     let out = Path::new(&env::var("OUT_DIR").expect("set by cargo")).to_path_buf();
     for (source, target) in [
         ("README.md", "README.md"),
+        ("docs/tutorial.md", "tutorial.md"),
         ("docs/guide/core.md", "guide-core.md"),
         ("docs/guide/http.md", "guide-http.md"),
         ("docs/guide/app.md", "guide-app.md"),

@@ -63,6 +63,11 @@ pub mod websocket_session;
 #[doc = include_str!(concat!(env!("OUT_DIR"), "/README.md"))]
 pub struct ReadmeDoctests;
 
+/// The Rust code blocks of the tutorial (`docs/tutorial.md`), compiled and run like the README's.
+#[cfg(doctest)]
+#[doc = include_str!(concat!(env!("OUT_DIR"), "/tutorial.md"))]
+pub struct TutorialDoctests;
+
 /// The Rust code blocks of the guide of the core (`docs/guide/core.md`), compiled and run like the README's.
 #[cfg(doctest)]
 #[doc = include_str!(concat!(env!("OUT_DIR"), "/guide-core.md"))]

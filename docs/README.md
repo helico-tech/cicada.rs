@@ -5,9 +5,10 @@ The guides assume you know Rust, serde and async functions.
 
 ## Start
 
-1. [Install Cicada](how-to/install.md), one line in your `Cargo.toml`.
-2. [Build your first actor](guide/core.md#define-an-actor-type).
-3. [Run it as a binary](guide/app.md#run-it-as-a-binary), or [embed it in axum](guide/http.md#run-it-in-an-axum-service).
+1. [The tutorial](tutorial.md): ten minutes from one dependency line to an actor, a flow with a sleep and a container,
+   and their tests. It is the first page to read.
+2. [Install Cicada](how-to/install.md), the one line and its features.
+3. [Run your actors as a binary](guide/app.md#run-it-as-a-binary), or [embed them in axum](guide/http.md#run-it-in-an-axum-service).
 
 ## Solve a task
 

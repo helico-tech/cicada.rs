@@ -1,75 +1,149 @@
 # Cicada for Rust
 
-Durable actors backed by PostgreSQL or SQLite. Each actor has a stored state and a mailbox. Cicada handles one
-message at a time and commits its state, outgoing messages and outcome in one transaction.
-
-If a node dies, an [eligible executor](docs/guide/core.md#pin-an-actor-to-an-executor) can run the turn again.
-**External calls can happen more than once**: use the message id as their idempotency key. Nodes coordinate through the shared store; actors occupy memory only during a turn.
+Cicada runs durable actors and flows inside your Rust program. An actor has a stored state and a mailbox, and each
+message is one turn that commits the state, the messages it sends and its outcome together. A flow is ordinary async
+code whose steps, sleeps and containers go on where they were after a crash or a restart.
 
 ## Quick start
 
-In a project of your own (`cargo new counter`), with
-[access to this repository](docs/how-to/install.md#authenticate-cargo), put this in `Cargo.toml`:
+One dependency line, in the `Cargo.toml` of a project of your own (`cargo new quickstart`) with
+[access to this repository](docs/how-to/install.md#authenticate-cargo):
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["app", "sqlite"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
-and this in `src/main.rs`:
+and this in `src/main.rs`: an actor, a flow of a step, a message, a sleep and a container, and a `main` that hosts them.
 
 ```rust,no_run
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use cicada::actors::{Flow, FlowActor, Step};
+use cicada::app::App;
+use cicada::containers::{ContainerActor, ContainerSettings, ContainerSteps, DockerRuntime, Run};
 use cicada::prelude::*;
 
-#[cicada::actor_ref(type = "counter", message = CounterMsg)]
-struct Counter {
+#[cicada::actor_ref(type = "greeter", message = GreeterMsg)]
+struct Greeter {
     id: String,
 }
 
 #[cicada::message]
-enum CounterMsg {
-    Add { amount: i64 },
+enum GreeterMsg {
+    Greet { name: String },
 }
 
 #[cicada::state]
-struct CounterState {
+#[derive(Default)]
+struct GreeterState {
     #[serde(default)]
-    total: i64,
+    greeted: u64,
+    #[serde(default)]
+    last: Option<String>,
 }
 
-struct CounterActor;
+struct GreeterActor;
 
-impl Actor for CounterActor {
-    type Ref = Counter;
-    type State = CounterState;
+impl Actor for GreeterActor {
+    type Ref = Greeter;
+    type State = GreeterState;
 
-    async fn handle(&self, turn: &mut Turn<Self>, message: CounterMsg) -> HandlerResult {
+    fn create_on_send() -> Option<GreeterState> {
+        Some(GreeterState::default())
+    }
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: GreeterMsg) -> HandlerResult {
         match message {
-            CounterMsg::Add { amount } => turn.state_mut().total += amount,
+            GreeterMsg::Greet { name } => {
+                turn.state_mut().greeted += 1;
+                turn.state_mut().last = Some(name);
+            }
         }
         Ok(())
     }
 }
 
+/// Who to welcome.
+#[cicada::state]
+#[derive(Clone)]
+struct Guest {
+    name: String,
+}
+
+/// A welcome: a greeting, a message to the greeter, a sleep and a container that shouts the greeting.
+#[derive(Default)]
+struct Welcome {
+    /// The first call of the greeting fails, as a service that is down for a moment.
+    failed_once: AtomicBool,
+}
+
+impl Flow for Welcome {
+    const TYPE: &'static str = "welcome";
+    type Input = Guest;
+    type Output = String;
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy::fixed(3, Duration::from_secs(1))
+    }
+
+    async fn run(&self, step: &mut Step, guest: Guest) -> Result<String, HandlerError> {
+        let greeting: String = step
+            .run("greeting", |_key| async {
+                if !self.failed_once.swap(true, Ordering::SeqCst) {
+                    return Err("the greeting service is down".to_owned());
+                }
+                Ok(format!("Welcome, {}!", guest.name))
+            })
+            .await?;
+        step.send("greet", &Greeter { id: "all".into() }, GreeterMsg::Greet { name: guest.name }).await?;
+        step.sleep("pause", Duration::from_secs(2)).await?;
+        let script = r#"echo "$GREETING" | tr a-z A-Z"#;
+        let shout = Run::image("busybox:1.37.0").env("GREETING", &greeting).cmd(["sh", "-c", script]);
+        let end = step.container("shout", shout).await?;
+        Ok(end.into_success()?.logs.trim().to_owned())
+    }
+}
+
 fn main() -> std::process::ExitCode {
-    cicada::app::App::new().host(CounterActor).run()
+    let settings = ContainerSettings::new("quickstart-").expect("a valid prefix");
+    App::new()
+        .host(GreeterActor)
+        .host(FlowActor::new(Welcome::default()))
+        .host(ContainerActor::generic(DockerRuntime::new(), settings))
+        .routes(cicada::actors::flow_routes)
+        .run()
 }
 ```
 
-Start a node, and from another terminal create a counter, send it a message and read it:
+Start a node. `dev` is a node for one developer: on `127.0.0.1:8080`, with its store in `./.cicada/dev.db` and without
+tokens. It keeps its terminal:
 
 ```sh
 cargo run -- dev
-# In another terminal:
-cargo run -- send counter/a --type Add --payload '{"amount":5}' --create --wait
-cargo run -- get actor counter/a -o json
 ```
 
-The state's `total` is 5 once the send prints `done`. `dev` starts a node for one developer: on `127.0.0.1:8080`, with
-its store in `./.cicada/dev.db` and without tokens. The [core guide](docs/guide/core.md#define-an-actor-type) explains
-the parts and goes on from here.
+In another terminal, send to the actor, and start a flow (its container step needs Docker):
 
-### Run the sample
+```sh
+cargo run -- send greeter/all --type Greet --payload '{"name":"Ann"}' --wait
+cargo run -- run welcome/ann --input '{"name":"Ann"}' --wait
+```
+
+The run prints `"WELCOME, ANN!"` after a few seconds. Its first step fails once and is tried again, it sleeps for two
+seconds, and a container shouts the greeting in capitals. The
+[tutorial](docs/tutorial.md) goes through this program in ten minutes, with the output of every command, and ends with
+tests on virtual time.
+
+## What Cicada guarantees
+
+Each actor handles one message at a time. If a node dies, an
+[eligible executor](docs/guide/core.md#pin-an-actor-to-an-executor) can run the turn again.
+**External calls can happen more than once**: use the message id as their idempotency key. Nodes coordinate through the
+shared store, PostgreSQL or SQLite; actors occupy memory only during a turn.
+
+## Run the sample
 
 From this checkout, without a project of your own:
 

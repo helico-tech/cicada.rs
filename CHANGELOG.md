@@ -238,6 +238,12 @@ moves: a correction is a new version.
   so in the end's `outputs.logCut` and in `LogEnd::cut`.
   The same cap bounds what the actor reads of the log after the end, also lines that the store drops, such as the
   `delta` events of an agent run.
+- `examples/`, `docs/` — A quickstart and a tutorial in Rust. `examples/examples/quickstart.rs` is one file with an actor,
+  a flow of a step that fails once and is tried again, a message, a sleep and a container step, and its tests on virtual
+  time; run it with `cargo run -p cicada-examples --example quickstart -- dev`. [The tutorial](docs/tutorial.md) takes
+  ten minutes from one dependency line to that program, with the output of every command. The README now opens with the
+  quickstart's code and the three commands that run it, and the tutorial is the first page that the docs and the
+  consumer skill route a new reader to.
 
 ### Changed
 

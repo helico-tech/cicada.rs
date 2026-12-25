@@ -1398,6 +1398,7 @@ Each implementation has tests in [examples/tests](../../examples/tests/). Open t
 
 | Task | Source |
 | --- | --- |
+| A first program: an actor, a flow with a sleep and a container, `dev` and tests | [quickstart.rs](../../examples/examples/quickstart.rs), [the tutorial](../tutorial.md) |
 | Stateless singleton | [singleton.rs](../../examples/src/singleton.rs) |
 | Replace a timeout | [timer.rs](../../examples/src/timer.rs) |
 | Recurring work | [cron.rs](../../examples/src/cron.rs) |

@@ -108,7 +108,7 @@ While the version is 0.x, breaking changes raise the minor version; other change
 Public Rust APIs, HTTP formats, schema versions, contract hashes and guarantees are compatibility boundaries.
 Published tags never move.
 
-Next: [build your first actor](../guide/core.md#define-an-actor-type).
+Next: [the tutorial](../tutorial.md), or [define an actor type](../guide/core.md#define-an-actor-type).
 
 ## Install the coding-agent skill
 

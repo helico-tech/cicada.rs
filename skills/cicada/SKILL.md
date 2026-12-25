@@ -95,6 +95,7 @@ These hold in current Cicada; check the details for the version in hand.
 
 | Task | Read in the source |
 | --- | --- |
+| A newcomer's first program: an actor, a flow with a sleep and a container, `dev`, and their tests | `docs/tutorial.md`, `examples/examples/quickstart.rs`, `README.md#quick-start` |
 | Choose layers and features; add Cicada; move to the one line | `README.md#layers`, `README.md#quick-start`, `README.md#using-a-release-in-another-project`, `docs/how-to/install.md#choose-the-features`, `docs/how-to/upgrading.md#one-line-for-every-crate`, `examples/one-line/src/main.rs`, `docs/how-to/install.md#authenticate-cargo`, `CHANGELOG.md` |
 | Understand example message paths visually | `docs/guide/patterns.md` |
 | Behaviour and guarantees | `docs/architecture.md#guarantees`, `docs/architecture.md#turn-semantics`, `docs/architecture.md#known-limitations`, `docs/guarantees.md` |

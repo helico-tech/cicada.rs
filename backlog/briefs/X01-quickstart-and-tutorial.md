@@ -28,11 +28,11 @@ examples are many and none is "the first one". The newcomer in the review needed
 
 ## Done when
 
-- [ ] The quickstart runs: `cargo run -p cicada-examples --example quickstart -- dev`, and the commands of the
+- [x] The quickstart runs: `cargo run -p cicada-examples --example quickstart -- dev`, and the commands of the
       tutorial work against it. Paste the real output into the tutorial.
-- [ ] A reader who does only what the tutorial says needs no other page: check by following it in an empty folder
+- [x] A reader who does only what the tutorial says needs no other page: check by following it in an empty folder
       outside the repository, and say in your report where you had to look elsewhere. Fix each such place.
-- [ ] The doctests, links and skill routes pass.
+- [x] The doctests, links and skill routes pass.
 
 ## Check
 

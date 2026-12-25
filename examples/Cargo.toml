@@ -55,3 +55,8 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
+
+# The quickstart's tests run with the crate's: `cargo test -p cicada-examples`.
+[[example]]
+name = "quickstart"
+test = true

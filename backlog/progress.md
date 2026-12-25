@@ -408,6 +408,9 @@ Problems seen outside the task at hand that did not become a task.
   literals. `isoDuration("10m")` writes `PT600S`, Rust writes `PT10M`; the node reads both.
 - 2026-12-25, T10. T10: one line in "Limits" of `docs/guide/typescript.md` has about 145 columns, and `run_in` in
   `e2e/tests/suite/typescript_flows.rs` does not set `kill_on_drop`.
+- 2026-12-25, X01. X01: a flow's input needs `#[derive(Clone)]` beside `#[cicada::state]`, which a newcomer learns
+  from error E0277; and `get run` shows `WAITING -` while a run sleeps, so that only the journal in `get actor` tells
+  a sleep from work.
 
 ## Log
 
@@ -650,3 +653,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, K05. one dependency line: `cicada` with features holds every crate, the core is `cicada-core`, and old
   lines keep working. The log targets of the core changed (`cicada_core::…`). Two review rounds; all tests passed with
   PostgreSQL after the rebase.
+- 2026-12-25, X01. a Rust quickstart, a ten-minute tutorial with the output of every command, and a README whose first
+  screen is what Cicada is, the program and how to run it. Two review rounds; two reviewers followed the tutorial
+  outside the repository.
