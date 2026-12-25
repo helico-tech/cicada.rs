@@ -59,13 +59,15 @@
 //! **The schema check** (ADR 0026). The payload of a send and the state of a create are checked against the registered
 //! JSON Schema of their message type or state, on every node, whether or not it hosts the type, and refused with `422
 //! invalid-payload` or `422 invalid-state`; a node that hosts the type then decodes them with serde, with the same
-//! answer. The detail says which check refused. A refusal by the schema names no place (`Payload of 'Add' does not
-//! match the registered schema; GET /types/counter has it`): the check asks only whether the value matches, so a
-//! refused request costs time and memory in proportion to its size. Nothing else runs after a refusal, not even the
-//! decoder of a node that hosts the type. A send that repeats an id it finds pending or still shown is answered as a
-//! repeat first. The check, with the validator `jsonschema` on draft 2020-12, asserts no `format`, loads nothing from
-//! outside the schema, and lets through what a schema it cannot compile would check, with a warning once per schema.
-//! [`assert_message_sample`] and [`assert_state_sample`] test a sample against both the schema and serde.
+//! answer. It does so only while its contract of the type is the registered one: after a newer one replaced it, the
+//! node checks like one that does not host the type (ADR 0121). The detail says which check refused. A refusal by the
+//! schema names no place (`Payload of 'Add' does not match the registered schema; GET /types/counter has it`): the
+//! check asks only whether the value matches, so a refused request costs time and memory in proportion to its size.
+//! Nothing else runs after a refusal, not even the decoder of a node that hosts the type. A send that repeats an id it
+//! finds pending or still shown is answered as a repeat first. The check, with the validator `jsonschema` on draft
+//! 2020-12, asserts no `format`, loads nothing from outside the schema, and lets through what a schema it cannot
+//! compile would check, with a warning once per schema. [`assert_message_sample`] and [`assert_state_sample`] test a
+//! sample against both the schema and serde.
 //!
 //! **Remote turns** (ADR 0040). The four `/leases` routes are on [`actor_api`] only, and are trusted writes: an
 //! epoch is a fence, not a secret, so the host's authentication must cover `/leases` and its children (and

@@ -20,10 +20,10 @@ pub enum CreateActorResult {
     NoSuchType,
     /// The initial state was refused: it is `null` (checked on every node), it does not match the state schema (checked
     /// on every node by the check of [`ActorSystem::create_actor_checked`](super::ActorSystem::create_actor_checked)),
-    /// or it matches and cannot be decoded (checked on nodes that host the type). Why.
+    /// or it matches and cannot be decoded (checked on nodes that host the type with the registered contract). Why.
     InvalidState(String),
-    /// The address cannot be an instance of its type, checked on nodes that host the type: the ref does not accept its
-    /// name (a singleton accepts only `_`, a ref with a reader of its own may refuse a name).
+    /// The address cannot be an instance of its type, checked on nodes that host the type with the registered contract:
+    /// the ref does not accept its name (a singleton accepts only `_`, a ref with a reader of its own may refuse a name).
     InvalidAddress(String),
 }
 
@@ -100,7 +100,7 @@ pub enum SendResult {
     },
     /// The payload does not match the schema of its message type (checked on every node by the check of
     /// [`ActorSystem::send_message_checked`](super::ActorSystem::send_message_checked)), or this node hosts the
-    /// target's type and could not decode it.
+    /// target's type with the registered contract and could not decode it.
     InvalidPayload {
         /// The type name.
         message_type: String,

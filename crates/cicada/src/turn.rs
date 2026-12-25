@@ -17,7 +17,7 @@ use crate::observer::SendHeaders;
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::runtime::effects::EffectBuffer;
-use crate::runtime::executor::HostedTypes;
+use crate::runtime::executor::{HostedTypes, checker};
 use crate::runtime::limits;
 use crate::runtime::resolver::TypeResolver;
 use crate::store::{
@@ -561,8 +561,8 @@ impl<A: Actor> Turn<A> {
     /// [`TurnError::Invalid`], and a read of the registry that fails with [`TurnError::Store`], which says nothing of
     /// the address. A node that hosts the type also refuses, with [`TurnError::Invalid`], an address the type cannot
     /// read and a state it cannot decode, as [`ActorSystem::create_actor`](crate::ActorSystem::create_actor) does. A
-    /// node that does not host the type cannot check either: an actor created with an address or a state its type
-    /// cannot read fails every message with the cause `state`.
+    /// node that does not host the type, or whose contract of it was replaced (ADR 0121), cannot check either: an actor
+    /// created with an address or a state its type cannot read fails every message with the cause `state`.
     pub async fn create_raw(&mut self, address: &ActorAddress, initial_state: Value) -> Result<(), TurnError> {
         self.create_raw_with(address, initial_state, CreateOptions::default()).await
     }
@@ -603,13 +603,13 @@ impl<A: Actor> Turn<A> {
         options.check().map_err(TurnError::Invalid)?;
         message::check_not_null("initial state", &state).map_err(TurnError::Invalid)?;
         limits::check_json("initial state", Some(&state)).map_err(TurnError::Invalid)?;
-        if self.resolver.resolve(address).await?.is_none() {
+        let Some(registered) = self.resolver.resolve(address).await? else {
             return Err(TurnError::Invalid(format!(
                 "Create of {address}: no registered actor type {}",
                 address.type_name()
             )));
-        }
-        if let Some(hosted) = self.info.hosted.get(address.type_name()) {
+        };
+        if let Some(hosted) = checker(&self.info.hosted, &registered) {
             if let Some(problem) = hosted.actor.address_problem(address) {
                 return Err(TurnError::Invalid(format!("Create of {address}: {problem}")));
             }

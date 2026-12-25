@@ -281,6 +281,34 @@ is a `400`. `ActorClient` leaves absent optional fields out of request bodies (n
 works against an older node as long as it does not use a newer feature. A release whose views lose a field that old
 clients require, as 0.6.0 does, needs its clients upgraded together with the nodes; the changelog says so.
 
+## Roll out a changed type
+
+Change an actor type of your own while its nodes keep serving:
+
+1. Raise the type's [`VERSION`](../guide/core.md#change-a-type). The new code must read every state and message that the
+   old one stored.
+2. Start nodes with the new code. The first start replaces the registered contract.
+3. Stop the old nodes, or restart them with the new code. Do the same with workers over HTTP: one with the old contract
+   gets no more turns, of any type.
+
+Until step 3 is done, a load balancer may give a request to an old node. You need not route it: the old node takes it by
+the new contract and stores it, and a new node runs it. The old node answers like this:
+
+| Request to an old node | Its answer |
+| --- | --- |
+| A message or a field that only the new code knows | Accepted |
+| An address that only the new code takes | Accepted |
+| A message that the new code no longer has | `422 unknown-message-type` |
+| Over HTTP, a value that does not match the new schema | `422`, as on every node |
+| The id of a message that either node took before | The answer of a repeat; it runs once |
+
+The old node no longer decodes what it takes, as a node without the type does not. So a value that fits the schema, or
+that code sends as raw JSON, and that the new code cannot decode is accepted there and fails in its turn. On a new node
+the send itself is refused.
+
+The old node logs once, at its first create or send of the type after the change, that the registered contract is
+another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-node-without-the-type.md)).
+
 ## Upgrade to 0.41.0
 
 **Migrations 15, 16 and 17 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
@@ -299,6 +327,10 @@ unavailable. The time grows with the number of rows in `outcomes`, so:
 
 Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
 [bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.
+
+**A 0.40.2 node still checks with its own code** after a newer contract replaced a type it hosts: it answers `422` to a
+message or an address that only the new contract takes, and to a new field when its decoder is strict. Send those only
+when no 0.40.2 node serves requests any more. From 0.41.0 on, [an old node takes them](#roll-out-a-changed-type).
 
 **Durations have [new forms](../guide/http.md#http-api)**, such as `"1s"` and `1000`: send them only when every node runs
 0.41.0, as a 0.40.2 node refuses them, also inside a payload that a new node accepted.

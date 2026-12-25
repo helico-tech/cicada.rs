@@ -366,7 +366,7 @@ impl Worker {
                     hosted.name()
                 )));
             }
-            types.insert(name, HostedType { actor: hosted.clone(), max_turn });
+            types.insert(name, HostedType::new(hosted.clone(), max_turn));
         }
         if !problems.is_empty() {
             return Err(StartError { problems });

@@ -17,7 +17,7 @@ use tokio_util::task::TaskTracker;
 use super::actor_api::ActorApiError;
 use super::completion::{self, CompleteTurnResult, Refusal, TurnCompletion, TurnFailure, TurnReport};
 use super::executor::{
-    Holder, HostedType, LeaseSettings, LeaseTiming, TurnExecutor, at_claim_limit, claim_limit_commit,
+    Holder, HostedType, LeaseSettings, LeaseTiming, TurnExecutor, at_claim_limit, checker, claim_limit_commit,
     claim_limit_committed, safety_margin,
 };
 use super::limits;
@@ -292,7 +292,7 @@ fn log_registered_over(previous: &TypeDef, registered: &TypeDef) {
 pub(crate) fn log_replace(previous: &TypeDef, registered: &TypeDef) {
     tracing::info!(
         "Type {} is replaced: version {} base {} ({}) by version {} base {} ({}); older executors claim none of its \
-         turns any more",
+         turns any more, and check creates and sends of it like a node without it",
         registered.name,
         previous.version,
         previous.base_version,
@@ -740,7 +740,7 @@ impl ActorSystem {
                 continue;
             }
             let max_turn = hosted.max_turn().unwrap_or(inner.config.default_max_turn);
-            types.insert(name, HostedType { actor: hosted.clone(), max_turn });
+            types.insert(name, HostedType::new(hosted.clone(), max_turn));
         }
         if !problems.is_empty() {
             return Err(StartError { problems });
@@ -1427,15 +1427,12 @@ impl ActorSystem {
 
     // ---- operations ----
 
-    fn hosted_for<'a>(&self, init: &'a Initialized, name: &TypeName) -> Option<&'a HostedType> {
-        init.executor.hosted.get(name)
-    }
-
     /// Creates an instance with its initial `state` (`PUT /actors/{type}/{key}`). Idempotent: an existing instance is
     /// left untouched.
     ///
     /// The type is resolved through the TypeRegistry. Any node refuses a state that is `null`; a node that hosts the
-    /// type also decodes `state` with the state type and refuses it when that fails. A state with a NUL character or
+    /// type with the registered contract also refuses an address the ref does not accept, and a `state` that the state
+    /// type does not decode. A node whose contract was replaced checks like one without the type (ADR 0121). A state with a NUL character or
     /// nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH) is [`OpError::Invalid`]. The state is not checked
     /// against its schema; [`Self::create_actor_checked`] is this call with that check.
     pub async fn create_actor(&self, address: &ActorAddress, state: Value) -> Result<CreateActorResult, OpError> {
@@ -1487,17 +1484,18 @@ impl ActorSystem {
         if let Err(e) = message::check_not_null("state", &state) {
             return Ok(CreateActorResult::InvalidState(e));
         }
-        let hosted = self.hosted_for(&init, address.type_name());
         if !check(resolved.contract.state_schema(), &state) {
             let error =
                 format!("State does not match the registered schema; GET /types/{} has it", address.type_name());
             return Ok(CreateActorResult::InvalidState(refusal(error)));
         }
-        if let Some(problem) = hosted.and_then(|h| h.actor.address_problem(address)) {
-            return Ok(CreateActorResult::InvalidAddress(problem));
-        }
-        if let Some(Err(e)) = hosted.map(|h| h.actor.check_state(&state)) {
-            return Ok(CreateActorResult::InvalidState(refusal(format!("State cannot be decoded: {e}"))));
+        if let Some(own) = checker(&init.executor.hosted, &resolved) {
+            if let Some(problem) = own.actor.address_problem(address) {
+                return Ok(CreateActorResult::InvalidAddress(problem));
+            }
+            if let Err(e) = own.actor.check_state(&state) {
+                return Ok(CreateActorResult::InvalidState(refusal(format!("State cannot be decoded: {e}"))));
+            }
         }
         Ok(match self.inner.store.create_with(address, state, options.pinned_to.as_ref(), &options.labels).await? {
             CreateResult::Created => CreateActorResult::Created,
@@ -1715,7 +1713,7 @@ impl ActorSystem {
     /// Checks, in order: the id was not already accepted (then [`SendResult::Duplicate`] for the same target and type,
     /// whatever else changed, and [`SendResult::IdConflict`] for a different message); a registered type matches `to`
     /// (else [`SendResult::NoSuchType`], whether or not the instance exists); it accepts `message_type`; when this node
-    /// hosts the type, `payload` decodes. Then the store enqueues it, refusing an absent instance
+    /// hosts the type with the registered contract, `payload` decodes (ADR 0121). Then the store enqueues it, refusing an absent instance
     /// ([`SendResult::NoSuchInstance`]). Fields beyond the send limits, a payload with a NUL character or nested deeper
     /// than [`MAX_DEPTH`](super::limits::MAX_DEPTH), and delivery times out of range are [`OpError::Invalid`], before
     /// the repeated id. The payload is not checked against its schema; [`Self::send_message_checked`] is this call
@@ -1765,9 +1763,9 @@ impl ActorSystem {
                 format!("Payload of '{message_type}' does not match the registered schema; GET /types/{name} has it");
             return Ok(SendResult::InvalidPayload { message_type: message_type.to_owned(), error: refusal(error) });
         }
-        let hosted = self.hosted_for(&init, name).is_some();
-        if let Some(h) = self.hosted_for(&init, name)
-            && let Err(e) = h.actor.check_payload(message_type, &payload)
+        let own = checker(&init.executor.hosted, &resolved);
+        if let Some(own) = own
+            && let Err(e) = own.actor.check_payload(message_type, &payload)
         {
             return Ok(SendResult::InvalidPayload { message_type: message_type.to_owned(), error: refusal(e) });
         }
@@ -1786,7 +1784,7 @@ impl ActorSystem {
         };
         Ok(match self.inner.store.enqueue(outgoing).await? {
             EnqueueResult::Enqueued(message) => {
-                if hosted {
+                if own.is_some() {
                     self.wake_up();
                 }
                 SendResult::Accepted(message)

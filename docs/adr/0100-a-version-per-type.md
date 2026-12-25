@@ -7,7 +7,9 @@ Date: 2026-12-12
 Accepted for `type-versions` after its design review. Replaces the "Contract changes" row of the design questions
 (strict contract-hash equality). Changes S8: an executor is eligible for a type's turns only with the registered
 contract. Amended by [ADR 0114](0114-dev-starts-a-node-for-one-developer.md): a `dev` node replaces a contract that this
-rule refuses. Adds to [ADR 0017](0017-contracts-ignore-descriptions-and-stores-refuse-foreign-databases.md) and [ADR
+rule refuses. Amended by [ADR 0121](0121-a-replaced-host-checks-like-a-node-without-the-type.md): after a replace, an
+older node also checks creates and sends like a node without the type. Adds to [ADR
+0017](0017-contracts-ignore-descriptions-and-stores-refuse-foreign-databases.md) and [ADR
 0037](0037-leasing-turns-outside-the-node.md).
 
 ## Context

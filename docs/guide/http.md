@@ -653,9 +653,11 @@ node runs without it ([remove a projection](../operations.md#remove-a-projection
 
 ### The schema check
 
-Every node checks HTTP creates/sends against the registered schema, even without the actor’s handler.
-A hosting node also decodes with serde. Limits are checked before deduplication; an accepted duplicate is answered before
-schema validation. Code sends skip JSON Schema validation; serde remains authoritative at the turn.
+Every node checks HTTP creates/sends against the registered schema, even without the actor’s handler. A node that hosts
+the type with the registered contract also decodes with serde; one whose contract was replaced does not ([roll out a
+changed type](../how-to/upgrading.md#roll-out-a-changed-type)). Limits are checked before deduplication; an accepted
+duplicate is answered before schema validation. Code sends skip JSON Schema validation; serde remains authoritative at
+the turn.
 
 Test representative client data with `cicada_axum::assert_message_sample` and `assert_state_sample`.
 Test both the serializer’s output and alternate forms clients use (for example aliases).

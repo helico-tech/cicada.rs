@@ -74,7 +74,7 @@ use super::completion::{
     report_decision, run_report,
 };
 use super::effects::EffectBuffer;
-use super::resolver::TypeResolver;
+use super::resolver::{RegisteredType, TypeResolver};
 use super::results::RenewTurnResult;
 use super::source::{SourceError, TurnSource};
 use crate::actor::{HostedActor, RunEnd, RunResult, panic_message};
@@ -101,6 +101,14 @@ pub(crate) const MIN_GRANT: Duration = Duration::from_nanos(2);
 pub(crate) struct HostedType {
     pub actor: Arc<dyn HostedActor>,
     pub max_turn: Duration,
+    /// Set once [`checker`] has logged that another contract is registered for the type.
+    replaced_logged: Arc<AtomicBool>,
+}
+
+impl HostedType {
+    pub fn new(actor: Arc<dyn HostedActor>, max_turn: Duration) -> Self {
+        Self { actor, max_turn, replaced_logged: Arc::default() }
+    }
 }
 
 impl std::fmt::Debug for HostedType {
@@ -371,6 +379,28 @@ impl HandlerPhase {
 
 /// The types a node hosts, by name.
 pub(crate) type HostedTypes = Arc<HashMap<TypeName, HostedType>>;
+
+/// The hosted type that may check an address, a state or a payload of the type `registered`: `None` when the type is
+/// not hosted, or hosted with another contract than the registered one, whose code may refuse what the registered one
+/// takes (ADR 0121). The first such answer for a type is logged. Every check outside a turn of the type goes through
+/// here.
+pub(crate) fn checker<'a>(hosted: &'a HostedTypes, registered: &RegisteredType) -> Option<&'a HostedType> {
+    let own = hosted.get(registered.name())?;
+    let hash = own.actor.contract()?.hash();
+    if hash == registered.definition.contract_hash {
+        return Some(own);
+    }
+    if !own.replaced_logged.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            "Type {} has the contract {} registered, and this process hosts it with {hash}: it claims none of the \
+             type's turns, and it checks creates and sends of the type like a process without it. Start it again with \
+             the current code",
+            registered.name(),
+            registered.definition.contract_hash,
+        );
+    }
+    None
+}
 
 pub(crate) struct TurnExecutor {
     /// Where the leases live: the node's store, or a worker's source.
@@ -786,10 +816,10 @@ impl TurnExecutor {
         for create in &effects.creates {
             let what = format!("type of {}", create.address);
             let resolved = self.retry_read(guard, budget, &what, || self.resolver.resolve(&create.address)).await?;
-            if resolved.is_none() {
+            let Some(resolved) = resolved else {
                 return Ok(Some(format!("Create of {}: its type is not registered", create.address)));
-            }
-            if let Some(target) = self.hosted.get(create.address.type_name())
+            };
+            if let Some(target) = checker(&self.hosted, &resolved)
                 && let Err(e) = target.actor.check_state(&create.state)
             {
                 return Ok(Some(format!("Create of {}: the initial state cannot be decoded: {e}", create.address)));

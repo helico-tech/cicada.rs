@@ -1,19 +1,21 @@
 //! A version per type on the runtime (ADR 0100), on virtual time: a node with a higher version replaces the
 //! registration at its start, older nodes finish their running turn and claim nothing more of the type without
 //! spinning while their other types go on, a start checks every type before it registers any, and a version out of
-//! bounds fails the start.
+//! bounds fails the start. A node or a worker whose contract was replaced checks creates and sends of the type like one
+//! without it (ADR 0121).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::Notify;
 
 use super::common::*;
 use crate::actor::contract_of;
 use crate::address::TypeName;
 use crate::prelude::*;
-use crate::runtime::{LeaseTurnsResult, StartProblem, Worker, WorkerConfig};
+use crate::runtime::{CreateActorResult, LeaseTurnsResult, SendResult, StartProblem, Worker, WorkerConfig};
 use crate::store::{NodeId, OutcomeStatus};
 
 /// type `billing.invoice`, key `{id}`.
@@ -373,4 +375,288 @@ async fn a_version_out_of_bounds_fails_the_start_and_registers_nothing() {
         assert!(system.types().await.unwrap().is_empty(), "nothing is registered");
     }
     assert!(contract_of::<InvoiceAtZero>().is_err());
+}
+
+/// type `bill` in version 1: its name is a number, and its messages and state take no field they do not know.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+struct BillV1Ref(u32);
+
+impl From<BillV1Ref> for String {
+    fn from(bill: BillV1Ref) -> Self {
+        bill.0.to_string()
+    }
+}
+
+impl TryFrom<String> for BillV1Ref {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        name.parse().map(BillV1Ref).map_err(|_| format!("'{name}' is not a number"))
+    }
+}
+
+impl ActorRef for BillV1Ref {
+    const TYPE: &'static str = "bill";
+    type Message = BillV1Msg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum BillV1Msg {
+    Add { amount: i64 },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BillV1State {
+    total: i64,
+}
+
+struct BillV1;
+
+impl Actor for BillV1 {
+    type Ref = BillV1Ref;
+    type State = BillV1State;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: BillV1Msg) -> HandlerResult {
+        let BillV1Msg::Add { amount } = message;
+        turn.state_mut().total += amount;
+        Ok(())
+    }
+}
+
+/// type `bill` in version 2: any name, the message `Void`, a note on `Add`, and the state field `due` with a default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BillV2Ref {
+    id: String,
+}
+
+impl ActorRef for BillV2Ref {
+    const TYPE: &'static str = "bill";
+    type Message = BillV2Msg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum BillV2Msg {
+    Add {
+        amount: i64,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    Void,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BillV2State {
+    total: i64,
+    #[serde(default)]
+    due: Option<String>,
+    #[serde(default)]
+    voids: u32,
+}
+
+struct BillV2;
+
+impl Actor for BillV2 {
+    type Ref = BillV2Ref;
+    type State = BillV2State;
+    const VERSION: u32 = 2;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: BillV2Msg) -> HandlerResult {
+        match message {
+            BillV2Msg::Add { amount, .. } => turn.state_mut().total += amount,
+            BillV2Msg::Void => turn.state_mut().voids += 1,
+        }
+        Ok(())
+    }
+}
+
+/// type `maker`, key `{id}`: creates a bill by its raw address and state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Maker {
+    id: String,
+}
+
+impl ActorRef for Maker {
+    const TYPE: &'static str = "maker";
+    type Message = MakerMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum MakerMsg {
+    Make { name: String },
+}
+
+/// Tells `entered` and waits for `gate` before it creates.
+#[derive(Default)]
+struct MakerActor {
+    entered: Arc<Notify>,
+    gate: Arc<Notify>,
+}
+
+impl Actor for MakerActor {
+    type Ref = Maker;
+    type State = NoState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: MakerMsg) -> HandlerResult {
+        let MakerMsg::Make { name } = message;
+        self.entered.notify_one();
+        self.gate.notified().await;
+        turn.create_raw(&bill(&name), json!({"total": 1, "due": "soon"})).await?;
+        Ok(())
+    }
+}
+
+fn bill(name: &str) -> ActorAddress {
+    ActorAddress::parse(&format!("bill/{name}")).unwrap()
+}
+
+/// A `tracing` layer that writes the message of each event at info of this crate that names the type `bill`.
+struct BillLines(Events);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for BillLines {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+            let text = format!("{value:?}");
+            if field.name() == "message" && text.starts_with("Type bill ") {
+                self.0.push(text);
+            }
+        });
+    }
+}
+
+/// The state of the bill `name`.
+async fn bill_state(system: &ActorSystem, name: &str) -> serde_json::Value {
+    system.get_actor(&bill(name)).await.unwrap().expect("the bill").state
+}
+
+/// ADR 0121: while its contract is the registered one, a host checks with its own decoder and ref. Once version 2
+/// replaced it, a message only version 2 knows, a new field of a message, a new field of the state and an address only
+/// version 2 takes pass the old host and run on the new one, and typed calls of version 1 go on. The new host checks.
+/// The old host logs once why it stopped checking.
+#[tokio::test(start_paused = true)]
+async fn a_host_whose_type_was_replaced_checks_creates_and_sends_like_a_node_without_the_type() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let lines = Events::default();
+    // With one dispatcher alive, tracing asks only the thread that first reaches a log line whether it is wanted, and
+    // the tests beside this one reach the same line. With two it asks them all.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(BillLines(lines.clone())));
+    let store = virtual_store();
+    let a = node(store.clone(), "node-a").host(BillV1).build();
+    a.initialize().await.unwrap();
+    let send = async |system: &ActorSystem, message_type: &str, payload| {
+        system.send_message(&bill("1"), message_type, payload, SendOptions::new()).await.unwrap()
+    };
+    let noted = json!({"amount": 2, "note": "thanks"});
+    let dated = json!({"total": 1, "due": "soon"});
+    a.create(&BillV1Ref(1), &BillV1State::default()).await.unwrap();
+    let before = send(&a, "Add", noted.clone()).await;
+    assert!(matches!(&before, SendResult::InvalidPayload { error, .. } if error.contains("note")), "{before:?}");
+    let before = a.create_actor(&bill("2"), dated.clone()).await.unwrap();
+    assert!(matches!(&before, CreateActorResult::InvalidState(e) if e.contains("due")), "{before:?}");
+    let before = a.create_actor(&bill("x"), json!({"total": 0})).await.unwrap();
+    assert!(matches!(before, CreateActorResult::InvalidAddress(_)), "{before:?}");
+
+    let b = node(store, "node-b").host(BillV2).build();
+    b.initialize().await.unwrap();
+    let started = lines.all().len();
+    accepted(send(&a, "Void", json!({})).await);
+    accepted(send(&a, "Add", noted).await);
+    accepted(a.send(&BillV1Ref(1), BillV1Msg::Add { amount: 3 }).await.unwrap());
+    assert_eq!(a.create_actor(&bill("2"), dated).await.unwrap(), CreateActorResult::Created);
+    assert_eq!(a.create_actor(&bill("x"), json!({"total": 0})).await.unwrap(), CreateActorResult::Created);
+    assert_eq!(a.create(&BillV1Ref(3), &BillV1State { total: 9 }).await.unwrap(), CreateActorResult::Created);
+    let unknown = send(&a, "Burn", json!({})).await;
+    assert!(matches!(unknown, SendResult::UnknownType { .. }), "the registered contract still decides: {unknown:?}");
+
+    assert_eq!(a.run_due_turns(10).await.unwrap(), 0);
+    for _ in 0..3 {
+        assert_eq!(b.run_due_turns(10).await.unwrap(), 1, "one actor runs one message at a time");
+    }
+    assert_eq!(bill_state(&b, "1").await, json!({"total": 5, "due": null, "voids": 1}));
+    assert_eq!(bill_state(&b, "2").await, json!({"total": 1, "due": "soon"}), "stored as it was sent");
+
+    let refused = send(&b, "Add", json!({"amount": "x"})).await;
+    assert!(matches!(refused, SendResult::InvalidPayload { .. }), "the registered host decodes: {refused:?}");
+    let refused = b.create_actor(&bill("4"), json!({"total": "x"})).await.unwrap();
+    assert!(matches!(refused, CreateActorResult::InvalidState(_)), "{refused:?}");
+    let wrong = accepted(send(&a, "Add", json!({"amount": "x"})).await);
+    assert_eq!(b.run_due_turns(10).await.unwrap(), 1);
+    let ended = b.outcome(&wrong.id).await.unwrap().expect("an outcome");
+    assert_eq!(ended.status, OutcomeStatus::Failed, "what the old host let through fails in its turn: {ended:?}");
+
+    let logged = &lines.all()[started..];
+    let [line] = logged else { panic!("one line for all the calls: {logged:?}") };
+    let (v1, v2) = (contract_of::<BillV1>().unwrap(), contract_of::<BillV2>().unwrap());
+    assert!(line.starts_with(&format!("Type bill has the contract {} registered", v2.hash())), "{line}");
+    assert!(line.contains(&format!("hosts it with {}: ", v1.hash())), "{line}");
+    assert!(line.contains("checks creates and sends of the type like a process without it"), "{line}");
+}
+
+/// ADR 0121: a message only version 2 knows is stored once under its id, whichever host takes it first.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_id_across_an_old_and_a_new_host_is_one_message() {
+    let store = virtual_store();
+    let a = node(store.clone(), "node-a").host(BillV1).build();
+    a.initialize().await.unwrap();
+    a.create(&BillV1Ref(1), &BillV1State::default()).await.unwrap();
+    let b = node(store, "node-b").host(BillV2).build();
+    b.initialize().await.unwrap();
+    for (id, first, second) in [("old-first", &a, &b), ("new-first", &b, &a)] {
+        let send = async |system: &ActorSystem| {
+            let options = SendOptions::new().id(MessageId::new(id).unwrap());
+            system.send_message(&bill("1"), "Void", json!({}), options).await.unwrap()
+        };
+        accepted(send(first).await);
+        let pending = send(second).await;
+        assert!(matches!(&pending, SendResult::Duplicate(Some(m)) if m.id.as_str() == id), "{id}: {pending:?}");
+        assert_eq!(b.run_due_turns(10).await.unwrap(), 1, "{id}");
+        let ended = send(second).await;
+        assert!(matches!(ended, SendResult::Duplicate(_)), "{id}: {ended:?}");
+        assert_eq!(b.run_due_turns(10).await.unwrap(), 0, "{id}");
+    }
+    assert_eq!(bill_state(&b, "1").await["voids"], 2, "each ran once");
+}
+
+/// ADR 0121: a turn that runs while version 2 replaces a type its node or worker hosts creates an actor of it by a raw
+/// address and a state only version 2 takes, also through the check of every create at the end of the turn.
+#[tokio::test(start_paused = true)]
+async fn a_turn_on_a_host_whose_type_was_replaced_creates_what_only_the_new_contract_takes() {
+    for remote in [false, true] {
+        let store = virtual_store();
+        let maker = Arc::new(MakerActor::default());
+        let hosted = || ActorType::shared(maker.clone());
+        let system = if remote {
+            node(store.clone(), "server").build()
+        } else {
+            node(store.clone(), "node-a").host(BillV1).host(hosted()).build()
+        };
+        system.initialize().await.unwrap();
+        let old_worker = worker(&system, "old-worker").host(BillV1).host(hosted()).build();
+        if remote {
+            old_worker.initialize().await.unwrap();
+        }
+        let to = Maker { id: "m".to_owned() };
+        system.create(&to, &NoState {}).await.unwrap();
+        let make = accepted(system.send(&to, MakerMsg::Make { name: "x".to_owned() }).await.unwrap());
+        let running = tokio::spawn({
+            let system = system.clone();
+            async move {
+                if remote { old_worker.run_due_turns(1).await.unwrap() } else { system.run_due_turns(1).await.unwrap() }
+            }
+        });
+        maker.entered.notified().await;
+        let b = node(store, "node-b").host(BillV2).build();
+        b.initialize().await.unwrap();
+        maker.gate.notify_one();
+        assert_eq!(running.await.unwrap(), 1);
+        let ended = b.outcome(&make.id).await.unwrap().expect("an outcome");
+        assert_eq!(ended.status, OutcomeStatus::Done, "remote {remote}: {:?}", ended.error);
+        assert_eq!(bill_state(&b, "x").await, json!({"total": 1, "due": "soon"}), "remote {remote}");
+    }
 }

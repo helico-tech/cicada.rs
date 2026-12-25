@@ -251,6 +251,13 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `cicada`, `cicada-axum` — During a rolling upgrade, an old node no longer refuses what only the new version of a type
+  takes. Once a newer contract replaced its own, it checks creates and sends of the type like a node without it: by the
+  registered contract, not with its old decoder. A new message or field sent to it is stored, and a new node runs it. It
+  used to answer `422`. Raw JSON that your code sends through an old node is then no longer decoded there: a wrong value
+  fails in its turn. The old node logs the change once per type
+  ([roll out a changed type](docs/how-to/upgrading.md#roll-out-a-changed-type),
+  [ADR 0121](docs/adr/0121-a-replaced-host-checks-like-a-node-without-the-type.md)).
 - `cicada-app` — Stored text can no longer drive the operator's terminal. Tables, the lines of `send`, `retry` and the
   other commands, the `error:` line and the TUI's listings show control characters escaped, such as `\u{1b}[2J`. Before,
   a message id or an error with an escape sequence could erase or forge rows. A host that colours its own error text now

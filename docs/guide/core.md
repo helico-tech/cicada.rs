@@ -860,6 +860,10 @@ gets `contractMismatch` and leases nothing, of any of its types, until it restar
 type wait while no executor with the registered contract runs. So a changed type rolls out: start nodes with the new
 code, then restart or stop the old ones, as in [changing a contract](../operations.md#changing-a-contract).
 
+An older node still takes creates and sends of the type. It checks them by the registered contract, like a node without
+the type, so it accepts a new message or a new field, and a node with the new code runs it
+([roll out a changed type](../how-to/upgrading.md#roll-out-a-changed-type)).
+
 - **A raise is a promise.** The new code reads every state and message that older versions of the type stored.
   Cicada does not compare schemas; [state samples](#state-samples) check that old states decode.
 - **Bounds.** A version is 1 to 2147483647; one out of bounds fails the start. Going back to a lower version after a

@@ -145,7 +145,8 @@ field.
 
 A raised version is the first choice when the new code reads every state and message older versions stored: the raise
 promises that ([change a type](guide/core.md#change-a-type)). After the replace, older nodes finish the turn they run,
-claim nothing more of the type and go on with their other types. Workers over HTTP with the old contract lease
+claim nothing more of the type and go on with their other types. They still take creates and sends of it, [checked by
+the new contract](how-to/upgrading.md#roll-out-a-changed-type). Workers over HTTP with the old contract lease
 nothing, of any of their types, until they restart with the new code. Messages of the type wait while no executor with the registered
 contract runs, and an actor pinned to a node waits until that node restarts with the new code. `cicada get types`
 shows the registered version.

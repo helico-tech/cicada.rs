@@ -492,3 +492,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   crate needs no `serde` or `schemars` of its own (ADR 0120).
 - 2026-12-25, K06. A duration in a request may be `"5m"`, `"PT5M"` or whole milliseconds, as the schemas say, and
   `send --delay 5s` works too.
+- 2026-12-25, L01. During a rolling upgrade an old node takes what only the new version of a type knows: once its
+  contract is replaced, it checks a create or a send like a node without the type (ADR 0121).

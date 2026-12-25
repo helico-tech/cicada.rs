@@ -30,7 +30,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` starts only with auth (ADR 0090): scoped bearer tokens from the host's `App::tokens` or `App::tokens_with`, which only `serve` calls (ADR 0087), the host's own layer (`App::host_auth`), or an explicit `--no-auth`, with which it refuses the requests of web pages by their `Host`, `Origin` and `Sec-Fetch-Site` (ADR 0112); there is no tokens file. `dev` serves without auth behind the same check (ADR 0114). |
 | Long work | Lease + heartbeat | A handler may run for minutes. A turn whose node dies can run again on an eligible executor, until its message reaches the claim limit. |
 | Retries | Per message, at dispatch | The sender attaches a retry policy; a failed run puts the same message back until the policy is exhausted. |
-| Validation | serde at the turn; the registered JSON Schema at the HTTP door | JSON Schemas are generated (schemars) and published. A send and a create over HTTP must match them on every node; a hosting node also decodes with serde, and serde stays the only judge at the turn (ADR 0026). |
+| Validation | serde at the turn; the registered JSON Schema at the HTTP door | JSON Schemas are generated (schemars) and published. A send and a create over HTTP must match them on every node; a node that hosts the type with the registered contract also decodes with serde, and serde stays the only judge at the turn (ADR 0026). |
 | Messaging | One-way send only | A reply is an ordinary send to the sender's address. |
 | Mailbox + state | One transaction boundary | State, outgoing messages and message completion commit atomically. |
 
@@ -143,14 +143,14 @@ store of the tests (feature `testing`). A host opens one as the public type `Sto
 | S9 One clock | Due-ness and lease expiry use the store clock only. |
 | S10 Retention | Outcomes are kept for a configured period, which is also the dedup window. A message's retention policy can hide its outcome earlier or keep it longer; a minimal record stays for the whole dedup window. |
 
-Claims admit only actors that are unpinned or pinned to the requesting owner, before the batch limit or any
-mutation of the actor, its lease or message counters. `next_due_at` uses the same owner filter. A foreign pin does
-not consume a slot or cause a busy dispatch loop; node rows and heartbeats do not affect eligibility. A claim also
-admits an actor only when the claimer's contract hash for its type is the registered one, checked in the claim's
-statement on every backend, and `next_due_at` leaves such actors out (ADR 0100). After a newer version replaced a
-type, an older node finishes the turn it runs, claims nothing more of the type without spinning, and goes on with its
-other types. The same holds after a node with `ActorSystemBuilder::replace_contracts` replaced a contract that the
-version rule refuses (ADR 0114).
+Claims admit only actors that are unpinned or pinned to the requesting owner, before the batch limit or any mutation of
+the actor, its lease or message counters. `next_due_at` uses the same owner filter. A foreign pin does not consume a
+slot or cause a busy dispatch loop; node rows and heartbeats do not affect eligibility. A claim also admits an actor
+only when the claimer's contract hash for its type is the registered one, checked in the claim's statement on every
+backend, and `next_due_at` leaves such actors out (ADR 0100). After a newer version replaced a type, an older node
+finishes the turn it runs, claims nothing more of the type without spinning, and goes on with its other types. It then
+checks creates and sends of the type like a node without it, and logs that once (ADR 0121). The same holds after a node
+with `ActorSystemBuilder::replace_contracts` replaced a contract that the version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
 is versioned and migrated when a store opens a database; it is at version 17. `actors.state` is required in both stores,
@@ -1178,7 +1178,9 @@ field beyond its limit, a NUL character, or a payload or a state nested deeper t
 (`OpError::Invalid` from code), before the repeated id and the schema check (ADR 0029). A payload and the state of a
 create are checked against the registered JSON Schema of their message type or state on every node, whether or not it
 hosts the type, and refused with `422 invalid-payload` or `422 invalid-state`; a node that hosts the type then decodes
-them with serde, with the same answer, and the detail says which check refused (ADR 0026). The check asks only whether a
+them with serde, with the same answer, and the detail says which check refused (ADR 0026). A hosting node here is one
+whose contract of the type is the registered one: after another contract replaced it, a node decodes nothing and does
+not check the address, like a node without the type (ADR 0121). The check asks only whether a
 value matches: a refusal by the schema names no place, is the same on every node, and nothing runs after it, not even
 the decoder of a hosting node. A send that repeats the id of a message that is pending, or whose outcome is still shown,
 is answered as a repeat before it is checked. The check asserts no `format`, loads nothing from outside the schema, and

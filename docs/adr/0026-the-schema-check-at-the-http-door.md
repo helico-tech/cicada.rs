@@ -4,7 +4,8 @@ Date: 2026-11-12
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 0121](0121-a-replaced-host-checks-like-a-node-without-the-type.md): a node decodes only
+while its contract of the type is the registered one.
 
 ## Context
 

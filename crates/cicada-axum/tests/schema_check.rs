@@ -544,3 +544,111 @@ async fn a_repeat_of_a_pending_notification_beyond_the_depth_limit_is_400() {
         assert_eq!(detail(&reply), "The payload is nested deeper than 64 levels");
     }
 }
+
+/// type `bill` in version 1: a name that is a number, and a decoder that takes no field it does not know.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct BillV1Ref(Ticket);
+
+impl ActorRef for BillV1Ref {
+    const TYPE: &'static str = "bill";
+    type Message = BillV1Msg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum BillV1Msg {
+    Add { n: i32 },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BillV1State {
+    #[serde(default)]
+    total: i32,
+}
+
+struct BillV1;
+
+impl Actor for BillV1 {
+    type Ref = BillV1Ref;
+    type State = BillV1State;
+
+    async fn handle(&self, _turn: &mut Turn<Self>, _message: BillV1Msg) -> HandlerResult {
+        Ok(())
+    }
+}
+
+/// type `bill` in version 2: any name, the message `Void` and the state field `due`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BillV2Ref {
+    id: String,
+}
+
+impl ActorRef for BillV2Ref {
+    const TYPE: &'static str = "bill";
+    type Message = BillV2Msg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum BillV2Msg {
+    Add { n: i32 },
+    Void,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BillV2State {
+    #[serde(default)]
+    total: i32,
+    #[serde(default)]
+    due: Option<String>,
+}
+
+struct BillV2;
+
+impl Actor for BillV2 {
+    type Ref = BillV2Ref;
+    type State = BillV2State;
+    const VERSION: u32 = 2;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: BillV2Msg) -> HandlerResult {
+        match message {
+            BillV2Msg::Add { n } => turn.state_mut().total += n,
+            BillV2Msg::Void => turn.state_mut().total = 0,
+        }
+        Ok(())
+    }
+}
+
+/// ADR 0121: a node whose type a newer version replaced answers a request as a node without the type: what only the new
+/// contract takes passes and runs on the new node, and what the registered schema refuses is refused by both alike.
+#[tokio::test(start_paused = true)]
+async fn a_node_whose_type_was_replaced_answers_by_the_registered_contract_alone() {
+    let store = memory_store();
+    let old = actor_api(node_with(store.clone(), |b| b.host(BillV1)).await);
+    let dated = r#"{"state": {"total": 1, "due": "2026-12-31"}}"#;
+    assert_eq!(put(&old, "/actors/bill/1", r#"{"state": {}}"#).await.status, 201);
+    assert_problem(&put(&old, "/actors/bill/2", dated).await, 422, pt::INVALID_STATE);
+    assert_problem(&put(&old, "/actors/bill/x", r#"{"state": {}}"#).await, 422, pt::INVALID_ADDRESS);
+
+    let new = actor_api(node_with(store, |b| b.host(BillV2)).await);
+    assert_eq!(put(&old, "/actors/bill/2", dated).await.status, 201);
+    assert_eq!(put(&old, "/actors/bill/x", r#"{"state": {}}"#).await.status, 201);
+    let sent = post(&old, "/actors/bill/2/messages", r#"{"id": "v", "type": "Void", "payload": {}}"#).await;
+    assert_eq!(sent.status, 202, "{}", sent.text);
+    wait_for(&old, "v", "done").await;
+    assert_eq!(get_json(&new, "/actors/bill/2").await["state"], json!({"total": 0, "due": "2026-12-31"}));
+    let repeat = post(&new, "/actors/bill/2/messages", r#"{"id": "v", "type": "Void", "payload": {}}"#).await;
+    assert_eq!(repeat.status, 200, "{}", repeat.text);
+
+    for node in [&old, &new] {
+        let wrong = post(node, "/actors/bill/2/messages", r#"{"type": "Add", "payload": {"n": "x"}}"#).await;
+        assert_problem(&wrong, 422, pt::INVALID_PAYLOAD);
+        assert_eq!(detail(&wrong), refused_payload("Add", "bill"));
+        let wrong = put(node, "/actors/bill/3", r#"{"state": {"total": "x"}}"#).await;
+        assert_problem(&wrong, 422, pt::INVALID_STATE);
+        assert_eq!(detail(&wrong), refused_state("bill"));
+    }
+}
