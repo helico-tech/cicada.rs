@@ -171,6 +171,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - Order (2026-12-25): K05 touches everything, so `backlog.py` holds what comes after it in the file until it is done, and
   it cannot start itself while K07 is in work. T09, T07 and T10 are taken by hand before it: they touch only TypeScript,
   `e2e` and `examples`, and run beside K07 instead of after K05. K05 comes when nothing is in work, then X01.
+- K07 design: go. The typed `send`, `create` and `watch` of `ActorSystem` give a refusal as an `ActorApiError`, as the client
+  and the traits do; the raw calls keep their result enums, which become `#[must_use]`. `create` and `watch` have the
+  same trap as `send`, so they go along.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
