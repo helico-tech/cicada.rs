@@ -339,7 +339,8 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 The routes have an OpenAPI document of their own, [openapi-flows.json](../openapi-flows.json), which
 `cicada_actors::flow_openapi_document()` returns. In Rust, `ActorClient` has `start_run`, `get_run`, `wait_run`,
 `signal_run`, `cancel_run` and `retry_run`, by address and JSON. Code that has the flow's type uses [its
-handle](actors.md#start-a-run-and-await-its-result). On the command line there are
+handle](actors.md#start-a-run-and-await-its-result). In TypeScript, [`cicada.flow`](typescript.md#run-a-flow-from-a-client)
+starts, signals and awaits a run. On the command line there are
 [`run` and `get run`](app.md#flow-runs-on-the-command-line).
 
 ### List outcomes

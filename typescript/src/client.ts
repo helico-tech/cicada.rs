@@ -1,21 +1,17 @@
-import { type ActorRef, addressOf, type Messages, segment, watchTarget } from "./address.ts";
+import { type ActorRef, addressOf, type FlowRef, type Messages, segment, type Signals, watchTarget } from "./address.ts";
 import {
   ConflictError,
-  ConnectionError,
-  isUnavailable,
   NotFoundError,
   ResponseError,
   UnavailableError,
   WaitTimeoutError,
 } from "./errors.ts";
 import { type Change, followChanges } from "./events.ts";
-import { type Answer, type Call, decode, Http } from "./http.ts";
-import { pause } from "./pause.ts";
+import { FlowRun } from "./flows.ts";
+import { type Answer, type Call, decode, Http, repeated } from "./http.ts";
 import { type CreateOptions, instant, type PayloadAnd, type SendOptions, sendRequest } from "./send.ts";
-import type * as wire from "./wire.gen.ts";
-
-/** The time the last read of a wait may take, at the deadline: enough for a node that answers at all. */
-const LAST_READ_MS = 2_000;
+import { waitFor } from "./wait.ts";
+import type * as wire from "./wire.ts";
 
 /** The settings of a {@link Cicada}. */
 export interface CicadaOptions {
@@ -234,6 +230,26 @@ export class Cicada {
     return this.#list(`${actorPath(actor)}/mailbox`, { limit });
   }
 
+  // ---- flows ----
+
+  /**
+   * One run of a flow, by the flow's type and the run's key: start it, signal it, cancel or retry it, and wait for how it
+   * ended. `flow` is a flow that {@link defineFlow} made, or a reference of `cicada-ts gen`, which type the input, the
+   * output and the signals; `{ type: "flows.onboarding" }` takes any. The node needs the routes of flow runs
+   * (`App::routes(cicada_actors::flow_routes)`); one without them answers with a `NotFoundError`.
+   *
+   * ```ts
+   * const run = cicada.flow(onboarding, "user-42");
+   * await run.start({ email: "a@example.com" });
+   * await run.signal("approval", true);
+   * const outcome = await run.result({ timeoutMs: 60_000 });
+   * ```
+   */
+  flow<Input, Output, S extends Signals>(flow: FlowRef<Input, Output, S>, key: string): FlowRun<Input, Output, S> {
+    const client = { http: this.#http, sendAttempts: this.#sendAttempts, retryDelayMs: this.#retryDelayMs };
+    return new FlowRun(client, flow, key);
+  }
+
   // ---- messages ----
 
   /**
@@ -250,17 +266,10 @@ export class Cicada {
     const path = `${actorPath(actor)}/messages`;
     const id = options.id ?? crypto.randomUUID();
     const body = sendRequest(id, type, payload, options);
-    for (let attempt = 1; ; attempt++) {
-      try {
-        const answer = await this.#http.request("POST", path, { body, expect: [202, 200] });
-        return { ...receipt(answer), duplicate: answer.status === 200 };
-      } catch (error) {
-        const again =
-          error instanceof ConnectionError || (error instanceof UnavailableError && error.status === 503);
-        if (!again || !(attempt < this.#sendAttempts)) throw error;
-      }
-      await pause(this.#retryDelayMs * 2 ** (attempt - 1));
-    }
+    const answer = await repeated(this.#sendAttempts, this.#retryDelayMs, () =>
+      this.#http.request("POST", path, { body, expect: [202, 200] }),
+    );
+    return { ...receipt(answer), duplicate: answer.status === 200 };
   }
 
   /**
@@ -352,7 +361,8 @@ export class Cicada {
    */
   async waitOutcome(id: string, options: WaitOptions = {}): Promise<Outcome | null> {
     const path = messagePath(id);
-    const ended = await this.#wait<wire.MessageStatusView>(
+    const ended = await waitFor<wire.MessageStatusView>(
+      this.#http.timeoutMs,
       `Message ${id} did not end`,
       options,
       limits => this.#read(path, "no-such-message", limits),
@@ -376,7 +386,7 @@ export class Cicada {
       const view = await this.#read<ActorView<State>>(`/actors/${address}`, "no-such-instance", limits);
       return view?.state ?? null;
     };
-    return this.#wait<State>(`The state of ${address} did not fit`, options, read, until);
+    return waitFor<State>(this.#http.timeoutMs, `The state of ${address} did not fit`, options, read, until);
   }
 
   // ---- types, projections, changes, health ----
@@ -460,39 +470,6 @@ export class Cicada {
       check?.(answer, page);
       return { ...page, next: page.next ?? null };
     });
-  }
-
-  /** Reads until `fits` is true of what was read, or nothing was there; for the last time at the deadline. */
-  async #wait<T>(
-    what: string,
-    { timeoutMs = 30_000, signal }: WaitOptions,
-    read: (limits: Call) => Promise<T | null>,
-    fits: (value: T) => boolean,
-  ): Promise<T | null> {
-    const deadline = performance.now() + timeoutMs;
-    let last: T | undefined;
-    let cause: unknown;
-    for (let step = 50; ; step = Math.min(step * 2, 1_000)) {
-      const left = deadline - performance.now();
-      const limit = left > 0 ? left : LAST_READ_MS;
-      let value: T | null | undefined;
-      try {
-        value = await read({ signal, timeoutMs: Math.min(this.#http.timeoutMs, limit) });
-        cause = undefined;
-      } catch (error) {
-        if (!isUnavailable(error)) throw error;
-        cause = error;
-      }
-      if (value === null) return null;
-      if (value !== undefined) {
-        if (fits(value)) return value;
-        last = value;
-      }
-      // Only a read that began at the deadline has seen all that happened in time.
-      if (!(left > 0)) throw new WaitTimeoutError(`${what} within ${timeoutMs} ms`, last, cause);
-      await pause(Math.min(step, deadline - performance.now()), signal);
-      signal?.throwIfAborted();
-    }
   }
 }
 

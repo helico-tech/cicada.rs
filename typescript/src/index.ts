@@ -1,4 +1,4 @@
-export type { ActorRef, Messages } from "./address.ts";
+export type { ActorRef, FlowRef, Messages, Signals } from "./address.ts";
 export { Cicada } from "./client.ts";
 export type {
   ActorFilter,
@@ -31,7 +31,8 @@ export {
   WaitTimeoutError,
 } from "./errors.ts";
 export type { Change } from "./events.ts";
+export type { FlowResult, FlowRun, FlowRunView, ResultOptions, Retried, Sent, Started } from "./flows.ts";
 export type { CreateOptions, Keep, PayloadAnd, Retention, RetryPolicy, SendOptions } from "./send.ts";
 export { version } from "./version.ts";
-/** The wire types of a node's HTTP API: `wire.ActorView` is the JSON of an actor, `wire.paths` every route. */
-export type * as wire from "./wire.gen.ts";
+/** The wire types of a node's HTTP API: `wire.ActorView` is the JSON of an actor, `wire.paths` every route, `wire.FlowRunView` a flow run. */
+export type * as wire from "./wire.ts";

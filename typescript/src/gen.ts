@@ -19,9 +19,10 @@ export interface Contract {
   readonly messages: { readonly [name: string]: Schema };
 }
 
-const HEADER = `/* eslint-disable */
+/** The start of the file; `FlowRef` is imported only where a flow needs it. */
+const header = (flows: boolean) => `/* eslint-disable */
 // Written by \`cicada-ts gen\` from the contracts of actor types. Do not edit it: run the command again.
-import type { ActorRef } from "@helico-tech/cicada";
+import type { ActorRef${flows ? ", FlowRef" : ""} } from "@helico-tech/cicada";
 `;
 
 /** What a function with a namespace cannot be called, of the names a type name can give. */
@@ -58,11 +59,34 @@ export function generate(contracts: readonly Contract[]): string {
   for (const [i, { type }] of byType.entries()) {
     if (type === byType[i - 1]?.type) throw new Error(`two contracts of the type ${type}`);
   }
-  return [HEADER, ...byType.map(contract => actor(contract, free(functionName(contract.type), taken)))].join("\n");
+  const texts = byType.map(contract => {
+    const name = free(functionName(contract.type), taken);
+    return actor(contract, name, isFlow(contract) ? free(`${name}Flow`, taken) : undefined);
+  });
+  return [header(byType.some(isFlow)), ...texts].join("\n");
 }
 
-/** The function that makes a reference, and a namespace of its name with the types. */
-function actor(contract: Contract, name: string): string {
+/**
+ * Whether the contract is a flow's: the message `Continue`, and the state has an `input` and a `journal`. A node tells
+ * the same (`GET /flows/...` is a `404` for a type that is not).
+ */
+function isFlow({ state, messages }: Contract): boolean {
+  const properties = isObject(state) ? state.properties : undefined;
+  return "Continue" in messages && isObject(properties) && "input" in properties && "journal" in properties;
+}
+
+/** The schema of the field `name` of the state, or `true` (anything) where it has none. */
+function field(state: Schema, name: string): Schema {
+  const properties = isObject(state) && isObject(state.properties) ? state.properties : {};
+  const schema = properties[name];
+  return typeof schema === "boolean" || isObject(schema) ? schema : true;
+}
+
+/**
+ * The function that makes a reference, and a namespace of its name with the types. For a flow also the constant `flow`,
+ * which `Cicada.flow` takes, with the types of its input and output.
+ */
+function actor(contract: Contract, name: string, flow?: string): string {
   const { defs, state, messages } = named(contract);
   const types = [
     `${docComment(describe(contract.state))}export type State =`,
@@ -79,13 +103,21 @@ function actor(contract: Contract, name: string): string {
     ...defs.map(def => typeText(def.schema, def.refs)),
   ];
   const body = types.map((head, i) => `${after(head, texts[i] ?? "")};`).join("\n\n");
-  return `/** The actor of the type \`${contract.type}\` with this key. */
+  const reference = `/** The actor of the type \`${contract.type}\` with this key. */
 export function ${name}(key: string): ActorRef<${name}.State, ${name}.Messages> {
   return { type: ${JSON.stringify(contract.type)}, key };
 }
-
-export namespace ${name} {${indent(`\n${body}`)}
+`;
+  const only = (suffix: string, schema: Schema) => `export type ${suffix} = ${typeText(schema, state)};`;
+  const aliases = flow === undefined ? [] : [only("Input", field(contract.state, "input")), only("Output", field(contract.state, "output"))];
+  const namespace = `export namespace ${name} {${indent(`\n${[body, ...aliases].join("\n\n")}`)}
 }
+`;
+  if (flow === undefined) return `${reference}\n${namespace}`;
+  return `${reference}
+${namespace}
+/** The flow of the type \`${contract.type}\`: \`cicada.flow(${flow}, key)\` starts and awaits a run of it. */
+export const ${flow}: FlowRef<${name}.Input, ${name}.Output> = { type: ${JSON.stringify(contract.type)} };
 `;
 }
 
@@ -102,7 +134,8 @@ interface Definition {
 function named({ state, messages }: Contract) {
   const defs = new Map<string, Definition>();
   const contents = new Map<string, string>();
-  const taken = new Set(["State", "Messages"]);
+  // `Input` and `Output` are the names that a flow's namespace has besides these.
+  const taken = new Set(["State", "Messages", "Input", "Output"]);
 
   const refsOf = (root: Schema, self: string): Refs => {
     const own = definitions(root);

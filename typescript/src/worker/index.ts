@@ -2,6 +2,7 @@ export type {
   ActorDefinition,
   ActorType,
   Codec,
+  ExecuteSettings,
   HandlerEnd,
   MessageCodecs,
   MessageOf,

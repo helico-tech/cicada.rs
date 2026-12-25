@@ -186,7 +186,10 @@ export class Worker {
     });
   }
 
-  /** Asks once for one turn and runs it. False when there was none. A stop is as in {@link run}. */
+  /**
+   * Asks for one turn and runs it; it asks again for one, as long as the node gives only leases of runs that are held
+   * back. False when there was none. A stop is as in {@link run}.
+   */
   runOnce(signal: AbortSignal = new AbortController().signal): Promise<boolean> {
     return this.#serve(signal, async turns => {
       const started = await this.#lease(1, signal, turns);

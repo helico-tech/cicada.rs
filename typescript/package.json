@@ -42,7 +42,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test",
-    "gen": "openapi-typescript ../docs/openapi.json --default-non-nullable false --root-types --root-types-no-schema-prefix --output src/wire.gen.ts",
+    "gen": "node gen.mjs",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "npm run build",
     "version": "sed -i.bak \"s/[0-9]*\\.[0-9]*\\.[0-9]*/$npm_package_version/\" src/version.ts && rm src/version.ts.bak"

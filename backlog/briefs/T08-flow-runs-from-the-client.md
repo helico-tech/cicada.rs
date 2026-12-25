@@ -25,10 +25,10 @@ const outcome = await run.result({ timeoutMs: 60_000 });   // done with its outp
 
 ## Done when
 
-- [ ] Unit tests against a fake `fetch` for each call and each answer.
-- [ ] A live test against a node that serves the flow routes: start, signal, result; cancel; retry of a failed run.
-- [ ] A type-level test: a wrong input and a wrong signal value do not compile for a typed flow.
-- [ ] `docs/guide/typescript.md` has the section.
+- [x] Unit tests against a fake `fetch` for each call and each answer.
+- [x] A live test against a node that serves the flow routes: start, signal, result; cancel; retry of a failed run.
+- [x] A type-level test: a wrong input and a wrong signal value do not compile for a typed flow.
+- [x] `docs/guide/typescript.md` has the section.
 
 ## Check
 

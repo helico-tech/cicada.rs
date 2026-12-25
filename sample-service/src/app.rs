@@ -88,6 +88,7 @@ fn define(args: &[OsString], env: &Env, version: &'static str) -> Result<(App, C
         app = app.tokens(lines);
     }
     let token = config.api_token;
+    let app = app.routes(cicada_actors::flow_routes);
     let app = app.http_with(move |api, system, ctx| routes(api, system, effects, token.filter(|_| !ctx.dev)));
     Ok((app, catalog))
 }

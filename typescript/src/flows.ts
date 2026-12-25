@@ -1,0 +1,224 @@
+// The client's side of a flow run: the routes `/flows/{type}/{key}` of a node that serves them (`App::routes`).
+import { addressOf, type FlowRef, type Signals } from "./address.ts";
+import { isoDuration } from "./duration.ts";
+import { NotFoundError } from "./errors.ts";
+import { type Answer, type Call, decode, type Http, repeated } from "./http.ts";
+import { LAST_READ_MS, waitFor } from "./wait.ts";
+import type * as wire from "./wire.ts";
+
+/** The most that one read waits on the node, which holds a wait for 60 seconds at most. */
+const LONGEST_READ_MS = 30_000;
+
+/** A run of a flow as the node reports it: its status, how it ended and what it waits for. `Output` is its output. */
+export type FlowRunView<Output = unknown> = Omit<wire.FlowRunView, "output"> & { output?: Output };
+
+/** What `start` says. */
+export interface Started {
+  /** The run's address, `type/key`. */
+  run: string;
+  /** False when the run existed: it goes on as it was, and the input of this start was not used. */
+  created: boolean;
+}
+
+/** A message that a signal, a cancel or a retry sent to the run. */
+export interface Sent {
+  /** The id of the message. */
+  id: string;
+  /** When it is delivered, in the store's time; null for a duplicate whose record is gone. */
+  deliverAt: string | null;
+  /** True when the node had this id already: the message is delivered once. */
+  duplicate: boolean;
+}
+
+/** What `retry` says: the message, and how often the run was retried now. */
+export interface Retried extends Omit<Sent, "duplicate"> {
+  /** Pass it to `result` to wait for the end of this retry, not for the failure before it. */
+  retries: number;
+}
+
+/** How a run ended: done with its output, cancelled, or failed with its reason. */
+export type FlowResult<Output = unknown> =
+  | { status: "done"; output: Output }
+  | { status: "cancelled" }
+  | { status: "failed"; reason: string };
+
+/** The limits of a wait for the end of a run. */
+export interface ResultOptions {
+  /** How long to wait before a `WaitTimeoutError`; 30 seconds by default. 0 reads once. */
+  timeoutMs?: number;
+  /** Ends the wait early; it then rejects with the signal's reason. */
+  signal?: AbortSignal | undefined;
+  /**
+   * An end counts once the run was retried this often. A handle that made the retry knows it by itself; pass it for one
+   * that did not. Without it a read right after a retry may give the failure from before.
+   */
+  retries?: number;
+}
+
+/** What a handle needs of its client. @internal */
+export interface FlowClient {
+  readonly http: Http;
+  readonly sendAttempts: number;
+  readonly retryDelayMs: number;
+}
+
+/**
+ * One run of a flow: the flow's type and the run's key. `Cicada.flow` makes it. Nothing is read or sent until a method
+ * is called, so a handle is cheap, and one for a run that does not exist yet is fine.
+ *
+ * ```ts
+ * const run = cicada.flow(onboarding, "user-42");
+ * await run.start({ email: "a@example.com" });
+ * await run.signal("approval", true);
+ * const outcome = await run.result({ timeoutMs: 60_000 });
+ * if (outcome.status === "done") console.log(outcome.output);
+ * ```
+ */
+export class FlowRun<Input = unknown, Output = unknown, S extends Signals = Signals> {
+  /** The run's address, `type/key`. */
+  readonly address: string;
+  readonly #client: FlowClient;
+  readonly #path: string;
+  /** The last retry of this handle: when it was sent, in the store's time, and the run's `retries` once it is taken. */
+  #retried: { at: number; retries: number } | undefined;
+
+  /** @internal */
+  constructor(client: FlowClient, flow: FlowRef<Input, Output, S>, key: string) {
+    this.#client = client;
+    this.address = addressOf({ type: flow.type, key });
+    this.#path = `/flows/${this.address}`;
+  }
+
+  /**
+   * Starts the run with this input, which the node checks against the flow's registered contract: a misfit is an
+   * `InvalidError`, a flow that no node or worker registered a `NotFoundError`. A run that exists is left as it is and
+   * `created` is false, so a start is safe to repeat.
+   */
+  async start(...rest: null extends Input ? [input?: Input] : [input: Input]): Promise<Started> {
+    const [input = null] = rest;
+    const body: wire.StartFlowRunRequest = { input };
+    const answer = await this.#repeat(() =>
+      this.#client.http.request("PUT", this.#path, { body, expect: [201, 200] }),
+    );
+    return decode<wire.StartFlowRunResponse>(answer);
+  }
+
+  /** The run as it is now, or null when it does not exist. */
+  async get(): Promise<FlowRunView<Output> | null> {
+    return this.#read();
+  }
+
+  /**
+   * Sends the run a signal that a wait of the flow asks for. It is safe to repeat: every try has the same id, or the
+   * `id` you pass, so the signal counts once. A `NotFoundError` when the run does not exist, a `ConflictError` when it
+   * has ended.
+   */
+  async signal<Name extends keyof S & string>(name: Name, value: S[Name], options: { id?: string } = {}): Promise<Sent> {
+    const body: wire.SignalFlowRunRequest = { name, value, id: options.id ?? crypto.randomUUID() };
+    const answer = await this.#repeat(() =>
+      this.#client.http.request("POST", `${this.#path}/signals`, { body, expect: [202, 200] }),
+    );
+    return { ...sent(answer), duplicate: answer.status === 200 };
+  }
+
+  /**
+   * Cancels the run: it runs its cleanup and ends as `cancelled`. A run that has ended is left alone, and the node
+   * answers all the same. A `NotFoundError` when the run does not exist.
+   */
+  async cancel(): Promise<Sent> {
+    const answer = await this.#repeat(() =>
+      this.#client.http.request("POST", `${this.#path}/cancel`, { expect: [202] }),
+    );
+    return { ...sent(answer), duplicate: false };
+  }
+
+  /**
+   * Runs a failed run again from the step where it failed. A `ConflictError` when the run has not failed, or cannot be
+   * retried; its `problem.detail` says why. Not repeated by itself: a second retry of a run that failed again counts
+   * as one more. Wait for its end with {@link result}.
+   */
+  async retry(): Promise<Retried> {
+    const answer = await this.#client.http.request("POST", `${this.#path}/retry`, { expect: [202] });
+    const { id, deliverAt, retries } = decode<wire.RetryFlowRunResponse>(answer);
+    this.#retried = { at: Date.parse(deliverAt ?? ""), retries };
+    return { id, deliverAt: deliverAt ?? null, retries };
+  }
+
+  /**
+   * Waits until the run ended and gives how: a run that failed is an answer here, with its reason, not an error that is
+   * thrown. A `NotFoundError` when the run does not exist, a `WaitTimeoutError` when the time runs out, which has the
+   * run as it was read last in `last`. The deadline holds against a node that does not answer: it holds the error up by 2
+   * seconds at most. While the node cannot be reached the wait goes on. After {@link retry} on this handle it never gives
+   * the failure from before the retry; the end of a new run under the same key counts.
+   */
+  async result(options: ResultOptions = {}): Promise<FlowResult<Output>> {
+    const { timeoutMs = 30_000, signal } = options;
+    if (!(timeoutMs >= 0)) throw new TypeError(`timeoutMs is 0 or more: ${timeoutMs}`);
+    const { http } = this.#client;
+    const { retries = 0 } = options;
+    const read = async (limits: Call, left: number): Promise<FlowRunView<Output> | null> => {
+      // At the deadline one read more, without a wait. Before it the node answers within the wait, or a little later.
+      if (!(left > 0)) return this.#read(0, 0, limits);
+      const wait = Math.min(left, LONGEST_READ_MS);
+      // The retry of this handle is not in the request: a node would hold back the end of a new run, which has none.
+      return this.#read(wait, retries, { ...limits, timeoutMs: Math.min(left, wait + LAST_READ_MS) });
+    };
+    const view = await waitFor(
+      http.timeoutMs,
+      `Run ${this.address} did not end`,
+      { timeoutMs, signal },
+      read,
+      // A node may answer with an end from before the retry that was asked for.
+      run => run.retries >= retries && !this.#isRetried(run) && outcome(run) !== undefined,
+    );
+    if (view === null) throw new NotFoundError(404, notFound(this.address));
+    return outcome(view) as FlowResult<Output>;
+  }
+
+  /** Whether `run` is still as it failed before the retry of this handle. A run that started after it is a new one. */
+  #isRetried(run: FlowRunView<Output>): boolean {
+    const retried = this.#retried;
+    if (retried === undefined || run.status !== "failed" || run.retries >= retried.retries) return false;
+    return !(Date.parse(run.startedAt) > retried.at);
+  }
+
+  async #read(wait = 0, retries = 0, limits: { signal?: AbortSignal | undefined; timeoutMs?: number } = {}) {
+    const query = new URLSearchParams();
+    if (wait > 0) query.set("wait", isoDuration(Math.ceil(wait)));
+    if (wait > 0 && retries > 0) query.set("retries", String(retries));
+    try {
+      const answer = await this.#client.http.request("GET", this.#path, { query, ...limits });
+      return decode<FlowRunView<Output>>(answer);
+    } catch (error) {
+      if (error instanceof NotFoundError && error.problem.type === "urn:cicada:problem:no-such-instance") return null;
+      throw error;
+    }
+  }
+
+  #repeat<T>(request: () => Promise<T>): Promise<T> {
+    return repeated(this.#client.sendAttempts, this.#client.retryDelayMs, request);
+  }
+}
+
+/** How a run that is read ended, or undefined while it goes on. */
+function outcome<Output>(view: FlowRunView<Output>): FlowResult<Output> | undefined {
+  switch (view.status) {
+    case "done":
+      return { status: "done", output: (view.output ?? null) as Output };
+    case "cancelled":
+      return { status: "cancelled" };
+    case "failed":
+      return { status: "failed", reason: view.failure ?? "the run failed" };
+    default:
+      return undefined;
+  }
+}
+
+function sent(answer: Answer): Omit<Sent, "duplicate"> {
+  const { id, deliverAt } = decode<wire.SendResponse>(answer);
+  return { id, deliverAt: deliverAt ?? null };
+}
+
+function notFound(address: string): wire.Problem {
+  return { type: "urn:cicada:problem:no-such-instance", title: "Not Found", status: 404, detail: `No run ${address}` };
+}

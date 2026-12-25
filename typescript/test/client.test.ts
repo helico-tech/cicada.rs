@@ -14,7 +14,7 @@ import {
   UnavailableError,
   WaitTimeoutError,
 } from "../src/index.ts";
-import { empty, fake, hang, json, problem, refused, type Reply, type Seen, settle } from "./fake.ts";
+import { blockProgram, empty, fake, hang, json, problem, refused, type Reply, type Seen, settle } from "./fake.ts";
 
 const counter = { type: "counter", key: "a" };
 const envelope = { id: "m1", to: "counter/a", type: "Add", payload: {}, deliverAt: "t", headers: {}, seq: 1, attempt: 1 };
@@ -472,6 +472,15 @@ test("a wait reads one last time at its deadline, and gives that read time to an
   const never = fake(status("pending"));
   await assert.rejects(never.cicada.waitOutcome("m1", { timeoutMs: 0 }), WaitTimeoutError);
   assert.equal(never.seen.length, 1);
+});
+
+test("a wait reads one last time, also when the program was busy until long after its deadline", async () => {
+  const start = performance.now();
+  const { cicada } = fake(() => (performance.now() - start < 200 ? status("pending") : status("done", { finishedAt: "t" })));
+  const wait = cicada.waitOutcome("m1", { timeoutMs: 300 });
+  blockProgram();
+  assert.equal((await wait)?.status, "done");
+  assert.ok(performance.now() - start > 2_500, "the program was busy");
 });
 
 test("the pause between the reads of a wait doubles, up to a second", async t => {

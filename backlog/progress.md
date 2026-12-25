@@ -596,3 +596,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, S01. A node that needs no Rust: `cicada-server`, as a binary and an image with compose files for SQLite
   and PostgreSQL. It hosts the ready-made actors, runs containers, and serves the flow routes; a TypeScript worker
   brings the rest.
+- 2026-12-25, T08. The TypeScript client starts, reads, signals, cancels and retries a flow run, and waits for its
+  end, typed by the flow: `cicada.flow(signUp, "ada").start(…)`, `.result()`. The first task built by Sonnet; two
+  rounds of fixes, the last on Opus.

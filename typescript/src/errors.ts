@@ -1,5 +1,5 @@
 import { parseJson } from "./json.ts";
-import type { Problem } from "./wire.gen.ts";
+import type { Problem } from "./wire.ts";
 
 /** What every error of the client is. A wrong argument is a `TypeError` instead, before any request. */
 export class CicadaError extends Error {
@@ -48,7 +48,7 @@ export class ResponseError extends CicadaError {}
 
 /** The time of a wait ran out. Nothing was changed by the wait. */
 export class WaitTimeoutError extends CicadaError {
-  /** What the last read gave: the message of `waitOutcome`, the state of `waitState`; `undefined` when none did. */
+  /** What the last read gave: the message of `waitOutcome`, the state of `waitState`, the run of `result`; `undefined` when none did. */
   readonly last: unknown;
 
   /** `cause` is why the last read failed, when it did. */

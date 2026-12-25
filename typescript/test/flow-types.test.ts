@@ -11,6 +11,7 @@ import {
 } from "../src/flow/index.ts";
 import { Cicada } from "../src/index.ts";
 import { defineActor, t } from "../src/worker/index.ts";
+import { flowsSignUpFlow } from "./contracts.gen.ts";
 
 type Same<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;
 const same = <A, B>(_: Same<A, B>) => {};
@@ -157,4 +158,49 @@ async function client(cicada: Cicada): Promise<void> {
   same<NonNullable<typeof state>["output"], { ok: boolean } | undefined>(true);
 }
 
-test("the types of a flow are checked by the compiler", () => void [steps, cleanups, definitions, client]);
+/** The run of a flow, from a client. */
+async function runs(cicada: Cicada): Promise<void> {
+  const onboarding = defineFlow({
+    ...{ type: "flows.onboarding", input: t.object({ email: t.string() }), output: t.object({ account: t.string() }) },
+    signals: { approval: t.boolean(), note: t.object({ by: t.string() }) },
+    run: async () => ({ account: "a1" }),
+  });
+  const run = cicada.flow(onboarding, "user-42");
+  await run.start({ email: "a@example.com" });
+  // @ts-expect-error: the input has an email
+  await run.start({ mail: "a@example.com" });
+  // @ts-expect-error: a flow with an input needs one
+  await run.start();
+  await run.signal("approval", true);
+  await run.signal("note", { by: "me" }, { id: "n1" });
+  // @ts-expect-error: the approval is a boolean
+  await run.signal("approval", "yes");
+  // @ts-expect-error: no such signal
+  await run.signal("approvel", true);
+  // @ts-expect-error: the note is not a boolean
+  await run.signal("note", true);
+  const outcome = await run.result({ timeoutMs: 1 });
+  if (outcome.status === "done") same<typeof outcome.output, { account: string }>(true);
+  if (outcome.status === "failed") same<typeof outcome.reason, string>(true);
+  // @ts-expect-error: only a run that is done has an output
+  if (outcome.status === "cancelled") void outcome.output;
+  const view = await run.get();
+  same<NonNullable<typeof view>["output"], { account: string } | undefined>(true);
+
+  // A flow without a declared signal takes any name and any value, and one without an input needs none.
+  await cicada.flow(child, "a").signal("anything", [1, 2]);
+  const quiet = defineFlow({ type: "quiet", input: t.nullable(t.string()), async run() {} });
+  await cicada.flow(quiet, "a").start();
+
+  // The reference that `cicada-ts gen` writes for a flow, and a plain type name.
+  const generated = cicada.flow(flowsSignUpFlow, "u1");
+  await generated.start({ user: "u1" });
+  // @ts-expect-error: the input has a user
+  await generated.start({ email: "u1" });
+  await generated.signal("anything", 1);
+  const generatedOutcome = await generated.result();
+  if (generatedOutcome.status === "done") same<typeof generatedOutcome.output, null>(true);
+  await cicada.flow({ type: "flows.other" }, "k").start({ any: "json" });
+}
+
+test("the types of a flow are checked by the compiler", () => void [steps, cleanups, definitions, client, runs]);

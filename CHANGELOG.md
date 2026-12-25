@@ -76,6 +76,13 @@ moves: a correction is a new version.
 - `typescript/` — `cicada-ts gen` writes typed actor references from the contracts of a node or of a folder, so that a
   wrong message name or payload does not compile
   ([typed actors](docs/guide/typescript.md#typed-actors)).
+- `typescript/` — `cicada.flow(flow, key)` starts, signals, cancels, retries and awaits a run of a flow over the routes of
+  `/flows`, for a flow written in TypeScript or in Rust: `await run.start(input)`, `await run.signal("approval", true)`,
+  `await run.result({ timeoutMs })`, which gives done with its output, cancelled, or failed with its reason. A start of
+  a run that exists attaches to it, and `result` has a deadline and a `WaitTimeoutError`. `defineFlow` takes `signals`,
+  and the compiler checks the input and each signal value against it. `cicada-ts gen` writes a constant for each flow
+  contract, `flowsSignUpFlow`, with the types of its input and output. The wire types of the routes are in `wire`, from
+  `docs/openapi-flows.json` ([run a flow from a client](docs/guide/typescript.md#run-a-flow-from-a-client)).
 - `cicada-agents` — `Transcript::oversized_file` and `MAX_TRANSCRIPT_BYTES`: whether a run's transcript came from the
   stored log because its file was too large. Over HTTP a `notice` event says it.
 - `cicada-actors` — `PermitsMsg::Withdraw` and `PlacementMsg::Withdraw` end the request of a flow run wherever it is,

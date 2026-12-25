@@ -1,6 +1,6 @@
-import { apiError, CicadaError, ConnectionError, ResponseError } from "./errors.ts";
+import { apiError, CicadaError, ConnectionError, ResponseError, UnavailableError } from "./errors.ts";
 import { parseJson, writeJson } from "./json.ts";
-import { LONGEST_TIMER } from "./pause.ts";
+import { LONGEST_TIMER, pause } from "./pause.ts";
 
 /** An answer with its body read. */
 export interface Answer {
@@ -124,4 +124,20 @@ export function decode<T>(answer: Answer): T {
 function reasonOf(error: unknown): string {
   const { message, cause } = error as Error;
   return cause instanceof Error ? cause.message || String((cause as NodeJS.ErrnoException).code) : message;
+}
+
+/**
+ * Runs `request` up to `attempts` times in all while the node cannot be reached or answers 503, with `delayMs` before
+ * the second try and twice that before each further one. Only for a request that is safe to repeat.
+ */
+export async function repeated<T>(attempts: number, delayMs: number, request: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request();
+    } catch (error) {
+      const again = error instanceof ConnectionError || (error instanceof UnavailableError && error.status === 503);
+      if (!again || !(attempt < attempts)) throw error;
+    }
+    await pause(delayMs * 2 ** (attempt - 1));
+  }
 }

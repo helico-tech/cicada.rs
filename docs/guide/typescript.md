@@ -284,6 +284,9 @@ const empty: counter.State = { total: 0 };
 A wrong message name, a wrong field or a payload you forgot does not compile. A message without fields needs no
 payload. The types have the name of the function: `counter.State`, `counter.Messages` and the types inside them.
 
+- A flow, a type whose contract has the message `Continue` and a state with an `input` and a `journal`, has also a
+  constant with `Flow` after its name, such as `flowsSignUpFlow`, and the types `Input` and `Output` in its namespace.
+  See [Run a flow from a client](#run-a-flow-from-a-client).
 - The function of `cicada.rate-limiter` is `cicadaRateLimiter`. A name that JavaScript reserves gets a `_`: `delete_`.
 - A field with a default is optional, also in the state you read, as its contract does not require it.
 - An integer of 64 bits is `number | bigint`; see [Large integers](#large-integers).
@@ -684,6 +687,7 @@ const signUp = defineFlow({
   type: "flows.sign-up",
   input: t.object({ email: t.string() }),
   output: t.object({ account: t.string() }),
+  signals: { approval: t.object({ by: t.string() }) },
   async run(step, { email }) {
     const account = await step.run("create-account", (key, signal) => call("accounts", key, { email }, signal));
     await step.sleep("cool-off", "1m");
@@ -712,7 +716,9 @@ console.log(ended?.status, ended?.output); // done { account: "…" }
 await flowsRunning;
 ```
 
-Stop the worker during the minute and start it again: the account is not made twice. The state of the run holds a
+From a client, [`cicada.flow`](#run-a-flow-from-a-client) does these calls for you. `signals` lists the signals that a
+caller may send and the type of each value, so that the compiler checks a signal there. Stop the worker during the minute
+and start it again: the account is not made twice. The state of the run holds a
 journal with the result of each step. The function runs again from its start for each new step. A step in the journal
 gives its result at once, and the first one that is not in it does its work.
 
@@ -916,3 +922,63 @@ The call then has `cancelTimeoutMs` to end before the worker reports the failure
 
 A call that ignores its signal can go on after its turn has ended. This worker then starts no second turn of the same
 run until the call has ended, and goes on with the other runs. Another worker may run it.
+
+## Run a flow from a client
+
+A program that does not host a flow can still start a run of it, signal it, cancel it, retry it and wait for its end. The
+flow may be written in TypeScript or in Rust, and hosted by a worker of either. The node must serve the
+[routes of flow runs](http.md#flow-runs-over-http), which a host adds with `App::routes(cicada_actors::flow_routes)`.
+A node without them answers with a `NotFoundError`.
+
+`cicada.flow(flow, key)` is a handle for one run. It sends nothing until you call it:
+
+```ts
+const run = cicada.flow(signUp, "ann");
+
+await run.start({ email: "ann@example.com" });
+await run.signal("approval", { by: "bob" }); // kept until the flow waits for it
+const end = await run.result({ timeoutMs: 180_000 });
+if (end.status === "done") console.log(end.output.account);
+```
+
+`signUp` is the flow of [the section above](#write-a-flow-in-typescript), whose run waits a minute before it takes the
+signal; the run `ann` is a new one, as `jan` of that section has ended. The compiler checks the input and the value of
+each signal against it: `run.start({ mail: "jan@example.com" })` and `run.signal("approvel", …)` do not compile. A flow
+without a `signals` list takes any name and any value.
+
+| Call | What it does |
+| --- | --- |
+| `start(input)` | Starts the run. The node checks the input against the registered contract: a misfit is an `InvalidError` and nothing is created. Gives `{ run, created }`. |
+| `get()` | The run as it is: `status`, `output`, `failure`, what it is `waiting` for. `null` when it does not exist. |
+| `signal(name, value, { id })` | Sends a signal that a wait of the flow asks for. A `ConflictError` when the run has ended. |
+| `cancel()` | Cancels the run; its cleanup runs and it ends as `cancelled`. A run that has ended is left alone. |
+| `retry()` | Runs a failed run again from the step where it failed. A `ConflictError` when it cannot. Gives `{ id, deliverAt, retries }`. |
+| `result({ timeoutMs, signal })` | Waits for the end: `{ status: "done", output }`, `{ status: "cancelled" }` or `{ status: "failed", reason }`. |
+
+- **A start is safe to repeat.** A run that exists goes on as it is, `created` is `false` and its first input stays. A
+  start after a lost answer attaches to the run, and a start from another process too.
+- **`result` has a deadline,** 30 seconds unless you give `timeoutMs`. When it passes you get a `WaitTimeoutError`, with
+  the run as it was read last in `last`; the run itself goes on. It reads one last time when the time is over, and a node
+  that does not answer that read holds the error up by 2 seconds at most. A failed run is an answer, not an error. While
+  the node cannot be reached the wait goes on. A run that does not exist is a `NotFoundError`.
+- **Wait for a retry.** After `retry()` of the same handle, `result()` waits for the end of that retry, and you never get
+  the failure from before it. When the run is deleted and started again under its key, by you or by another process,
+  `result()` gives the end of the new run. Another handle passes the `retries` of the answer: `result({ retries: 1 })`.
+  A run that ended with fewer retries is then not an end. Leave it out for a new run, which starts at 0.
+- **A signal and a cancel are safe to repeat** as well: a signal has an id, which the client makes if you give none, and
+  a node delivers it once. A `retry` is not repeated by the client, as a second one counts again.
+- **Tokens.** The five routes take a `worker` token, so a service that starts runs and reads their end needs no more.
+
+For a flow in Rust, or one in another program, `cicada-ts gen` writes what is needed: a constant with the types of its
+input and output. The signals of such a flow take any name and value, as its contract does not list them:
+
+```ts
+import { flowsSignUpFlow } from "./cicada.gen.ts";
+
+const signing = cicada.flow(flowsSignUpFlow, "jan");
+await signing.start({ user: "jan" }); // checked against the input of the flow
+const signed = await signing.result();
+```
+
+A flow that you only know by its name is `cicada.flow({ type: "flows.sign-up" }, "jan")`, with any input and any signal.
+The types of the answers are in `wire`: `wire.FlowRunView` is what `get()` gives.

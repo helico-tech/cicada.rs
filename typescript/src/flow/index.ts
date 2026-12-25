@@ -1,5 +1,5 @@
 // The entry `@helico-tech/cicada/flow`: durable flows, whose steps are saved one by one.
-import type { ActorRef } from "../address.ts";
+import type { ActorRef, FlowRef, Signals } from "../address.ts";
 import type { Duration } from "../duration.ts";
 import { isoDuration, nanoseconds } from "../duration.ts";
 import { type RetryPolicy, wireRetry } from "../send.ts";
@@ -35,10 +35,20 @@ export { StepError } from "./step.ts";
 /** What the code of a flow with the output `O` returns: nothing will do where `null` is one. */
 export type Returned<O> = null extends O ? Plain<O> | void : Plain<O>;
 
-/** A flow that a `Worker` hosts and that other flows ask for; {@link defineFlow} makes it. */
-export interface FlowType<I, O>
+/** The codecs of the signals that a flow takes, by name. */
+export type SignalCodecs = Record<string, Codec<unknown>>;
+
+/** The values of the signals of `C`, as a client sends them. */
+export type SignalValues<C extends SignalCodecs> = { [Name in keyof C & string]: Plain<ReturnType<C[Name]["parse"]>> };
+
+/**
+ * A flow that a `Worker` hosts and that other flows ask for; {@link defineFlow} makes it. A `Cicada` takes it to start
+ * and signal a run, `cicada.flow(flow, key)`, and the compiler then checks the input and the signals against it.
+ */
+export interface FlowType<I, O, S extends Signals = Signals>
   extends ActorType<FlowState<Plain<I>, Plain<O>>, FlowMessages>,
-    FlowInterface<I, O> {
+    FlowInterface<I, O>,
+    FlowRef<Plain<I>, Plain<O>, S> {
   /** The run with this key. */
   ref(key: string): ActorRef<Plain<FlowState<Plain<I>, Plain<O>>>, PlainMessages<FlowMessages>>;
   /** The state to create a run with, before the `Continue` that starts it. */
@@ -65,22 +75,25 @@ const nothing: Codec<null> = {
  * });
  * ```
  *
+ * `signals` names the signals that callers send with `run.signal(name, value)` and the type of each value, so that the
+ * compiler checks them there; the code reads one with `step.signal(name, codec)`, which is not tied to this list.
  * `run` runs again from its start in each turn, so what it does outside its steps must give the same each time: no
  * clock, no random value and no request. `input` and `output` are the codecs of what goes in and out; without `output`
  * the flow gives nothing. `retry` is for each step that names none, 7 attempts by default. With `keep` a run deletes
  * itself that long after its end; one that a flow asked for with `requestFlow` never does. `onCancel` runs when a run is
  * cancelled or fails. Raise `version` when the input or the output changes; the steps are no part of the contract.
  */
-export function defineFlow<I, O = null>(definition: {
+export function defineFlow<I, O = null, C extends SignalCodecs = SignalCodecs>(definition: {
   type: string;
   version?: number;
   input: Codec<I>;
   output?: Codec<O>;
+  signals?: C;
   retry?: RetryPolicy;
   keep?: Duration;
   run(step: Step, input: I): Promise<NoInfer<Returned<O>>>;
   onCancel?(cleanup: Cleanup, input: I): Promise<void>;
-}): FlowType<I, O> {
+}): FlowType<I, O, SignalValues<C>> {
   const { type, version, input, retry = DEFAULT_RETRY, keep } = definition;
   const output = definition.output ?? (nothing as Codec<unknown> as Codec<O>);
   // Both would only show when a run is under way.

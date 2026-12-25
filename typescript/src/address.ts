@@ -18,6 +18,23 @@ export interface ActorRef<State = unknown, M extends Messages = Messages> {
   [types]?(state: State, messages: M): void;
 }
 
+/** The values of the signals that a flow takes, by name. */
+export type Signals = Record<string, unknown>;
+
+/** The key of {@link FlowRef}'s mark. It exists in the types only. */
+declare const flowTypes: unique symbol;
+
+/**
+ * A flow: its type name, with the types of its input, its output and its signals for a reference that knows them. A
+ * flow of {@link defineFlow} is one, and so is the reference that `cicada-ts gen` writes for the flow of a contract; a
+ * plain `{ type }` leaves the types unknown.
+ */
+export interface FlowRef<Input = unknown, Output = unknown, S extends Signals = Signals> {
+  readonly type: string;
+  /** Never there: it only carries the types. A method, so that a plain reference fits where a typed one is asked. */
+  [flowTypes]?(input: Input, output: Output, signals: S): void;
+}
+
 /** The canonical address `type/key` of `actor`, which is also its path below `/actors/`. */
 export function addressOf(actor: ActorRef | string): string {
   // Untyped code may give undefined, or null: those are refused below, and named.

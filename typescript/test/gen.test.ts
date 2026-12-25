@@ -36,7 +36,7 @@ const read = (file: string): Contract => contractOf(parseJson(readFileSync(join(
 test("a folder of contracts gives the file kept in the tests", async t => {
   const out = join(folder(t), "new/cicada.gen.ts");
   const done = await run(["gen", "--contracts", contracts, "--out", out]);
-  assert.deepEqual(done, { code: 0, stdout: `Wrote the types of 2 actor types to ${out}\n`, stderr: "" });
+  assert.deepEqual(done, { code: 0, stdout: `Wrote the types of 3 actor types to ${out}\n`, stderr: "" });
   assert.equal(
     readFileSync(out, "utf8"),
     kept,
@@ -47,8 +47,9 @@ test("a folder of contracts gives the file kept in the tests", async t => {
 test("a server with the same types gives the same file, and gets the token", async t => {
   const items = readdirSync(contracts).map(file => {
     const text = readFileSync(join(contracts, file), "utf8");
-    // As text: JSON.parse would round the large integer.
-    return text.replace('"type":', '"hash": "sha256:0", "version": 1, "baseVersion": 0, "name":');
+    // As text: JSON.parse would round the large integer. A type view has `name` where a contract has `type`.
+    const name = JSON.stringify((JSON.parse(text) as { type: string }).type);
+    return text.replace("{", `{ "hash": "sha256:0", "version": 1, "baseVersion": 0, "name": ${name},`);
   });
   const seen: unknown[] = [];
   const server = createServer(({ url, headers }, response) => {
@@ -109,7 +110,7 @@ test("the order of the contracts and of what is in them does not matter", () => 
     if (typeof value !== "object" || value === null) return value;
     return Object.fromEntries(Object.entries(value).reverse().map(([name, one]) => [name, turned(one)]));
   };
-  const all = [read("odd.json"), read("counter.json")];
+  const all = [read("flows.sign-up.json"), read("odd.json"), read("counter.json")];
   assert.equal(generate(all), kept);
   assert.equal(generate(all.map(turned).reverse() as Contract[]), kept);
 });

@@ -67,6 +67,11 @@ export function hang({ init }: Seen): Promise<Response> {
   });
 }
 
+/** Keeps the program busy for 2.5 seconds, 60 ms from now: longer than a wait gives its last read. */
+export function blockProgram(): void {
+  setTimeout(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_500), 60);
+}
+
 /** Lets every promise that can go on do so. */
 export async function settle(): Promise<void> {
   for (let i = 0; i < 20; i++) await new Promise(setImmediate);

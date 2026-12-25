@@ -7,9 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
+import { type ActorRef, Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
 import { addressOf } from "../src/address.ts";
-import { defineFlow, replyTo, sendReply } from "../src/flow/index.ts";
+import { defineFlow, type FlowState, replyTo, sendReply } from "../src/flow/index.ts";
 import { type Codec, defineActor, HttpTurnSource, notifications, PermanentFailure, t, Worker } from "../src/worker/index.ts";
 import { signUp } from "./flow-worker.ts";
 
@@ -469,6 +469,84 @@ test("a flow asks an actor and a flow, tries a step again, and undoes its work w
   const cancelled = await cicada.waitState(held, state => state.status === "cancelled", { timeoutMs: 20_000 });
   assert.equal(cancelled?.status, "cancelled");
   assert.deepEqual(undone, ["build", "ship after FlowCancelled"]);
+  stop.abort();
+  await running;
+});
+
+test("a run of a flow is started, signalled, awaited, cancelled and retried over HTTP alone", live, async context => {
+  let mails = 0;
+  const onboarding = defineFlow({
+    ...{ type: "ts.onboarding", input: t.object({ email: t.string() }), output: t.object({ account: t.string(), by: t.string() }) },
+    signals: { approval: t.object({ by: t.string() }) },
+    async run(step, { email }) {
+      const account = await step.run("account", () => `account of ${email}`);
+      await step.run("mail", () => {
+        // Every other mail of a broken address fails for good: a retry sends it again.
+        if (email.startsWith("broken@") && ++mails % 2 === 1) throw new PermanentFailure("no mail server");
+      });
+      const approval = await step.signal("approval", t.object({ by: t.string() }));
+      return { account, by: approval.by };
+    },
+  });
+  const owner = `ts-${randomUUID()}`;
+  const worker = new Worker({ server: server ?? "", token, owner, flows: [onboarding], pollIntervalMs: 50, log: () => {} });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+  context.after(() => stop.abort());
+
+  const cicada = new Cicada(server ?? "", { token });
+  const handle = (name: string) => {
+    const key = `${name}-${randomUUID()}`;
+    context.after(() => cicada.delete(onboarding.ref(key)));
+    return Object.assign(cicada.flow(onboarding, key), { ref: onboarding.ref(key) });
+  };
+  const atSignal = (run: { ref: ActorRef<FlowState> }) =>
+    cicada.waitState(run.ref, state => state.journal.at(-1)?.kind === "signal", { timeoutMs: 20_000 });
+
+  // Start, signal, result; a second start finds the run.
+  const run = handle("ann");
+  assert.equal(await run.get(), null);
+  assert.deepEqual(await run.start({ email: "ann@example.test" }), { run: run.address, created: true });
+  assert.equal((await run.start({ email: "other@example.test" })).created, false);
+  await atSignal(run);
+  assert.deepEqual(await run.get().then(view => [view?.status, view?.waiting]), ["running", "approval"]);
+  await run.signal("approval", { by: "bob" });
+  assert.deepEqual(await run.result({ timeoutMs: 20_000 }), { status: "done", output: { account: "account of ann@example.test", by: "bob" } });
+  assert.equal((await run.get())?.status, "done");
+  // An ended run takes no signal, and a cancel of it is answered all the same.
+  await assert.rejects(run.signal("approval", { by: "eve" }), ConflictError);
+  await run.cancel();
+  assert.equal((await run.result()).status, "done");
+
+  // An input that does not fit the registered contract, and a flow that nobody registered.
+  await assert.rejects(handle("bad").start({ email: 1 } as never), InvalidError);
+  await assert.rejects(cicada.flow({ type: "ts.nobody" }, "a").start(), NotFoundError);
+
+  // Cancel a run that waits.
+  const held = handle("cid");
+  await held.start({ email: "cid@example.test" });
+  assert.deepEqual(await held.result({ timeoutMs: 100 }).catch(error => error instanceof WaitTimeoutError), true);
+  await held.cancel();
+  assert.deepEqual(await held.result({ timeoutMs: 20_000 }), { status: "cancelled" });
+
+  // A run that failed for good: its reason, and a retry that goes on from the step.
+  const broken = handle("dan");
+  await broken.start({ email: "broken@example.test" });
+  const failed = await broken.result({ timeoutMs: 20_000 });
+  assert.equal(failed.status, "failed");
+  assert.match(failed.status === "failed" ? failed.reason : "", /no mail server/);
+  const retried = await broken.retry();
+  assert.equal(retried.retries, 1);
+  await assert.rejects(handle("never-started").retry(), NotFoundError);
+  await atSignal(broken);
+  await broken.signal("approval", { by: "eve" });
+  assert.deepEqual(await broken.result({ timeoutMs: 20_000 }), { status: "done", output: { account: "account of broken@example.test", by: "eve" } });
+  await assert.rejects(broken.retry(), ConflictError);
+  // The retried run is deleted and starts again with the same handle: its failure is an end.
+  await cicada.delete(broken.ref);
+  assert.equal((await broken.start({ email: "broken@example.test" })).created, true);
+  assert.equal((await broken.result({ timeoutMs: 20_000 })).status, "failed");
   stop.abort();
   await running;
 });
