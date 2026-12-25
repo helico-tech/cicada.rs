@@ -20,6 +20,11 @@ A retry of the parent goes on where the work stopped, which is in the child. The
 Settle what happens when the child was deleted, was cancelled, or cannot be retried because its cleanup ran; when the
 parent waited for several children and one failed; and when a child has a failed child of its own.
 
+Take along, found in the last review of F07: the doc of `FlowMsg::Reply` (`crates/cicada-actors/src/flow.rs`) does not say
+that an ended run that cannot be retried also gives back a late grant for its own request; the index row of ADR 0113
+leaves out that it changes 0092; and the warning of a failed step in the log prints a reason of more than one line over
+several lines.
+
 ## Done when
 
 - [ ] A test on virtual time: a parent of three steps waits for a child that fails in its second step; one retry of the

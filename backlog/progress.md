@@ -140,6 +140,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-25, F07, A07 and K01 go on: the owner gave each one more round. K03's design is approved as written, with G6's
   new text; its four open points are confirmed. It starts when K01 has landed, as both change `actor.rs`, the wire types
   and the TypeScript worker.
+- Order (2026-12-25): F10, then F09, then F02. F09 writes the rules down that F10 still changes, and T06, the longest
+  TypeScript task, waits for F09; F02 changes the files of K01, and S01 behind it can run beside T06.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
