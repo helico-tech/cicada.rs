@@ -71,6 +71,9 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     machine short of CPU, 10 of 36 runs with the CPU starved: `timed out after 20s waiting for: 40 hits and 5 ticks`, and
     `left: 3, right: 2` on `attempt` near `:233` and `:250`. A gate runs beside three builders. Give it more room, or
     let it accept one more attempt where the guarantee allows that, without a weaker check of the guarantee.
+67. After K02. `docs/guide/http.md`, "Wait over HTTP", the point on the send: after a send that timed out the request may
+    still be on its way, so `wait_outcome` can answer `None` at once and the message can arrive later. One sentence: `None`
+    does not prove that the send was lost.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
