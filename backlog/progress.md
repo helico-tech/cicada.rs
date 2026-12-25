@@ -510,3 +510,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, A39. Small leftovers of the core: a message variant that serde cannot write is refused at the start of a
   node and not at its first send, `1000.0` is a whole number of milliseconds, and tests that failed on a busy machine
   have room.
+- 2026-12-25, gate with E2E on `c50b6b9b`: green in 18 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
+  A40 and A39. The loop stops here: every task that is left waits for an answer under For the owner.
