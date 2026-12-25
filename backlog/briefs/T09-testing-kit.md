@@ -37,6 +37,9 @@ In the entry `@helico-tech/cicada/testing`:
    also builds `cicada-server` and sets `CICADA_SERVER_BIN`, so that the tests of `startDevNode` run and none skips.
    `test/live.test.ts` stays on the sample node, whose actors (`e2e.counter`) it uses.
 
+Found in S01: after a clean stop of `cicada-server dev`, `dev.db-wal` and `dev.db-shm` stay beside `dev.db`; the cause is
+not known. A store in a folder of its own, removed as a whole after the process has ended, leaves nothing behind.
+
 ## Done when
 
 - [ ] Tests of `testFlow`: the example above; a sleep that is not advanced keeps the run waiting; a step that is
