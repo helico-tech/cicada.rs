@@ -155,8 +155,8 @@ For a **first install** into a project without either skill folder:
 
 ```sh
 staging=$(mktemp -d)
-gh release download v0.40.1 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
-tar -xzf "$staging/cicada-skill-v0.40.1.tar.gz" -C "$staging"
+gh release download v0.41.0 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
+tar -xzf "$staging/cicada-skill-v0.41.0.tar.gz" -C "$staging"
 # Inspect both skills, the helper and the design template before copying them.
 mkdir -p .claude/skills
 cp -R "$staging/cicada" "$staging/actor-design" .claude/skills/

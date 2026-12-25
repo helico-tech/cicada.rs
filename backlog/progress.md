@@ -243,7 +243,7 @@ What the owner's machine gives the loop, checked on 2026-12-24.
 - The gate's worktree was made anew on 2026-12-24: the old one carried the repository's former path, and its
   build cache of 244 GB went with it on the owner's word.
 - The Docker VM has 16 GB and 4 CPUs since 2026-12-25 (8 GB before), on the owner's word. The dev stack of
-  The dev stack of another project was stopped for that restart, on the owner's word too; it was not started again.
+  another project was stopped for that restart, on the owner's word too; it was not started again.
 - `/opt/homebrew/bin` is before the folder of nix on the `PATH`. On 2026-12-25 an install by Homebrew put its own `rustc`
   there for two minutes; the gate and a builder compiled with both and failed with E0514. The gate runs with
   `PATH="$HOME/.cache/cicada-tmp/toolchain:$PATH"` since then, a folder of links to the compiler of nix. After an E0514:
@@ -409,6 +409,10 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, X01. X01: a flow's input needs `#[derive(Clone)]` beside `#[cicada::state]`, which a newcomer learns
   from error E0277; and `get run` shows `WAITING -` while a run sleeps, so that only the journal in `get actor` tells
   a sleep from work.
+- 2026-12-25: `scripts/ci/typescript.sh` cleans up with `while pkill -P $$`, and takes a `pkill` that cannot run (exit 3)
+  for "no process left", so it leaves its command running. Seen when macOS could not reach its service `sysmond`: from
+  about 18:00 `pgrep` and `pkill` failed on this machine, and with them the script test
+  `test_an_interrupted_typescript_check_stops_its_node`. The same test had passed at about 17:55.
 
 ## Log
 
@@ -660,3 +664,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, last gate on `b1f8fee6` (all tasks, X01 included): green, the full checks and E2E with 119 passed and 0
   failed. The loop stops here: nothing is left to start, nothing is blocked. The push, the release of 0.41.0 and the
   names in these notes wait for the owner.
+- 2026-12-25, release 0.41.0: published from `4c56f987`, with green full checks and E2E with 119 passed. The first E2E run
+  on that commit failed, as `lazydocker` had filled the Docker tunnel once more; the loop stopped it on the owner's word,
+  and the tunnel was free at once, without a restart of Colima. A new Rust project with the one line builds from the tag,
+  and the npm package of the release installs. The pins of the guides name 0.41.0 now.

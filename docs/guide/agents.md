@@ -1393,15 +1393,15 @@ images together at each release: a door older than the node's config refuses a `
 To make your own image, build the `sandbox` target from a release tag, without a checkout:
 
 ```sh
-docker build --target sandbox -t cicada-sandbox:0.40.1 -f images/agent/Dockerfile \
-  https://github.com/helico-tech/cicada.rs.git#v0.40.1
+docker build --target sandbox -t cicada-sandbox:0.41.0 -f images/agent/Dockerfile \
+  https://github.com/helico-tech/cicada.rs.git#v0.41.0
 ```
 
 Then copy the binary in, with the user, folders and entry point of the `command` target:
 
 ```dockerfile
 FROM debian:trixie-slim
-COPY --from=cicada-sandbox:0.40.1 /usr/local/bin/cicada-sandbox /usr/local/bin/
+COPY --from=cicada-sandbox:0.41.0 /usr/local/bin/cicada-sandbox /usr/local/bin/
 # git: the runner checks the run's commit out with it, and builds the run's changes, ignoring the image's git config.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git \
