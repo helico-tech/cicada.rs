@@ -299,6 +299,9 @@ Problems seen outside the task at hand that did not become a task.
   The text there names none of the three.
 - 2026-12-25, A38. A38. For T08: `typescript/test/live.test.ts` runs against the sample node; check that it serves the
   flow routes of F02. `docs/how-to/releasing.md`, "Memory of Docker": the check stops at once when Docker is down.
+- 2026-12-25, K02. For T10: `sendAndWait` in `typescript/src/client.ts`, near `:267`, counts its `timeoutMs` from the end
+  of the send; in Rust one deadline covers the send and the wait. `crates/cicada-containers/src/calls.rs` has three
+  loops of its own that wait for a state; `cicada::runtime::wait` could serve them.
 
 ## Log
 
@@ -465,3 +468,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   true, the guide says how to find what a dropped call left, and the agent image builds with two jobs.
 - 2026-12-25, A38. Small leftovers of the loop and its scripts: an agent stops only processes it started, and the
   TypeScript checks run whatever settings of an old node the shell has.
+- 2026-12-25, gate with E2E on `a5936d10`: green in 30 minutes, beside one builder: all full checks, and E2E 110 passed,
+  0 failed. It covers C04, A36, A37 and A38. Its Docker tests first waited for memory, as another project built an image.
