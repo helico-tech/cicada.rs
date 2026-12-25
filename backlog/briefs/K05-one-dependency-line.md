@@ -42,6 +42,11 @@ use cicada::{actors::flow::Flow, app::App, containers::Run};
 - The consumer skill finds the source of a project's `cicada` through its lockfile
   (`skills/cicada/scripts/cicada_source.py`): it must still find it, for a project on the old layout and on the new.
 
+- Take along, found in the review of S01, as this task changes `cicada-server` anyway: a token that is not ASCII passes
+  the start of `cicada-server` and then every request with it gets a 401 (`crates/cicada-server/src/settings.rs`,
+  `tokens`): refuse it at the start. `docs/guide/server.md` does not say that a container that runs `worker` needs
+  `--no-healthcheck`, nor that a flow taken out of `CICADA_FLOWS` keeps its rows.
+
 ## Done when
 
 - [ ] A test project with only the one line builds an app with an actor, a flow and a container job, on SQLite.
