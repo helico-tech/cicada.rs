@@ -460,6 +460,9 @@ moves: a correction is a new version.
   stood still or stepped back, and the wrong rows stayed until the new actor changed. Schema migration 18 gives each
   life of an actor a number to tell them apart; it is additive, but a 0.40.2 node cannot open the migrated database. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
+- `cicada` — On PostgreSQL one broken new connection, reset or with a garbled answer, no longer fails the call that
+  needed it. The call tries again up to 3 times, within the 10 seconds it waits for a connection. A wrong password or a
+  missing database still fails at once.
 
 ## 0.40.2 — 2026-12-14
 

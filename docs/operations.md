@@ -187,7 +187,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 
 | Symptom | Check | Action |
 | --- | --- | --- |
-| Every node unready, HTTP 503 | Store connectivity/pool | Restore the store; nodes retry automatically |
+| Every node unready, HTTP 503 | Store connectivity/pool | Restore the store; nodes retry automatically. One broken new connection to PostgreSQL is no outage: the call tries again by itself |
 | Mailbox grows | Hosted types, paused flag, pin, turn duration, concurrency | Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
 | Process run shows `NeedsReconciliation` | Old host process, restart or another live host sharing the node id | [Check and clean up the outside process](#process-runs-needing-reconciliation), then explicitly replace the run if needed |
 | Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |

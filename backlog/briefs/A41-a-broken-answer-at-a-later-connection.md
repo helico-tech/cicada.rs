@@ -27,11 +27,11 @@ Look at the pool's other user, the listener (`listener.rs`): it may have its own
 
 ## Done when
 
-- [ ] A test with the relay of A30 (`RoundTrips::break_next`): a call on an open store whose next new connection gets a
+- [x] A test with the relay of A30 (`RoundTrips::break_next`): a call on an open store whose next new connection gets a
       broken answer succeeds. It fails without the change.
-- [ ] A test: when every connection is broken, the call still ends as `StoreError::Unavailable`, and in bounded time.
-- [ ] A wrong password and a missing database still fail at once.
-- [ ] `docs/operations.md` or `docs/architecture.md` says it where they describe a database that cannot be reached, if they do.
+- [x] A test: when every connection is broken, the call still ends as `StoreError::Unavailable`, and in bounded time.
+- [x] A wrong password and a missing database still fail at once.
+- [x] `docs/operations.md` or `docs/architecture.md` says it where they describe a database that cannot be reached, if they do.
 
 ## Check
 

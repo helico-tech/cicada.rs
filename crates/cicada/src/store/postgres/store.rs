@@ -47,6 +47,9 @@ const TRANSACTION_RETRIES: u32 = 8;
 const MIN_IDLE: u32 = 1;
 /// How long an operation waits for a pooled connection before failing.
 pub(crate) const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an operation waits before each new try after a broken new connection; it fails when these are used up.
+const CONNECT_AGAIN: [Duration; 3] =
+    [Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(200)];
 
 /// Runs `body` (a block that evaluates to `TxResult<T>`, with `tx: &mut Tx` in scope) as one transaction and sends the
 /// collected wake-ups with it; evaluates to `StoreResult<T>`. Re-runs the whole body when PostgreSQL aborted it for a
@@ -140,6 +143,10 @@ macro_rules! transaction {
 /// its index) are [`StoreError::Invalid`]; stored data that cannot be decoded is [`StoreError::Corrupt`]; everything
 /// else, including a closed store and a `COMMIT` that fails because the notification queue is full (`54000`), is
 /// [`StoreError::Unavailable`].
+///
+/// **Connections.** An operation waits up to 10 seconds for a connection. When the pool opens one and it breaks before
+/// it is ready, the operation tries again up to 3 times within that time. A wrong password or a missing database ends it
+/// at once.
 ///
 /// The store owns its pool and listener; [`Backend::close`] releases them.
 pub struct PostgresStore {
@@ -281,9 +288,28 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// A connection of the pool. When a new one breaks before it is ready (a reset or a garbled answer), tries again
+    /// after each pause of [`CONNECT_AGAIN`], all within [`CONNECTION_TIMEOUT`]: no statement was sent on it. The pool
+    /// itself only tries again when the connection is refused or the server is starting up or full.
+    async fn acquire(&self) -> Result<PoolConnection<Postgres>, sqlx::Error> {
+        let tries = async {
+            for pause in CONNECT_AGAIN {
+                match self.pool.acquire().await {
+                    Err(e @ (sqlx::Error::Io(_) | sqlx::Error::Protocol(_))) => {
+                        tracing::debug!("A new connection to PostgreSQL broke ({e}); trying again in {pause:?}");
+                    }
+                    acquired => return acquired,
+                }
+                tokio::time::sleep(pause).await;
+            }
+            self.pool.acquire().await
+        };
+        tokio::time::timeout(CONNECTION_TIMEOUT, tries).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
+    }
+
     /// A transaction at `READ COMMITTED` on a pooled connection.
     async fn begin(&self, read_only: bool) -> Result<Tx, TxError> {
-        let c = self.pool.acquire().await?;
+        let c = self.acquire().await?;
         let mut tx = Tx {
             c,
             now: None,

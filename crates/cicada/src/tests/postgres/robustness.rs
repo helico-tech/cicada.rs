@@ -1,10 +1,11 @@
 //! Data errors, fault injection inside a commit (S2), privileges, broken connections.
 
-use super::common::{RoundTrips, open_store, test_db, url_as};
+use super::common::{RoundTrips, eventually, open_store, test_db, url_as};
 use super::connect::connect;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, resume_unwind};
-use std::time::Duration;
+use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use crate::address::{ActorAddress, TypeName};
 use crate::retry::{Backoff, RetryPolicy};
@@ -16,7 +17,9 @@ use crate::store::{
 use crate::tests::conformance::outcome_record;
 use futures::FutureExt;
 use serde_json::json;
-use sqlx::AssertSqlSafe;
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{AssertSqlSafe, Postgres};
 
 fn type_name() -> TypeName {
     TypeName::parse("pgr").unwrap()
@@ -327,20 +330,85 @@ async fn a_broken_answer_to_a_connection_is_an_unavailable_store_that_works_when
     trips.break_next(0);
     let store = PostgresStore::connect(&trips.url, db.config()).await.expect("the store opens");
 
+    let held = hold_connections(&store).await;
     trips.break_next(usize::MAX);
-    // Holds every connection the pool has, so that the read needs a new one.
-    let mut held = Vec::new();
-    let error = loop {
-        while let Some(c) = store.pool().try_acquire() {
-            held.push(c);
-        }
-        if let Err(e) = store.get(&a()).await {
-            break e;
-        }
-    };
+    let error = store.get(&a()).await.expect_err("no connection works");
     assert!(broken(&error), "{error:?}");
     trips.break_next(0);
     assert!(store.get(&a()).await.expect("the store answers again").is_none());
+
+    drop(held);
+    store.close().await;
+    db.cleanup().await;
+}
+
+/// Takes every connection that the pool of `store` has, so that the next call opens a new one. Waits first for one that
+/// the pool still opens by itself, which could else take the place of the call's.
+async fn hold_connections(store: &PostgresStore) -> Vec<PoolConnection<Postgres>> {
+    let pool = store.pool();
+    eventually(Duration::from_secs(10), "an idle pool", || async { pool.num_idle() == pool.size() as usize }).await;
+    let held: Vec<_> = std::iter::from_fn(|| pool.try_acquire()).collect();
+    assert!((1..pool.options().get_max_connections() as usize).contains(&held.len()), "room for a new connection");
+    held
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_connects_again_after_a_broken_answer_to_a_later_connection() {
+    let db = test_db!("r");
+    let trips = RoundTrips::to(&db.url).await;
+    let store = open_store(&trips.url, db.config()).await.expect("the store opens");
+    let held = hold_connections(&store).await;
+
+    let before = trips.connections();
+    trips.break_next(1);
+    assert!(store.get(&a()).await.expect("the second connection answers").is_none());
+    assert_eq!(trips.connections() - before, 2, "the broken connection and the good one");
+
+    drop(held);
+    store.close().await;
+    db.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_every_connection_is_broken_ends_as_unavailable_in_bounded_time() {
+    let db = test_db!("r");
+    let trips = RoundTrips::to(&db.url).await;
+    let store = open_store(&trips.url, db.config()).await.expect("the store opens");
+    let held = hold_connections(&store).await;
+
+    let before = trips.connections();
+    trips.break_next(usize::MAX);
+    let started = Instant::now();
+    let error = store.get(&a()).await.expect_err("no connection works");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(matches!(error, StoreError::Unavailable(_)), "{error:?}");
+    assert!((2..=10).contains(&(trips.connections() - before)), "a few tries: {}", trips.connections() - before);
+
+    drop(held);
+    store.close().await;
+    db.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_does_not_connect_again_after_a_wrong_password_or_a_missing_database() {
+    let db = test_db!("r");
+    let trips = RoundTrips::to(&db.url).await;
+    let store = open_store(&trips.url, db.config()).await.expect("the store opens");
+    let held = hold_connections(&store).await;
+
+    let options = PgConnectOptions::from_str(&trips.url).expect("a PostgreSQL URL");
+    for (options, state) in
+        [(options.clone().password("wrong"), "28P01"), (options.database("cicada_no_such_database"), "3D000")]
+    {
+        store.pool().set_connect_options(options);
+        let before = trips.connections();
+        let error = match store.get(&a()).await {
+            Err(StoreError::Unavailable(source)) => source.downcast::<sqlx::Error>().expect("an error of sqlx"),
+            other => panic!("expected an unavailable store, got {other:?}"),
+        };
+        assert_eq!(error.as_database_error().and_then(|e| e.code()).as_deref(), Some(state), "{error}");
+        assert_eq!(trips.connections() - before, 1, "one try");
+    }
 
     drop(held);
     store.close().await;

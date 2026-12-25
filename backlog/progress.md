@@ -388,6 +388,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25. The work skill gives a Sonnet task that is blocked after round 2 to a new builder in the same worktree. The
   harness refuses git outside a builder's own worktree, so that builder commits on `task/<id>-fix`, from the head of
   `task/<id>`, and the loop moves `task/<id>` forward to it (T08).
+- 2026-12-25, A41. A41. A store that opens still fails on one broken answer (`connect_with`), which a host sees at its
+  start; the tests of `cicada` try again there, those of other crates do not.
 
 ## Log
 
@@ -603,3 +605,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   compiled with two copies of `rustc` (see Machine). The second failed on one of 2,174 tests of `cicada`,
   `projections_a_write_against_a_completion_leaves_no_lower_row` on PostgreSQL: "unexpected response from SSLRequest:
   0x00", the fault of the forwarded port, on a connection that A30 does not cover. A41 does; the gate runs again.
+- 2026-12-25, A41. A call on an open PostgreSQL store tries again, briefly, when a new connection of its pool gets a
+  broken answer or none; one such answer had made two gates red.

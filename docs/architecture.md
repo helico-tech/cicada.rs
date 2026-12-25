@@ -1485,6 +1485,11 @@ which nodes declare it, so another node that still does builds it again at its n
 - **PostgreSQL settings.** Connection parameters go in the URL; no type of the SQL driver is in the public API, so a
   setting a URL cannot carry is added to `PostgresOptions` when a host needs it (ADR 0018). `socket_timeout` bounds a whole transaction attempt (the
   connection is then closed), not every read, because sqlx has no per-read timeout.
+- **A new connection that breaks.** A call on an open PostgreSQL store waits up to 10 seconds for a connection of the
+  pool. When the pool opens one and it is reset or gets a garbled answer before it is ready, the call tries again up to
+  3 times within that time. No statement was sent, so nothing runs twice. A wrong password or a missing database ends the
+  call at once. So does a connection that breaks while a statement runs: the caller decides there. All of these are
+  `StoreError::Unavailable`.
 - **Closing a store.** Every `Store::close` call, on its first poll and before awaiting anything, refuses new operations,
   closes the change hub and stops new connections: PostgreSQL marks its main pool closed and aborts its listener;
   SQLite closes its reader permits. Each caller runs these idempotent steps; an unpolled future has no effect.
