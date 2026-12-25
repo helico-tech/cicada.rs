@@ -612,3 +612,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, K07. **BREAKING.** A typed `send`, `create` or `watch` on `ActorSystem` that is refused is an error
   (`ActorApiError`) that names the actor and the cure, so `?` is enough; before, a message to an absent actor was an
   `Ok` that was easy to miss. The raw calls keep their result enums, now `#[must_use]`.
+- 2026-12-25, T09. The TypeScript testing kit: `testFlow` runs a flow on scripted steps and a clock the test moves,
+  and `startDevNode` gives a test a real node on a free port that is gone afterwards. Built by Sonnet, the last round
+  on Opus.

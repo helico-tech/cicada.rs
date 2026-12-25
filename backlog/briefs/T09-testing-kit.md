@@ -42,11 +42,11 @@ not known. A store in a folder of its own, removed as a whole after the process 
 
 ## Done when
 
-- [ ] Tests of `testFlow`: the example above; a sleep that is not advanced keeps the run waiting; a step that is
+- [x] Tests of `testFlow`: the example above; a sleep that is not advanced keeps the run waiting; a step that is
       not scripted fails the test with a message that names the step.
-- [ ] Tests of `startDevNode`: it starts, answers, stops and leaves no process and no file behind.
-- [ ] `bash scripts/ci/typescript.sh` runs the live tests and those of `startDevNode`, and passes.
-- [ ] `docs/guide/typescript.md` has the section on testing.
+- [x] Tests of `startDevNode`: it starts, answers, stops and leaves no process and no file behind.
+- [x] `bash scripts/ci/typescript.sh` runs the live tests and those of `startDevNode`, and passes.
+- [x] `docs/guide/typescript.md` has the section on testing.
 
 ## Check
 

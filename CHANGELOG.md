@@ -67,6 +67,12 @@ moves: a correction is a new version.
   ([write an actor in TypeScript](docs/guide/typescript.md#write-an-actor-in-typescript)).
 - `typescript/` — `@helico-tech/cicada/testing` has `testTurn`, which runs one turn in a test without a node and gives
   the state and what it sent, created and watched ([test a turn](docs/guide/typescript.md#test-a-turn)).
+- `typescript/` — `@helico-tech/cicada/testing` has `testFlow`, which runs a flow in a test without a node, on a clock
+  that the test moves: `run.step("welcome").fails("smtp down").thenReturns(…)` scripts a step, `run.advance("1m")` moves
+  the clock, `run.signal(…)` sends a signal and `await run.result()` gives the end. It is the real engine, replay
+  included, and a step that is not scripted fails the test with its name. `startDevNode` starts `cicada-server dev` on a
+  free port with a store in a temporary folder, and stops it and removes the folder at the end
+  ([test a flow, and run a node in a test](docs/guide/typescript.md#test-a-flow-and-run-a-node-in-a-test)).
 - `typescript/` — `@helico-tech/cicada/flow` runs durable flows written in TypeScript. `defineFlow` makes one of an
   `async` function: `step.run`, `step.all`, `step.sleep`, `step.signal`, requests to actors and to other flows, retries
   and a cleanup, with the types of what each step gives. Host it with `new Worker({ flows: [signUp] })`. It has the

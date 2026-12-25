@@ -36,6 +36,15 @@ export const DEFAULT_RETRY: RetryPolicy = {
   backoff: { kind: "exponential", initial: "1s", factor: 2, max: "32s" },
 };
 
+/** The pause after the `tried`th failed attempt, as the policy says. */
+export function pauseAfter({ backoff }: Policy, tried: number): bigint {
+  if (backoff.kind === "fixed") return nanoseconds(`${backoff.delay}`);
+  const max = nanoseconds(`${backoff.max}`);
+  const raw = (Number(nanoseconds(`${backoff.initial}`)) / 1e9) * (backoff.factor ?? 2) ** (tried - 1);
+  const pause = raw >= Number(max) / 1e9 ? max : BigInt(Math.round(raw * 1e9));
+  return pause > MAX_DELAY ? MAX_DELAY : pause;
+}
+
 /** The code of a flow, and its settings. */
 export interface Code {
   input: Codec<unknown>;
@@ -56,9 +65,12 @@ export class Run {
   readonly #leave: Host["leave"];
   readonly #cancelTimeoutMs: number;
   readonly #now: bigint;
-  readonly #started = performance.now();
+  readonly #clock: () => number;
+  readonly #started: number;
 
-  constructor(code: Code, turn: Turn<FlowState, FlowMessages>, { lease, log, cancelTimeoutMs, leave }: Host) {
+  constructor(code: Code, turn: Turn<FlowState, FlowMessages>, { lease, log, cancelTimeoutMs, clock, leave }: Host) {
+    this.#clock = clock;
+    this.#started = clock();
     this.#code = code;
     this.#turn = turn;
     this.#state = turn.state;
@@ -249,7 +261,7 @@ export class Run {
     // The calls that are left ran in this turn without an entry.
     state.rerun = true;
     state.tries = tries;
-    const elapsed = nanosOf(performance.now() - this.#started);
+    const elapsed = nanosOf(this.#clock() - this.#started);
     this.#arm(ceil(this.#now + elapsed + pause));
   }
 
@@ -581,12 +593,7 @@ export class Run {
     const policy = own ?? this.#lease.message.retry;
     const tried = this.#tried(before);
     if (!policy || isPermanent(error) || tried >= policy.maxAttempts) return undefined;
-    const { backoff } = policy;
-    if (backoff.kind === "fixed") return nanoseconds(`${backoff.delay}`);
-    const max = nanoseconds(`${backoff.max}`);
-    const raw = (Number(nanoseconds(`${backoff.initial}`)) / 1e9) * (backoff.factor ?? 2) ** (tried - 1);
-    const pause = raw >= Number(max) / 1e9 ? max : BigInt(Math.round(raw * 1e9));
-    return pause > MAX_DELAY ? MAX_DELAY : pause;
+    return pauseAfter(policy, tried);
   }
 
   #tried(before: number): number {

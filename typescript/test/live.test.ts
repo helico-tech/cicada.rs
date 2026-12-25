@@ -197,7 +197,12 @@ test("a worker written with the package runs a counter; a completion whose answe
 
   await cicada.send(actor, "AddTwice", { amount: 10 });
   assert.deepEqual(await cicada.waitState<{ count: number }>(actor, s => s.count >= 25), { count: 25 });
-  assert.equal(completions[0], completions[1], "the same report again");
+  // The worker repeats the lost report, and polls for the next turn at the same time: the repeat is not always the
+  // second report. It is the one for the same message, and it may be a moment late.
+  const first = JSON.parse(completions[0] ?? "{}") as { messageId: string };
+  const again = () => completions.filter(body => (JSON.parse(body) as { messageId: string }).messageId === first.messageId);
+  for (let tries = 0; again().length < 2 && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(again().slice(1, 2), [completions[0]], "the same report again");
 
   const retry = { maxAttempts: 3, backoff: { kind: "fixed", delay: "1s" } } as const;
   const full = await cicada.sendAndWait(actor, "Add", { amount: Number.MAX_SAFE_INTEGER }, { retry, timeoutMs: 10_000 });

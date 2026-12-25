@@ -6,6 +6,7 @@ import { type RetryPolicy, wireRetry } from "../send.ts";
 import { type ActorType, type Codec, makeActor, type Plain, type PlainMessages } from "../worker/actor.ts";
 import { expected, part, retryPolicy } from "../worker/leases.ts";
 import { FLOW_VERSION } from "./contract.ts";
+import { remember } from "./definition.ts";
 import { type Code, DEFAULT_RETRY, Run } from "./engine.ts";
 import { initialState } from "./play.ts";
 import { type FlowMessages, flowMessages, type FlowState, replyToCodec, stateCodec } from "./state.ts";
@@ -110,5 +111,10 @@ export function defineFlow<I, O = null, C extends SignalCodecs = SignalCodecs>(d
     state: stateCodec<Plain<I>, Plain<O>>(input, output),
     handle: (turn, message, host) => new Run(code, turn as never, host).handle(message),
   });
-  return { ...actor, input, output, initial: given => initialState({ input }, given) as FlowState<Plain<I>, Plain<O>> };
+  const flow: FlowType<I, O, SignalValues<C>> = {
+    ...{ ...actor, input, output },
+    initial: given => initialState({ input }, given) as FlowState<Plain<I>, Plain<O>>,
+  };
+  remember(flow, definition as never);
+  return flow;
 }

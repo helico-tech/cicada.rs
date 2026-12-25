@@ -68,10 +68,11 @@ start_node() {
     return 1
 }
 
-# Runs the tests, or those of the given files, against $server. No test may skip here, whatever its condition. Their
-# own temporary folders are in the scratch folder, as an interrupted test does not remove them.
+# Runs the tests, or those of the given files, against $server, with the binary of the stock server for the tests of
+# startDevNode. No test may skip here, whatever its condition. Their own temporary folders are in the scratch folder, as
+# an interrupted test does not remove them.
 run_tests() {
-    TMPDIR="$scratch" CICADA_SERVER="$server" CICADA_TOKEN= npm test -- \
+    TMPDIR="$scratch" CICADA_SERVER="$server" CICADA_SERVER_BIN="$server_bin" CICADA_TOKEN= npm test -- \
         --test-reporter=spec --test-reporter-destination=stdout \
         --test-reporter=tap --test-reporter-destination="$scratch/tests.tap" "$@"
     if ! grep -q '^# skipped 0$' "$scratch/tests.tap"; then
@@ -83,7 +84,8 @@ run_tests() {
 
 npm ci --no-audit --no-fund
 npm run check
-cargo build --quiet -p cicada-sample-service
+cargo build --quiet -p cicada-sample-service -p cicada-server
+server_bin="$(cargo metadata --format-version 1 --no-deps | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')/debug/cicada-server"
 start_node serve --store "$scratch/serve.db" --no-auth
 run_tests
 stop_node

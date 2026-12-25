@@ -178,6 +178,8 @@ export interface ExecuteSettings {
   log?: Log;
   /** The time that work has to end after its signal aborted; 5,000 ms by default. */
   cancelTimeoutMs?: number;
+  /** The milliseconds that a turn measures its own length by; `performance.now` by default. A test gives a clock that stands still. */
+  clock?: () => number;
 }
 
 /** Where a worker writes what goes wrong. */
@@ -237,6 +239,8 @@ export interface Host {
   readonly lease: TurnLease;
   readonly log: Log;
   readonly cancelTimeoutMs: number;
+  /** The milliseconds of the turn's own clock. */
+  readonly clock: () => number;
   /** Holds back the next turn of the actor in this worker until `rest` settles, and not the report of this one. */
   leave(rest: Promise<unknown>): void;
 }
@@ -274,7 +278,7 @@ export function makeActor<S, M extends MessageCodecs>(definition: {
     lease: TurnLease,
     owner: string,
     signal: AbortSignal,
-    { log = () => {}, cancelTimeoutMs = 5_000 }: ExecuteSettings,
+    { log = () => {}, cancelTimeoutMs = 5_000, clock = () => performance.now() }: ExecuteSettings,
   ): Promise<Omit<HandlerEnd, "at">> {
     const failed = (cause: "state" | "message" | "handler" | "refused", error: unknown) => {
       const retryable = cause === "handler";
@@ -326,7 +330,7 @@ export function makeActor<S, M extends MessageCodecs>(definition: {
       delete: target => fitting("delete", () => effects.control("delete", target)),
     };
     try {
-      await handle(turn, { type: lease.message.type, payload } as MessageOf<M>, { lease, log, cancelTimeoutMs, leave });
+      await handle(turn, { type: lease.message.type, payload } as MessageOf<M>, { lease, log, cancelTimeoutMs, clock, leave });
       const after = effects.stopped ? before : fitting("state", () => textOf(state.parse(copy(turn.state))));
       const next = after === before ? ({ kind: "unchanged" } as const) : { kind: "set" as const, value: parseJson(after) };
       return { report: effects.report(next), interruption: signal.reason };

@@ -54,6 +54,8 @@ A test can start a node of its own:
 4. Send it SIGTERM and wait for its end, with exit code 0. Then delete the folder: the store in `.cicada` is all that
    the node wrote.
 
+In a TypeScript test, [`startDevNode`](typescript.md#start-a-node-in-a-test) does these steps.
+
 ## Run it as a service
 
 [`images/server/compose.yml`](../../images/server/compose.yml) runs the image with Docker Compose, from the checkout:

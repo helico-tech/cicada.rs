@@ -10,6 +10,21 @@ import {
   type TurnSend,
   type WatchChange,
 } from "./worker/leases.ts";
+import { TurnFailed } from "./turn-failed.ts";
+
+export {
+  type FlowEnd,
+  FlowNotEnded,
+  type StepCall,
+  StepScript,
+  type TestFlow,
+  type TestFlowOptions,
+  testFlow,
+  UnscriptedStep,
+  type Waiting,
+} from "./testing-flow.ts";
+export { type DevNode, type DevNodeOptions, startDevNode } from "./testing-node.ts";
+export { TurnFailed };
 
 type PayloadField<Payload> = {} extends Payload ? { payload?: Payload } : { payload: Payload };
 
@@ -50,18 +65,6 @@ export interface TestTurnResult<S> {
   watches: WatchChange[];
   /** The actors it paused, resumed, purged and deleted. */
   controls: Control[];
-}
-
-/** A turn that failed. `message` is the reason that a node records, and `cause` is what was thrown. */
-export class TurnFailed extends Error {
-  override readonly name = "TurnFailed";
-  /** Whether a node tries the message again when its retry policy, or that of the type, asks for it. */
-  readonly retryable: boolean;
-
-  constructor(reason: string, retryable: boolean, cause: unknown) {
-    super(reason, { cause });
-    this.retryable = retryable;
-  }
 }
 
 /**

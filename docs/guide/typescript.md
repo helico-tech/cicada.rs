@@ -982,3 +982,100 @@ const signed = await signing.result();
 
 A flow that you only know by its name is `cicada.flow({ type: "flows.sign-up" }, "jan")`, with any input and any signal.
 The types of the answers are in `wire`: `wire.FlowRunView` is what `get()` gives.
+
+## Test a flow, and run a node in a test
+
+Two helpers in `@helico-tech/cicada/testing` test what you wrote: `testFlow` runs a flow without a node, and
+`startDevNode` starts a real one. For one turn of an actor see [Test a turn](#test-a-turn).
+
+### Run a flow without a node
+
+`testFlow` runs the real engine, one turn at a time as a node does, on a clock that your test moves. The code of the
+flow runs again from its start for each step, so replay is part of the test. You script what each step gives, and the
+flow calls nothing else:
+
+```ts
+import { testFlow } from "@helico-tech/cicada/testing";
+
+test("a person approves, and the welcome mail needs a second try", async () => {
+  const run = testFlow(signUp, { input: { email: "ann@example.com" } });
+  run.step("create-account").returns({ id: "acct-1" });
+  await run.advance("1m");
+  run.signal("approval", { by: "bob" });
+  run.step("welcome").fails("smtp down").thenReturns({ id: "mail-1" });
+
+  const end = await run.result();
+  assert.deepEqual(end, { status: "done", output: { account: "acct-1" } });
+  assert.equal(run.calls("welcome").length, 2);
+});
+```
+
+`signUp` is the flow of [Write a flow in TypeScript](#write-a-flow-in-typescript). The compiler checks the input and the
+value of each signal against it.
+
+| On the run | What it does |
+| --- | --- |
+| `step(id)` | What the calls of the step `id` give. `returns(value)` and `fails(error)` add one outcome each, `thenReturns` and `thenFails` read better in a chain. The first call gets the first outcome and the last one stays for every call after it. For `step.all("fan", …)` the ids are `fan:0`, `fan:1`, … |
+| `calls(id)` | The calls that the step got so far, each with its `key` and its `result` or `error` |
+| `signal(name, value)`, `cancel()` | Send the run a signal, or cancel it. It is taken by the next `advance` or `result` |
+| `advance(time)` | Moves the clock on, and runs each turn that falls due, at its own time. With no time it runs what is due now |
+| `result()` | Runs what is due and gives `{ status: "done", output }`, `{ status: "cancelled" }` or `{ status: "failed", reason }` |
+| `waitingFor` | What the run waits for: a `sleep`, a `signal`, a `reply` or a `retry`; `null` when it ended or nothing is due |
+| `state`, `now`, `sent`, `created`, `log` | The state of the run as a node keeps it, the clock, what the run sent and created, and what the engine logged |
+
+- **Nothing runs before the first `advance` or `result`.** A sleep that the clock does not reach keeps the run waiting:
+  `advance("30s")` on a one-minute sleep leaves `waitingFor` at that sleep.
+- **`result()` does not move the clock past a sleep or a wait.** It does wait out the pause before a step is tried again.
+  When the run is still waiting for something else, `result()` rejects with a `FlowNotEnded` that names it, such as
+  `waits for the sleep "cool-off" until …: advance the clock`.
+- **A step that you did not script fails the test.** `advance` or `result` rejects with an `UnscriptedStep` that names the
+  step. A step that is saved in the journal is not called again, so only the steps that the run reaches need a script.
+- **A step that fails is tried again as its retry policy says**, with the key it had. The flow's default policy is 7
+  attempts. A `PermanentFailure` is not tried again.
+- **A mistake in the code of the flow is tried again, as a node does.** A `TypeError` in the flow, or a step with no
+  policy of its own that fails, fails the turn, and the message is tried again after the pause of the flow's retry policy.
+  `advance` does not reject: when the attempts are over, `result()` gives `{ status: "failed", reason }`. `log` has each
+  failed turn with what was thrown and its trace, so read it when a run fails and you do not know why. A turn that cannot
+  be tried again rejects with a `TurnFailed`, as with `testTurn`.
+- **No real time passes within a turn.** The clock is the one you move: `advance("30s")` after a step failed with a
+  pause of 30 s runs the new try, and a sleep after it ends exactly its time later.
+- A request to an actor or to another flow stays in `sent`. Nothing answers it, so a flow that waits for a reply waits.
+
+### Start a node in a test
+
+`startDevNode` runs `cicada-server dev` on a free port with a store in a new temporary folder, and gives you the node when
+`GET /ready` answers. Use it for what a fake cannot show: a worker against a real node, the schemas that a node checks, or
+a client call end to end.
+
+```ts
+import { startDevNode } from "@helico-tech/cicada/testing";
+
+test("a tally counts on a real node", async () => {
+  await using node = await startDevNode();
+  const client = new Cicada(node.url);
+  const tallyWorker = new Worker({ server: node.url, actors: [tally] });
+  await tallyWorker.register();
+  const stopWorker = new AbortController();
+  const running = tallyWorker.run(stopWorker.signal);
+
+  await client.send(tally.ref("shop"), "Add", { amount: 5 });
+  assert.deepEqual(await client.waitState(tally.ref("shop"), s => s.count === 5), { count: 5 });
+  stopWorker.abort();
+  await running;
+});
+```
+
+- **The binary** is the one in `CICADA_SERVER_BIN`, else `cicada-server` on the `PATH`. Build it with
+  `cargo build -p cicada-server` and set `CICADA_SERVER_BIN` to `target/debug/cicada-server`. Pass `bin` to use another.
+  A path with a slash, such as `target/debug/cicada-server`, is read from the working folder of your test. Without a
+  binary the call rejects and says so.
+- **It stops the node.** `await using` does it at the end of the block; without it call `await node.stop()`, for example
+  in `t.after(…)`. `stop()` sends SIGTERM, waits for the end and removes the folder of the node (`node.dir`). A test
+  process that ends without it takes the node and its folder away too, also when it is stopped with SIGINT, SIGTERM or
+  SIGHUP: it then ends as that signal ends it, unless your program has a listener of its own for it, which decides.
+- **What can leave the node and its folder:** SIGKILL, and a start in a worker thread. No signal arrives in a worker
+  thread, and nothing runs in it when the main thread ends the process or the thread. Call `stop()` there, or start the
+  node in the main thread.
+- **The settings are its own.** The `CICADA_` variables of your process do not reach the node. Give it `env`, such as
+  `{ CICADA_FLOWS: "flows.sign-up" }`. `timeoutMs` is how long the start may take, 30 seconds by default.
+- **It is a `dev` node:** no tokens, and a changed contract replaces the stored one. It is for tests, not for production.
