@@ -41,7 +41,8 @@ weaken a test to make it pass
    subagent in its own worktree on the branch `task/<id>`. Two tasks that touch the same crate or area are never
    built at once, but for two in `cicada` that change different files (the owner, 2026-12-25); a task that touches `*`
    is built alone. A fresh reviewer subagent, which reads and runs but cannot edit, checks each built task against its
-   brief. Builders and reviewers run on `claude-opus-5-6`.
+   brief. Builders and reviewers run on `claude-opus-5-6`, but for builders of tasks without a design step that touch
+   only `ts`, `examples`, `e2e` or `scripts`: those run on Sonnet (the owner, 2026-12-25).
 5. **Design where it matters.** A task marked `"design": true` gets a `## Design` section in its brief from its
    builder before any code. The loop reads it in the owner's place, against the brief and the direction, answers,
    and writes the decision down. Other tasks have no design step.

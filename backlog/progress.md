@@ -11,7 +11,9 @@ The owner's standing decisions. Only the owner's word changes this section.
 - 2026-12-24. Fix everything that makes sense from the two reviews of that day (the developer-experience review and
   the audit), and build the full TypeScript layer in this repository (ADR 0108).
 - 2026-12-24. OpenSpec is removed; work is tracked in `backlog/` (ADR 0109). Builders and reviewers are subagents on
-  `claude-opus-5-6`.
+  `claude-opus-5-6`, but for the builders named in the next line.
+- 2026-12-25. Builders of tasks without a design step that touch only `ts`, `examples`, `e2e` or `scripts` run on
+  Sonnet. A task still blocked after review round 2 goes to a new builder on `claude-opus-5-6`.
 - 2026-12-25. A task may take five review rounds. A round after the third looks only at the finding that is open and at
   what its fix touched.
 - 2026-12-25. Two tasks in the crate `cicada` may be built at once when they change different files.

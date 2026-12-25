@@ -53,6 +53,11 @@ Start a builder with the Agent tool, `subagent_type: "builder"`, with this promp
 
 > Task: `<id>`. Base: `<git rev-parse main>`. Main checkout: `<path>`.
 
+Add `model: "sonnet"` to the call when the task has no `"design": true` and its `touches` names only `ts`, `examples`,
+`e2e` or `scripts`. Every other builder, and every reviewer, starts without `model` and runs on the model of its agent
+file. A Sonnet task that is still blocked after review round 2 goes to a new builder without `model`, in the same
+worktree (`Worktree: <path>` in its prompt), with the open findings.
+
 Keep its id for later messages. Its report says `Built`, `Design ready` or `Stuck`.
 
 - **Design ready** (a task with `"design": true`). You stand in for the owner. Read the `## Design` section in the
