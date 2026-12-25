@@ -194,13 +194,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
-- A07, blocked on 2026-12-25 after its fifth review round, the limit. The code passed: every end of a collection now
-  says truthfully whether the log was cut. Since that round a cut log counts as collected, so its container is removed at
-  the end, and three texts still say that nothing is lost by the removal: the doc of `remove_on_end`
-  (`crates/cicada-containers/src/actor/mod.rs:578` in the branch), the changelog's entry on the removal, and "The container
-  actor removes a container at its end" in the upgrade guide. The fix is those three texts, and one more test case for a
-  cut that `give_up` reports. The branch is `task/A07` at `264d9acb`, its worktree `agent-a46a2e93aa15ffd73` is kept. The
-  question: a sixth round for that (recommended), or not? Nothing waits for it.
+- The backup push to `wip/0.41.0`, approved by the owner on 2026-12-25, is held: the GitHub repository is public, which the
+  question had left out, and these notes name other projects of the owner, in older commits too. The same holds for the
+  push of `main` and the release. The question: a private repository for the backup (recommended), the push as it is, or
+  the names out of the unpushed commits first?
 - To know: the Docker VM has 16 GB since 2026-12-25 08:39. Home-manager still sets 8 for that profile, and its next
   switch writes that back into `~/.colima/default/colima.yaml`; the owner changes it there.
 - To know before you upgrade a project of your own to 0.41.0: with F02 `run` and `signal` are built-in commands, so a
