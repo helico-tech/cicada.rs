@@ -623,3 +623,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, T09. The TypeScript testing kit: `testFlow` runs a flow on scripted steps and a clock the test moves,
   and `startDevNode` gives a test a real node on a free port that is gone afterwards. Built by Sonnet, the last round
   on Opus.
+- 2026-12-25, A07. A container that prints a lot no longer blocks its own end: the log is stored up to a cap, the end
+  says whether it was cut, and the container is removed. Six review rounds; the last sentence of the guide was checked
+  by the loop.

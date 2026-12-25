@@ -11,9 +11,9 @@ use cicada::prelude::*;
 use cicada_containers::{
     Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerError, ContainerJob, ContainerMsg,
     ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus, ContainerSummary, CopyFile,
-    CopyLimits, CopyOut, FailureKind, FakeRuntime, Goal, Label, LogCursor, LogEnd, LogPage, MemoryOutputStore,
-    NetworkRemoval, NetworkSpec, Outcome, OutputError, OutputStore, Outputs, Phase, StoredFile, StoredLine, Swept,
-    VolumeSpec,
+    CopyLimits, CopyOut, ErrorKind, FailureKind, FakeRuntime, Goal, Label, LogCursor, LogEnd, LogPage,
+    MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, Outcome, OutputError, OutputStore, Outputs, Phase,
+    StoredFile, StoredLine, Swept, VolumeSpec,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,7 @@ impl ContainerRuntime for Runtime {
         self.fake.remove(name).await
     }
     async fn list(&self, label: &Label) -> Result<Vec<ContainerSummary>, ContainerError> {
+        self.hang.at("list").await;
         self.fake.list(label).await
     }
     async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
@@ -127,6 +128,7 @@ struct Store {
 impl OutputStore for Store {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
         self.hang.at("store").await;
+        tokio::time::sleep(Duration::from_millis(100)).await; // as a store over the network
         self.memory.log_end(container).await
     }
     async fn append_logs(
@@ -254,6 +256,20 @@ impl Bench {
         let job = Container::<Job>::named("j1");
         test.create(&job, &state).await;
         Self { test, fake, memory, hang, job }
+    }
+
+    /// The container `j1`, exited and about to be collected, with a store in which an archiver cut its log.
+    async fn collecting_a_cut_log() -> Self {
+        let bench = Self::running(true).await;
+        bench.fake.set_logs(NAME, "one\ntwo");
+        let mut page = bench.fake.logs_since(NAME, None, 1).await.unwrap();
+        page.cut = true;
+        bench.memory.append_logs(NAME, None, &page).await.unwrap();
+        bench.fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+        tokio::time::sleep(2 * SECOND).await;
+        assert_eq!(bench.test.system().run_due_turns(1).await.unwrap(), 1, "the poll that sees the exit");
+        assert_eq!(bench.state().await.phase, Phase::Collecting);
+        bench
     }
 
     /// The container `j1`, running.
@@ -399,17 +415,44 @@ async fn a_store_that_never_answers_does_not_keep_the_end() {
     let end = bench.end().await;
     assert_eq!((end.outcome, end.code, end.kind), (Outcome::Exited, Some(3), None), "the end keeps its outcome");
     let error = end.outputs.and_then(|outputs| outputs.error).unwrap();
-    assert_eq!(error, "(no outputs: the collection failed 6 times; last: timeout)");
+    assert_eq!(error, "(no outputs: the collection failed 3 times; last: timeout)");
     bench.hang.set("store", 0);
     bench.assert_stays_until_remove(exited).await;
 }
 
-/// Scenario: An actor without a store takes over a pending end, and the read of the last progress hangs.
+/// Scenario: Docker hangs in the first try of the collection, and answers the next one with an error that ends it. The
+/// end asks the store, which takes a moment, whether the log that an archiver stored is cut.
+#[tokio::test(start_paused = true)]
+async fn a_cut_log_is_reported_as_cut_after_a_try_that_was_cut_off() {
+    let bench = Bench::collecting_a_cut_log().await;
+    bench.hang.set("list", 1);
+    bench.fake.fail_always(Method::List, ErrorKind::Unsupported);
+    bench.test.advance_time_by(ALL_ATTEMPTS).await;
+    let outputs = bench.end().await.outputs.unwrap();
+    assert!(outputs.error.is_some() && outputs.log_cut, "{outputs:?}");
+}
+
+/// Scenario: The copy of the outputs hangs in every try, so no try saves that the log is cut. The end that goes out
+/// without the outputs asks the store for it.
+#[tokio::test(start_paused = true)]
+async fn a_cut_log_is_reported_as_cut_when_the_copy_never_returns() {
+    let bench = Bench::collecting_a_cut_log().await;
+    bench.hang.set("copy_out", usize::MAX);
+    bench.test.advance_time_by(ALL_ATTEMPTS).await;
+    let outputs = bench.end().await.outputs.unwrap();
+    assert_eq!(outputs.error.as_deref(), Some("(no outputs: the collection failed 3 times; last: timeout)"));
+    assert!(outputs.log_cut, "{outputs:?}");
+    assert!(!bench.state().await.log_cut, "only the store knew it");
+}
+
+/// Scenario: An actor without a store takes over a pending end, and the read of the last progress hangs. The end still
+/// says that the log was cut, as an earlier poll saved.
 #[tokio::test(start_paused = true)]
 async fn a_pending_end_goes_out_without_a_store_when_its_last_progress_hangs() {
     let mut state = ContainerState::new(Run {});
     state.goal = Some(Goal::Run);
     state.phase = Phase::Collecting;
+    state.log_cut = true;
     state.target = Some(cicada_containers::EndTarget {
         to: Watcher.address().unwrap(),
         message_type: "Ended".into(),
@@ -432,7 +475,9 @@ async fn a_pending_end_goes_out_without_a_store_when_its_last_progress_hangs() {
     bench.test.advance_time_by(ALL_ATTEMPTS).await;
     let end = bench.end().await;
     assert_eq!(end.outcome, Outcome::Exited);
-    assert!(end.outputs.unwrap().error.unwrap().contains("the collection failed 6 times"));
+    let outputs = end.outputs.unwrap();
+    assert!(outputs.log_cut);
+    assert!(outputs.error.unwrap().contains("the collection failed 6 times"));
 }
 
 /// Scenario: A removal of the container or of its network that hangs for longer than a poll's attempts: the end was

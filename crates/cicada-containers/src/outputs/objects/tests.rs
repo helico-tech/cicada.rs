@@ -275,8 +275,31 @@ async fn a_small_state_has_the_pinned_layout() {
     .unwrap();
     assert!(is_id(first["call"].as_str().unwrap()));
     assert_eq!(first["next"], "1:2");
+    assert_eq!((&first["bytes"], first.get("cut")), (&serde_json::json!(6), None), "`cut` only when it is");
     assert_eq!(first["lines"][1], serde_json::json!({"time": "2025-11-24T16:00:00Z", "stream": "out", "text": "two"}));
     assert_eq!(get(&inner, &format!("{c}/{id}/files/{path_hash}")).await, b"{\"path\":\"/out/a\",\"mode\":384}\nx");
+}
+
+/// A value that remembers nothing reads `bytes` and `cut` from the last page; a page of an earlier version has neither.
+#[tokio::test]
+async fn a_cold_value_reads_the_bytes_and_the_cut_of_the_last_page() {
+    let inner = memory();
+    let cold = || ObjectOutputStore::new(Arc::clone(&inner), PREFIX);
+    let mut first = page(&["one"], "1:1");
+    first.cut = true;
+    cold().append_logs("Job", None, &first).await.unwrap();
+    let mut end = LogEnd::new(Some(cursor("1:1")), 1, 3);
+    end.cut = true;
+    assert_eq!(cold().log_end("Job").await.unwrap(), end);
+
+    let listed: Vec<ObjectMeta> = inner.list(None).try_collect().await.unwrap();
+    let key = listed.iter().map(|meta| meta.location.to_string()).find(|key| key.contains("/log/")).unwrap();
+    let mut old: serde_json::Value = serde_json::from_slice(&get(&inner, &key).await).unwrap();
+    old.as_object_mut().unwrap().retain(|field, _| field != "bytes" && field != "cut");
+    inner.put(&Path::from(key), PutPayload::from(old.to_string())).await.unwrap();
+    assert_eq!(cold().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 0));
+    assert_eq!(cold().append_logs("Job", Some(&cursor("1:1")), &page(&["two"], "2:1")).await.unwrap(), 2);
+    assert_eq!(cold().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2, 3));
 }
 
 #[tokio::test]
@@ -293,7 +316,8 @@ async fn a_page_rolls_into_the_next_block_after_1000_pages() {
         after = Some(cursor(&next));
     }
     let lines = (0..1002u64).filter(|i| i % 3 != 2).count() as u64;
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(after, lines));
+    let bytes = (0..1002u64).filter(|i| i % 3 != 2).map(|i| format!("l{i}").len() as u64).sum();
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(after, lines, bytes));
     let blocks: Vec<String> =
         keys(&inner).await.iter().filter_map(|k| k.split('/').nth(5).map(str::to_owned)).collect();
     // Pages 0 to 999 hold 667 lines, so block 1 starts after them.
@@ -460,7 +484,7 @@ async fn eight_appends_after_one_cursor_store_one_page() {
     assert_eq!(won.len(), 1, "{won:?}");
     let (next, lines) = won[0];
     assert_eq!(lines, 3);
-    assert_eq!(first.log_end("Job").await.unwrap(), LogEnd::new(Some(next), 3));
+    assert_eq!(first.log_end("Job").await.unwrap(), LogEnd::new(Some(next), 3, 9));
     assert_eq!(first.read_logs("Job", 0, 100).await.unwrap().len(), 3, "the lines are stored once");
 }
 
@@ -493,7 +517,7 @@ async fn a_retried_write_that_landed_counts_as_stored() {
     // The page is stored, then the answer says it exists: a 5xx that object_store retried.
     wrapped.after.set(once(Op::Create, "/log/", |key, _| Box::pin(async move { Some(already_exists(&key)) })));
     assert_eq!(store.append_logs("Job", Some(&cursor("1:1")), &page(&["b", "c"], "2:2")).await.unwrap(), 3);
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:2")), 3));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:2")), 3, 3));
 }
 
 #[tokio::test]
@@ -510,7 +534,7 @@ async fn a_racers_page_under_the_same_key_is_a_conflict() {
     }));
     let error = store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap_err();
     assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 2));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 2, 6));
     assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "racer".to_owned())]);
 }
 
@@ -605,7 +629,7 @@ async fn a_page_gone_between_list_and_get_restarts_the_call() {
             && seen.fetch_add(1, Ordering::SeqCst) == 0;
         Box::pin(async move { first.then(|| Error::NotFound { path: key, source: "gone".into() }) })
     }));
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2, 2));
     assert_eq!(gets.load(Ordering::SeqCst), 2, "the call ran again");
 }
 
@@ -703,13 +727,19 @@ async fn objects_of_a_dead_generation_are_ignored_and_deleted_by_the_next_remove
     // A late writer's page and file in a generation that a `remove` already switched away from.
     let dead = new_id();
     let page_key = format!("{}/{dead}/log/{}/{}", root("Job"), part(0, 0), part(0, 0));
-    let object =
-        serde_json::to_vec(&PageOut { call: &new_id(), next: &cursor("9:1"), lines: &[line("dead")] }).unwrap();
+    let object = serde_json::to_vec(&PageOut {
+        call: &new_id(),
+        next: &cursor("9:1"),
+        bytes: 4,
+        cut: false,
+        lines: &[line("dead")],
+    })
+    .unwrap();
     inner.put(&Path::from(page_key), PutPayload::from(object)).await.unwrap();
     let file_key = format!("{}/{dead}/files/{}", root("Job"), hex(b"/out/a"));
     inner.put(&Path::from(file_key), PutPayload::from_static(b"{\"path\":\"/out/a\",\"mode\":420}\nx")).await.unwrap();
 
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 4));
     assert_eq!(store.files("Job").await.unwrap(), []);
     assert_eq!(store.read_file("Job", "/out/a").await.unwrap(), None);
     store.remove("Job").await.unwrap();
@@ -760,7 +790,7 @@ async fn an_empty_block_folder_and_a_staged_file_on_disk_are_skipped() {
     std::fs::write(log.join(part(0, 0)).join(format!("{}#1", part(1, 1))), "partial").unwrap();
     std::fs::create_dir(log.join(part(7, 9))).unwrap();
     let store = ObjectOutputStore::new(inner, PREFIX); // remembers no end: it lists
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
     assert_eq!(store.append_logs("Job", Some(&cursor("1:1")), &page(&["b"], "2:1")).await.unwrap(), 2);
     assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "a".to_owned()), (1, "b".to_owned())]);
     store.remove("Job").await.unwrap();
@@ -813,7 +843,7 @@ async fn each_call_makes_the_requests_of_the_table() {
 
     // New values on the same store remember nothing: a cold `log_end`, and a cold append.
     let cold = || ObjectOutputStore::new(Arc::clone(&wrapped) as Arc<dyn ObjectStore>, PREFIX);
-    assert_eq!(cold().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:2")), 3));
+    assert_eq!(cold().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:2")), 3, 3));
     assert_eq!(wrapped.count(), 4, "a cold log_end");
     assert_eq!(cold().append_logs("Job", Some(&cursor("2:2")), &page(&["d"], "3:1")).await.unwrap(), 4);
     assert_eq!(wrapped.count(), 6, "a cold append");
@@ -824,9 +854,9 @@ async fn each_call_makes_the_requests_of_the_table() {
     assert_eq!(wrapped.count(), 3, "a cold log_end writes the end the next append uses; an empty page too");
     assert_eq!(warmed.append_logs("Job", Some(&cursor("4:0")), &page(&["e"], "5:1")).await.unwrap(), 5);
     assert_eq!(wrapped.count(), 3, "after an empty page");
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 5));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 5, 5));
     assert_eq!(wrapped.count(), 2 + 3, "a remembered log_end that finds another value's page lists");
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 5));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("5:1")), 5, 5));
     assert_eq!(wrapped.count(), 2, "and remembers the new end");
     let texts: Vec<String> = store.read_logs("Job", 0, 10).await.unwrap().into_iter().map(|s| s.line.text).collect();
     assert_eq!(texts, ["a", "b", "c", "d", "e"]);
@@ -882,18 +912,18 @@ async fn two_values_as_two_nodes_keep_each_line_once() {
     assert_eq!(error.kind, OutputErrorKind::Conflict, "{error}");
     assert_eq!(ops(&wrapped), [Op::Get, Op::Create, Op::Get], "the generation, the create, the page found there");
     assert_eq!(keys(&wrapped.inner).await, before, "nothing stored");
-    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2, 2));
     assert_eq!(wrapped.count(), 4, "the collision dropped A's end");
-    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2, 2));
     assert_eq!(wrapped.count(), 2, "and the cold log_end remembered B's");
 
     // With no collision first, A's log_end finds B's page and lists.
     b.append_logs("Job", Some(&cursor("2:1")), &page(&["c"], "3:1")).await.unwrap();
-    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("3:1")), 3));
+    assert_eq!(a.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("3:1")), 3, 3));
     assert_eq!(wrapped.count(), 5);
     assert_eq!(a.append_logs("Job", Some(&cursor("3:1")), &page(&["d"], "4:1")).await.unwrap(), 4);
     assert_eq!(wrapped.count(), 3);
-    assert_eq!(b.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("4:1")), 4));
+    assert_eq!(b.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("4:1")), 4, 4));
     assert_eq!(
         texts(&a, "Job", 0, 10).await,
         [(0, "a".to_owned()), (1, "b".to_owned()), (2, "c".to_owned()), (3, "d".to_owned())]
@@ -935,7 +965,7 @@ async fn a_generation_changed_during_a_remembered_append_lists_and_conflicts() {
     assert_eq!(error.message, "logs of Job: the stored cursor is 7:1, not 1:1");
     let tries = [Op::Get, Op::Create, Op::Get, Op::Get, Op::List, Op::List, Op::Get];
     assert_eq!(ops(&wrapped), tries, "the remembered try, then a try that lists");
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("7:1")), 1));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("7:1")), 1, 5));
     assert_eq!(wrapped.count(), 2, "a Conflict that a listing found keeps the end it found");
     assert_eq!(texts(&store, "Job", 0, 10).await, [(0, "fresh".to_owned())]);
 }
@@ -948,7 +978,7 @@ async fn an_error_drops_the_remembered_end() {
     wrapped.before.set(once(Op::Get, "/log/", timed_out));
     assert_eq!(store.log_end("Job").await.unwrap_err().kind, OutputErrorKind::Unavailable);
     wrapped.take();
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
     assert_eq!(wrapped.count(), 4, "cold");
 }
 
@@ -972,7 +1002,7 @@ async fn clones_share_the_remembered_ends() {
     let (wrapped, store) = wrapped();
     store.append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
     wrapped.take();
-    assert_eq!(store.clone().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.clone().log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
     assert_eq!(wrapped.count(), 2);
 }
 
@@ -1134,7 +1164,7 @@ async fn expire_removes_containers_past_the_retention() {
     assert_eq!(keys_of(&wrapped.inner, "Old").await, Vec::<String>::new());
     assert!(!store.ends().entries.keys().any(|root| root.contains(&safe_name("Old"))), "its end is forgotten");
     assert_eq!(keys_of(&wrapped.inner, "Fresh").await.len(), 3, "gen, a page and a file");
-    assert_eq!(store.log_end("Fresh").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("Fresh").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
     assert_eq!(store.log_end("Old").await.unwrap(), LogEnd::default());
 }
 
@@ -1299,7 +1329,7 @@ async fn a_generation_gone_after_already_exists_restarts_the_call() {
     assert_eq!(store.append_logs("Job", None, &page(&["x"], "1:1")).await.unwrap(), 1);
     let gen_creates = wrapped.take().into_iter().filter(|(op, key)| *op == Op::Create && key.ends_with("/gen")).count();
     assert_eq!(gen_creates, 2, "the call ran again and started the generation");
-    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("Job").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
 }
 
 // ---- check_create_only ----

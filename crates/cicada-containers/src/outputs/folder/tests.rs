@@ -66,7 +66,7 @@ async fn a_folder_written_in_the_layout_reads_back() {
     fs::write(folder.join("files.json"), index).unwrap();
 
     let name = "factory-run-a-1";
-    assert_eq!(store.log_end(name).await.unwrap(), LogEnd::new(Some(cursor("1764000001:1")), 3));
+    assert_eq!(store.log_end(name).await.unwrap(), LogEnd::new(Some(cursor("1764000001:1")), 3, 11));
     let read = store.read_logs(name, 1, 10).await.unwrap();
     let texts: Vec<_> = read.iter().map(|s| (s.number, s.line.stream, s.line.text.as_str())).collect();
     assert_eq!(texts, [(1, LogStream::Err, "two"), (2, LogStream::Out, "three")]);
@@ -124,7 +124,7 @@ async fn a_cut_off_append_is_not_read_and_the_next_drops_it() {
     let mut file = OpenOptions::new().append(true).open(&log).unwrap();
     file.write_all(br#"{"next":"2:1","lines":[{"time":"#).unwrap();
     drop(file);
-    assert_eq!(store.log_end("c").await.unwrap(), LogEnd::new(Some(cursor("1:2")), 2));
+    assert_eq!(store.log_end("c").await.unwrap(), LogEnd::new(Some(cursor("1:2")), 2, 2));
     assert_eq!(store.read_logs("c", 0, 10).await.unwrap().len(), 2);
 
     assert_eq!(store.append_logs("c", Some(&cursor("1:2")), &page(&["c"], "2:1")).await.unwrap(), 3);
@@ -133,6 +133,89 @@ async fn a_cut_off_append_is_not_read_and_the_next_drops_it() {
     assert!(text.ends_with('\n'));
     let texts: Vec<_> = store.read_logs("c", 0, 10).await.unwrap().into_iter().map(|s| s.line.text).collect();
     assert_eq!(texts, ["a", "b", "c"]);
+}
+
+/// Everything before the last record is overwritten: an append, and `log_end`, still know where the log ends.
+#[tokio::test]
+async fn an_append_needs_only_the_last_record_of_a_long_log() {
+    let (_root, store) = store();
+    let mut after = None;
+    for i in 0..200 {
+        let next = cursor(&format!("{}:1", i + 1));
+        store.append_logs("c", after.as_ref(), &page(&["0123456789"; 10], &next.to_string())).await.unwrap();
+        after = Some(next);
+    }
+    let log = store.folder("c").unwrap().join("logs.ndjson");
+    let mut bytes = fs::read(&log).unwrap();
+    let last = bytes[..bytes.len() - 1].iter().rposition(|byte| *byte == b'\n').unwrap();
+    bytes[..last].fill(b'x');
+    fs::write(&log, &bytes).unwrap();
+
+    let end = store.log_end("c").await.unwrap();
+    assert_eq!((end.cursor, end.lines), (after, 2000));
+    assert_eq!(store.append_logs("c", after.as_ref(), &page(&["more"], "999:1")).await.unwrap(), 2001);
+    let end = store.log_end("c").await.unwrap();
+    assert_eq!((end.cursor, end.lines), (Some(cursor("999:1")), 2001));
+}
+
+/// A file that counts the bytes read from it.
+struct Counting(File, u64);
+
+impl Read for Counting {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.0.read(buffer)?;
+        self.1 += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for Counting {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_a_long_log_is_read_from_a_bounded_part_of_it() {
+    let (_root, store) = store();
+    let text = "x".repeat(1000);
+    let mut after = None;
+    // Records of 100 bytes and of 100 kB, which takes more than the first step.
+    for (count, lines) in [(1, 1), (100, 100), (101, 1)] {
+        while after.is_none_or(|(i, _)| i < count) {
+            let i = after.map_or(0, |(i, _)| i) + 1;
+            let next = cursor(&format!("{i}:1"));
+            let page = page(&vec![text.as_str(); lines], &next.to_string());
+            store.append_logs("c", after.map(|(_, cursor)| cursor).as_ref(), &page).await.unwrap();
+            after = Some((i, next));
+        }
+        let file = File::open(store.folder("c").unwrap().join("logs.ndjson")).unwrap();
+        let length = file.metadata().unwrap().len();
+        let mut file = Counting(file, 0);
+        let tail = last_record(&mut file).unwrap().unwrap();
+        assert_eq!(tail.end, store.log_end("c").await.unwrap());
+        assert_eq!((tail.end.cursor, tail.length), (after.map(|(_, cursor)| cursor), length));
+        assert!(file.1 <= 64 * 1024 * (1 + 2 + 4), "read {} of {length} bytes", file.1);
+    }
+    let end = store.log_end("c").await.unwrap();
+    assert_eq!((end.lines, end.bytes), (1 + 99 * 100 + 1, 1000 * (1 + 99 * 100 + 1)));
+}
+
+/// A log of an earlier version, whose records do not say what is stored, is counted once and goes on; `cut` is kept.
+#[tokio::test]
+async fn a_log_without_counts_goes_on_with_them() {
+    let (_root, store) = store();
+    let folder = store.folder("c").unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let old = r#"{"next":"1:1","lines":[{"time":"2025-11-24T16:00:00Z","stream":"out","text":"one"}]}"#;
+    fs::write(folder.join("logs.ndjson"), format!("{old}\n")).unwrap();
+    let mut second = page(&["two!"], "2:1");
+    second.cut = true;
+    assert_eq!(store.append_logs("c", Some(&cursor("1:1")), &second).await.unwrap(), 2);
+    let text = fs::read_to_string(folder.join("logs.ndjson")).unwrap();
+    let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!((&last["stored"], &last["cut"]), (&serde_json::json!({"lines": 2, "bytes": 7}), &true.into()));
+    assert!(store.log_end("c").await.unwrap().cut);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -224,7 +307,7 @@ async fn a_missing_root_reads_as_empty_and_the_first_write_makes_it() {
     );
     assert!(!root.exists(), "a refused append makes nothing");
     assert_eq!(store.append_logs("c", None, &page(&["x"], "1:1")).await.unwrap(), 1);
-    assert_eq!(store.log_end("c").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1));
+    assert_eq!(store.log_end("c").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
     assert!(store.folder("c").unwrap().join("logs.ndjson").is_file());
 }
 

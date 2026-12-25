@@ -12,8 +12,8 @@ use tokio::time::sleep;
 
 use super::*;
 use crate::{
-    Call, ContainerSpec, ContainerSummary, CopyFile, FakeRuntime, LogEnd, LogLine, LogPage, LogStream,
-    MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, StoredLine, Swept, VolumeSpec,
+    Call, ContainerError, ContainerSpec, ContainerSummary, CopyFile, FakeRuntime, LogCursor, LogEnd, LogLine, LogPage,
+    LogStream, MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, OutputError, StoredLine, Swept, VolumeSpec,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -103,7 +103,7 @@ async fn a_running_containers_lines_arrive_across_rounds_once_and_in_order() {
 
     assert_eq!(stored(&store, "ci-1").await, ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
     let all = fake.logs_since("ci-1", None, LOG_PAGE_MAX).await.unwrap();
-    assert_eq!(store.log_end("ci-1").await.unwrap(), LogEnd::new(Some(all.next), 9));
+    assert_eq!(store.log_end("ci-1").await.unwrap(), LogEnd::new(Some(all.next), 9, 9));
     running.stop().await;
 }
 
@@ -130,6 +130,41 @@ async fn an_ended_container_is_drained_once_and_then_skipped() {
     assert_eq!(stored(&store, "ci-1").await, ["last"]);
     assert_eq!(reads(&fake, "ci-old"), 0);
     running.stop().await;
+}
+
+/// At the cap the archiver stores the lines that fit, marks the log as cut and reads the container no more, also while
+/// it runs and after a restart. The stored cursor is the one after the last stored line.
+#[tokio::test(start_paused = true)]
+async fn a_log_past_the_cap_is_cut_and_not_read_again() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let mut lines = ArchiveSettings::new();
+    (lines.page_lines, lines.stored_log_lines) = (4, 10);
+    let mut bytes = ArchiveSettings::new();
+    (bytes.page_lines, bytes.stored_log_bytes) = (4, 10);
+    for (name, settings) in [("ci-lines", lines), ("ci-bytes", bytes)] {
+        labelled(&fake, name).await;
+        push(&fake, name, 1, &["x"; 10]);
+        let running = start_on(Arc::new(fake.clone()), Arc::new(store.clone()), settings.clone());
+        sleep(3 * SECOND).await;
+        assert!(!store.log_end(name).await.unwrap().cut, "{name}: exactly the cap is not cut");
+        push(&fake, name, 2, &["x"; 90]);
+        sleep(2 * SECOND).await;
+        let end = store.log_end(name).await.unwrap();
+        assert_eq!((end.lines, end.bytes, end.cut), (10, 10, true), "{name}");
+        let next = fake.logs_since(name, None, 10).await.unwrap().next;
+        assert_eq!(end.cursor, Some(next), "{name}: after the last stored line");
+        let before = reads(&fake, name);
+        sleep(4 * SECOND).await;
+        assert_eq!(reads(&fake, name), before, "{name}: not read again");
+        running.stop().await;
+
+        let running = start_on(Arc::new(fake.clone()), Arc::new(store.clone()), settings);
+        sleep(3 * SECOND).await;
+        running.stop().await;
+        assert_eq!(reads(&fake, name), before, "{name}: nor after a restart");
+        assert_eq!(stored(&store, name).await.len(), 10);
+        fake.remove(name).await.unwrap();
+    }
 }
 
 /// Scenario: A restart. The new archiver reads on from the stored cursor, and drains an ended container again, which

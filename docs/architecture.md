@@ -998,7 +998,7 @@ The `ContainerRuntime` trait has only calls that are safe to repeat:
 #### Output store
 
 `OutputStore` is a store the host provides for a container's log lines, log cursor and files, written in one guarded
-write per page, with its input rules.
+write per page, with its input rules. Per log it gives the lines, the bytes and whether the log is cut.
 
 - `FolderOutputStore`: files under a folder in a stable layout, written by one process per root, with `expire` for
   folders whose actor is gone.
@@ -1013,7 +1013,7 @@ write per page, with its input rules.
 #### Log archiver and orphan watch
 
 `LogArchiver` follows the log of every container labelled with a job's prefix in rounds that never wait and keeps each
-page in the output store once and in order.
+page in the output store once and in order, up to a cap in lines and bytes (ADR 0110).
 
 `OrphanWatch` reports once a labelled container whose actor is missing in two rounds and removes nothing.
 
@@ -1047,9 +1047,12 @@ host's `ContainerJob` type name.
   shared one removing it.
 - It copies in files of its output store (`Inputs::stored`).
 - Its single end, with a failure kind, goes to a target, or through a flow's reply route (ADR 0085), in the commit that
-  records it. After that it removes a container that was collected or never started (`remove_on_end`, on by default).
+  records it. After that it removes a container that was collected or never started (`remove_on_end`, on by default). A
+  log cut at its cap counts as collected when its tail is in the end.
 - With an output store it first collects the rest of the log and the job's output folder in its own turns, and the end
-  reports what was kept (ADR 0065 sends progress, ADR 0066 collects).
+  reports what was kept and whether the log was cut (ADR 0065 sends progress, ADR 0066 collects). The log has the same
+  cap, in what is stored and in what the actor reads for it (ADR 0110). A `Remove` ends the collection, a `Stop` does
+  not.
 
 ### `cicada-server`
 

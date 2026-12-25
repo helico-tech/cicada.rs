@@ -60,11 +60,14 @@ pub enum ContainerMsg {
         reply: ReplyTo<ContainerEnd>,
     },
     /// Stops the container and ends it `stopped`, or `timedOut` past its deadline; one never started is never created.
+    /// Sent while the actor collects, it does not cut that short: the container has stopped, and its end comes with all
+    /// outputs.
     Stop,
     /// Stops the container if needed, records its end, then removes it. Most ended containers are removed without it:
     /// the setting `remove_on_end` says which. On a removed one it changes nothing. Send it before deleting the actor,
     /// or a container that is not removed yet stays. With a store and an output retention, the actor deletes the
-    /// stored outputs that long after the removal; deleting the actor before then leaves them in the store.
+    /// stored outputs that long after the removal; deleting the actor before then leaves them in the store. Sent while
+    /// the actor collects, it ends the collection: to keep all outputs, wait for the end first.
     Remove,
     /// Arms a fresh poll when one was lost: due when the armed one was, or at once when that passed. Does nothing with
     /// no work left; a removed container whose stored outputs wait for their deletion has work left.
@@ -274,10 +277,16 @@ pub struct OutputsReport {
     #[schemars(length(max = 10))]
     pub first_skipped: Vec<SkippedFile>,
     /// Why the outputs could not be stored, as `(no outputs: …)`: the collection failed too often in a row, or a retry
-    /// cannot help (a bad outputs path, a runtime or store without the call, or the container gone); none when it went
-    /// through. What was stored before the error stays stored.
+    /// cannot help (a bad outputs path, a runtime or store without the call, or the container gone), or a `Remove`
+    /// ended the collection; none when it went through. What was stored before the error stays stored.
     #[serde(default)]
     pub error: Option<String>,
+    /// Whether the stored log is cut: the container's log had more than the settings'
+    /// [`stored_log_lines`](crate::ContainerSettings::stored_log_lines) or
+    /// [`stored_log_bytes`](crate::ContainerSettings::stored_log_bytes), and only its first lines are stored. A log
+    /// archiver still at work on the log at the end can store more of it after.
+    #[serde(default)]
+    pub log_cut: bool,
 }
 
 impl<'de> Deserialize<'de> for ContainerEnd {
@@ -401,7 +410,8 @@ pub struct ContainerState<R> {
     /// The end, once recorded.
     pub end: Option<ContainerEnd>,
     /// The end held while the container is collecting, recorded with its outputs when that is done. Until then its
-    /// `outputs` are absent, or say that its log was neither read nor stored yet.
+    /// `outputs` are absent, or say that its log was neither read nor stored yet, or that a `Remove` ended the
+    /// collection.
     pub pending: Option<ContainerEnd>,
     /// Why the end could not be sent to the target: its type is not registered or does not take the message.
     pub undelivered: Option<String>,
@@ -421,6 +431,13 @@ pub struct ContainerState<R> {
     /// and cleared once they are deleted. Only in the phase `Removed`, and never when the end or its report
     /// says that another job's container has the name.
     pub outputs_until: Option<Timestamp>,
+    /// The lines of the container's log read while collecting, whether the store kept them or not.
+    pub log_lines_read: u64,
+    /// The bytes of text of those lines.
+    pub log_bytes_read: u64,
+    /// Whether the collection reached the cap of the stored log. The end says so also when it goes out without asking
+    /// the store.
+    pub log_cut: bool,
 }
 
 /// The wire form of a [`ContainerState`], unchecked: its schema is the contract's.
@@ -449,8 +466,8 @@ struct RawState<R> {
     #[serde(default)]
     end: Option<ContainerEnd>,
     /// The end held while the outputs are collected; present exactly while collecting. Its `outputs` are absent, or
-    /// have an `error` that says that the log was not read and is not stored yet: a marker until the log is in the
-    /// store.
+    /// have an `error`: that the log was not read and is not stored yet, a marker until the log is in the store, or
+    /// that a `Remove` ended the collection, which the next poll sends.
     #[serde(default)]
     pending: Option<ContainerEnd>,
     /// Why the end could not be sent; absent or null when it was, or was not yet.
@@ -475,6 +492,15 @@ struct RawState<R> {
     /// removed.
     #[serde(default)]
     outputs_until: Option<Timestamp>,
+    /// The lines of the container's log read while collecting; absent: 0.
+    #[serde(default)]
+    log_lines_read: u64,
+    /// The bytes of text of those lines; absent: 0.
+    #[serde(default)]
+    log_bytes_read: u64,
+    /// Whether the collection reached the cap of the stored log; absent: false.
+    #[serde(default)]
+    log_cut: bool,
 }
 
 impl<R> TryFrom<RawState<R>> for ContainerState<R> {
@@ -497,6 +523,9 @@ impl<R> TryFrom<RawState<R>> for ContainerState<R> {
             progress_seq: raw.progress_seq,
             progress_hash: raw.progress_hash,
             outputs_until: raw.outputs_until,
+            log_lines_read: raw.log_lines_read,
+            log_bytes_read: raw.log_bytes_read,
+            log_cut: raw.log_cut,
         };
         state.check()?;
         Ok(state)
@@ -514,7 +543,8 @@ impl<R> ContainerState<R> {
     /// assert_eq!(serde_json::to_value(&state)?, serde_json::json!({"request": {"commit": "abc"}, "goal": null,
     ///     "phase": "new", "target": null, "reply": null, "deadline": null, "end": null, "pending": null,
     ///     "undelivered": null, "armed": null, "due": null, "errors": 0, "progressSeq": 0, "progressHash": null,
-    ///     "outputsUntil": null}));
+    ///     "outputsUntil": null, "logLinesRead": 0, "logBytesRead": 0,
+    ///     "logCut": false}));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(request: R) -> Self {
@@ -534,6 +564,9 @@ impl<R> ContainerState<R> {
             progress_seq: 0,
             progress_hash: None,
             outputs_until: None,
+            log_lines_read: 0,
+            log_bytes_read: 0,
+            log_cut: false,
         }
     }
 
@@ -672,7 +705,7 @@ mod tests {
         assert_eq!(ended.end.outputs, None);
         assert_eq!(serde_json::to_value(&ended.end).unwrap(), old, "no `outputs` written without one");
         let report = json!({"stored": 1, "bytes": 3, "skipped": 1,
-            "firstSkipped": [{"path": "/out/big", "reason": "70 bytes, more than the 3 left"}], "error": null});
+            "firstSkipped": [{"path": "/out/big", "reason": "70 bytes, more than the 3 left"}], "error": null, "logCut": false});
         let mut with = old.clone();
         with["outputs"] = report.clone();
         let end: ContainerEnd = serde_json::from_value(with.clone()).unwrap();

@@ -472,9 +472,10 @@ labelled every container it makes since 0.22.1, so most hosts have nothing to do
 - A container made before 0.22.1 carries no label, so its job ends in the same way, and no message removes the
   container. Send its actor `Remove` before you upgrade, or remove it by hand afterwards with `docker rm -f NAME`.
 
-**The container actor removes a container at its end**
-when nothing of it is lost by that ([removal at the end](../guide/containers.md#removal-at-the-end) says which ends).
-Before, every ended container stayed until `Remove`. To keep that, add one line where you build the settings:
+**The container actor removes a container at its end**, once the tail of its log is in the end and, with a store, its
+outputs and its log up to [the cap](../guide/containers.md#the-cap-of-a-stored-log) are in the store. The rest of the
+log and of the container is gone then ([removal at the end](../guide/containers.md#removal-at-the-end) says after which
+ends). Before, every ended container stayed until `Remove`. To keep that, add one line where you build the settings:
 
 <!-- doctest
 @@4
@@ -633,6 +634,28 @@ timeout, so code with a short interval still compiles and then gives up early: c
 [worker](../guide/core.md#run-actors-in-a-worker) leases from. In its `list_types`, write
 `Ok(SourceTypes { types, replaces_contracts: false })` for `Ok(types)`. A source that wraps another one returns what
 that one gives.
+
+**A stored container log has a cap.** With an output store, the container actor and the `LogArchiver` store at most
+100,000 lines or 64 MiB of text of one container's log. For longer logs, raise `stored_log_lines` and `stored_log_bytes`
+in both `ContainerSettings` and `ArchiveSettings` ([the cap](../guide/containers.md#the-cap-of-a-stored-log)). A cut log
+does not keep its container: the container is removed at its end, and the lines past the cap go with it, but for the
+tail in the end's `logs`. It stays only when that tail could not be read, or the outputs could not be collected.
+
+**A `Remove` ends a collection under way.** Send `Remove` after you got the end, or the outputs of a container
+that just ended by itself may be left behind.
+
+**Container contracts change once, in a rolling upgrade.** `CONTAINER_VERSION` goes from 0 to 1, as the end's `outputs`
+has the new field `logCut` and the actor's state counts the log it reads: the nodes of 0.41.0 take the container job
+types over, and you raise nothing for them.
+
+**Raise the `VERSION` of your own types whose messages or state hold a `ContainerEnded` or a `ContainerEnd`.** Record
+the snapshots of both again with `CICADA_UPDATE_CONTRACTS=true`.
+
+**Rust code.** Add `log_cut: false` to every `OutputsReport` struct literal, and `log_lines_read: 0`,
+`log_bytes_read: 0` and `log_cut: false` to one of `ContainerState`. `LogEnd::new` takes the bytes of the stored texts
+as its third argument. An `OutputStore` of your own stores the page's `cut` with its cursor and gives it, with `bytes`,
+in `log_end`; run `check_output_store` on it. A store that wraps another and builds a new `LogPage` copies `cut` to it.
+The folders and objects written before stay readable.
 
 ## Upgrade to 0.40.1
 

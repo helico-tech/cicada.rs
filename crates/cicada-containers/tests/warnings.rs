@@ -217,10 +217,10 @@ async fn a_store_that_keeps_failing_logs_one_warning() {
 }
 
 /// A collection that is cut off at the turn limit until its tries run out warns once as the end goes out, also when the
-/// store cannot even list its files, so that all tries of the poll run out.
+/// store cannot even list its files.
 #[tokio::test(start_paused = true)]
 async fn a_collection_that_is_cut_off_logs_one_warning_when_the_end_goes_out() {
-    for (fault, failures) in [(Fault::PutHangs, 3), (Fault::FilesHangToo, 6)] {
+    for fault in [Fault::PutHangs, Fault::FilesHangToo] {
         let log = Log::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
@@ -246,9 +246,9 @@ async fn a_collection_that_is_cut_off_logs_one_warning_when_the_end_goes_out() {
         test.advance_time_by(Duration::from_secs(10 * 3600)).await;
         let state: ContainerState<Run> = test.state(&job).await;
         let error = state.end.and_then(|end| end.outputs).and_then(|outputs| outputs.error);
-        assert_eq!(error, Some(format!("(no outputs: the collection failed {failures} times; last: timeout)")));
+        assert_eq!(error.as_deref(), Some("(no outputs: the collection failed 3 times; last: timeout)"));
         let given_up = "the outputs were not collected; the end goes out without them";
-        assert_eq!(log.warnings(given_up), 1, "once, after {failures} tries");
+        assert_eq!(log.warnings(given_up), 1, "once");
         let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
         let line = text.lines().find(|line| line.contains(given_up)).unwrap();
         assert!(line.contains("test.warnings/j1") && line.contains("timeout"), "the actor and the reason: {line}");

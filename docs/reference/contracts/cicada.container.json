@@ -1,4 +1,5 @@
 {
+  "baseVersion": 1,
   "messages": {
     "Check": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16,7 +17,7 @@
     },
     "Remove": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Stops the container if needed, records its end, then removes it. Most ended containers are removed without it:\nthe setting `remove_on_end` says which. On a removed one it changes nothing. Send it before deleting the actor,\nor a container that is not removed yet stays. With a store and an output retention, the actor deletes the\nstored outputs that long after the removal; deleting the actor before then leaves them in the store.",
+      "description": "Stops the container if needed, records its end, then removes it. Most ended containers are removed without it:\nthe setting `remove_on_end` says which. On a removed one it changes nothing. Send it before deleting the actor,\nor a container that is not removed yet stays. With a store and an output retention, the actor deletes the\nstored outputs that long after the removal; deleting the actor before then leaves them in the store. Sent while\nthe actor collects, it ends the collection: to keep all outputs, wait for the end first.",
       "properties": {},
       "title": "Remove",
       "type": "object"
@@ -92,7 +93,7 @@
     },
     "Stop": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Stops the container and ends it `stopped`, or `timedOut` past its deadline; one never started is never created.",
+      "description": "Stops the container and ends it `stopped`, or `timedOut` past its deadline; one never started is never created.\nSent while the actor collects, it does not cut that short: the container has stopped, and its end comes with all\noutputs.",
       "properties": {},
       "title": "Stop",
       "type": "object"
@@ -268,7 +269,7 @@
             "type": "integer"
           },
           "error": {
-            "description": "Why the outputs could not be stored, as `(no outputs: …)`: the collection failed too often in a row, or a retry\ncannot help (a bad outputs path, a runtime or store without the call, or the container gone); none when it went\nthrough. What was stored before the error stays stored.",
+            "description": "Why the outputs could not be stored, as `(no outputs: …)`: the collection failed too often in a row, or a retry\ncannot help (a bad outputs path, a runtime or store without the call, or the container gone), or a `Remove`\nended the collection; none when it went through. What was stored before the error stays stored.",
             "type": [
               "string",
               "null"
@@ -281,6 +282,11 @@
             },
             "maxItems": 10,
             "type": "array"
+          },
+          "logCut": {
+            "default": false,
+            "description": "Whether the stored log is cut: the container's log had more than the settings'\n[`stored_log_lines`](crate::ContainerSettings::stored_log_lines) or\n[`stored_log_bytes`](crate::ContainerSettings::stored_log_bytes), and only its first lines are stored. A log\narchiver still at work on the log at the end can store more of it after.",
+            "type": "boolean"
           },
           "skipped": {
             "description": "How many entries were skipped: by [`copy_out`](crate::ContainerRuntime::copy_out)'s limits and link rule, or\nrefused by the store.",
@@ -508,6 +514,25 @@
         ],
         "description": "Run, stop or remove; absent or null before the first `Start`, `Stop` or `Remove`, and set in any other phase\nthan new."
       },
+      "logBytesRead": {
+        "default": 0,
+        "description": "The bytes of text of those lines; absent: 0.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "logCut": {
+        "default": false,
+        "description": "Whether the collection reached the cap of the stored log; absent: false.",
+        "type": "boolean"
+      },
+      "logLinesRead": {
+        "default": 0,
+        "description": "The lines of the container's log read while collecting; absent: 0.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
       "outputsUntil": {
         "description": "When the stored outputs of a removed container are deleted; absent or null when none wait, and set only when\nremoved.",
         "format": "date-time",
@@ -525,7 +550,7 @@
             "type": "null"
           }
         ],
-        "description": "The end held while the outputs are collected; present exactly while collecting. Its `outputs` are absent, or\nhave an `error` that says that the log was not read and is not stored yet: a marker until the log is in the\nstore."
+        "description": "The end held while the outputs are collected; present exactly while collecting. Its `outputs` are absent, or\nhave an `error`: that the log was not read and is not stored yet, a marker until the log is in the store, or\nthat a `Remove` ended the collection, which the next poll sends."
       },
       "phase": {
         "$ref": "#/$defs/Phase",

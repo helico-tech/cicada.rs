@@ -15,8 +15,8 @@ use cicada_actors::{Flow, FlowActor, FlowHandle, FlowOutcome, FlowRun, FlowState
 use cicada_axum::assert_state_sample;
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerEnd, ContainerRuntime, ContainerSettings, ContainerState,
-    ContainerStatus, ContainerSteps, Containers, ErrorKind, FailureKind, FakeRuntime, GenericJob, Label, Method,
-    Outcome, PREFIX_LABEL, Phase, Run,
+    ContainerStatus, ContainerSteps, Containers, ErrorKind, FailureKind, FakeRuntime, GenericJob, Label,
+    MemoryOutputStore, Method, Outcome, OutputStore, PREFIX_LABEL, Phase, Run,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, claim_and_abandon, describe_changes, version_problem};
 use serde_json::{Map, Value, json};
@@ -170,6 +170,40 @@ async fn into_success_ends_the_run_at_once_with_the_reason_and_the_end_of_the_lo
     test.advance_time_by(2 * SECOND).await;
     let FlowOutcome::FlowFailed { reason, .. } = run.result(SECOND).await.unwrap() else { panic!("it failed") };
     assert_eq!(reason, "the container failed: exited with code 3; its log ends with: one\ntwo");
+}
+
+/// With a store, the end of a one-call container says that its stored log was cut, also when an archiver cut it and
+/// Docker stops answering before the actor reads it. The container of a cut log is removed at its end.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_run_says_that_its_stored_log_was_cut() {
+    for down in [false, true] {
+        let fake = FakeRuntime::new();
+        let mut settings = ContainerSettings::new("job-").unwrap();
+        (settings.stored_log_lines, settings.max_errors) = (2, 2);
+        let store = MemoryOutputStore::new();
+        let test = node(ContainerActor::generic(fake.clone(), settings).with_store(Arc::new(store.clone()))).await;
+        let run = scan(&test, "r1", echo()).await;
+        let name = only(&fake).await;
+        fake.set_logs(&name, "one\ntwo\nthree\n");
+        if down {
+            let mut page = fake.logs_since(&name, None, 2).await.unwrap();
+            page.cut = true;
+            store.append_logs(&name, None, &page).await.unwrap();
+        }
+        fake.exit_with(&name, ContainerStatus::Exited { code: 0 });
+        tokio::time::sleep(2 * SECOND).await;
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the poll that sees the exit");
+        if down {
+            fake.fail_always(Method::List, ErrorKind::DaemonUnavailable);
+        }
+        test.advance_time_by(60 * SECOND).await;
+        let end = output(&run).await;
+        assert!(end.success());
+        let outputs = end.outputs.unwrap();
+        assert!(outputs.log_cut, "{outputs:?}");
+        assert_eq!(outputs.error.is_some(), down, "{outputs:?}");
+        assert_eq!(fake.inspect(&name).await.unwrap() == ContainerStatus::Missing, !down, "removed when collected");
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -13,9 +13,9 @@ use std::time::Duration;
 use tokio::task::{Id, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
+use crate::store_log::{Copied, CopyError, LogCap, LogCopy};
 use crate::{
-    ContainerError, ContainerRuntime, ContainerStatus, ErrorKind, LOG_PAGE_MAX, Label, LogCursor, OutputError,
-    OutputErrorKind, OutputStore, PREFIX_LABEL,
+    ContainerRuntime, ContainerStatus, ErrorKind, LOG_PAGE_MAX, Label, OutputErrorKind, OutputStore, PREFIX_LABEL,
 };
 
 /// Failed reads of a container, or failed lists, in a row before the wait between tries grows.
@@ -43,12 +43,25 @@ pub struct ArchiveSettings {
     pub page_lines: u32,
     /// The most log reads at once; 16, and at least 1.
     pub max_parallel: usize,
+    /// The most lines of one container's log to store; 100,000. At this or at
+    /// [`stored_log_bytes`](Self::stored_log_bytes), whichever comes first, the archiver marks the stored log as
+    /// [`cut`](crate::LogEnd::cut) and reads that container no more. Give it the value of the container actor's
+    /// [`stored_log_lines`](crate::ContainerSettings::stored_log_lines).
+    pub stored_log_lines: u64,
+    /// The most bytes of text of one container's log to store; 64 MiB. A line that does not fit whole is not stored.
+    pub stored_log_bytes: u64,
 }
 
 impl ArchiveSettings {
     /// The defaults.
     pub fn new() -> Self {
-        Self { interval: Duration::from_secs(2), page_lines: 500, max_parallel: 16 }
+        Self {
+            interval: Duration::from_secs(2),
+            page_lines: 500,
+            max_parallel: 16,
+            stored_log_lines: LogCap::DEFAULT.lines,
+            stored_log_bytes: LogCap::DEFAULT.bytes,
+        }
     }
 
     /// The wait before the next try after `failures` failures in a row: the interval, and from the fifth on the
@@ -88,7 +101,8 @@ pub struct InvalidArchive(String);
 /// [`max_parallel`](ArchiveSettings::max_parallel) reads at once, without waiting for them: a slow log holds up only
 /// itself. A read takes the stored cursor from [`log_end`](OutputStore::log_end) and appends each page of
 /// [`logs_since`](ContainerRuntime::logs_since) with the guarded [`append_logs`](OutputStore::append_logs), up to a
-/// short page. A running container is read again in later rounds; an ended one is drained once and then skipped. So
+/// short page. A running container is read again in later rounds; an ended one is drained once and then skipped, and so
+/// is one whose stored log reached the [cap](ArchiveSettings::stored_log_lines), also while it runs. So
 /// every line is stored once and in order, also after a restart and with two archivers on one store, as the second
 /// writer of a page fails with `Conflict` and reads the cursor again. Each archiver repeats every log scan of its
 /// daemon: run one per Docker daemon.
@@ -205,8 +219,9 @@ impl LogArchiver {
                 continue;
             }
             let ended = matches!(container.status, ContainerStatus::Exited { .. } | ContainerStatus::Failed { .. });
-            let read = read(self.runtime.clone(), self.store.clone(), name.clone(), self.settings.page_lines);
-            let id = reads.spawn(async move { read.await.map(|()| ended) }).id();
+            let cap = LogCap { lines: self.settings.stored_log_lines, bytes: self.settings.stored_log_bytes };
+            let read = read(self.runtime.clone(), self.store.clone(), name.clone(), self.settings.page_lines, cap);
+            let id = reads.spawn(async move { read.await.map(|cut| ended || cut) }).id();
             rounds.reading.insert(id, name.clone());
             rounds.last = Some(name.clone());
         }
@@ -214,22 +229,17 @@ impl LogArchiver {
     }
 }
 
-/// What a read gives: `Ok(ended)` once it read to a short page, with whether the container had ended before it.
-type Outcome = Result<bool, ReadError>;
-
-/// Why a read stopped early.
-enum ReadError {
-    Runtime(ContainerError),
-    Store(OutputError),
-}
+/// What a read gives: `Ok(finished)` once it read to a short page or the cap, with whether nothing is left to store:
+/// the container had ended before it, or the stored log is cut.
+type Outcome = Result<bool, CopyError>;
 
 /// The archiver's memory between rounds.
 #[derive(Default)]
 struct Rounds {
     /// The containers being read, by the id of their read.
     reading: HashMap<Id, String>,
-    /// The containers not to read again: drained after their end, with an `Unsupported` log, or `Invalid` for the
-    /// store. Pruned to the listed names each round.
+    /// The containers not to read again: drained after their end, cut at the cap, with an `Unsupported` log, or
+    /// `Invalid` for the store. Pruned to the listed names each round.
     done: HashSet<String>,
     /// Failed reads in a row, by container. Pruned to the listed names each round.
     failures: HashMap<String, Failures>,
@@ -260,13 +270,13 @@ impl Rounds {
         };
         let Some(name) = self.reading.remove(&id) else { return };
         match outcome {
-            Ok(ended) => {
+            Ok(finished) => {
                 self.failures.remove(&name);
-                if ended {
+                if finished {
                     self.done.insert(name);
                 }
             }
-            Err(ReadError::Runtime(e)) => match e.kind {
+            Err(CopyError::Runtime(e)) => match e.kind {
                 ErrorKind::Unsupported => {
                     tracing::warn!(container = %name, "container logs: not archived, the log cannot be read: {e}");
                     self.failures.remove(&name);
@@ -281,7 +291,7 @@ impl Rounds {
                     self.failed(settings, name);
                 }
             },
-            Err(ReadError::Store(e)) => match e.kind {
+            Err(CopyError::Store(e)) => match e.kind {
                 // Another writer moved the cursor: the next round reads it again.
                 OutputErrorKind::Conflict => {}
                 OutputErrorKind::Invalid => {
@@ -307,23 +317,21 @@ impl Rounds {
     }
 }
 
-/// Reads the log of `name` from the stored cursor to a short page, appending each page that holds lines.
+/// Reads the log of `name` from the stored cursor to a short page, appending each page that holds lines, or to the cap;
+/// whether the stored log is cut.
 async fn read(
     runtime: Arc<dyn ContainerRuntime>,
     store: Arc<dyn OutputStore>,
     name: String,
     page_lines: u32,
-) -> Result<(), ReadError> {
-    let mut cursor: Option<LogCursor> = store.log_end(&name).await.map_err(ReadError::Store)?.cursor;
+    cap: LogCap,
+) -> Result<bool, CopyError> {
+    let mut copy = LogCopy::open(&*runtime, &*store, &name, page_lines, cap).await.map_err(CopyError::Store)?;
     loop {
-        let page = runtime.logs_since(&name, cursor, page_lines).await.map_err(ReadError::Runtime)?;
-        // An empty page leaves the cursor where it was: nothing to write.
-        if !page.lines.is_empty() {
-            store.append_logs(&name, cursor.as_ref(), &page).await.map_err(ReadError::Store)?;
-        }
-        cursor = Some(page.next);
-        if page.lines.len() < page_lines as usize {
-            return Ok(());
+        match copy.page().await? {
+            Copied::More => {}
+            Copied::Drained => return Ok(false),
+            Copied::Cut => return Ok(true),
         }
     }
 }

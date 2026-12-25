@@ -210,6 +210,11 @@ moves: a correction is a new version.
 - `cicada-client` — `ActorClient` has `start_run`, `get_run`, `wait_run`, `signal_run`, `cancel_run` and `retry_run`, by
   address and JSON. With the flow routes on the server, `status`, `result` and `retry` of a `FlowHandle` work with a
   `worker` token.
+- `cicada-containers` — The stored log of a container has a cap, 100,000 lines or 64 MiB of text by default:
+  `stored_log_lines` and `stored_log_bytes` of `ContainerSettings` and of `ArchiveSettings`. A log that reached it says
+  so in the end's `outputs.logCut` and in `LogEnd::cut`.
+  The same cap bounds what the actor reads of the log after the end, also lines that the store drops, such as the
+  `delta` events of an agent run.
 
 ### Changed
 
@@ -254,12 +259,13 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-actors` — `JournalEntry::Send` has a new field `on_cancel`. Add it, or `..`, to a `match` or a
   literal that names every field.
 - **BREAKING** `cicada-containers` — The container actor removes a container and its job's networks at its end, when the
-  container never started or its log and outputs are safe in the end and the store. It used to stay until `Remove`. To
-  keep every ended container, add `settings.remove_on_end = false;`. After an end that may lose something, such as
-  `runtimeErrors` or outputs that could not be collected, the container still stays until `Remove`. Without a store the
-  outputs folder of a job goes with the container; the actor warns once in the log when such a job starts
-  ([removal at the end](docs/guide/containers.md#removal-at-the-end),
-  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
+  container never started, or when its outputs and its log up to the cap are in the store and the tail of its log is in
+  the end. It used to stay until `Remove`. To keep every ended container, add `settings.remove_on_end = false;`. The
+  rest of a log that was cut at the cap goes with the container. After `runtimeErrors`, outputs that could not be
+  collected, or a log whose tail could not be read and that is not whole in the store, the container still stays until
+  `Remove`. Without a store only the tail of the log is kept, and the outputs folder of a job goes with the container;
+  the actor warns once in the log when such a job starts
+  ([removal at the end](docs/guide/containers.md#removal-at-the-end), [upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-containers` — A turn of a container actor may take one hour by default, whatever the node's
   `--max-turn` is, so the first run of a large image works without a setting. If your `--max-turn` is above one
   hour, set the job's `MAX_TURN` to it; `const MAX_TURN: Option<Duration> = None;` keeps the node's limit
@@ -359,6 +365,13 @@ moves: a correction is a new version.
   A node you build without `TurnLog` logs it at `debug` only: watch the actor, or add `.observe(TurnLog)`.
 - `cicada-test` — `CICADA_UPDATE_CONTRACTS=true` also rewrites a contract snapshot in which only a description changed.
   It kept the old text until you deleted the file. Without the variable such a change still passes.
+- **BREAKING** `cicada-containers` — `CONTAINER_VERSION` is 1: `OutputsReport` has the new field `log_cut`, and
+  `ContainerState` has `log_lines_read`, `log_bytes_read` and `log_cut`. Raise the `VERSION` of your types whose
+  messages or state hold a `ContainerEnded` or a `ContainerEnd`, and add the fields to struct literals. An `OutputStore`
+  of your own stores `LogPage::cut` and gives it with the new `bytes` in `log_end`; `LogEnd::new` takes the bytes as its
+  third argument. `check_output_store` checks both.
+- **BREAKING** `cicada-containers` — A `Remove` sent while the actor collects the outputs ends the collection. The
+  end then says so in its `outputs`. Send `Remove` after the end to keep all outputs. A `Stop` still collects them all.
 
 ### Fixed
 
@@ -478,6 +491,9 @@ moves: a correction is a new version.
 - `cicada` — On PostgreSQL one broken new connection, reset or with a garbled answer, no longer fails the call that
   needed it. The call tries again up to 3 times, within the 10 seconds it waits for a connection. A wrong password or a
   missing database still fails at once.
+- `cicada-containers` — A container that printed millions of lines no longer delays its own end for hours.
+- `cicada-containers` — `FolderOutputStore` reads only the last record of a log to append to it. It used to read and
+  parse the whole stored log for each append, which could take the memory of the node.
 
 ## 0.40.2 — 2026-12-14
 

@@ -53,12 +53,15 @@ use crate::{CopyFile, LogCursor, LogLine, LogPage};
 /// After [`remove`](Self::remove), a container starts afresh: its cursor is `None` again.
 #[async_trait]
 pub trait OutputStore: Send + Sync + 'static {
-    /// The stored cursor, `None` when nothing is stored, and the number of stored lines.
+    /// The stored cursor, `None` when nothing is stored, the number of stored lines and the bytes of their texts, and
+    /// whether the log is cut. A writer calls it before each read of the runtime's log, so its cost must not grow with
+    /// the stored log.
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError>;
 
     /// Stores the lines of `page` and its `next` cursor in one write, when the stored cursor equals `after` (`None` for
     /// a container with nothing stored), and gives the number of stored lines after the write. Otherwise it fails with
-    /// [`OutputErrorKind::Conflict`] and stores nothing. An empty page stores its cursor alone.
+    /// [`OutputErrorKind::Conflict`] and stores nothing. An empty page stores its cursor alone. The page's
+    /// [`cut`](LogPage::cut) is stored with it: [`log_end`](Self::log_end) gives that of the last append.
     async fn append_logs(&self, container: &str, after: Option<&LogCursor>, page: &LogPage)
     -> Result<u64, OutputError>;
 
@@ -88,12 +91,16 @@ pub struct LogEnd {
     pub cursor: Option<LogCursor>,
     /// How many lines are stored.
     pub lines: u64,
+    /// The bytes of the stored lines' texts together, in UTF-8.
+    pub bytes: u64,
+    /// Whether the log is cut: a writer stopped at its cap, and the container's log had more lines.
+    pub cut: bool,
 }
 
 impl LogEnd {
-    /// The end at `cursor` after `lines` lines.
-    pub fn new(cursor: Option<LogCursor>, lines: u64) -> Self {
-        Self { cursor, lines }
+    /// The end at `cursor` after `lines` lines with `bytes` bytes of text, not cut.
+    pub fn new(cursor: Option<LogCursor>, lines: u64, bytes: u64) -> Self {
+        Self { cursor, lines, bytes, cut: false }
     }
 }
 

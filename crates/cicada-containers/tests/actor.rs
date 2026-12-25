@@ -2690,19 +2690,19 @@ impl ContainerJob for RaisedJob {
     }
 }
 
-/// Scenarios: Hashes stay; a host raises a job's version. A job without a `VERSION` has version 1, Cicada's base
-/// version 0 and the hash of its fixture; one with `VERSION = 2` has version 2 and base version 0. A changed fixture at
+/// Scenario: A host raises a job's version. A job without a `VERSION` has version 1, Cicada's base version and the
+/// hash of its fixture; one with `VERSION = 2` has version 2 and the same base version. A changed fixture at
 /// the same version fails, also with update, and stays.
 #[test]
 fn a_container_job_has_its_version_and_cicadas_base_version() {
     let plain = contract_of::<ContainerActor<TestJob>>().unwrap();
-    assert_eq!((plain.version(), plain.base_version()), (1, 0));
-    assert_eq!(cicada_containers::CONTAINER_VERSION, 0);
+    assert_eq!((plain.version(), plain.base_version()), (1, 1));
+    assert_eq!(cicada_containers::CONTAINER_VERSION, 1);
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts/test.container.json");
     let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
-    assert_eq!(Contract::from_json(&recorded).unwrap().hash(), plain.hash(), "the hash of before");
+    assert_eq!(Contract::from_json(&recorded).unwrap().hash(), plain.hash(), "the hash of its fixture");
     let raised = contract_of::<ContainerActor<RaisedJob>>().unwrap();
-    assert_eq!((raised.version(), raised.base_version()), (2, 0));
+    assert_eq!((raised.version(), raised.base_version()), (2, 1));
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 
     let dir = tempfile::tempdir().unwrap();
@@ -2813,7 +2813,8 @@ async fn the_states_of_each_phase_and_the_end_payload_pass_their_samples() {
         new,
         json!({"request": {"image": "alpine:3"}, "goal": null, "phase": "new", "target": null, "reply": null,
         "deadline": null, "end": null, "pending": null, "undelivered": null, "armed": null, "due": null, "errors": 0,
-        "progressSeq": 0, "progressHash": null, "outputsUntil": null})
+        "progressSeq": 0, "progressHash": null, "outputsUntil": null, "logLinesRead": 0, "logBytesRead": 0,
+        "logCut": false})
     );
     phases.push(new);
     test.send(&job, start()).await;

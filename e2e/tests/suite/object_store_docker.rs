@@ -299,7 +299,7 @@ async fn eight_appends_after_one_cursor_store_one_page(backend: Backend) {
         }
     }
     let [winner] = winners[..] else { panic!("one append wins, not {winners:?}") };
-    assert_eq!(first.log_end("job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2));
+    assert_eq!(first.log_end("job").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 2, 12));
     assert_eq!(texts(&first, "job").await, ["start".to_owned(), format!("racer {winner}")], "every line once");
 }
 

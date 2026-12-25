@@ -737,7 +737,7 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 - `const VERSION: u32`, optional (default 1), is the type's [version](core.md#change-a-type): raise it when `Request`
   changes, so a node with the new code takes the type over. `cicada_containers::CONTAINER_VERSION` is the base version,
   the version of Cicada's part of the contract (`ContainerMsg` and `ContainerState`): Cicada raises it, a host never
-  does. A job without a `VERSION` keeps its hash as long as `CONTAINER_VERSION` stays 0. The test job `RaisedJob` in
+  does. The test job `RaisedJob` in
   [actor.rs](../../crates/cicada-containers/tests/actor.rs) sets it.
 - `spec(name, request)` returns the `ContainerSpec`. The actor sets the spec's name to `name`.
 - `inputs(name, request)`, optional, returns `Inputs { dirs, files }`: folders and files the container gets between
@@ -829,8 +829,8 @@ impl ContainerJob for Tests {
 3. Send `ContainerMsg::start(&target, "Ended")?`. The target's family takes `Ended(ContainerEnded)`. Or send
    `ContainerMsg::start_with_progress(&target, "Ended", "Progress")?` to get [progress](#progress) too; the family then
    also takes `Progress(ContainerProgress)`.
-4. Later, if you like, send `ContainerMsg::Stop` to stop it early. After its end, the actor
-   [removes the container](#removal-at-the-end) unless something of it would be lost.
+4. Later, if you like, send `ContainerMsg::Stop` to stop it early. After most ends, the actor
+   [removes the container](#removal-at-the-end).
 
 **A flow as the caller.** A flow can run a container job itself, without an actor that passes the end on
 ([ADR 0085](../adr/0085-a-flow-as-the-caller-of-a-container-actor.md)). Request the container as the run's child
@@ -891,8 +891,9 @@ a repeated goal does the same. The settings are `non_exhaustive`, with public fi
 | `timeout` | none | How long a container may run before it is stopped and ends `timedOut` |
 | `stop_grace` | 10 s | The grace period of a stop |
 | `log_lines`, `log_bytes` | 200, 16 KiB | The tail of the log kept in the end |
+| `stored_log_lines`, `stored_log_bytes` | 100,000, 64 MiB | The most of a container's log kept in the [output store](#the-cap-of-a-stored-log) |
 | `output_retention` | none | How long [stored outputs](#retention) stay after the removal |
-| `remove_on_end` | on | Whether the container is [removed at its end](#removal-at-the-end), when nothing of it is lost |
+| `remove_on_end` | on | Whether the container is [removed at its end](#removal-at-the-end), once its log and outputs are collected |
 
 The deadline is asked once, when the container starts, and saved; it never moves when settings or code change. Each
 running container costs one turn per `poll_interval`.
@@ -989,7 +990,7 @@ What happens after a cut-off depends on the step:
 | Step | After its failed tries |
 | --- | --- |
 | Create, check or stop the container | 6 tries, then the job ends `runtimeErrors`, with a warning in the log |
-| [Store its log and outputs](#outputs-at-the-end) | 3 tries, or 6 when the store never answers, then the end goes out with its own outcome and `outputs.error`, with a warning in the log |
+| [Store its log and outputs](#outputs-at-the-end) | 3 tries, then the end goes out with its own outcome and `outputs.error`, with a warning in the log |
 | Remove the container and its networks, or its [stored outputs](#retention) | It keeps trying, without limit, with a warning in the log after every 6 tries |
 
 ### Removal at the end
@@ -997,17 +998,17 @@ What happens after a cut-off depends on the step:
 You need no `Remove` for most containers: once the end is recorded and sent, the actor removes the container and its
 job's networks, and its phase becomes `removed`. It does so after two kinds of end:
 
-- **The container ran, and nothing of it is lost.** The tail of its log is in the end. With a
-  [store](#outputs-at-the-end), the rest of the log and the outputs folder are in the store, and `outputs.error` is
-  `null`. A log that `logs` can never read (`Unsupported`) is no loss: it goes with the container. A runtime without
-  `logs_since` puts no log in the store, and the tail in the end is then all that is kept. **Without a store, a job's
-  outputs folder goes with the container**: only the tail of the log is kept, and the actor warns once in the log when
-  such a job starts.
+- **The container ran, and its log and outputs are collected.** The tail of its log is in the end. With a
+  [store](#outputs-at-the-end), the log up to [its cap](#the-cap-of-a-stored-log) and the outputs folder are in the
+  store, and `outputs.error` is `null`. **The rest of a log that was cut at the cap goes with the container.** So does a
+  log that `logs` can never read (`Unsupported`). A runtime without `logs_since` puts no log in the store, and the tail
+  in the end is then all that is kept. **Without a store, a job's outputs folder goes with the container**: only the
+  tail of the log is kept, and the actor warns once in the log when such a job starts.
 - **The container never started** (`notStarted`), and the job had got its networks or has none.
 
 After any other end the container stays until `Remove`, as it may hold the only copy of its log and files. These are
 `runtimeErrors`, `missing`, an `outputs.error`, and a log that could not be read (`(no logs: …)` after `max_errors`
-tries) and is not in a store either. After `runtimeErrors` it may still run: look at it, then send `Remove`.
+tries) and is not whole in a store either. After `runtimeErrors` it may still run: look at it, then send `Remove`.
 
 A job that did not get its networks, such as after a `Conflict`, leaves them alone, as they can be another owner's. A
 job stopped before its container was created leaves its networks too, also when an earlier try had made them: send
@@ -1124,13 +1125,14 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
 
 - **What happens.** At an end the container ran for (`exited`, `stopped`, `timedOut`, and `failed` with
   `runtimeEnded` or `outOfMemory`), the actor holds the end as `pending` in the phase `collecting`. Its next polls
-  store the rest of the log (at most 10,000 lines per turn, the next poll at once while more is left), then copy the
-  outputs folder out within its limits and put each file into the store, keyed by the container's name. The poll that
-  finishes reads the last progress, records the end with `outputs` and sends it. A saved end still means a sent end.
+  store the rest of the log up to [the cap](#the-cap-of-a-stored-log) (at most 10,000 lines per turn, the next poll at
+  once while more is left), then copy the outputs folder out within its limits and put each file into the store, keyed
+  by the container's name. The poll that finishes reads the last progress, records the end with `outputs` and sends it.
+  A saved end still means a sent end.
 - **The report.** The end's `outputs` is an `OutputsReport`:
-  `{"stored": 12, "bytes": 40960, "skipped": 1, "firstSkipped": [{"path": "/out/core", "reason": "…"}], "error": null}`.
+  `{"stored": 12, "bytes": 40960, "skipped": 1, "firstSkipped": [{"path": "/out/core", "reason": "…"}], "error": null, "logCut": false}`.
   `skipped` counts every entry the limits or the link rule of `copy_out` left out and every file the store refused,
-  each with its reason; `firstSkipped` lists the first 10.
+  each with its reason; `firstSkipped` lists the first 10. `logCut` is true when the stored log stopped at its cap.
 - **Without an outputs folder** only the log is stored, and the counts are 0. **Without a store** nothing is collected:
   the end is recorded and sent at once, without `outputs`, and the folder [goes with the
   container](#removal-at-the-end). Ends the container did not run for (`notStarted`,
@@ -1140,13 +1142,16 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   warning in the log. A collecting turn past the job's `MAX_TURN` commits nothing and is not a runtime error, but
   after 3 failed tries of the same poll, timeouts included, the next try makes no copy and sends the end with
   `error: "(no outputs: the collection failed 3 times; last: …)"`, the counts of what the store already holds and a
-  warning in the log; so a copy that always takes too long still ends, after about three turn limits. The counts are 0
-  when the store does not answer either, and the end then goes out after 6 tries. A relative outputs path, a runtime
+  warning in the log; so a copy that always takes too long, or a store that hangs, still ends, after about three turn
+  limits. The counts are 0 when the store does not answer within 2 seconds. A relative outputs path, a runtime
   without `copy_out`, and a container that someone else removed or whose name [another job took](#rules-for-hosts) end
   the collection at once with the error; a runtime without `logs_since` skips the log. What was stored before an error
   stays stored.
-- **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` stops nothing
-  more. A `Remove` waits until the end is sent.
+- **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` does not cut the
+  collection short: the container has stopped already, and the end comes with all outputs. A `Remove` ends the
+  collection: the next poll sends the end with its outcome unchanged and
+  `error: "(no outputs: a Remove ended the collection)"`, and then the container is removed. **To keep the outputs, send
+  `Remove` after you got the end.** A `Remove` that came before the container ended still collects first.
 - **Next to a `LogArchiver`.** Give both the same store: the guarded append stores each line once, and the actor
   stores the lines the archiver had not read when the container ended.
 - **Turn limit and memory.** The copy runs in one turn, one hour at most by default: a job's own `MAX_TURN` must be
@@ -1155,6 +1160,54 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   concurrency. Each actor collects in its own turns, so a slow copy holds up only its own container.
 
 The store is yours: the actor deletes stored outputs only with a [retention](#retention).
+
+### The cap of a stored log
+
+A container that prints without end cannot hold up its own end or fill your store: the stored log of one container stops
+at 100,000 lines or 64 MiB of text, whichever comes first. The store keeps the first lines; the end's `logs` still
+holds the last ones. Change the cap on the settings, and give a [`LogArchiver`](#archive-the-logs) on the same store
+the same values:
+
+<!-- doctest
+@@8
+# Ok::<(), Box<dyn std::error::Error>>(())
+-->
+```rust
+use cicada_containers::{ArchiveSettings, ContainerSettings};
+
+let mut settings = ContainerSettings::new("ci-")?;
+settings.stored_log_lines = 1_000_000;
+settings.stored_log_bytes = 256 * 1024 * 1024;
+let mut archive = ArchiveSettings::new();
+archive.stored_log_lines = settings.stored_log_lines;
+archive.stored_log_bytes = settings.stored_log_bytes;
+```
+
+A reader sees that a log was cut in two places:
+
+- **The end.** `outputs.logCut` is `true`, also when the outputs could not be collected. The outcome does not change,
+  and the outputs folder is copied as usual. When the store does not answer within 2 seconds, `logCut` is what the actor
+  saw itself.
+- **The store.** `log_end(container)` gives `cut: true`, also while the container still runs under an archiver. A route
+  that serves `read_logs` can add a last line for it.
+
+The cap also bounds what the actor reads after the container has ended, 100,000 lines or 64 MiB by default and one page
+of 500 lines to see whether there is more. An output store of your own may drop lines, as the one of an
+[agent run](agents.md) drops `delta` events. Dropped lines count here, so they cannot hold up the end either: past the cap
+the stored log is cut, also when the store holds less. Lines an archiver read while the container ran do not count, so run
+one when your containers print a lot that you drop.
+
+An archiver may still be storing the log when the actor reaches the cap. The actor does not wait for it: the end says
+`logCut`, and the archiver can store more until the container is removed. A page that the archiver stored first counts for
+the actor too, so keep its `page_lines` at 500 or more: with smaller pages a log below the cap can end with `logCut`.
+
+A cut log does not keep the container: it is [removed at its end](#removal-at-the-end) with the lines past the cap, and
+the end's `logs` has the last ones. The container stays until `Remove` only when `logs` could not be read, or the
+outputs could not be collected.
+
+A log of exactly the cap is not cut. A line that does not fit whole is left out. Once a log is cut nothing is added to
+it, also after you raise the cap. For the whole of a long log, let the program write it to a file in the outputs folder.
+The node logs a warning when it cuts a log.
 
 ### Retention
 
@@ -1321,8 +1374,8 @@ as a database table, follows the rules of [one write](#one-write-for-lines-and-c
 
 | Method | What it does |
 | --- | --- |
-| `log_end(container)` | The stored cursor (`None` when nothing is stored) and the number of stored lines; a writer resumes from the cursor |
-| `append_logs(container, after, page)` | Stores a `LogPage`'s lines and its `next` cursor in one write; see below |
+| `log_end(container)` | The stored cursor (`None` when nothing is stored), the number of stored `lines`, the `bytes` of their texts, and whether the log is `cut`; a writer resumes from the cursor |
+| `append_logs(container, after, page)` | Stores a `LogPage`'s lines, its `next` cursor and its `cut` in one write; see below |
 | `read_logs(container, from, limit)` | Up to `limit` `StoredLine`s from line number `from` (0-based, stored order); none past the end |
 | `put_file(container, file)` | Stores a `CopyFile`, as `copy_out` gives them, replacing one at the same path |
 | `files(container)` | The path, size and mode of each stored file, in path order |
@@ -1390,7 +1443,8 @@ case-insensitive file system. The layout is stable, as later versions keep readi
 
 ```text
 <root>/containers/<safe name>/
-  logs.ndjson      one line per append: {"next":"<cursor>","lines":[<LogLine>, ...]}
+  logs.ndjson      one line per append: {"next":"<cursor>","stored":{"lines":<u64>,"bytes":<u64>},"cut":true,
+                   "lines":[<LogLine>, ...]}; `stored` counts up to and with it, `cut` only when true
   files.json       {"<cleaned path>":{"size":<u64>,"mode":<u32>,"sha256":"<64 hex>"}, ...}
   blobs/<sha256>   the contents of the files, once per distinct contents
   tmp/             temp files before their rename
@@ -1399,6 +1453,9 @@ case-insensitive file system. The layout is stable, as later versions keep readi
 - **Whole writes.** Every write is on disk when the call returns. An append is one synced line; a log that ends in a
   cut-off line, after a crash, is read up to it, and the next append drops it. Files and `files.json` are written to
   `tmp/` and renamed into place. A replaced file's old blob stays until the container's folder goes.
+- **Long logs.** An append and `log_end` read only the last record, whatever the length of the log. When a
+  crash cut that record off, or an earlier version of Cicada wrote it, they read the whole log until the next append.
+  `read_logs` reads from the start of the log to the last line it gives.
 - **The folder is the store's.** `remove` and [`expire`](#retention) delete a container's folder whole: keep nothing of
   your own in it.
 - **One process writes a root.** The locks are shared within the process, not between processes. Run one node with
@@ -1407,7 +1464,6 @@ case-insensitive file system. The layout is stable, as later versions keep readi
   [one write](#one-write-for-lines-and-cursor) does not hold across nodes. Other processes may read a root.
 - **Errors.** A failed file operation is `Unavailable`; a damaged `files.json` (not JSON, or a bad hash) and a missing
   blob are `Other`. Messages name the container, never a path on the host.
-- **Size.** Each call reads the container's whole log file: fine up to tens of MB per log.
 
 ### Share outputs between nodes
 
@@ -1636,7 +1692,8 @@ assert_eq!(store.read_logs("ci-1", 0, 10).await?[1].line.text, "world");
 - **Rounds that never wait.** Every `interval` (2 s) a round lists the containers and starts a read for each one that
   is neither drained nor still being read, up to `max_parallel` (16) at once, without waiting for them: a slow log
   holds up only itself. A read appends each page of `logs_since` (`page_lines`, 500 lines) from the stored cursor. A
-  running container is read again each round; an ended one is drained once, then skipped.
+  running container is read again each round; an ended one is drained once, then skipped, and so is one whose stored log
+  reached [the cap](#the-cap-of-a-stored-log), also while it runs.
 - **Once and in order.** Every line is stored once and in order, also after a restart, which reads on from the stored
   cursor, and with two archivers on one store, where the second writer of a page gets `Conflict` and reads again.
 - **Errors never end it.** Only `stop` ends `run`. A log that is `Unsupported` (Docker's log driver `none`) is logged
@@ -1660,7 +1717,9 @@ outside 1 to `LOG_PAGE_MAX`, a zero `interval` and a zero `max_parallel` with `I
 `append_logs` stores the lines and the cursor together or not at all, and only when the stored cursor equals `after`
 (`None` for a container with nothing stored). Otherwise it fails with `Conflict` and stores nothing. So a writer that
 crashed after a write reads `log_end` again and goes on without a repeated or lost line, and two writers of one
-container cannot interleave: the second gets `Conflict`. An empty page stores its cursor alone. Implement it as one
+container cannot interleave: the second gets `Conflict`. An empty page stores its cursor alone. `log_end` gives the
+`cut` of the last page, and runs before each read of a log: keep the counts of lines and bytes beside the cursor, so
+it need not read the lines. Implement it as one
 transaction (a database) or one atomic replace (a folder). No test can prove atomicity across a crash or the guard
 under writers in parallel on several nodes: your store must promise both.
 

@@ -10,6 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use cicada::prelude::*;
+use cicada::runtime::NodeConfig;
 use cicada::time::MAX_INSTANT;
 use cicada_axum::{assert_message_sample, assert_state_sample};
 use cicada_containers::{
@@ -63,6 +64,8 @@ impl Job {
 
 impl ContainerJob for Job {
     const TYPE: &'static str = "test.collect";
+    /// The node's limit, which a test sets.
+    const MAX_TURN: Option<Duration> = None;
     type Request = Run;
 
     fn spec(&self, name: &str, run: &Run) -> Result<ContainerSpec, String> {
@@ -230,6 +233,7 @@ fn report(stored: u32, bytes: u64, skipped: &[(&str, &str)], error: Option<&str>
         skipped: skipped.len() as u32,
         first_skipped: skipped.iter().map(|(path, reason)| SkippedFile::new(*path, *reason)).collect(),
         error: error.map(str::to_owned),
+        log_cut: false,
     }
 }
 
@@ -266,7 +270,7 @@ async fn the_rest_of_the_log_and_the_outputs_go_into_the_store_before_the_end() 
     assert_eq!(
         sample["end"]["outputs"],
         json!({"stored": 1, "bytes": 5, "skipped": 1,
-            "firstSkipped": [{"path": "/work/out/big", "reason": "20 bytes, more than the 5 left"}], "error": null})
+            "firstSkipped": [{"path": "/work/out/big", "reason": "20 bytes, more than the 5 left"}], "error": null, "logCut": false})
     );
     sample.as_object_mut().unwrap().insert("type".into(), json!("Ended"));
     assert_message_sample::<WatcherMsg>(&sample);
@@ -380,9 +384,9 @@ async fn ends_the_container_did_not_run_for_carry_no_outputs() {
     assert_eq!(test.state::<_, State>(&missing).await.phase, Phase::Ended);
 }
 
-/// Scenario: Start and Remove during the collection. And a state in `Collecting` passes its sample.
+/// Scenario: Start during the collection, then a Remove. And a state in `Collecting` passes its sample.
 #[tokio::test(start_paused = true)]
-async fn a_start_and_a_remove_during_the_collection_get_the_end_once_after_it() {
+async fn a_start_during_the_collection_gets_the_end_once_after_it() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let test = harness(&fake, &store, Job::out()).await;
     let job = started(&test, "j1").await;
@@ -399,14 +403,11 @@ async fn a_start_and_a_remove_during_the_collection_get_the_end_once_after_it() 
     assert_state_sample::<State>(&collecting);
     assert!(ends(&test).await.is_empty(), "no end before the collection finished");
 
-    // A second Start names a type the target does not take: the end goes to the first one. The Stop and the Remove
-    // arm one poll at once, the Remove's in place of the Stop's, and the copy still fails.
+    // A second Start names a type the target does not take: the end goes to the first one.
     test.send(&job, ContainerMsg::start(&Watcher, "Elsewhere").unwrap()).await;
-    test.send(&job, ContainerMsg::Stop).await;
-    test.send(&job, ContainerMsg::Remove).await;
     test.run_until_idle().await;
     let state: State = test.state(&job).await;
-    assert_eq!((state.phase, state.goal, state.errors), (Phase::Collecting, Some(Goal::Remove), 2));
+    assert_eq!((state.phase, state.goal, state.errors), (Phase::Collecting, Some(Goal::Run), 1));
     assert!(ends(&test).await.is_empty());
     assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Exited { code: 0 }, "not removed yet");
 
@@ -414,19 +415,286 @@ async fn a_start_and_a_remove_during_the_collection_get_the_end_once_after_it() 
     test.advance_time_by(8 * SECOND).await;
 
     let (ended, outputs) = the_end(&test).await;
-    assert_eq!((ended.end.outcome, outputs.stored), (Outcome::Exited, 1));
+    assert_eq!((ended.end.outcome, outputs.stored, outputs.error), (Outcome::Exited, 1, None));
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    assert_eq!(ends(&test).await.len(), 1, "no second end");
     let state: State = test.state(&job).await;
     assert_eq!(
         (state.phase, state.undelivered, state.target.unwrap().message_type),
         (Phase::Removed, None, "Ended".into())
     );
     assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(stored_files(&store, NAME).await, ["/work/out/a"], "the store outlives the container");
+}
+
+/// A `Remove` of a running container collects before it removes, and the same `Remove` again changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_remove_before_the_end_collects_first() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = harness(&fake, &store, Job::out()).await;
+    let job = started(&test, "j1").await;
+    write(&fake, "/work/out/a", "x");
+    fake.fail_always(Method::CopyOut, ErrorKind::DaemonUnavailable);
+    test.send(&job, ContainerMsg::Remove).await;
+    test.run_until_idle().await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.goal), (Phase::Collecting, Some(Goal::Remove)));
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Exited { code: 143 }, "not removed yet");
+
+    fake.clear_failures();
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(8 * SECOND).await;
+    let (ended, outputs) = the_end(&test).await;
+    assert_eq!((ended.end.outcome, outputs), (Outcome::Stopped, report(1, 1, &[], None)));
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
     let calls = fake.calls();
     let last_copy = calls.iter().rposition(|c| matches!(c, Call::CopyOut { .. })).unwrap();
     let remove = calls.iter().position(|c| matches!(c, Call::Remove(_))).unwrap();
     assert!(last_copy < remove, "removed after the collection: {calls:?}");
-    assert_eq!(count(&fake, |c| matches!(c, Call::Stop { .. })), 0, "a Stop during the collection stops nothing");
-    assert_eq!(stored_files(&store, NAME).await, ["/work/out/a"], "the store outlives the container");
+}
+
+/// A container that printed ten times the cap: the end comes after the turns of the cap, not of the log, the store
+/// holds the cap, and the end, its outputs whole, says that the log is cut. A log of exactly the cap is not cut.
+#[tokio::test(start_paused = true)]
+async fn a_log_past_the_cap_is_cut_and_does_not_hold_up_the_end() {
+    let mut lines = settings();
+    lines.stored_log_lines = 12_000;
+    let mut bytes = settings();
+    bytes.stored_log_bytes = 12_000 * 6;
+    for settings in [lines, bytes] {
+        for (printed, cut) in [(120_000, true), (12_000, false)] {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let shared: Arc<dyn OutputStore> = Arc::new(store.clone());
+            let test = harness_on(Arc::new(fake.clone()), Some(shared), settings.clone(), Job::out()).await;
+            let job = started(&test, "j1").await;
+            let log: Vec<String> = (0..printed).map(|i| format!("{i:06}")).collect();
+            fake.set_logs(NAME, log.join("\n"));
+            write(&fake, "/work/out/a", "x");
+            fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+            tokio::time::sleep(2 * SECOND).await;
+            // The poll that sees the exit, 10,000 lines, then the last 2,000 and the copy.
+            for _ in 0..3 {
+                assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+            }
+            assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Ended, "after 3 turns");
+            test.run_until_idle().await;
+
+            let (ended, mut outputs) = the_end(&test).await;
+            assert_eq!(ended.end.outcome, Outcome::Exited);
+            assert_eq!(outputs.log_cut, cut, "{printed} lines");
+            assert!(ended.end.logs.ends_with(&format!("{:06}\n", printed - 1)), "the end's own tail is the last lines");
+            outputs.log_cut = false;
+            assert_eq!(outputs, report(1, 1, &[], None), "the outputs are collected all the same");
+            let end = store.log_end(NAME).await.unwrap();
+            assert_eq!((end.lines, end.bytes, end.cut), (12_000, 72_000, cut));
+            assert_eq!(stored_log(&store, NAME).await, log[..12_000]);
+        }
+    }
+}
+
+/// A log that the archiver cut while the container ran is reported as cut by every end of the collection, also by one
+/// that never got to the log: Docker does not answer any more, or cannot look at the label, another job took the name,
+/// or a `Remove` came.
+#[tokio::test(start_paused = true)]
+async fn a_cut_log_is_reported_as_cut_whatever_ends_the_collection() {
+    type Fault = fn(&FakeRuntime);
+    let faults: [(&str, Fault); 4] = [
+        ("failed 10 times in a row", |fake| fake.fail_always(Method::List, ErrorKind::DaemonUnavailable)),
+        ("unsupported", |fake| fake.fail_always(Method::List, ErrorKind::Unsupported)),
+        ("is taken", |_| {}),
+        ("a Remove ended the collection", |_| {}),
+    ];
+    for (error, fault) in faults {
+        for cut in [true, false] {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let test = harness(&fake, &store, Job::out()).await;
+            let job = started(&test, "j1").await;
+            fake.set_logs(NAME, vec!["x"; 50_000].join("\n"));
+            let mut page = fake.logs_since(NAME, None, 500).await.unwrap();
+            page.cut = cut;
+            store.append_logs(NAME, None, &page).await.unwrap();
+            fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+            tokio::time::sleep(2 * SECOND).await;
+            assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the poll that sees the exit");
+            assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Collecting);
+            fault(&fake);
+            if error == "is taken" {
+                fake.remove(NAME).await.unwrap();
+                fake.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+            }
+            if error.contains("Remove") {
+                // The poll that waits would read the log first.
+                let mut state: State = test.state(&job).await;
+                state.pending.as_mut().unwrap().outputs =
+                    Some(report(0, 0, &[], Some(&format!("(no outputs: {error})"))));
+                (state.armed, state.due) = (None, None);
+                let other = harness(&fake, &store, Job::out()).await;
+                other.create(&job, &state).await;
+                other.send(&job, ContainerMsg::Check).await;
+                other.run_until_idle().await;
+                let (_, outputs) = the_end(&other).await;
+                assert_eq!(outputs.log_cut, cut, "{error}");
+                continue;
+            }
+            test.advance_time_by(3600 * SECOND).await;
+            let (ended, outputs) = the_end(&test).await;
+            assert_eq!(ended.end.outcome, Outcome::Exited);
+            assert!(outputs.error.as_ref().is_some_and(|e| e.contains(error)), "{error}: {outputs:?}");
+            assert_eq!(outputs.log_cut, cut, "{error}");
+        }
+    }
+}
+
+/// A cut that the actor saw is in its state, so an end that asks no store says it too: here an actor without a store
+/// takes over, or one whose prefix changed.
+#[tokio::test(start_paused = true)]
+async fn a_cut_the_actor_saw_is_reported_without_the_store() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let mut capped = settings();
+    capped.stored_log_lines = 1_000;
+    let shared: Arc<dyn OutputStore> = Arc::new(store.clone());
+    let test = harness_on(Arc::new(fake.clone()), Some(shared.clone()), capped, Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.set_logs(NAME, vec!["x"; 2_000].join("\n"));
+    fake.fail_always(Method::CopyOut, ErrorKind::DaemonUnavailable);
+    exit(&test, &fake).await;
+    let mut state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.log_cut), (Phase::Collecting, true), "the copy backs off");
+    (state.armed, state.due) = (None, None); // the poll stays behind
+
+    let mut long = settings();
+    long.prefix = "x".repeat(300);
+    for (store, settings) in [(None, settings()), (Some(shared), long)] {
+        let test = harness_on(Arc::new(fake.clone()), store, settings, Job::out()).await;
+        test.create(&job, &state).await;
+        test.send(&job, ContainerMsg::Check).await;
+        test.run_until_idle().await;
+        let (_, outputs) = the_end(&test).await;
+        assert!(outputs.error.is_some() && outputs.log_cut, "{outputs:?}");
+    }
+}
+
+/// A store that keeps only the lines that start with `k`, as the one of an agent run drops its `delta` events;
+/// each call of its log takes the given time.
+struct Dropping(MemoryOutputStore, Duration);
+
+#[async_trait]
+impl OutputStore for Dropping {
+    async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        tokio::time::sleep(self.1).await;
+        self.0.log_end(container).await
+    }
+
+    async fn append_logs(&self, name: &str, after: Option<&LogCursor>, page: &LogPage) -> Result<u64, OutputError> {
+        tokio::time::sleep(self.1).await;
+        let mut kept =
+            LogPage::new(page.lines.iter().filter(|l| l.text.starts_with('k')).cloned().collect(), page.next);
+        kept.cut = page.cut;
+        self.0.append_logs(name, after, &kept).await
+    }
+
+    async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
+        self.0.read_logs(container, from, limit).await
+    }
+
+    async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
+        self.0.put_file(container, file).await
+    }
+
+    async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        self.0.files(container).await
+    }
+
+    async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
+        self.0.read_file(container, path).await
+    }
+
+    async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        self.0.remove(container).await
+    }
+}
+
+/// Lines the store drops bound the collection too, across its turns: past the cap in lines read or in bytes read, the
+/// log is cut and the end goes out. What was read before the end does not count, and a log of exactly the cap is whole.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_drops_lines_does_not_hold_up_the_end() {
+    let mut lines = settings();
+    lines.stored_log_lines = 12_000;
+    let mut bytes = settings();
+    bytes.stored_log_bytes = 12_000 * 6;
+    for settings in [lines, bytes] {
+        // The lines printed, those of them an archiver read while the container ran, and what the end must say.
+        for (printed, before, cut) in [(120_000, 0, true), (12_000, 0, false), (20_000, 8_000, false)] {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let dropping = Arc::new(Dropping(store.clone(), Duration::ZERO));
+            let runtime = Arc::new(fake.clone());
+            let test = harness_on(runtime, Some(dropping.clone()), settings.clone(), Job::out()).await;
+            let job = started(&test, "j1").await;
+            // Every tenth line is kept.
+            let line = |i| if i % 10 == 0 { "keep 1" } else { "drop 1" };
+            let log: Vec<_> = (0..printed).map(line).collect();
+            fake.set_logs(NAME, log.join("\n"));
+            for _ in 0..before / 500 {
+                let after = store.log_end(NAME).await.unwrap().cursor;
+                let page = fake.logs_since(NAME, after, 500).await.unwrap();
+                dropping.append_logs(NAME, after.as_ref(), &page).await.unwrap();
+            }
+            write(&fake, "/work/out/a", "x");
+            fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+            tokio::time::sleep(2 * SECOND).await;
+            for _ in 0..3 {
+                assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+            }
+            assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Ended, "after 3 turns");
+            test.run_until_idle().await;
+
+            let (_, mut outputs) = the_end(&test).await;
+            assert_eq!(outputs.log_cut, cut, "{printed} lines, {before} read before the end");
+            outputs.log_cut = false;
+            assert_eq!(outputs, report(1, 1, &[], None));
+            let end = store.log_end(NAME).await.unwrap();
+            assert_eq!((end.lines, end.cut), ((before + 12_000) / 10, cut));
+        }
+    }
+}
+
+/// An archiver that stores the same log at the same time: a page it was first to store, and a mark it was first to
+/// overtake, do not make the actor read on past the cap. The end goes out after the turns of the cap.
+#[tokio::test(start_paused = true)]
+async fn an_archiver_at_work_on_a_dropped_log_does_not_hold_up_the_end() {
+    let ms = Duration::from_millis;
+    for (read, call) in [(10, 10), (30, 10), (10, 50), (11, 10), (10, 11), (30, 7)] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let dropping = Arc::new(Dropping(store.clone(), ms(call)));
+        let gate = Arc::new(Notify::new());
+        let gated = Gated { fake: fake.clone(), slow: "", gate, begun: Arc::default(), log_read: ms(read) };
+        let runtime = Arc::new(gated);
+        let mut settings = settings();
+        settings.stored_log_lines = 12_000;
+        let test = harness_on(runtime.clone(), Some(dropping.clone()), settings, Job::out()).await;
+        let job = started(&test, "j1").await;
+        write(&fake, "/work/out/a", "x");
+        fake.set_logs(NAME, vec!["drop"; 200_000].join("\n"));
+        fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+        tokio::time::sleep(2 * SECOND).await;
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the poll that sees the exit");
+        let archiver = LogArchiver::new(runtime, dropping, "app-", ArchiveSettings::new()).unwrap();
+        let archiving = tokio::spawn(archiver.run(std::future::pending::<()>()));
+        // 10,000 lines, then the last 2,000, the look for more and the copy.
+        for _ in 0..2 {
+            assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+        }
+        let state: State = test.state(&job).await;
+        assert_eq!(state.phase, Phase::Ended, "reads of {read} ms, store calls of {call} ms: {}", state.log_lines_read);
+        assert_eq!(state.log_lines_read, 12_500, "one page more than the cap");
+        archiving.abort();
+        test.run_until_idle().await;
+        let (_, mut outputs) = the_end(&test).await;
+        assert!(outputs.log_cut, "the actor left lines unread");
+        outputs.log_cut = false;
+        assert_eq!(outputs, report(1, 1, &[], None), "the outputs are collected all the same");
+    }
 }
 
 /// Scenario: An end saved by 0.22.
@@ -481,18 +749,80 @@ async fn a_long_log_is_drained_across_several_turns() {
     assert!(max.into_iter().all(|m| m == 500));
 }
 
+/// A node whose `j1` printed 50 000 lines, wrote one output and ended; it is collecting, 10 000 lines in.
+async fn collecting() -> (FakeRuntime, MemoryOutputStore, TestActors, Container<Job>) {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = harness(&fake, &store, Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.set_logs(NAME, vec!["x"; 50_000].join("\n"));
+    write(&fake, "/work/out/a", "x");
+    fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+    tokio::time::sleep(2 * SECOND).await;
+    // The poll that sees the exit, then one collecting turn of 20 pages.
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Collecting);
+    assert_eq!(log_reads(&fake), 20);
+    (fake, store, test, job)
+}
+
+/// A `Remove` sent while the actor collects ends the collection: the next poll reads no more of the log, makes no copy
+/// and sends the end, which says so; then the container is removed.
+#[tokio::test(start_paused = true)]
+async fn a_remove_during_the_collection_ends_it_at_the_next_poll() {
+    let (fake, store, test, job) = collecting().await;
+    // The poll in the mailbox before the message collects once more; the one the message arms ends it.
+    test.send(&job, ContainerMsg::Remove).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    assert_eq!((log_reads(&fake), ends(&test).await.len()), (40, 0));
+    test.run_until_idle().await;
+
+    assert_eq!((log_reads(&fake), copy_outs(&fake)), (40, 0), "nothing more is collected");
+    let (ended, outputs) = the_end(&test).await;
+    assert_eq!((ended.end.outcome, ended.end.code), (Outcome::Exited, Some(0)), "the outcome stays");
+    assert_eq!(outputs, report(0, 0, &[], Some("(no outputs: a Remove ended the collection)")));
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Missing);
+    assert_eq!(stored_log(&store, NAME).await.len(), 20_000, "what was stored stays");
+}
+
+/// A `Stop` sent while the actor collects moves the goal and loses nothing: its sender cannot know that the container
+/// had just ended by itself.
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_collection_keeps_all_outputs() {
+    let (fake, store, test, job) = collecting().await;
+    test.send(&job, ContainerMsg::Stop).await;
+    test.run_until_idle().await;
+
+    let (ended, outputs) = the_end(&test).await;
+    assert_eq!((ended.end.outcome, ended.end.code), (Outcome::Exited, Some(0)), "it ended by itself");
+    assert_eq!(outputs, report(1, 1, &[], None));
+    assert_eq!(stored_log(&store, NAME).await.len(), 50_000);
+    assert_eq!(stored_files(&store, NAME).await, ["/work/out/a"]);
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.goal), (Phase::Ended, Some(Goal::Stop)));
+    assert_eq!(count(&fake, |c| matches!(c, Call::Stop { .. })), 0, "there is nothing to stop");
+    assert!(test.failures().await.is_empty());
+}
+
 /// An output store whose first `append_logs` stores the same page first, as a log archiver running next to the actor
-/// would, so the actor's append fails with `Conflict`; and whose `put_file` fails with `Unavailable` a number of times.
+/// would, so the actor's append fails with `Conflict`; whose `put_file` fails with `Unavailable` a number of times; and
+/// whose `log_end` and `files` never answer when told so.
 #[derive(Default)]
 struct Racing {
     store: MemoryOutputStore,
     races: AtomicUsize,
     unavailable: AtomicUsize,
+    log_end_hangs: bool,
+    files_hangs: bool,
 }
 
 #[async_trait]
 impl OutputStore for Racing {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        if self.log_end_hangs {
+            std::future::pending::<()>().await;
+        }
         self.store.log_end(container).await
     }
 
@@ -521,6 +851,9 @@ impl OutputStore for Racing {
     }
 
     async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        if self.files_hangs {
+            std::future::pending::<()>().await;
+        }
         self.store.files(container).await
     }
 
@@ -689,6 +1022,27 @@ async fn a_container_whose_log_was_neither_read_nor_stored_stays_until_remove() 
     }
 }
 
+/// The tail could not be read and the stored log was cut: nobody else has the end of the log, so the container stays.
+#[tokio::test(start_paused = true)]
+async fn a_container_whose_log_was_cut_and_not_read_stays_until_remove() {
+    for unread in [true, false] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let mut settings = defaults();
+        (settings.max_errors, settings.stored_log_lines) = (2, 1);
+        let test = harness_on(Arc::new(fake.clone()), Some(Arc::new(store.clone())), settings, Job::out()).await;
+        started(&test, "j1").await;
+        fake.set_logs(NAME, "one\ntwo");
+        if unread {
+            fake.fail_always(Method::Logs, ErrorKind::Other);
+        }
+        exit(&test, &fake).await;
+        test.advance_time_by(3600 * SECOND).await;
+        let (_, outputs) = the_end(&test).await;
+        assert_eq!((outputs.error.clone(), outputs.log_cut), (None, true), "{outputs:?}");
+        assert_eq!(fake.inspect(NAME).await.unwrap() != ContainerStatus::Missing, unread);
+    }
+}
+
 /// Scenario: An unread tail is no loss when the whole log is in the store, nor is a log the runtime can never read:
 /// the container goes at its end.
 #[tokio::test(start_paused = true)]
@@ -806,6 +1160,31 @@ async fn a_name_taken_during_the_collection_stores_nothing_of_the_other_job() {
     assert_eq!(stored_files(&store, NAME).await, ["/work/out/b"]);
 }
 
+/// The same with a `Remove` during the collection: the end names the taken name, not the `Remove`, so the retention
+/// leaves what the other job stored.
+#[tokio::test(start_paused = true)]
+async fn a_remove_after_the_name_was_taken_leaves_the_other_jobs_outputs() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let shared: Arc<dyn OutputStore> = Arc::new(store.clone());
+    let test = harness_on(Arc::new(fake.clone()), Some(shared), retained(DAY), Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.set_logs(NAME, vec!["x"; 50_000].join("\n"));
+    fake.exit_with(NAME, ContainerStatus::Exited { code: 0 });
+    tokio::time::sleep(2 * SECOND).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the poll that sees the exit");
+    fake.remove(NAME).await.unwrap();
+    fake.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+    store.put_file(NAME, &CopyFile::new("/work/out/b", "theirs")).await.unwrap();
+    test.send(&job, ContainerMsg::Remove).await;
+    test.advance_time_by(30 * DAY).await;
+
+    let (_, outputs) = the_end(&test).await;
+    assert!(outputs.error.as_ref().is_some_and(|error| error.contains("app-j1 is taken")), "{outputs:?}");
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Removed);
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Created, "not removed here");
+    assert_eq!(stored_files(&store, NAME).await, ["/work/out/b"]);
+}
+
 /// A collection goes on at an actor without a store after the name changed hands: the end goes out, and the other
 /// job's progress is not read.
 #[tokio::test(start_paused = true)]
@@ -862,12 +1241,14 @@ async fn with_a_store_the_last_progress_is_read_when_the_collection_finishes() {
     assert_eq!(paths, ["/work/out", "/tmp/cicada-progress"], "the outputs, then the progress, once");
 }
 
-/// The fake, whose `copy_out` of one container waits for a gate; counts the copies of that container begun.
+/// The fake, whose `copy_out` of one container waits for a gate, and whose reads of a log page take a time; counts the
+/// copies of that container begun.
 struct Gated {
     fake: FakeRuntime,
     slow: &'static str,
     gate: Arc<Notify>,
     begun: Arc<AtomicUsize>,
+    log_read: Duration,
 }
 
 #[async_trait]
@@ -893,6 +1274,7 @@ impl ContainerRuntime for Gated {
         cursor: Option<LogCursor>,
         max_lines: u32,
     ) -> Result<LogPage, ContainerError> {
+        tokio::time::sleep(self.log_read).await;
         self.fake.logs_since(name, cursor, max_lines).await
     }
     async fn copy_out(&self, name: &str, path: &str, limits: CopyLimits) -> Result<CopyOut, ContainerError> {
@@ -930,7 +1312,13 @@ impl ContainerRuntime for Gated {
 async fn a_slow_copy_holds_up_only_its_own_container() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let gate = Arc::new(Notify::new());
-    let runtime = Gated { fake: fake.clone(), slow: "app-slow", gate: gate.clone(), begun: Arc::default() };
+    let runtime = Gated {
+        fake: fake.clone(),
+        slow: "app-slow",
+        gate: gate.clone(),
+        begun: Arc::default(),
+        log_read: Duration::ZERO,
+    };
     let test = harness_on(Arc::new(runtime), Some(Arc::new(store.clone())), settings(), Job::out()).await;
     let slow = started(&test, "slow").await;
     let fast = started(&test, "fast").await;
@@ -985,8 +1373,13 @@ async fn a_copy_that_always_times_out_ends_after_three_tries() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     // A gate never opened: every copy of `app-j1` waits past the turn limit.
     let begun = Arc::new(AtomicUsize::new(0));
-    let runtime =
-        Arc::new(Gated { fake: fake.clone(), slow: NAME, gate: Arc::new(Notify::new()), begun: begun.clone() });
+    let runtime = Arc::new(Gated {
+        fake: fake.clone(),
+        slow: NAME,
+        gate: Arc::new(Notify::new()),
+        begun: begun.clone(),
+        log_read: Duration::ZERO,
+    });
     let output_store: Arc<dyn OutputStore> = Arc::new(store.clone());
     let test = TestActors::builder()
         .with(move |node| {
@@ -1014,6 +1407,73 @@ async fn a_copy_that_always_times_out_ends_after_three_tries() {
     assert_eq!(begun.load(Ordering::SeqCst), 3, "no fourth copy");
     let state: State = test.state(&job).await;
     assert_eq!((state.phase, state.pending, state.errors), (Phase::Ended, None, 0));
+}
+
+/// A store that never answers `log_end`, nor `files`, does not hold up the end: after three timeouts the next try
+/// waits for neither.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_hangs_ends_after_three_tries() {
+    for (files_hangs, counted) in [(false, (1, 3)), (true, (0, 0))] {
+        let fake = FakeRuntime::new();
+        let store = Arc::new(Racing { log_end_hangs: true, files_hangs, ..Racing::default() });
+        let (runtime, output_store) = (Arc::new(fake.clone()), store.clone());
+        let test = TestActors::builder()
+            .with(move |node| {
+                node.host(ContainerActor::new(Limited, runtime, settings()).with_store(output_store)).host(WatcherActor)
+            })
+            .build()
+            .await
+            .unwrap();
+        test.create(&Watcher, &Got::default()).await;
+        let job = Container::<Limited>::named("j1");
+        test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+        test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+        test.run_until_idle().await;
+        store.store.put_file(NAME, &CopyFile::new("/work/out/a", "abc")).await.unwrap();
+        exit(&test, &fake).await;
+        test.advance_time_by(10 * 60 * SECOND).await;
+
+        let (ended, outputs) = the_end(&test).await;
+        assert_eq!(ended.end.outcome, Outcome::Exited);
+        let error = outputs.error.clone().unwrap();
+        assert!(error.starts_with("(no outputs: the collection failed 3 times; last: "), "{error}");
+        assert_eq!(((outputs.stored, outputs.bytes), outputs.log_cut), (counted, false));
+        assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Ended);
+    }
+}
+
+/// The same with the limit of the node, which the actor cannot see, also when it is shorter than one wait for the
+/// store.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_hangs_ends_within_the_nodes_turn_limit() {
+    for limit in [4 * SECOND, SECOND] {
+        let fake = FakeRuntime::new();
+        let store = Arc::new(Racing { log_end_hangs: true, files_hangs: true, ..Racing::default() });
+        let (runtime, output_store) = (Arc::new(fake.clone()), store.clone());
+        let config = NodeConfig { default_max_turn: limit, ..NodeConfig::default() };
+        let test = TestActors::builder()
+            .with(move |node| {
+                let actor = ContainerActor::new(Job::out(), runtime, settings()).with_store(output_store);
+                node.config(config).host(actor).host(WatcherActor)
+            })
+            .build()
+            .await
+            .unwrap();
+        test.create(&Watcher, &Got::default()).await;
+        for (key, remove) in [("j1", false), ("j2", true)] {
+            let job = started(&test, key).await;
+            fake.exit_with(&format!("app-{key}"), ContainerStatus::Exited { code: 0 });
+            tokio::time::sleep(2 * SECOND).await;
+            assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the poll that sees the exit");
+            if remove {
+                test.send(&job, ContainerMsg::Remove).await;
+            }
+            test.advance_time_by(10 * 60 * SECOND).await;
+            let phase = if remove { Phase::Removed } else { Phase::Ended };
+            assert_eq!(test.state::<_, State>(&job).await.phase, phase, "{key}, a limit of {limit:?}");
+        }
+        assert_eq!(ends(&test).await.len(), 2);
+    }
 }
 
 /// An output store whose `remove` fails with the given kinds first, in order, and counts its calls; and whose

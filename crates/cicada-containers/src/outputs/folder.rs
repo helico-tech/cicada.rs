@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, ErrorKind, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,6 +25,8 @@ const LOGS: &str = "logs.ndjson";
 const FILES: &str = "files.json";
 const BLOBS: &str = "blobs";
 const TMP: &str = "tmp";
+/// The first step of a read of the log's last record from its end; each next step is twice as long.
+const TAIL_READ: u64 = 64 * 1024;
 
 /// The process-wide locks of every store value: one per container folder, picked by a hash of its path.
 static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
@@ -41,16 +43,18 @@ static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 /// `job-ad617a0fdd57e3f4` for `Job`; so `Job` and `job` stay apart on a case-insensitive file system. It holds:
 ///
 /// ```text
-/// logs.ndjson      one line per append: {"next":"<cursor>","lines":[<LogLine>, ...]}
+/// logs.ndjson      one line per append: {"next":"<cursor>","stored":{"lines":<u64>,"bytes":<u64>},"cut":true,
+///                  "lines":[<LogLine>, ...]}; `stored` counts up to and with it, `cut` only when true
 /// files.json       {"<cleaned path>":{"size":<u64>,"mode":<u32>,"sha256":"<64 hex>"}, ...}
 /// blobs/<sha256>   the contents of the files, once per distinct contents
 /// tmp/             temp files before their rename
 /// ```
 ///
 /// The cursor and lines take their serde forms; reads ignore unknown fields and stop at the first line of the log that
-/// is not a whole record, which the next append cuts off. Files and `files.json` are written to `tmp/` and renamed into
-/// place. A replaced file's old blob stays until the container's folder goes. The folder is the store's:
-/// [`remove`](OutputStore::remove) and [`expire`](Self::expire) delete it whole.
+/// is not a whole record, which the next append cuts off. A record without `stored`, of an earlier version, is read
+/// too. Files and `files.json` are written to `tmp/` and renamed into place. A replaced file's old blob stays until the
+/// container's folder goes. The folder is the store's: [`remove`](OutputStore::remove) and [`expire`](Self::expire)
+/// delete it whole.
 ///
 /// **One process writes a root.** The store guards its writes with locks that every value in the process shares, not
 /// with locks between processes. So one process writes a root: one node, or every writer of the root pinned to the node
@@ -66,7 +70,10 @@ static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 /// back; a `files.json` that is not JSON or names a bad hash, and a missing blob, are
 /// [`Other`](OutputErrorKind::Other). Messages name the container, never a path on the host.
 ///
-/// Each call reads the container's whole log file: fine up to tens of megabytes per log.
+/// [`log_end`](OutputStore::log_end) and [`append_logs`](OutputStore::append_logs) read the last record of the log
+/// alone, whatever its length. When a crash cut that record off or an earlier version wrote it, they read the whole
+/// log, one record in memory at a time, until the next append. [`read_logs`](OutputStore::read_logs) reads the log from
+/// its start to the last line it gives.
 ///
 /// ```
 /// use cicada_containers::{CopyFile, FolderOutputStore, OutputStore, check_output_store};
@@ -145,7 +152,7 @@ impl FolderOutputStore {
 #[async_trait]
 impl OutputStore for FolderOutputStore {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
-        self.run(container, |folder, name| Ok(read_log(folder, name)?.end())).await
+        self.run(container, |folder, name| Ok(log_tail(folder, name)?.end)).await
     }
 
     async fn append_logs(
@@ -160,15 +167,7 @@ impl OutputStore for FolderOutputStore {
     }
 
     async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
-        self.run(container, move |folder, name| {
-            let log = read_log(folder, name)?;
-            Ok((log.records.into_iter().flat_map(|record| record.lines).enumerate())
-                .skip(usize::try_from(from).unwrap_or(usize::MAX))
-                .take(limit as usize)
-                .map(|(number, line)| StoredLine::new(number as u64, line))
-                .collect())
-        })
-        .await
+        self.run(container, move |folder, name| read_lines(folder, name, from, limit as usize)).await
     }
 
     async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
@@ -212,6 +211,11 @@ impl OutputStore for FolderOutputStore {
 #[derive(Deserialize)]
 struct Record {
     next: LogCursor,
+    /// Absent in a record of a version that did not write it.
+    #[serde(default)]
+    stored: Option<Stored>,
+    #[serde(default)]
+    cut: bool,
     lines: Vec<LogLine>,
 }
 
@@ -219,18 +223,33 @@ struct Record {
 #[derive(Serialize)]
 struct RecordOut<'a> {
     next: &'a LogCursor,
+    stored: Stored,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
     lines: &'a [LogLine],
 }
 
-/// The whole records of a log, and the byte length they take.
-struct Log {
-    records: Vec<Record>,
+/// What the log holds up to and with a record.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+struct Stored {
+    lines: u64,
+    /// The bytes of the lines' texts.
+    bytes: u64,
+}
+
+/// The end of a log's whole records, and the byte length they take.
+#[derive(Default)]
+struct Tail {
+    end: LogEnd,
     length: u64,
 }
 
-impl Log {
-    fn end(&self) -> LogEnd {
-        LogEnd::new(self.records.last().map(|r| r.next), self.records.iter().map(|r| r.lines.len() as u64).sum())
+impl Tail {
+    /// The end at `record`, the last one, with `stored` up to and with it.
+    fn new(record: &Record, stored: Stored, length: u64) -> Self {
+        let mut end = LogEnd::new(Some(record.next), stored.lines, stored.bytes);
+        end.cut = record.cut;
+        Self { end, length }
     }
 }
 
@@ -242,27 +261,93 @@ struct Entry {
     sha256: String,
 }
 
-/// The container's log up to the first line that is not a whole record: a crash cut it off.
-fn read_log(folder: &Path, name: &str) -> Result<Log, OutputError> {
-    let bytes = match fs::read(folder.join(LOGS)) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(unavailable(name, "reading the log", &error)),
-    };
-    let mut records = Vec::new();
-    let mut length = 0;
-    while let Some(line) = bytes[length..].iter().position(|byte| *byte == b'\n') {
-        let Ok(record) = serde_json::from_slice::<Record>(&bytes[length..length + line]) else { break };
-        records.push(record);
-        length += line + 1;
+/// The container's log file, or `None` when it has none.
+fn open_log(folder: &Path, name: &str) -> Result<Option<File>, OutputError> {
+    match File::open(folder.join(LOGS)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unavailable(name, "reading the log", &error)),
     }
-    Ok(Log { records, length: length as u64 })
+}
+
+/// Where the container's log ends: from its last record alone, or from all of them when that one is cut off, as by a
+/// crash, or does not say what is stored.
+fn log_tail(folder: &Path, name: &str) -> Result<Tail, OutputError> {
+    let Some(mut file) = open_log(folder, name)? else { return Ok(Tail::default()) };
+    let io = |error: io::Error| unavailable(name, "reading the log", &error);
+    if let Some(tail) = last_record(&mut file).map_err(io)? {
+        return Ok(tail);
+    }
+    file.seek(SeekFrom::Start(0)).map_err(io)?;
+    let (mut tail, mut stored) = (Tail::default(), Stored::default());
+    each_record(file, |record, length| {
+        stored.lines += record.lines.len() as u64;
+        stored.bytes += record.lines.iter().map(|line| line.text.len() as u64).sum::<u64>();
+        tail = Tail::new(&record, stored, length);
+        true
+    })
+    .map_err(io)?;
+    Ok(tail)
+}
+
+/// The log's end from its last record, read backwards in steps that double, so it costs a few times that record
+/// whatever the length of the log; `None` when that record is not whole or does not say what is stored.
+fn last_record(log: &mut (impl Read + Seek)) -> io::Result<Option<Tail>> {
+    let length = log.seek(SeekFrom::End(0))?;
+    let mut step = TAIL_READ;
+    loop {
+        let start = length.saturating_sub(step);
+        log.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        log.by_ref().take(length - start).read_to_end(&mut bytes)?;
+        let Some(b'\n') = bytes.pop() else { return Ok(None) };
+        let before = bytes.iter().rposition(|byte| *byte == b'\n');
+        if before.is_none() && start > 0 {
+            step = step.saturating_mul(2);
+            continue;
+        }
+        let record = serde_json::from_slice::<Record>(&bytes[before.map_or(0, |newline| newline + 1)..]);
+        return Ok(record.ok().and_then(|record| Some(Tail::new(&record, record.stored?, length))));
+    }
+}
+
+/// Gives each record of the log and the byte length up to and with it, one in memory at a time, until `each` returns
+/// false or at the first line that is not a whole record: a crash cut it off.
+fn each_record(log: impl Read, mut each: impl FnMut(Record, u64) -> bool) -> io::Result<()> {
+    let mut log = BufReader::new(log);
+    let (mut line, mut length) = (Vec::new(), 0);
+    loop {
+        line.clear();
+        length += log.read_until(b'\n', &mut line)? as u64;
+        let Some(b'\n') = line.pop() else { return Ok(()) };
+        let Ok(record) = serde_json::from_slice(&line) else { return Ok(()) };
+        if !each(record, length) {
+            return Ok(());
+        }
+    }
+}
+
+/// Up to `limit` stored lines from line number `from`.
+fn read_lines(folder: &Path, name: &str, from: u64, limit: usize) -> Result<Vec<StoredLine>, OutputError> {
+    let mut lines = Vec::new();
+    let Some(file) = open_log(folder, name)? else { return Ok(lines) };
+    let mut number = 0;
+    let read = each_record(file, |record, _| {
+        for line in record.lines {
+            if number >= from && lines.len() < limit {
+                lines.push(StoredLine::new(number, line));
+            }
+            number += 1;
+        }
+        lines.len() < limit
+    });
+    read.map_err(|error| unavailable(name, "reading the log", &error))?;
+    Ok(lines)
 }
 
 /// The guarded append: cuts a cut-off record, writes the page as one line and syncs it.
 fn append(folder: &Path, name: &str, after: Option<LogCursor>, page: &LogPage) -> Result<u64, OutputError> {
-    let log = read_log(folder, name)?;
-    let end = log.end();
+    let Tail { end, length } = log_tail(folder, name)?;
     if end.cursor != after {
         let show = |cursor: Option<LogCursor>| cursor.map_or_else(|| "none".to_owned(), |c| c.to_string());
         return Err(OutputError::new(
@@ -270,7 +355,8 @@ fn append(folder: &Path, name: &str, after: Option<LogCursor>, page: &LogPage) -
             format!("logs of {name}: the stored cursor is {}, not {}", show(end.cursor), show(after)),
         ));
     }
-    let mut record = serde_json::to_vec(&RecordOut { next: &page.next, lines: &page.lines })
+    let stored = Stored { lines: end.lines + page.lines.len() as u64, bytes: end.bytes + page.text_bytes() };
+    let mut record = serde_json::to_vec(&RecordOut { next: &page.next, stored, cut: page.cut, lines: &page.lines })
         .map_err(|e| OutputError::new(OutputErrorKind::Other, format!("logs of {name}: {e}")))?;
     record.push(b'\n');
     let io = |error: io::Error| unavailable(name, "appending to the log", &error);
@@ -278,16 +364,16 @@ fn append(folder: &Path, name: &str, after: Option<LogCursor>, page: &LogPage) -
     let path = folder.join(LOGS);
     let new = !path.try_exists().map_err(io)?;
     let mut file = OpenOptions::new().write(true).create(true).truncate(false).open(&path).map_err(io)?;
-    if file.metadata().map_err(io)?.len() != log.length {
-        file.set_len(log.length).map_err(io)?;
+    if file.metadata().map_err(io)?.len() != length {
+        file.set_len(length).map_err(io)?;
     }
-    file.seek(SeekFrom::Start(log.length)).map_err(io)?;
+    file.seek(SeekFrom::Start(length)).map_err(io)?;
     file.write_all(&record).map_err(io)?;
     file.sync_data().map_err(io)?;
     if new {
         sync_dir(folder).map_err(io)?;
     }
-    Ok(end.lines + page.lines.len() as u64)
+    Ok(stored.lines)
 }
 
 /// The container's `files.json`, empty when missing, or `Other` when it is damaged.

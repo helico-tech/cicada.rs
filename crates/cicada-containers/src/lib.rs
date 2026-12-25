@@ -66,6 +66,7 @@ mod paths;
 mod run;
 mod runtime;
 mod spec;
+mod store_log;
 
 pub use actor::{
     CONTAINER_VERSION, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerJob, ContainerMsg,

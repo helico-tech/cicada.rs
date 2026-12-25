@@ -156,8 +156,12 @@ struct Node {
 impl Node {
     /// A node hosting the runs; `pooled`, with one permit and one place on this node, which pins the containers here.
     async fn new(pooled: bool) -> Node {
+        Node::with_settings(pooled, ContainerSettings::new(PREFIX).unwrap()).await
+    }
+
+    /// The same with `settings` for the containers.
+    async fn with_settings(pooled: bool, settings: ContainerSettings) -> Node {
         let (fake, store) = (FakeRuntime::new(), Flaky::default());
-        let settings = ContainerSettings::new(PREFIX).unwrap();
         let mut runs = AgentRuns::<TestRuns>::new(catalog(), Arc::new(fake.clone()), settings, Arc::new(store.clone()));
         if pooled {
             runs = runs.with_permits(Permits::named("agents")).with_placement(Placement::named("dockers"), ["docker"]);
@@ -319,6 +323,24 @@ async fn the_container_actor_stores_no_delta() {
         node.stored(&name).await,
         [event(1, "thought"), event(3, "thought"), "warning: slow".into(), "not an event".into()]
     );
+}
+
+/// A run that printed ten times the cap in `delta` events, which the store drops, ends as fast as one with any others.
+#[tokio::test(start_paused = true)]
+async fn deltas_past_the_cap_do_not_hold_up_the_end() {
+    let mut settings = ContainerSettings::new(PREFIX).unwrap();
+    settings.stored_log_lines = 2_000;
+    let node = Node::with_settings(false, settings).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    node.write(&name, &(2..=20_000).map(|seq| event(seq, "delta")).collect::<Vec<_>>());
+    node.finish(&name, None).await;
+    assert_eq!(node.stored(&name).await, [event(1, "thought")]);
+    assert!(node.store.log_end(&name).await.unwrap().cut);
+    // The 4 pages of the cap, the one past it and the look at its first line.
+    let reads = node.fake.calls().iter().filter(|call| matches!(call, Call::LogsSince { .. })).count();
+    assert!(reads <= 6, "{reads} reads of the log");
 }
 
 /// Scenario: No delta in the store, with the archiver, while the run works and after.
@@ -723,7 +745,7 @@ async fn a_follow_that_breaks_before_a_line_can_be_the_sixth_failure() {
     let node = Node::new(false).await;
     node.start("r1", "node-agent").await;
     let name = node.name("r1").await;
-    *node.store.stale_end.lock().unwrap() = Some(LogEnd::new(None, 1));
+    *node.store.stale_end.lock().unwrap() = Some(LogEnd::new(None, 1, 1));
     node.fail_opens(5);
     let mut transcript = node.transcript("r1", 1).await.unwrap();
     assert!(tokio::time::timeout(secs(32), transcript.next()).await.is_err());

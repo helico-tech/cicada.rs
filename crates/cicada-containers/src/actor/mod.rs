@@ -31,9 +31,10 @@ pub use wire::{
 
 use crate::dirs::MAKE;
 use crate::paths::path_parts;
+use crate::store_log::{Copied, CopyError, LogAmount, LogCap, LogCopy};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, ErrorKind, Label,
-    LogCursor, NetworkSpec, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SkippedFile,
+    NetworkSpec, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SkippedFile,
 };
 
 /// The longest container name, prefix and key together; the output store's name rule too.
@@ -53,6 +54,14 @@ const LOG_PAGE_LINES: u32 = 500;
 
 /// The failed tries of one collecting step, timeouts included, after which the next try sends the end without a copy.
 const COLLECT_TRIES: u32 = 3;
+
+/// The longest wait for a store's answer that only completes a report. The actor cannot see its turn's limit, which may
+/// be the node's; when the wait was too long for it, the try after [`COLLECT_TRIES`] cut-off ones waits so for the last
+/// time, and the one after that not at all.
+const STORE_WAIT: Duration = Duration::from_secs(2);
+
+/// Why a collection that a `Remove` ended has no outputs. A pending end with this report is finished by the next poll.
+const REMOVED: &str = "a Remove ended the collection";
 
 /// The skipped entries an [`OutputsReport`] lists.
 const FIRST_SKIPPED: usize = 10;
@@ -77,8 +86,8 @@ pub(crate) fn name_taken(name: &str, prefix: &str) -> String {
 /// The version of Cicada's part of every container job's contract (ADR 0100): its messages, [`ContainerMsg`], and its
 /// state, [`ContainerState`], besides the host's request. It is the base version of each container job type, next to
 /// the host's [`ContainerJob::VERSION`]. Cicada raises it in the release that changes that part, so such a release does
-/// not ask any host to raise its own number; a host never needs to. While it is 0, it is no part of the hash.
-pub const CONTAINER_VERSION: u32 = 0;
+/// not ask any host to raise its own number; a host never needs to.
+pub const CONTAINER_VERSION: u32 = 1;
 
 /// A container job: a host-named actor type whose actors each run one container, built from a small typed request.
 ///
@@ -540,6 +549,20 @@ pub struct ContainerSettings {
     pub log_lines: u32,
     /// The most bytes of output an end keeps, after the lines; 16 KiB.
     pub log_bytes: usize,
+    /// The most lines of a container's log to keep in the actor's store ([`ContainerActor::with_store`]); 100,000. At
+    /// this or at [`stored_log_bytes`](Self::stored_log_bytes), whichever comes first, the actor stops reading the log,
+    /// marks the stored one as [`cut`](crate::LogEnd::cut) and goes on to the end, which says so in
+    /// [`log_cut`](OutputsReport::log_cut). The stored log holds the first lines; the end's
+    /// [`logs`](ContainerEnd::logs) hold the last. A [`LogArchiver`](crate::LogArchiver) on the same store has settings
+    /// of its own.
+    pub stored_log_lines: u64,
+    /// The most bytes of text of a container's log to keep in the store; 64 MiB. A line that does not fit whole is not
+    /// stored.
+    ///
+    /// Both also bound what the actor reads of the log from the container's end on, counted as the runtime gives it: a
+    /// store of your own may drop lines, and they count here too. Past either, the stored log is cut as well. What a
+    /// [`LogArchiver`](crate::LogArchiver) read before the end does not count.
+    pub stored_log_bytes: u64,
     /// How long a container's stored outputs stay in the actor's store after its removal; none: kept until the host
     /// deletes them. With a store ([`ContainerActor::with_store`]), the step that removes the container saves the time
     /// of the deletion, now plus this, capped at the largest instant, and the actor deletes them then with
@@ -553,16 +576,19 @@ pub struct ContainerSettings {
     /// Whether the actor removes a container and its job's [`networks`](ContainerJob::networks) at its end, without a
     /// `Remove`; on. A later `Remove` changes nothing. These ends remove it, once they are recorded and sent:
     ///
-    /// - the container ran, and nothing of it is lost: the tail of its log is in the end, and with a store
-    ///   ([`ContainerActor::with_store`]) the rest of the log and the job's [`outputs`](ContainerJob::outputs) are in
-    ///   it, so [`OutputsReport::error`] is none. A log that [`logs`](ContainerRuntime::logs) can never read
-    ///   (`Unsupported`) is no loss, and of a runtime without [`logs_since`](ContainerRuntime::logs_since) the tail is
-    ///   enough. Without a store the tail is all that is kept: the job's outputs folder goes with the container;
+    /// - the container ran, and what is kept of it is in the end and the store. The end has the tail of its log. With a
+    ///   store ([`ContainerActor::with_store`]) the log up to its cap ([`stored_log_lines`](Self::stored_log_lines),
+    ///   [`stored_log_bytes`](Self::stored_log_bytes)) and the job's [`outputs`](ContainerJob::outputs) are in it, so
+    ///   [`OutputsReport::error`] is none. **The rest of a log that was cut at the cap goes with the container**, but
+    ///   for the tail. A log that [`logs`](ContainerRuntime::logs) can never read (`Unsupported`) does not keep the
+    ///   container, and of a runtime without [`logs_since`](ContainerRuntime::logs_since) the tail is enough. Without a
+    ///   store the tail is all that is kept: the job's outputs folder goes with the container;
     /// - the container never started (`notStarted`), and the job had got its networks or has none.
     ///
     /// After any other end it stays until `Remove`, with its networks: `runtimeErrors`, where it may still run,
-    /// `missing`, a log that could be neither read nor stored, and outputs that were not all collected. So do the
-    /// networks of a job that was stopped before its container was created, also when an earlier try had made them.
+    /// `missing`, outputs that were not all collected, and a log whose tail could not be read and that is not whole in
+    /// the store, so also one that was cut. So do the networks of a job that was stopped before its container was
+    /// created, also when an earlier try had made them.
     /// Files the collection skipped go with the container. Turn the setting off to inspect ended containers by hand, or
     /// when something else reads them after the end: every container then stays until `Remove`.
     pub remove_on_end: bool,
@@ -587,6 +613,8 @@ impl ContainerSettings {
             stop_grace: Duration::from_secs(10),
             log_lines: 200,
             log_bytes: 16 * 1024,
+            stored_log_lines: LogCap::DEFAULT.lines,
+            stored_log_bytes: LogCap::DEFAULT.bytes,
             output_retention: None,
             remove_on_end: true,
         })
@@ -627,6 +655,19 @@ fn retry_policy() -> RetryPolicy {
     RetryPolicy::new(7, backoff).expect("a valid retry policy")
 }
 
+/// The report of a collection that stopped for `error`: whether the stored log of `name` is cut comes from the store.
+async fn uncollected(store: &dyn OutputStore, name: &str, error: &str) -> OutputsReport {
+    let mut report = OutputsReport::failed(error);
+    report.log_cut = log_cut(store, name, STORE_WAIT).await;
+    report
+}
+
+/// Whether the stored log of `name` is cut; false when the store cannot say, or not within `wait`.
+async fn log_cut(store: &dyn OutputStore, name: &str, wait: Duration) -> bool {
+    let end = tokio::time::timeout(wait, store.log_end(name)).await;
+    end.is_ok_and(|end| end.is_ok_and(|end| end.cut))
+}
+
 /// The container actor type of the job `J`, under `J::TYPE`, with its runtime and settings.
 ///
 /// Each poll takes one step for its goal and phase: for run, a new container is inspected and adopted when an earlier
@@ -650,7 +691,8 @@ fn retry_policy() -> RetryPolicy {
 ///
 /// With a store ([`with_store`](Self::with_store)), an end the container ran for (`exited`, `failed` as
 /// `runtimeEnded` or `outOfMemory`, `stopped`, `timedOut`) is first held as pending in the phase
-/// [`Collecting`](Phase::Collecting); the next polls store the rest of its log and its job's outputs, and the poll that
+/// [`Collecting`](Phase::Collecting); the next polls store the rest of its log, up to the settings' cap, and its job's
+/// outputs, and the poll that
 /// finishes records the end with its [`outputs`](ContainerEnd::outputs) and sends it. With an
 /// [`output_retention`](ContainerSettings::output_retention) too, the removal saves when the stored outputs are
 /// deleted, and a poll then deletes them; the actor's own record stays.
@@ -686,7 +728,9 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// The collection runs in the actor's own turns, so a slow copy holds up only its own container. A runtime or
     /// store error a retry can cure counts as a runtime error and backs off; at the settings' maximum in a row the end
     /// is sent with its outcome and the error in its report. A `Start` during the collection gets the end when it is
-    /// done, and a `Remove` removes the container after it.
+    /// done, and so does a `Stop`, as the container has stopped already. A `Remove` during the collection ends it: the
+    /// next poll sends the end with that in its report, and the container is removed. One sent before the container
+    /// ended collects first.
     ///
     /// The store keeps what the actor put there until the host deletes it, or, with the settings'
     /// [`output_retention`](ContainerSettings::output_retention), until the actor deletes it that long after the
@@ -806,12 +850,20 @@ fn work_left<R>(state: &ContainerState<R>) -> bool {
 }
 
 /// Moves the goal forward to `goal` and arms a poll at once, skipping a backoff; a goal asked again re-arms instead.
+/// A `Remove` while the container is collecting also gives the pending end its report, which ends the collection at
+/// that poll. A `Stop` does not: its sender cannot know that the container had just ended, and one just before collects
+/// too.
 fn ask<J: ContainerJob>(turn: &mut ContainerTurn<J>, goal: Goal) -> HandlerResult {
     let state = turn.state_mut();
     if state.goal.is_some_and(|current| current >= goal) {
         return rearm(turn);
     }
     state.goal = Some(goal);
+    if goal == Goal::Remove
+        && let Some(pending) = &mut state.pending
+    {
+        pending.outputs = Some(OutputsReport::failed(REMOVED));
+    }
     if !work_left(state) {
         return Ok(());
     }
@@ -1577,10 +1629,11 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// One collecting step: stores up to 20 pages of the rest of the log, and arms the next poll at once while more
-    /// is left; once the log is drained, copies the outputs into the store and finishes. An error a retry can cure
-    /// counts and backs off; any other finishes with it in the report. Each step first checks that the container is
-    /// still the actor's own, as its name can change hands between two of them: of another job's container nothing is
-    /// read, and the pending end goes out with the taken name in its report.
+    /// is left; once the log is drained or cut at the cap, copies the outputs into the store and finishes. An error a
+    /// retry can cure counts and backs off; any other finishes with it in the report. Each step first checks that the
+    /// container is still the actor's own, as its name can change hands between two of them: of another job's container
+    /// nothing is read, and the pending end goes out with the taken name in its report. A pending end that has its
+    /// report already, from a `Remove` meanwhile, finishes with that after the same check.
     async fn collect(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let Some(store) = self.store.clone() else {
             // Saved by an actor with a store, now read by one without: the end goes out with nothing collected.
@@ -1589,74 +1642,89 @@ impl<J: ContainerJob> ContainerActor<J> {
         if turn.message().failures >= COLLECT_TRIES {
             return self.give_up(turn, &*store, name).await;
         }
-        let drained = match self.owns(name).await {
+        let owned = match self.owns(name).await {
             Ok(Some(false)) => {
                 let error = name_taken(name, &self.settings.prefix);
-                return self.record_pending(turn, OutputsReport::failed(&error)).await;
+                let report = uncollected(&*store, name, &error).await;
+                return self.record_pending(turn, report).await;
             }
             // Gone: the reads below say so.
-            Ok(Some(true) | None) => self.drain(&*store, name).await,
+            Ok(Some(true) | None) => Ok(()),
             Err(e) => Err(Halt::runtime(e)),
         };
+        let pending = turn.state().pending.as_ref().and_then(|pending| pending.outputs.as_ref());
+        if owned.is_ok() && pending.is_some_and(|outputs| *outputs == OutputsReport::failed(REMOVED)) {
+            let report = uncollected(&*store, name, REMOVED).await;
+            return self.finish(turn, name, report).await;
+        }
+        let mut read = LogAmount { lines: turn.state().log_lines_read, bytes: turn.state().log_bytes_read };
+        let drained = match owned {
+            Ok(()) => self.drain(&*store, name, &mut read).await,
+            Err(halt) => Err(halt),
+        };
+        let state = turn.state_mut();
+        (state.log_lines_read, state.log_bytes_read) = (read.lines, read.bytes);
         let collected = match drained {
             Ok(Drained::Stored) => {
-                if let Some(pending) = &mut turn.state_mut().pending {
+                if let Some(pending) = &mut state.pending {
                     pending.outputs = None;
                 }
                 self.copy(turn, &*store, name).await
             }
+            Ok(Drained::Cut) => {
+                state.log_cut = true;
+                self.copy(turn, &*store, name).await
+            }
             Ok(Drained::Skipped) => self.copy(turn, &*store, name).await,
             Ok(Drained::More) => {
-                turn.state_mut().errors = 0;
+                state.errors = 0;
                 let now = turn.current_time();
                 return arm(turn, now);
             }
             Err(halt) => Err(halt),
         };
-        match collected {
-            Ok(report) => self.finish(turn, name, report).await,
-            Err(Halt::End(error)) => self.finish(turn, name, OutputsReport::failed(&error)).await,
+        let mut given_up = None;
+        let report = match collected {
+            Ok(report) => report,
+            Err(Halt::End(error)) => uncollected(&*store, name, &error).await,
             Err(Halt::Retry(error)) => {
                 let state = turn.state_mut();
                 state.errors = state.errors.saturating_add(1);
                 let errors = state.errors;
-                if errors >= self.settings.max_errors {
-                    let report = OutputsReport::failed(&format!("failed {errors} times in a row: {error}"));
-                    self.finish(turn, name, report).await?;
-                    log_uncollected(turn.self_address(), errors, &error);
-                    return Ok(());
+                if errors < self.settings.max_errors {
+                    log_retry(turn.self_address(), errors, "the collection of the outputs", &error);
+                    return arm_after(turn, self.settings.backoff(errors));
                 }
-                log_retry(turn.self_address(), errors, "the collection of the outputs", &error);
-                arm_after(turn, self.settings.backoff(errors))
+                let reason = format!("failed {errors} times in a row: {error}");
+                given_up = Some((errors, error));
+                uncollected(&*store, name, &reason).await
             }
+        };
+        self.finish(turn, name, report).await?;
+        if let Some((errors, error)) = given_up {
+            log_uncollected(turn.self_address(), errors, &error);
         }
+        Ok(())
     }
 
-    /// Stores up to [`LOG_PAGES_PER_TURN`] pages of the log of `name` after the stored cursor with the guarded append;
-    /// a short page shows it drained. Another writer of the same store, such as a log archiver, moves the cursor: its
-    /// `Conflict` reads it again.
-    async fn drain(&self, store: &dyn OutputStore, name: &str) -> Result<Drained, Halt> {
-        let mut cursor: Option<LogCursor> = store.log_end(name).await.map_err(Halt::store)?.cursor;
+    /// Stores up to [`LOG_PAGES_PER_TURN`] pages of the log of `name` after the stored cursor with the guarded append,
+    /// up to the settings' cap, and counts what it reads in `read`, which the same cap bounds. Another writer of the
+    /// same store, such as a log archiver, moves the cursor: its `Conflict` reads it again.
+    async fn drain(&self, store: &dyn OutputStore, name: &str, read: &mut LogAmount) -> Result<Drained, Halt> {
+        let cap = LogCap { lines: self.settings.stored_log_lines, bytes: self.settings.stored_log_bytes };
+        let copy = LogCopy::open(&*self.runtime, store, name, LOG_PAGE_LINES, cap).await;
+        let mut copy = copy.map_err(Halt::store)?.bounded(read);
         for _ in 0..LOG_PAGES_PER_TURN {
-            let page = match self.runtime.logs_since(name, cursor, LOG_PAGE_LINES).await {
-                Ok(page) => page,
-                Err(e) if e.kind == ErrorKind::Unsupported => return Ok(Drained::Skipped),
-                Err(e) => return Err(Halt::runtime(e)),
-            };
-            // An empty page leaves the cursor where it was: nothing to write.
-            if !page.lines.is_empty() {
-                match store.append_logs(name, cursor.as_ref(), &page).await {
-                    Ok(_) => {}
-                    Err(e) if e.kind == OutputErrorKind::Conflict => {
-                        cursor = store.log_end(name).await.map_err(Halt::store)?.cursor;
-                        continue;
-                    }
-                    Err(e) => return Err(Halt::store(e)),
+            match copy.page().await {
+                Ok(Copied::More) => {}
+                Ok(Copied::Drained) => return Ok(Drained::Stored),
+                Ok(Copied::Cut) => return Ok(Drained::Cut),
+                Err(CopyError::Runtime(e)) if e.kind == ErrorKind::Unsupported => return Ok(Drained::Skipped),
+                Err(CopyError::Runtime(e)) => return Err(Halt::runtime(e)),
+                Err(CopyError::Store(e)) if e.kind == OutputErrorKind::Conflict => {
+                    copy.reload().await.map_err(Halt::store)?;
                 }
-            }
-            cursor = Some(page.next);
-            if page.lines.len() < LOG_PAGE_LINES as usize {
-                return Ok(Drained::Stored);
+                Err(CopyError::Store(e)) => return Err(Halt::store(e)),
             }
         }
         Ok(Drained::More)
@@ -1689,26 +1757,33 @@ impl<J: ContainerJob> ContainerActor<J> {
                 .map(|s| SkippedFile::new(text::reason(&s.path), text::reason(&s.reason)))
                 .collect(),
             error: None,
+            log_cut: false,
         })
     }
 
     /// Records the pending end of a collecting step that failed [`COLLECT_TRIES`] times, timeouts included, and sends
-    /// it: no copy, log read or progress read, which may be what failed; the report names the last error and counts
-    /// the files the store holds, none when it cannot list them. It checks no label, so the count can include files of
-    /// another job that took the name. A warning in the log says that the outputs were not collected.
+    /// it: no copy, log read or progress read, which may be what failed; the report names the last error, says
+    /// whether the stored log is cut and counts the files the store holds, none when it cannot list them. It waits for
+    /// the store at most [`STORE_WAIT`], and not at all when it failed itself, so a store that hangs cannot hold up the
+    /// end, whatever the turn's limit. It checks no label, so the count can include files of another job that took the
+    /// name. A warning in the log says that the outputs were not collected.
     async fn give_up(&self, turn: &mut ContainerTurn<J>, store: &dyn OutputStore, name: &str) -> HandlerResult {
         let message = turn.message();
         let (failures, last) = (message.failures, last_error(message).to_owned());
         let mut report = OutputsReport::failed(&format!("the collection failed {failures} times; last: {last}"));
-        match store.files(name).await {
-            Ok(files) => {
+        let wait = if failures == COLLECT_TRIES { STORE_WAIT } else { Duration::ZERO };
+        let (cut, files) = tokio::join!(log_cut(store, name, wait), tokio::time::timeout(wait, store.files(name)));
+        report.log_cut = cut;
+        match files {
+            Ok(Ok(files)) => {
                 report.stored = u32::try_from(files.len()).unwrap_or(u32::MAX);
                 report.bytes = files.iter().fold(0u64, |sum, file| sum.saturating_add(file.size));
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let error = text::one_line(&e.to_string());
                 tracing::warn!(container = name, error, "the stored outputs could not be counted");
             }
+            Err(_) => tracing::warn!(container = name, "the stored outputs could not be counted: the store hangs"),
         }
         self.record_pending(turn, report).await?;
         log_uncollected(turn.self_address(), failures, &last);
@@ -1724,9 +1799,11 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.record_pending(turn, outputs).await
     }
 
-    /// Records the pending end with `outputs` and sends it. It removes the container when everything was collected:
-    /// not when its log was neither read nor stored.
-    async fn record_pending(&self, turn: &mut ContainerTurn<J>, outputs: OutputsReport) -> HandlerResult {
+    /// Records the pending end with `outputs` and sends it; every end of a collection comes here, so a log that an
+    /// earlier poll cut is reported as cut also by one that asks no store. It removes the container when everything was
+    /// collected: not when its log was not read, and not stored to its end either.
+    async fn record_pending(&self, turn: &mut ContainerTurn<J>, mut outputs: OutputsReport) -> HandlerResult {
+        outputs.log_cut |= turn.state().log_cut;
         let Some(mut end) = turn.state_mut().pending.take() else { return Ok(()) };
         let collected = outputs.error.is_none() && end.outputs.is_none();
         end.outputs = Some(outputs);
@@ -1770,6 +1847,8 @@ enum Drained {
     More,
     /// The store has all of it.
     Stored,
+    /// The store has it up to the settings' cap.
+    Cut,
     /// The runtime cannot read it in pages (`Unsupported`).
     Skipped,
 }

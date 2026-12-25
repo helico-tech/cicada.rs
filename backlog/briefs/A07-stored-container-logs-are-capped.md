@@ -21,20 +21,24 @@ One verbose or hostile container delays its own result for hours and can take th
 1. A cap on the stored log of one container, in lines and in bytes, as fields of `ContainerSettings` with defaults
    (for example 100,000 lines and 64 MiB). When the cap is reached the actor stops collecting, marks the stored log
    as cut, and goes on to report the end. `ContainerEnd` or the log's record says that the log was cut.
+   Decided in review: the same cap also bounds what the actor reads from the container's end on, as a store may drop
+   lines (the `delta` events of an agent run). What was read before the end does not count.
 2. The `LogArchiver` (`src/archive`) stops at the same cap.
 3. `Remove` and `Stop` are handled in `Collecting`: collection stops and the goal is followed.
+   Decided in review: only `Remove` ends a collection. A `Stop` during it collects on, as one sent just before the
+   container ended does; the sender cannot tell which it was, and the cap bounds what is left.
 4. `FolderOutputStore::append` does not read the stored log again to append. Keep what it needs (the line count, the
    last sequence) in a small file next to the log, or learn it once per open. The object store
    (`outputs/objects.rs`) gets the same check: if it has the fault, fix it there too.
 
 ## Done when
 
-- [ ] A test with `FakeRuntime`: a container prints ten times the cap and ends; the end is reported after a bounded
+- [x] A test with `FakeRuntime`: a container prints ten times the cap and ends; the end is reported after a bounded
       number of turns, the stored log holds the cap, and the end says the log was cut.
-- [ ] A test: `Remove` sent while the actor collects is followed at its next turn.
-- [ ] A test of the folder store: appending to a log that already holds many lines reads no more than a bounded
+- [x] A test: `Remove` sent while the actor collects is followed at its next turn.
+- [x] A test of the folder store: appending to a log that already holds many lines reads no more than a bounded
       part of it. `check_output_store` passes for every store.
-- [ ] `docs/guide/containers.md` names the cap, its defaults and how a reader sees that a log was cut.
+- [x] `docs/guide/containers.md` names the cap, its defaults and how a reader sees that a log was cut.
 
 ## Check
 

@@ -584,9 +584,11 @@ let app = App::new()
     });
 ```
 
-Without an archiver the container actor still stores the whole log at the container's end, so a late viewer loses
-nothing; only viewers on other nodes, or past the follow cap, see nothing until the end. Run one archiver per Docker
-daemon, as for any job. Both store the logs without the stdout lines that are `delta` events.
+Without an archiver the container actor still stores the log at the container's end, up to
+[its cap](containers.md#the-cap-of-a-stored-log), so a late viewer loses nothing of a log within the cap; only viewers
+on other nodes, or past the follow cap, see nothing until the end. Run one archiver per Docker daemon, as for any job.
+Both store the logs without the stdout lines that are `delta` events. At the end the cap also counts the `delta` events
+that the actor still has to read. With an archiver few are left then, so run one when your agents work long.
 
 A run is a flow run whose input is `RunRequest::new(spec, author)`. Start it with
 `FlowRun::<AgentRun<FactoryRuns>>::named(key).start(api, request)`, as in [Test a run](#test-a-run), or from another
@@ -1250,6 +1252,9 @@ A viewer that connects again passes the last `seq` it got plus one.
   the run fails or the key is not valid.
 - A run that timed out may show `done` before the last of its log is stored. A viewer then gets the stored log without
   its tail, and reads it whole when it connects again.
+- The stored log stops at [its cap](containers.md#the-cap-of-a-stored-log), 100,000 lines or 64 MiB by default. A viewer
+  that reads the store misses the later events. After the end `/out/transcript.jsonl` has them all, unless it is missing
+  or over its 32 MiB.
 - Do not read the stream inside an actor turn: it waits as long as the run works.
 
 ## A transcript over HTTP

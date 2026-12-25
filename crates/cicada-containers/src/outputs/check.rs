@@ -14,9 +14,9 @@ const B: &str = "cicada-output-check-b";
 /// removes them before and after, and so runs on a store that holds other data.
 ///
 /// It checks the input rules (`Invalid` for a bad or too long name and for a bad path, a control character in it too,
-/// and one file for `/a`, `//a` and `/./a`), `log_end` before and after appends, appends read back across pages, the
-/// guard of `append_logs` (a wrong or repeated `after` fails with `Conflict` and stores nothing), an empty page that
-/// moves the cursor, `read_logs` past the end, files replaced, listed in path order, read and missing, `remove` of
+/// and one file for `/a`, `//a` and `/./a`), `log_end` before and after appends with its lines, bytes and `cut`,
+/// appends read back across pages, the guard of `append_logs` (a wrong or repeated `after` fails with `Conflict` and
+/// stores nothing), an empty page that moves the cursor, `read_logs` past the end, files replaced, listed in path order, read and missing, `remove` of
 /// everything and of nothing, and two containers apart.
 ///
 /// It cannot prove that a write is all or nothing after a crash, nor that the guard holds under writers in parallel:
@@ -64,7 +64,7 @@ async fn logs(store: &dyn OutputStore) {
 
     let first = LogPage::new(vec![line(1, "l0"), line(2, "l1"), line(3, "l2")], cursor("3:1"));
     equal(ok(store.append_logs(A, None, &first).await, "append_logs"), 3, "append_logs gives the stored lines");
-    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(first.next), 3), "log_end after an append");
+    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(first.next), 3, 6), "log_end after an append");
 
     let other = LogPage::new(vec![line(9, "bad")], cursor("9:1"));
     let stale = "an append with a wrong `after` fails with Conflict";
@@ -73,7 +73,7 @@ async fn logs(store: &dyn OutputStore) {
     let repeat = "a repeat of the last append with its old `after` fails with Conflict";
     conflict(store.append_logs(A, None, &first).await, repeat);
     let unchanged = "a refused append stores nothing";
-    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(first.next), 3), unchanged);
+    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(first.next), 3, 6), unchanged);
     equal(texts(store, A, 0, 100).await, numbered(&["l0", "l1", "l2"]), unchanged);
 
     let second = LogPage::new(vec![line(4, "l3"), line(5, "l4")], cursor("5:1"));
@@ -81,7 +81,17 @@ async fn logs(store: &dyn OutputStore) {
     let empty = LogPage::new(Vec::new(), cursor("6:0"));
     let moved = "an empty page stores its cursor alone";
     equal(ok(store.append_logs(A, Some(&second.next), &empty).await, "append_logs"), 5, moved);
-    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(empty.next), 5), moved);
+    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(empty.next), 5, 10), moved);
+
+    let mut cut = LogPage::new(Vec::new(), empty.next);
+    cut.cut = true;
+    let marked = "log_end gives the `cut` of the last append";
+    equal(ok(store.append_logs(A, Some(&empty.next), &cut).await, "append_logs"), 5, marked);
+    let mut end = LogEnd::new(Some(empty.next), 5, 10);
+    end.cut = true;
+    equal(ok(store.log_end(A).await, "log_end"), end, marked);
+    equal(ok(store.append_logs(A, Some(&empty.next), &empty).await, "append_logs"), 5, marked);
+    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(empty.next), 5, 10), marked);
 
     let all = numbered(&["l0", "l1", "l2", "l3", "l4"]);
     let mut paged = Vec::new();
@@ -152,12 +162,14 @@ async fn apart_and_removed(store: &dyn OutputStore) {
     equal(ok(store.read_file(A, "/out/a.txt").await, "read_file"), None, gone);
     ok(store.remove(A).await, "remove of nothing is Ok");
     let kept = "remove keeps the other containers";
-    equal(ok(store.log_end(B).await, "log_end"), LogEnd::new(Some(page.next), 25), kept);
+    equal(ok(store.log_end(B).await, "log_end"), LogEnd::new(Some(page.next), 25, 65), kept);
     equal(ok(store.files(B).await, "files").len(), 1, kept);
 
-    let fresh = LogPage::new(vec![line(30, "again")], cursor("30:1"));
+    let fresh = LogPage::new(vec![line(30, "déjà vu")], cursor("30:1"));
     let rule = "after remove, a container starts afresh from no cursor";
     equal(ok(store.append_logs(A, None, &fresh).await, "append_logs"), 1, rule);
+    let bytes = "log_end counts the bytes of the texts in UTF-8";
+    equal(ok(store.log_end(A).await, "log_end"), LogEnd::new(Some(fresh.next), 1, 9), bytes);
 }
 
 /// The line `text` at Unix second `second` after 2025-11-24 16:00 UTC, on standard error for an odd second.
@@ -232,6 +244,8 @@ mod tests {
         RawPaths,
         /// `remove` keeps the files.
         KeepsFiles,
+        /// `append_logs` drops the page's `cut`.
+        DropsCut,
     }
 
     /// A memory store with one fault.
@@ -253,7 +267,9 @@ mod tests {
                 Fault::NoGuard => self.0.log_end(container).await?.cursor,
                 _ => after.copied(),
             };
-            self.0.append_logs(container, after.as_ref(), page).await
+            let mut page = page.clone();
+            page.cut &= !matches!(self.1, Fault::DropsCut);
+            self.0.append_logs(container, after.as_ref(), &page).await
         }
 
         async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
@@ -325,5 +341,11 @@ mod tests {
     #[should_panic(expected = "check_output_store: remove deletes a container's lines, cursor and files")]
     async fn a_store_whose_remove_keeps_files_fails() {
         broken(Fault::KeepsFiles).await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "check_output_store: log_end gives the `cut` of the last append")]
+    async fn a_store_that_drops_the_cut_fails() {
+        broken(Fault::DropsCut).await;
     }
 }

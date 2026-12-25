@@ -47,6 +47,8 @@ pub struct MemoryOutputStore {
 #[derive(Debug, Default)]
 struct Outputs {
     cursor: Option<LogCursor>,
+    bytes: u64,
+    cut: bool,
     lines: Vec<LogLine>,
     /// By cleaned path, so they list in path order.
     files: BTreeMap<String, CopyFile>,
@@ -68,7 +70,11 @@ impl MemoryOutputStore {
 impl OutputStore for MemoryOutputStore {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
         check_container_name(container)?;
-        Ok(self.lock().get(container).map_or_else(LogEnd::default, |o| LogEnd::new(o.cursor, o.lines.len() as u64)))
+        let containers = self.lock();
+        let Some(outputs) = containers.get(container) else { return Ok(LogEnd::default()) };
+        let mut end = LogEnd::new(outputs.cursor, outputs.lines.len() as u64, outputs.bytes);
+        end.cut = outputs.cut;
+        Ok(end)
     }
 
     async fn append_logs(
@@ -89,7 +95,9 @@ impl OutputStore for MemoryOutputStore {
         }
         let outputs = containers.entry(container.to_owned()).or_default();
         outputs.lines.extend(page.lines.iter().cloned());
+        outputs.bytes += page.text_bytes();
         outputs.cursor = Some(page.next);
+        outputs.cut = page.cut;
         Ok(outputs.lines.len() as u64)
     }
 
@@ -154,7 +162,7 @@ mod tests {
         assert_eq!(stale.kind, OutputErrorKind::Conflict);
         assert_eq!(stale.message, "logs of c: the stored cursor is 1:2, not none");
         assert_eq!(store.append_logs("c", Some(&cursor("1:2")), &page(&["c"], "2:1")).await.unwrap(), 3);
-        assert_eq!(store.log_end("c").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 3));
+        assert_eq!(store.log_end("c").await.unwrap(), LogEnd::new(Some(cursor("2:1")), 3, 3));
         let texts: Vec<String> = store
             .read_logs("c", 1, 5)
             .await

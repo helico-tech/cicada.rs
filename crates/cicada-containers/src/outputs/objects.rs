@@ -62,32 +62,34 @@ const REMEMBERED: usize = 1024;
 ///
 /// ```text
 /// C/gen                                      the current generation: 32 hex digits; absent = nothing stored
-/// C/<gen>/log/<block>.<first>/<seq>.<first>  a page, created only if absent: {"call":"…","next":"…","lines":[…]}
+/// C/<gen>/log/<block>.<first>/<seq>.<first>  a page, created only if absent: {"call":"…","next":"…",
+///                                            "bytes":<u64>,"cut":true,"lines":[…]}
 /// C/<gen>/files/<sha256 of cleaned path>     a file: {"path":"<cleaned path>","mode":<u32>}, a newline, the contents
 /// <prefix>/probes/<32 hex digits>            the object of check_create_only while it runs (ADR 0096)
 /// ```
 ///
 /// A page's `seq` counts pages from 0 and `first` is the number of lines before it; its block is `seq / 1000` and the
 /// block's `first` that of its first page. The page before fixes both, so writers after one cursor write one key, and
-/// `Create` lets one win: the others get [`Conflict`](OutputErrorKind::Conflict). `call` is the id of the
-/// `append_logs` call, so a write the object store retried after it had landed counts as stored. `remove` deletes
-/// `C/gen` first, which makes the container fresh in one write, then the old generation's objects; the next write
-/// starts a generation with a new random id. A call that finds the generation changed under it, an object gone that a
-/// listing named, or a file replaced between the reads of its header, runs again, and fails with
+/// `Create` lets one win: the others get [`Conflict`](OutputErrorKind::Conflict). `bytes` is the length of the lines'
+/// texts up to and with the page (absent, it counts as 0), and `cut` is there when the log is cut after it. `call` is
+/// the id of the `append_logs` call, so a write the object store retried after it had landed counts as stored. `remove`
+/// deletes `C/gen` first, which makes the container fresh in one write, then the old generation's objects; the next
+/// write starts a generation with a new random id. A call that finds the generation changed under it, an object gone
+/// that a listing named, or a file replaced between the reads of its header, runs again, and fails with
 /// [`Unavailable`](OutputErrorKind::Unavailable) after 3 tries.
 ///
 /// **Remembered ends.** A value and its clones remember in memory, for up to 1024 containers (a new one past that drops
 /// the one used longest ago), the end of each log that a call learned after reading `C/gen`: the generation, the
-/// cursor, the line count and the next page's key. A new value, as after a restart of the node, remembers nothing, so
-/// give one value to the log archiver and the container actors of a node. An `append_logs` whose `after` is the
-/// remembered cursor of the generation it reads creates the next page without listing; a `log_end` gives the
-/// remembered end while a `head` of the next page finds nothing, and lists otherwise. Both rest on two facts of the
-/// layout: the remembered page exists while its generation is current, as ids never return and `remove` never deletes
-/// a current generation's objects; and every page key follows an existing page, so the next key is free only while
-/// the remembered page is the last. A stale end thus gives `Conflict` and stores nothing, never a lost or repeated
-/// line, and `log_end` is as exact as a listing. A collision with another call's page, a restart, an error other than
-/// a `Conflict` found by a listing, and a generation that is gone or another drop the entry, and so do `remove` and
-/// `expire` of the container; a `Conflict` found by a listing keeps the end the listing learned.
+/// cursor, the line and byte counts, whether it is cut, and the next page's key. A new value, as after a restart of the
+/// node, remembers nothing, so give one value to the log archiver and the container actors of a node. An `append_logs`
+/// whose `after` is the remembered cursor of the generation it reads creates the next page without listing; a `log_end`
+/// gives the remembered end while a `head` of the next page finds nothing, and lists otherwise. Both rest on two facts
+/// of the layout: the remembered page exists while its generation is current, as ids never return and `remove` never
+/// deletes a current generation's objects; and every page key follows an existing page, so the next key is free only
+/// while the remembered page is the last. A stale end thus gives `Conflict` and stores nothing, never a lost or
+/// repeated line, and `log_end` is as exact as a listing. A collision with another call's page, a restart, an error
+/// other than a `Conflict` found by a listing, and a generation that is gone or another drop the entry, and so do
+/// `remove` and `expire` of the container; a `Conflict` found by a listing keeps the end the listing learned.
 ///
 /// **Requests.** `log_end` 4 (1 for nothing stored), 2 with a remembered end, 5 when another value appended after it;
 /// `append_logs` 6 (5 for the first), 3 with a remembered end, and 1 more for a write the object store retried after
@@ -357,9 +359,11 @@ impl ObjectOutputStore {
             let Some(&last) = self.pages(c, id, block).await?.last() else { continue };
             let page = self.read_page(c, id, last).await?;
             let lines = page.lines.len() as u64;
-            return Ok(End { cursor: Some(page.next), lines: last.first + lines, next: last.after(lines) });
+            let mut end = LogEnd::new(Some(page.next), last.first + lines, page.bytes);
+            end.cut = page.cut;
+            return Ok(End { end, next: last.after(lines) });
         }
-        Ok(End { cursor: None, lines: 0, next: PageAt::FIRST })
+        Ok(End { end: LogEnd::default(), next: PageAt::FIRST })
     }
 
     async fn log_end_once(&self, c: &Keys<'_>) -> Step<LogEnd> {
@@ -376,30 +380,24 @@ impl ObjectOutputStore {
         // A remembered end is still the end while its next page is absent: see the type's Remembered ends.
         if let Some(end) = self.remembered(c, &id) {
             match self.store.head(&c.page(&id, end.next)).await {
-                Err(Error::NotFound { .. }) => return Ok(LogEnd::new(end.cursor, end.lines)),
+                Err(Error::NotFound { .. }) => return Ok(end.end),
                 Ok(_) => {} // another value appended
                 Err(error) => return Err(c.failed("reading a log page", Call::Get, error).into()),
             }
         }
         let end = self.find_end(c, &id).await?;
         self.remember(c, &id, end);
-        Ok(LogEnd::new(end.cursor, end.lines))
+        Ok(end.end)
     }
 
     /// One try of `append_logs`: the steps of ADR 0095, without the listing when the remembered end applies.
-    async fn append_once(
-        &self,
-        c: &Keys<'_>,
-        after: Option<LogCursor>,
-        page: &PageOut<'_>,
-        object: &[u8],
-    ) -> Step<u64> {
-        let step = self.append_try(c, after, page, object).await;
+    async fn append_once(&self, c: &Keys<'_>, after: Option<LogCursor>, call: &str, page: &LogPage) -> Step<u64> {
+        let step = self.append_try(c, after, call, page).await;
         self.forget_after(c, &step);
         step
     }
 
-    async fn append_try(&self, c: &Keys<'_>, after: Option<LogCursor>, page: &PageOut<'_>, object: &[u8]) -> Step<u64> {
+    async fn append_try(&self, c: &Keys<'_>, after: Option<LogCursor>, call: &str, page: &LogPage) -> Step<u64> {
         let id = match self.read_gen(c).await? {
             Some(id) => id,
             None => {
@@ -412,21 +410,26 @@ impl ObjectOutputStore {
         };
         // The remembered end of this generation at `after` gives the next page's key; a listing gives it otherwise.
         let end = match self.remembered(c, &id) {
-            Some(end) if end.cursor == after => end,
+            Some(end) if end.end.cursor == after => end,
             _ => {
                 let end = self.find_end(c, &id).await?;
                 self.remember(c, &id, end);
-                if end.cursor != after {
-                    return Err(c.conflict(end.cursor, after).into());
+                if end.end.cursor != after {
+                    return Err(c.conflict(end.end.cursor, after).into());
                 }
                 end
             }
         };
+        let lines = page.lines.len() as u64;
+        let mut stored = LogEnd::new(Some(page.next), end.end.lines + lines, end.end.bytes + page.text_bytes());
+        stored.cut = page.cut;
+        let object = PageOut { call, next: &page.next, bytes: stored.bytes, cut: page.cut, lines: &page.lines };
+        let object = serde_json::to_vec(&object).map_err(|e| c.other(format!("a page is not JSON: {e}")))?;
         let options = PutMode::Create.into();
-        match self.store.put_opts(&c.page(&id, end.next), PutPayload::from(object.to_vec()), options).await {
+        match self.store.put_opts(&c.page(&id, end.next), PutPayload::from(object), options).await {
             Ok(_) => {}
             Err(Error::AlreadyExists { .. }) => {
-                if self.read_page(c, &id, end.next).await?.call != page.call {
+                if self.read_page(c, &id, end.next).await?.call != call {
                     self.forget(c);
                     let message =
                         format!("logs of {}: another append stored the page after {} first", c.name, show(after));
@@ -438,9 +441,7 @@ impl ObjectOutputStore {
         if self.read_gen(c).await?.as_deref() != Some(id.as_str()) {
             return Err(Fail::Restart);
         }
-        let lines = page.lines.len() as u64;
-        let stored = End { cursor: Some(*page.next), lines: end.lines + lines, next: end.next.after(lines) };
-        self.remember(c, &id, stored);
+        self.remember(c, &id, End { end: stored, next: end.next.after(lines) });
         Ok(stored.lines)
     }
 
@@ -587,9 +588,7 @@ impl OutputStore for ObjectOutputStore {
     ) -> Result<u64, OutputError> {
         let c = self.container(container)?;
         let call = new_id();
-        let page = PageOut { call: &call, next: &page.next, lines: &page.lines };
-        let object = serde_json::to_vec(&page).map_err(|e| c.other(format!("a page is not JSON: {e}")))?;
-        tries!(c, self.append_once(&c, after.copied(), &page, &object))
+        tries!(c, self.append_once(&c, after.copied(), &call, page))
     }
 
     async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
@@ -976,8 +975,7 @@ impl PageAt {
 /// The end of a generation's log, and where its next page goes.
 #[derive(Clone, Copy, Debug)]
 struct End {
-    cursor: Option<LogCursor>,
-    lines: u64,
+    end: LogEnd,
     next: PageAt,
 }
 
@@ -986,6 +984,10 @@ struct End {
 struct PageOut<'a> {
     call: &'a str,
     next: &'a LogCursor,
+    /// The bytes of the log's texts up to and with this page.
+    bytes: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
     lines: &'a [LogLine],
 }
 
@@ -994,6 +996,11 @@ struct PageOut<'a> {
 struct PageIn {
     call: String,
     next: LogCursor,
+    /// 0 in a page of a version that did not write it.
+    #[serde(default)]
+    bytes: u64,
+    #[serde(default)]
+    cut: bool,
     lines: Vec<LogLine>,
 }
 

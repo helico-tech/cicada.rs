@@ -26,12 +26,20 @@ pub struct LogPage {
     pub lines: Vec<LogLine>,
     /// The cursor to call again with; the cursor given, or the start, when `lines` is empty.
     pub next: LogCursor,
+    /// Whether the log is cut after these lines: set by a writer that stops at its cap before it gives the page to
+    /// [`append_logs`](crate::OutputStore::append_logs), which stores it. A runtime never sets it.
+    pub cut: bool,
 }
 
 impl LogPage {
-    /// A page of `lines` that reads on from `next`.
+    /// A page of `lines` that reads on from `next`, not cut.
     pub fn new(lines: Vec<LogLine>, next: LogCursor) -> Self {
-        Self { lines, next }
+        Self { lines, next, cut: false }
+    }
+
+    /// The bytes of the lines' texts together, as [`LogEnd::bytes`](crate::LogEnd::bytes) counts them.
+    pub fn text_bytes(&self) -> u64 {
+        self.lines.iter().map(|line| line.text.len() as u64).sum()
     }
 }
 

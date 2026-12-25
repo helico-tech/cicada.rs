@@ -75,7 +75,9 @@ impl OutputStore for EventsOnly {
             return self.0.append_logs(container, after, page).await;
         }
         let kept = page.lines.iter().filter(|line| is_stored(line)).cloned().collect();
-        self.0.append_logs(container, after, &LogPage::new(kept, page.next)).await
+        let mut stored = LogPage::new(kept, page.next);
+        stored.cut = page.cut;
+        self.0.append_logs(container, after, &stored).await
     }
 
     async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
@@ -538,5 +540,25 @@ impl<R: Runs> Reader<R> {
             self.last = head.seq;
             self.ready.push_back(Item::Line(TranscriptLine::new(head.seq, text)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cicada_containers::MemoryOutputStore;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_page_with_a_delta_keeps_its_cut() {
+        let store = EventsOnly(Arc::new(MemoryOutputStore::new()));
+        let time = cicada::time::from_micros(0);
+        let delta = r#"{"seq":1,"time":"2025-11-24T16:00:00Z","kind":"delta","text":"pi","of":"message"}"#;
+        let lines = [delta, "kept"].map(|text| LogLine::new(time, LogStream::Out, text));
+        let mut page = LogPage::new(lines.to_vec(), "0:2".parse().unwrap());
+        page.cut = true;
+        assert_eq!(store.append_logs("agent-1", None, &page).await.unwrap(), 1);
+        let end = store.log_end("agent-1").await.unwrap();
+        assert_eq!((end.cursor, end.lines, end.bytes, end.cut), (Some(page.next), 1, 4, true));
     }
 }
