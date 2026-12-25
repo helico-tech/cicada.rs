@@ -921,16 +921,24 @@ An ended run ignores messages, with two exceptions:
 A `Retry` runs a failed run again from where it failed, in a turn without flow code (ADR 0113).
 
 - With its failure, the run keeps whether its main code failed (`mainFailed`) and the step to go back to
-  (`failedStep`): the one whose error ended the main code, or the first of the failed steps right before an error of the
-  flow's own. Another error of the code names none.
-- The `Retry` cuts the main journal at that step, or keeps all of it, and so drops only failed steps. It clears the
-  failure, the end and the removal, counts `retries` and arms a `Continue`. The step is called again with its key and
-  all its attempts, and `may_have_run` is true.
+  (`failedStep`): the one whose error ended the main code. For an error of the flow's own it is the first failure among
+  the failed steps and closed waits right before it; a wait that got a `FlowFailed` is one too. Another error of the
+  code names none.
+- The `Retry` cuts the main journal at that step, or keeps all of it, and so drops only failed steps and waits. It
+  clears the failure, the end and the removal, counts `retries` and arms a `Continue`. The step is called again with its
+  key and all its attempts, and `may_have_run` is true.
+- The replies of a dropped wait stay in `replies`, and the signal it took goes back to `signals`, before the later ones.
 - A run refuses it for good, unchanged, when it has not failed, when it was cancelled, when its main code saved anything
-  but a failed step after its `failedStep`, and when its cleanup saved an entry. Without a `failedStep` nothing is cut,
-  and the code runs again over the whole journal.
+  but a failed step or a wait after its `failedStep`, when its cleanup saved an entry, and when it would keep more than
+  100 signals. Without a `failedStep` nothing is cut, and the code runs again over the whole journal.
 - The outcome goes to the caller again at the new end. An actor gets a second message; a flow, whose wait is decided,
   ignores it.
+- A run that the flow requested and that failed runs again with it, unless a closed wait that stays has its failure. The
+  `Retry` marks its reply (`retry`). The turn whose replay reaches the marked request sends the create and the `Start`
+  again, with the saved request id, then a `Retry`, and drops the reply.
+- A run does not refuse a `Retry` from the flow that requested it. A failed one goes on, or sends `FlowFailed` with the
+  reason why it cannot; a running or cancelling one has its end to come; a done or cancelled one sends its outcome
+  again. One that was deleted is created again and starts at its first step.
 
 ##### Handles and the projection of runs
 

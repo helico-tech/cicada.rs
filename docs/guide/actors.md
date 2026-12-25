@@ -2332,7 +2332,8 @@ What ended the run decides where the retry goes on. `FlowState::failed_step` nam
 | --- | --- |
 | The error of a step that your code passed on, with `?`, with a `context` or as a `source` | Calls that step again |
 | Failed calls of [`step.all` or `step.both`](#calls-side-by-side) | Calls only those again and keeps the results of the others |
-| An error of your own right after failed steps, such as `HandlerError::permanent(format!("charge: {e}"))` | Goes back to the first of those failed steps |
+| An error of your own right after failed steps, such as `HandlerError::permanent(format!("charge: {e}"))` | Goes back to the first of those failed steps. Waits in between do not matter |
+| The failure of [another run](#waiting-for-another-run) that your code waited for | Goes back to that wait, and [the other run goes on too](#retry-a-run-whose-child-failed) |
 | Any other error of your code | Keeps all steps, also failed ones that you handled, and runs the code again. The log says `goes on after its last saved entry` |
 
 The last row helps when your code was wrong. When it was not, the run ends the same way again: a flow that ran `refund`
@@ -2341,7 +2342,7 @@ retry. Start a new run under another key then.
 
 **Keep a flow open to a retry: after a failed step, save nothing.** Anything saved after it, such as a refund, may have
 undone earlier steps. So a run that saved something and then passed the step's error on refuses a retry; only more
-failed steps may follow. A run whose cleanup saved something refuses it too: give the flow no
+failed steps and waits may follow. A run whose cleanup saved something refuses it too: give the flow no
 [`on_cancel`](#cleaning-up-after-a-cancel), or one that returns early when `cleanup.failure()` is `Some`. A failed run
 that still had to [stop the work of a request](#stopping-the-work-of-a-request), such as a container, saved that in its
 cleanup too. A flow that sends a notice about its own failure gives up the retry by it. Send that from the actor that
@@ -2355,20 +2356,119 @@ A retry is the wrong tool in these cases. Start a new run under another key:
 - **The input was wrong.** A retry keeps the input.
 - **The fix changes what comes before the failed step.** The saved steps must replay as they are.
 - **The service remembers the error under the idempotency key.** It then gives the same answer again.
-- **What it waited for failed**, such as another run or a [container](containers.md). That end is saved in this run's
-  journal, so a retry ends the same way, even after a retry of the other run. Start both under a new key.
+- **A [container](containers.md) or another actor that it waited for failed.** That end is saved in this run's journal,
+  so a retry ends the same way.
 
 What else a retry does:
 
 - **The caller hears twice.** An actor that started the run as its caller got `FlowFailed`, and gets the outcome of the
-  retry as a second message. A flow that waited with `step.request_flow` keeps the failure it got.
-- **Replies and signals stay.** A failed run that can be retried keeps the replies that come meanwhile. It refuses new
-  signals: send them after the retry.
+  retry as a second message. A flow that waited with `step.request_flow` keeps the failure it got, until you retry that
+  flow.
+- **Replies and signals stay**, also those that a wait after the failed step took: nobody sends an approval twice, and a
+  permit is not taken twice. A wait that timed out gets its whole time again. A failed run that can be retried keeps the
+  replies that come meanwhile. It refuses new signals: send them after the retry.
 - **The time to its [removal](#removing-ended-runs) starts again** at the new end.
 - **Another handle can still read the old failure** until the run has handled the retry. The handle that retried, and
   its clones, wait for the new end. `FlowState::retries` counts the retries.
 
 The tests are in [flow_retry.rs](../../crates/cicada-actors/tests/flow_retry.rs).
+
+### Retry a run whose child failed
+
+A run waited for [another run](#waiting-for-another-run), its child, and failed because that failed. Retry the parent
+only. This order called `charge` and started `ship/o1`, which called `pack` and failed at `label`:
+
+<!-- doctest
+# use std::sync::Mutex;
+# use std::sync::atomic::{AtomicBool, Ordering};
+# use std::time::Duration;
+# use cicada::prelude::*;
+# use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step, Target};
+# use cicada_test::TestActors;
+# static FIXED: AtomicBool = AtomicBool::new(false);
+# static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+# struct Ship;
+# impl Flow for Ship {
+#     const TYPE: &'static str = "ship";
+#     type Input = String;
+#     type Output = String;
+#     async fn run(&self, step: &mut Step, _order: String) -> Result<String, HandlerError> {
+#         for id in ["pack", "label"] {
+#             step.run(id, |key| async move {
+#                 CALLS.lock().unwrap().push(key);
+#                 if id == "label" && !FIXED.load(Ordering::SeqCst) {
+#                     return Err(HandlerError::permanent("no address"));
+#                 }
+#                 Ok(())
+#             }).await?;
+#         }
+#         Ok("label-1".to_owned())
+#     }
+# }
+# struct Order;
+# impl Flow for Order {
+#     const TYPE: &'static str = "order";
+#     type Input = String;
+#     type Output = String;
+#     async fn run(&self, step: &mut Step, order: String) -> Result<String, HandlerError> {
+#         step.run("charge", |key| async move { CALLS.lock().unwrap().push(key); Ok::<_, HandlerError>(()) }).await?;
+@@7
+#     }
+# }
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let test = TestActors::builder()
+#     .with(|node| node.host(FlowActor::new(Order)).host(FlowActor::new(Ship))).build().await?;
+# let api = test.system();
+# let run = FlowRun::<Order>::named("o1").start(api, "o1".to_owned()).await?;
+# test.run_until_idle().await;
+# let outcome = run.result(Duration::from_secs(30)).await?;
+# assert!(matches!(outcome, FlowOutcome::FlowFailed { reason, .. } if reason == "not shipped: no address"));
+# FIXED.store(true, Ordering::SeqCst);
+@@4
+# test.run_until_idle().await;
+@@3
+# assert_eq!(*CALLS.lock().unwrap(),
+#     ["order/o1/charge", "ship/o1/pack", "ship/o1/label", "ship/o1/label"]);
+# Ok(())
+# }
+-->
+```rust
+let ship = FlowRun::<Ship>::named(&order);
+let request = step.request_flow::<Ship>("ship", Target::child(&ship, &FlowRun::<Ship>::initial(order))).await?;
+match step.wait("shipped", &request).await? {
+    FlowOutcome::FlowDone { output, .. } => Ok(output),
+    FlowOutcome::FlowFailed { reason, .. } => Err(HandlerError::permanent(format!("not shipped: {reason}"))),
+    FlowOutcome::FlowCancelled { .. } => Err(HandlerError::permanent("the shipping was cancelled")),
+}
+
+// After the fix, from your own code:
+let run = FlowRun::<Order>::named("o1").handle(api);
+run.retry().await?;
+
+let outcome = run.result(Duration::from_secs(30)).await?;
+assert!(matches!(outcome, FlowOutcome::FlowDone { output, .. } if output == "label-1"));
+```
+
+The retry calls only `label` again. The parent goes back to its wait, and the child goes on by the rules of
+[a retry](#retry-a-failed-run). A child that failed because of a child of its own does the same, down the whole tree.
+
+What the parent gets depends on the child:
+
+| The child | The parent gets |
+| --- | --- |
+| Failed, and can be retried | The end of its retry |
+| Was retried by hand meanwhile | Its new end, once there is one |
+| Was cancelled meanwhile | `FlowCancelled` |
+| Failed, and cannot be retried, such as after a cleanup that saved something | `FlowFailed`, whose reason names the child and says why. Pass `reason` on, as above, and the parent fails with it |
+| Was deleted | The end of a new child, made from the same input. It starts at its first step with the same step keys, so **steps that had worked are called again** |
+
+- **Several children:** only those that failed run again. The ends of the others stay.
+- **Do nothing after the failed wait.** When your code ran a step or sent a message there, such as a notice, and then
+  returned an error of its own, the retry keeps the failure and leaves the child alone.
+- **A child that was cancelled is not a failed one.** The parent ends the same way again.
+
+The tests are in [flow_retry_child.rs](../../crates/cicada-actors/tests/flow_retry_child.rs).
 
 ### Removing ended runs
 

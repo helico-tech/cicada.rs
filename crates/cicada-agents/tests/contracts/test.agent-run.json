@@ -24,7 +24,7 @@
     },
     "Reply": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run\nat the same address, or that the pool answered `cancelled` before, is given back to the pool with a `Release`,\nalso by an ended run.",
+      "description": "The reply of a target to a request of the run, sent with [`ReplyTo::send`]. The run keeps the first one from the\nrequest's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait\nwith it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run\nat the same address, or that the pool answered `cancelled` before, is given back to the pool with a `Release`,\nalso by an ended run. An ended run that cannot be retried gives back a late grant for its own request too.",
       "properties": {
         "request": {
           "description": "The id of the request's message, saved with its send entry.",
@@ -44,7 +44,7 @@
     },
     "Retry": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Runs a failed run again from where it failed (ADR 0113); [`FlowHandle::retry`] sends it. The journal keeps what\nworked: the run goes back to [`FlowState::failed_step`], drops that entry and the failed steps after it, and\ncalls the step again with the key it had and all its attempts. Without a failed step to go back to, it keeps the\nwhole journal and runs the flow's code again. This turn runs no flow code; it marks the run running, counts the\nretry in [`FlowState::retries`] and arms a `Continue`. At its new end the run sends its outcome again.\n\nIt fails for good, and changes nothing of the run, when the run has not failed, when it was cancelled and its\ncleanup failed, when its main code saved anything but a failed step after [`FlowState::failed_step`], and when\nits cleanup saved any entry, that of a [`Target::on_cancel`] included: those may have undone earlier steps. Its\noutcome has the reason.",
+      "description": "Runs a failed run again from where it failed (ADR 0113); [`FlowHandle::retry`] sends it. The journal keeps what\nworked: the run goes back to [`FlowState::failed_step`], drops that entry and the failed steps and waits after\nit, and calls the step again with the key it had and all its attempts. Without a failed step to go back to, it\nkeeps the whole journal and runs the flow's code again. The replies and the signals of the waits it drops stay\nfor the new ones. This turn runs no flow code; it marks the run running, counts the retry in\n[`FlowState::retries`] and arms a `Continue`. At its new end the run sends its outcome again.\n\nA run of [`Step::request_flow`] that failed runs again too, from where it failed itself, unless a wait that\nstays in the journal has its failure. When the replay reaches such a request, a turn of its own sends the create\nand the `Start` again, and then a `Retry`. So a run that was deleted meanwhile starts again at its first step.\n\nIt fails for good, and changes nothing of the run, when the run has not failed, when it was cancelled and its\ncleanup failed, when its main code saved anything but a failed step or a wait after [`FlowState::failed_step`],\nwhen its cleanup saved any entry, that of a [`Target::on_cancel`] included, as those may have undone earlier\nsteps, and when the signals of the dropped waits are more than the run can keep. Its outcome has the reason.\n\nA `Retry` from the flow that requested the run never fails for that: the flow waits for an answer. A run that\nruns already answers with its end, one that is done or was cancelled sends its outcome again, and a failed one\nthat cannot be retried sends [`FlowOutcome::FlowFailed`] with that reason before its own.",
       "properties": {},
       "title": "Retry",
       "type": "object"
@@ -117,7 +117,7 @@
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Starts the run as a host `Continue` does, and asks for its [`FlowOutcome`] through `reply` once it ends (ADR\n0081); build it with [`FlowMsg::start`], or from a flow with [`Step::request_flow`]. A run has one caller: it\nsaves the first route, an actor route without a correlation id with this message's, and a later `Start` with\nthe same route changes nothing but the restart, while one with another route fails for good. On a running or\ncancelling run it then cancels the armed `Continue` and arms a fresh one; on a done, cancelled or failed run\nwithout a saved route it saves the route and sends the outcome in its own turn. A run that failed, sent its\noutcome and is then retried ([`FlowMsg::Retry`]) sends a second one at its new end: an actor gets both, and a\nflow keeps the first, as its wait is decided. A host or a worker of 0.26 or\nearlier refuses it: upgrade them all before sending it.",
+      "description": "Starts the run as a host `Continue` does, and asks for its [`FlowOutcome`] through `reply` once it ends (ADR\n0081); build it with [`FlowMsg::start`], or from a flow with [`Step::request_flow`]. A run has one caller: it\nsaves the first route, an actor route without a correlation id with this message's, and a later `Start` with\nthe same route changes nothing but the restart, while one with another route fails for good. On a running or\ncancelling run it then cancels the armed `Continue` and arms a fresh one; on a done, cancelled or failed run\nwithout a saved route it saves the route and sends the outcome in its own turn. A run that failed, sent its\noutcome and is then retried ([`FlowMsg::Retry`]) sends a second one at its new end: an actor gets both, and a\nflow keeps the first, as its wait is decided, until it is retried itself. A host or a worker of 0.26 or\nearlier refuses it: upgrade them all before sending it.",
       "properties": {
         "reply": {
           "$ref": "#/$defs/ReplyRoute",
@@ -322,6 +322,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "retry": {
+            "description": "Whether the reply is the failure of a run that a retry of this one runs again (ADR 0113): the next turn that\nreaches the request drops the reply and sends the request once more. Absent: false.",
+            "type": "boolean"
+          },
           "value": {
             "description": "The reply's JSON, `null` included; required, so a missing value is not `null`."
           }
@@ -377,7 +381,7 @@
           },
           {
             "const": "failed",
-            "description": "A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good\n(ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores\n`Continue` and `Cancel`, except to send its outcome to a caller. [`FlowHandle::retry`] runs it again from where\nit failed. That is refused when it was cancelled, when it saved anything but a failed step after its\n[`FlowState::failed_step`], and when its cleanup saved something. A run that can be retried keeps the replies to\nits requests.",
+            "description": "A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good\n(ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores\n`Continue` and `Cancel`, except to send its outcome to a caller. [`FlowHandle::retry`] runs it again from where\nit failed. That is refused when it was cancelled, when it saved anything but a failed step or a wait after its\n[`FlowState::failed_step`], and when its cleanup saved something. A run that can be retried keeps the replies to\nits requests.",
             "type": "string"
           }
         ]
@@ -1571,7 +1575,7 @@
         ]
       },
       "failedStep": {
-        "description": "The id of the `stepFailed` entry of the journal that a retry goes back to; absent or null: none, and always on a\nrun whose main code did not fail.",
+        "description": "The id of the `stepFailed` entry of the journal that a retry goes back to, or of the wait that got a failed run;\nabsent or null: none, and always on a run whose main code did not fail.",
         "type": [
           "string",
           "null"

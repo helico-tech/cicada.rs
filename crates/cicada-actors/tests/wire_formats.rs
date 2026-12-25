@@ -2027,10 +2027,10 @@ fn a_flow_has_its_version_and_cicadas_base_version() {
 }
 
 /// The hash of the test flow's contract since 0.41.0: the failed step and the signal of the journal, the fields
-/// `tries`, `signals`, `mainFailed`, `failedStep` and `retries` of the state, the messages `Signal` and `Retry` and the
-/// base version 3 (ADR 0113), and the message a request keeps for a cancel (ADR 0116), changed it from
-/// [`FLOW_HASH_OF_0_37_0`].
-const FLOW_HASH_OF_0_41_0: &str = "sha256:6e889c9a98a502953188b93aec395830bcb4eb32c5f9fd164223c77ea1617a4e";
+/// `tries`, `signals`, `mainFailed`, `failedStep` and `retries` of the state and `retry` of a reply, the messages
+/// `Signal` and `Retry` and the base version 3 (ADR 0113), and the message a request keeps for a cancel (ADR 0116),
+/// changed it from [`FLOW_HASH_OF_0_37_0`].
+const FLOW_HASH_OF_0_41_0: &str = "sha256:40231750610c06aee080d4be4a52199256be03f41e902b9d0ff48e876ff8a187";
 
 /// The hash of the test flow's contract from 0.37.0 through 0.40: the field `endedAt` of the state and the base version
 /// 2 (ADR 0106) changed it from the hash of 0.35.0, `sha256:420fb5ec…`, which the message `Remove`, the field
@@ -2086,6 +2086,7 @@ fn the_contract_of_a_test_flow_matches_its_fixture() {
         "mainFailed",
         "failedStep",
         "retries",
+        "retry",
     ] {
         assert!(state.contains(&format!("\"{word}\"")), "{word} in {state}");
     }
@@ -2180,6 +2181,23 @@ fn a_flow_state_is_written_in_camel_case_passes_its_samples_and_refuses_invalid_
     for field in ["mainFailed", "failedStep", "retries"] {
         assert_eq!(json_of(&decoded)[field], failed[field], "{field} round-trips");
     }
+    // A run whose child failed goes back to its wait, and marks the reply until it asks the child again.
+    let ship =
+        json!({"kind": "send", "id": "ship", "to": "ship/s1", "message": "m1", "create": "child", "reply": true});
+    let end = |kind: &str| json!({"type": kind, "run": "ship/s1", "reason": "no address"});
+    let waited = json!({"kind": "wait", "id": "shipped", "requests": ["m1"], "mode": "all", "until": null,
+        "outcome": "received", "received": ["m1"]});
+    let child_failed = |kind: &str| {
+        json!({"input": input, "journal": [ship, waited], "status": "failed", "failure": "not shipped",
+            "mainFailed": true, "failedStep": "shipped", "replies": [{"request": "m1", "value": end(kind)}]})
+    };
+    assert_state_sample::<State>(&child_failed("FlowFailed"));
+    let why = serde_json::from_value::<State>(child_failed("FlowDone")).unwrap_err().to_string();
+    assert!(why.contains("`shipped` is no failed step"), "{why}");
+    let marked = json!({"input": input, "journal": [ship], "retries": 1,
+        "replies": [{"request": "m1", "value": end("FlowFailed"), "retry": true}]});
+    assert_state_sample::<State>(&marked);
+    assert_eq!(json_of(serde_json::from_value::<State>(marked.clone()).unwrap())["replies"], marked["replies"]);
     // Three signal entries of one name, and a kept signal.
     let took = json!({"kind": "signal", "id": "approval", "until": null, "outcome": "received", "value": {"ok": true},
         "at": "2026-12-24T10:00:00Z"});

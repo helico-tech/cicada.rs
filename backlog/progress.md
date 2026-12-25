@@ -328,6 +328,12 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, K01. K01. The help of `cicada send --create` does not say that the actor stays when its payload is then
   refused, only the app guide does; with `-o json` such a command prints the error alone, so a script does not learn
   that the actor exists now (`crates/cicada-app/src/operator.rs`).
+- 2026-12-25, F10. F10. A reply that comes after its timed wait ran out, while the run still goes on, is dropped; a
+  later retry then waits the whole time again and fails, though the child is done (`accept` in
+  `crates/cicada-actors/src/flow.rs`). A late reply to a run that has failed is kept.
+- 2026-12-25, F10. F10. A flow asked for with plain `step.request`, without an initial state, and deleted before the
+  retry fails the parent's turn, and the parent stays running; `request_flow` always creates its child, so the
+  documented way is safe.
 
 ## Log
 
@@ -520,3 +526,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   succeeded before is kept, and a run that cannot be retried says why.
 - 2026-12-25, K01. A type may name its first state with `create_on_send()`; a message to an actor that does not exist
   then creates it, in one transaction, from Rust, HTTP, the command line and TypeScript (ADR 0118).
+- 2026-12-25, F10. One retry of a flow reaches the child run that failed, also a child of a child: only the step that
+  failed is called again, and a child that cannot be retried says why.

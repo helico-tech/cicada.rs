@@ -4,7 +4,7 @@ Date: 2026-12-24
 
 ## Status
 
-Accepted (0.41.0), in five parts, F03 to F07. Changes
+Accepted (0.41.0), in five parts, F03 to F07, and F10 in the fifth. Changes
 [ADR 0080](0080-flow-runs-end-with-an-output-or-a-failure.md): the last failure of a step no longer ends the main code
 by itself. Changes [ADR 0081](0081-a-flow-run-as-the-target-of-a-request.md): a run sends its outcome once per end, and
 a retried run ends again. Changes [ADR 0092](0092-a-flow-step-knows-it-may-have-run.md): a turn that commits also sets
@@ -229,20 +229,24 @@ had worked. A failed run also logged nothing, as the turn that ends it succeeds.
   ```
 
   `failedStep` is the step whose error the main code returned, as it is or as a cause; for a parallel step the first
-  call that failed. When the code returned an error of its own and the journal ends with failed steps, it is the first
-  of those: an error made of their text is about them. Otherwise there is none. `mainFailed` tells a failed main code
-  from a cancelled run whose cleanup failed. A state is refused when `failedStep` names no `stepFailed` entry of the
-  main journal, or when it has either field and its main code did not fail.
+  call that failed. When the code returned an error of its own, it is the first failed entry of the failed steps and
+  closed waits that end the journal: an error made of their text is about them. A wait is a failed one when it got the
+  `FlowFailed` of a run ([below](#a-child-run-that-failed)). Otherwise there is none. `mainFailed` tells a failed main
+  code from a cancelled run whose cleanup failed. A state is refused when `failedStep` names no such entry of the main
+  journal, or when it has either field and its main code did not fail.
 - The turn of a `Retry` runs no flow code. It cuts the main journal at `failedStep`, or keeps all of it without one. It
   clears `failure`, `failedStep`, `mainFailed`, `endedAt`, `removesAt` and `replied`, sets `rerun`, as the step may have
   acted, adds one to `retries`, and arms a `Continue` in place of the armed one. The step gets the key it had and all
   its attempts. Kept signals and replies stay.
+- What closed a wait that the cut drops is there for the new one. A reply, such as a pool's grant, is in `replies` and
+  the request before it stays saved, so nothing is asked twice. The value of a signal is in the entry alone, so it goes
+  back to `signals`, before those that came later. A wait that timed out gets its whole time again.
 - A turn of a parallel step that ends with a final error saves the results before the errors, so the cut keeps the calls
   that worked.
-- A failed run can be retried when two things hold: its cleanup saved nothing, and only failed steps were saved after
-  its `failedStep`, if it has one. So a retry drops only failed steps: that one, and those that failed after it.
-  Anything else, such as a step that worked, a send or a wait, may have undone what the journal holds as done, and a
-  child that was started for it refuses a second start.
+- A failed run can be retried when three things hold: its cleanup saved nothing, only failed steps and waits were
+  saved after its `failedStep`, if it has one, and the run has room for the signals of those waits, as it keeps at most
+  100. So a retry drops only what had no effect outside the run. Anything else, such as a step that worked or a send,
+  may have undone what the journal holds as done, and a child that was started for it refuses a second start.
 - A run without a `failedStep` drops nothing, whatever it saved after a failure that it handled. Its code runs again
   over the saved journal: it goes on when the code was wrong, and ends the same way, without calling a step, when it was
   not, such as after a refund and an error in the flow's own words.
@@ -251,8 +255,9 @@ had worked. A failed run also logged nothing, as the turn that ends it succeeds.
   no `mainFailed`, so its reason tells: that of a cancelled run started with `cleanup: `. One that starts so for another
   cause is refused too, not guessed.
 - The outcome goes to the caller again at the new end. An actor gets a second message. The wait of a flow is decided, so
-  it ignores the second reply. An outcome not sent before the retry is never sent.
-- A failed run that can be retried keeps a reply to its request, with the checks of a running run. Every other ended run
+  it ignores the second reply until it is retried itself. An outcome not sent before the retry is never sent.
+- A failed run that can be retried keeps a reply to its request, with the checks of a running run, but for the closed
+  waits that its retry drops: the reply that came too late for a join is there for the new one. Every other ended run
   ignores replies, but gives back a pool's grant that it has no use for.
 - `FlowHandle::retry` reads the run, gives a refusal at once and else sends the message. The handle then takes the
   failure it retried, told by its `retries` and `endedAt`, as not ended yet. A time alone does not tell it: a run can
@@ -261,14 +266,38 @@ had worked. A failed run also logged nothing, as the turn that ends it succeeds.
   besides the warning of the step's last attempt. A retry logs where it goes on.
 - `FLOW_VERSION` stays 3, which no release has had.
 
+#### A child run that failed
+
+A flow that waited with `request_flow` for a run that failed usually fails with it, and the failure is in its journal.
+Its retry goes on where the work stopped, which is in that run.
+
+- The turn of the `Retry` marks the kept reply of each requested run that failed, unless a closed wait that stays in the
+  journal names it: `{"request": "m1", "value": {"type": "FlowFailed", ...}, "retry": true}`. A reply is one when its
+  `run` is the address that the request went to.
+- When the replay reaches a marked request, that turn builds its target and message from the flow's code again. It
+  sends the create and the message under a fresh message id, with the request id that the journal has, and then a
+  `Retry` with the crate's retry policy. It drops the reply and saves no entry. A target with another address fails the
+  turn for good.
+- A run answers a `Retry` from the flow of its saved route, which the store names as the sender, in place of a refusal.
+  A failed one goes on when it can, and so asks its own failed runs. A running or cancelling one has its end to come. A
+  done or cancelled one sends its outcome again. A failed one that cannot be retried sends `FlowFailed` with the refusal
+  and then its own reason, which the caller's code gets like any outcome.
+- A run that was deleted meanwhile is created again from the same input and starts at its first step, with the step keys
+  it had.
+- The mark goes with the reply, so until the request goes out again a cancel finds a run that has ended.
+
 ### Consequences
 
 - A flow that sends a notice about its own failure, or undoes work after it, gives up the retry: it is refused, or ends
   the same way. The actor that started the run gets the outcome and can send it, and `FlowRuns` lists the failed runs.
 - A flow whose cleanup always saves something cannot be retried. A cleanup that reads `Cleanup::failure` can leave a
   failed run open to it.
-- A run that failed because a run or a container it waited for failed ends the same way again: the reply is in its
-  journal.
+- A run that failed because a container or another actor it waited for failed ends the same way again: the reply is in
+  its journal.
+- A run that did something after it got the failure of a run, such as a notice, and then fails in its own words, ends the
+  same way again too, and the other run is left alone.
+- A failure that a requested run sent just before the retry of its caller asks for the new end can be taken for that
+  end. The caller then fails once more, and the next retry gets the right one.
 - A run whose cleanup had to stop the work of a request (`Target::on_cancel`, ADR 0116) refuses a retry, as that is an
   entry of the cleanup.
 - An actor that takes the first outcome of a run as its last must accept another, after somebody retried the run.
@@ -284,3 +313,7 @@ had worked. A failed run also logged nothing, as the turn that ends it succeeds.
 - Going back to the last failed step, whatever came after it: a failure that the flow handled long before would run
   again beside the work done in its place.
 - A `retry` that waits until the run handled it: on a `TestActors` node, whose turns run on demand, it would hang.
+- The turn of the `Retry` sends to the failed runs itself: a send to one that was deleted rejects the commit, and when
+  that is a run further down, everything above it waits for ever. The replay has the initial state, so it can create it.
+- A caller that only asks for the outcome again: the user must first find the run that failed at the bottom of the tree
+  and retry it by hand.

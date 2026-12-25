@@ -85,8 +85,9 @@ const MAX_SIGNALS_BYTES: usize = 1024 * 1024;
 /// 1 since 0.35.0, which added [`FlowMsg::Remove`] and [`FlowState::removes_at`] (ADR 0101); 2 since 0.37.0, which
 /// added [`FlowState::ended_at`] (ADR 0106); 3 since 0.41.0, which added [`JournalEntry::StepFailed`],
 /// [`FlowState::tries`], [`FlowMsg::Signal`], [`FlowState::signals`], [`JournalEntry::Signal`], [`FlowMsg::Retry`],
-/// [`FlowState::main_failed`], [`FlowState::failed_step`] and [`FlowState::retries`] (ADR 0113), and the message of
-/// [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state saved since 0.17.
+/// [`FlowState::main_failed`], [`FlowState::failed_step`], [`FlowState::retries`] and [`FlowReply::retry`] (ADR 0113),
+/// and the message of [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state
+/// saved since 0.17.
 pub const FLOW_VERSION: u32 = 3;
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
@@ -567,7 +568,7 @@ pub enum FlowMsg {
     /// request's target and ignores any other, without running flow code; a cancelling run closes only a cleanup wait
     /// with it. A grant of a permit or placement pool for a request the run did not make, such as one of a deleted run
     /// at the same address, or that the pool answered `cancelled` before, is given back to the pool with a `Release`,
-    /// also by an ended run.
+    /// also by an ended run. An ended run that cannot be retried gives back a late grant for its own request too.
     Reply {
         /// The id of the request's message, saved with its send entry.
         request: MessageId,
@@ -588,22 +589,31 @@ pub enum FlowMsg {
     /// cancelling run it then cancels the armed `Continue` and arms a fresh one; on a done, cancelled or failed run
     /// without a saved route it saves the route and sends the outcome in its own turn. A run that failed, sent its
     /// outcome and is then retried ([`FlowMsg::Retry`]) sends a second one at its new end: an actor gets both, and a
-    /// flow keeps the first, as its wait is decided. A host or a worker of 0.26 or
+    /// flow keeps the first, as its wait is decided, until it is retried itself. A host or a worker of 0.26 or
     /// earlier refuses it: upgrade them all before sending it.
     Start {
         /// Where the outcome goes: a flow's request or an actor; the wire is the same whatever the output type.
         reply: ReplyRoute<FlowOutcome<Value>>,
     },
     /// Runs a failed run again from where it failed (ADR 0113); [`FlowHandle::retry`] sends it. The journal keeps what
-    /// worked: the run goes back to [`FlowState::failed_step`], drops that entry and the failed steps after it, and
-    /// calls the step again with the key it had and all its attempts. Without a failed step to go back to, it keeps the
-    /// whole journal and runs the flow's code again. This turn runs no flow code; it marks the run running, counts the
-    /// retry in [`FlowState::retries`] and arms a `Continue`. At its new end the run sends its outcome again.
+    /// worked: the run goes back to [`FlowState::failed_step`], drops that entry and the failed steps and waits after
+    /// it, and calls the step again with the key it had and all its attempts. Without a failed step to go back to, it
+    /// keeps the whole journal and runs the flow's code again. The replies and the signals of the waits it drops stay
+    /// for the new ones. This turn runs no flow code; it marks the run running, counts the retry in
+    /// [`FlowState::retries`] and arms a `Continue`. At its new end the run sends its outcome again.
+    ///
+    /// A run of [`Step::request_flow`] that failed runs again too, from where it failed itself, unless a wait that
+    /// stays in the journal has its failure. When the replay reaches such a request, a turn of its own sends the create
+    /// and the `Start` again, and then a `Retry`. So a run that was deleted meanwhile starts again at its first step.
     ///
     /// It fails for good, and changes nothing of the run, when the run has not failed, when it was cancelled and its
-    /// cleanup failed, when its main code saved anything but a failed step after [`FlowState::failed_step`], and when
-    /// its cleanup saved any entry, that of a [`Target::on_cancel`] included: those may have undone earlier steps. Its
-    /// outcome has the reason.
+    /// cleanup failed, when its main code saved anything but a failed step or a wait after [`FlowState::failed_step`],
+    /// when its cleanup saved any entry, that of a [`Target::on_cancel`] included, as those may have undone earlier
+    /// steps, and when the signals of the dropped waits are more than the run can keep. Its outcome has the reason.
+    ///
+    /// A `Retry` from the flow that requested the run never fails for that: the flow waits for an answer. A run that
+    /// runs already answers with its end, one that is done or was cancelled sends its outcome again, and a failed one
+    /// that cannot be retried sends [`FlowOutcome::FlowFailed`] with that reason before its own.
     Retry,
     /// Tells a running or cancelling run something from outside, under a name (ADR 0113); build it with
     /// [`FlowMsg::signal`], or send it with [`FlowHandle::signal`]. It runs no flow code: the run keeps the value in
@@ -742,7 +752,7 @@ pub enum FlowStatus {
     /// A run whose main code failed for good and whose cleanup then succeeded, or whose cleanup failed for good
     /// (ADR 0080); its `failure` says why. It keeps its state until it is deleted or removes itself, and ignores
     /// `Continue` and `Cancel`, except to send its outcome to a caller. [`FlowHandle::retry`] runs it again from where
-    /// it failed. That is refused when it was cancelled, when it saved anything but a failed step after its
+    /// it failed. That is refused when it was cancelled, when it saved anything but a failed step or a wait after its
     /// [`FlowState::failed_step`], and when its cleanup saved something. A run that can be retried keeps the replies to
     /// its requests.
     Failed,
@@ -799,6 +809,10 @@ pub struct FlowReply {
     pub request: MessageId,
     /// The reply's JSON, `null` included; required, so a missing value is not `null`.
     pub value: Value,
+    /// Whether the reply is the failure of a run that a retry of this one runs again (ADR 0113): the next turn that
+    /// reaches the request drops the reply and sends the request once more. Absent: false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 /// A signal a run keeps until a wait for its name takes it.
@@ -1080,9 +1094,10 @@ pub struct FlowState<I, O = ()> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub main_failed: bool,
     /// The step a retry of the run goes back to (ADR 0113): the entry of the main journal whose error ended the main
-    /// code, or, when that ended with an error of its own right after failed steps, the first of those. `None` when
-    /// something else ended it, on a run whose main code did not fail, and on one that failed before 0.41.0, which
-    /// saved no failed step: its retry runs the step again as well.
+    /// code. When that ended with an error of its own, it is the first failed one of the failed steps and waits at the
+    /// end of the journal; a wait is a failed one when it got a [`FlowOutcome::FlowFailed`]. `None` when something else
+    /// ended it, on a run whose main code did not fail, and on one that failed before 0.41.0, which saved no failed
+    /// step: its retry runs the step again as well.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_step: Option<String>,
     /// How often the run was retried after a failure ([`FlowMsg::Retry`]).
@@ -1151,8 +1166,8 @@ struct RawState<I, O> {
     /// a run that failed before 0.41.0.
     #[serde(default)]
     main_failed: bool,
-    /// The id of the `stepFailed` entry of the journal that a retry goes back to; absent or null: none, and always on a
-    /// run whose main code did not fail.
+    /// The id of the `stepFailed` entry of the journal that a retry goes back to, or of the wait that got a failed run;
+    /// absent or null: none, and always on a run whose main code did not fail.
     #[serde(default)]
     failed_step: Option<String>,
     /// How often the run was retried after a failure; absent: 0.
@@ -1358,8 +1373,9 @@ impl<I, O> FlowState<I, O> {
         outcome(self.status, run, self.output.as_ref(), self.failure.as_deref())
     }
 
-    /// Why the run at `run` cannot be retried; `None` when it can: its main code failed, and nothing but failed steps
-    /// was saved after its `failed_step`, nor anything by its cleanup. So a retry drops only failed steps.
+    /// Why the run at `run` cannot be retried; `None` when it can: its main code failed, nothing but failed steps and
+    /// waits was saved after its `failed_step`, nor anything by its cleanup, and the run has room for the signals that
+    /// those waits took. So a retry drops only failed steps and waits.
     fn retry_refusal(&self, run: &ActorAddress) -> Option<String> {
         if self.status != FlowStatus::Failed {
             return Some(format!("{run} is {}; only a failed run can be retried", self.status.name()));
@@ -1372,22 +1388,71 @@ impl<I, O> FlowState<I, O> {
                  another key"
             ));
         }
-        let after = self.failed_step.as_deref().and_then(|step| Some((step, &self.journal[self.failed_at(step)?..])));
-        let went_on = after.and_then(|(step, after)| {
-            let entry = after.iter().find(|entry| !matches!(entry, JournalEntry::StepFailed { .. }))?;
-            Some(format!("it went on after `{step}` failed (`{}`)", entry.id()))
-        });
+        let dropped = self.goes_back().map_or(&[][..], |from| &self.journal[from..]);
+        let went_on = || {
+            let entry = dropped.iter().find(|entry| !without_effect(entry))?;
+            Some(format!("it went on after `{}` failed (`{}`)", dropped[0].id(), entry.id()))
+        };
         let cleaned = || self.cleanup.first().map(|entry| format!("its cleanup ran (`{}`)", entry.id()));
-        went_on.or_else(cleaned).map(|why| {
-            format!(
-                "{run} cannot be retried: {why} and may have undone earlier steps; start a new run under another key"
-            )
-        })
+        let undone = went_on().or_else(cleaned).map(|why| format!("{why} and may have undone earlier steps"));
+        let signals = self.signals.len() + dropped.iter().filter_map(taken_signal).count();
+        let full = (signals > MAX_SIGNALS)
+            .then(|| format!("it would keep {signals} signals that no wait has taken, and the most is {MAX_SIGNALS}"));
+        let why = undone.or(full)?;
+        Some(format!("{run} cannot be retried: {why}; start a new run under another key"))
     }
 
-    /// The place of the failed step `id` in the main journal.
+    /// The place in the main journal of the failed step `id`, or of the wait `id` that got a failed run.
     fn failed_at(&self, id: &str) -> Option<usize> {
-        self.journal.iter().position(|entry| matches!(entry, JournalEntry::StepFailed { id: saved, .. } if saved == id))
+        self.journal.iter().position(|entry| entry.id() == id && self.is_failed(entry))
+    }
+
+    /// The first failed entry of those at the end of the main journal that had no effect of their own: what an error in
+    /// the flow's own words is about.
+    fn failed_at_the_end(&self) -> Option<usize> {
+        let from = self.journal.iter().rposition(|entry| !without_effect(entry)).map_or(0, |last| last + 1);
+        Some(from + self.journal[from..].iter().position(|entry| self.is_failed(entry))?)
+    }
+
+    /// Where a retry of the failed run cuts the main journal; `None`: nowhere. For a run that failed on a release that
+    /// saved no `failed_step`, the journal tells.
+    fn goes_back(&self) -> Option<usize> {
+        match &self.failed_step {
+            Some(step) => self.failed_at(step),
+            None => self.failed_at_the_end(),
+        }
+    }
+
+    /// Whether `entry` of the main journal is a failure: a failed step, or a wait that selected the failure of a run.
+    fn is_failed(&self, entry: &JournalEntry) -> bool {
+        match entry {
+            JournalEntry::StepFailed { .. } => true,
+            JournalEntry::Wait { received, .. } => {
+                self.replies.iter().any(|reply| received.contains(&reply.request) && self.is_failed_run(reply))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `reply` is the [`FlowOutcome::FlowFailed`] of the run that its request went to.
+    fn is_failed_run(&self, reply: &FlowReply) -> bool {
+        reply.value["type"] == "FlowFailed"
+            && asked(self, &reply.request).is_some_and(|run| reply.value["run"] == run.as_str())
+    }
+
+    /// Cuts the main journal at `from` for a retry, and keeps what closed the waits that go: their replies stay, and
+    /// the signals they took come back, before those that came later.
+    fn cut(&mut self, from: usize) {
+        let dropped = self.journal.split_off(from);
+        self.signals.splice(0..0, dropped.iter().filter_map(taken_signal));
+    }
+
+    /// Marks the replies whose runs a retry runs again: every failed run that no closed wait of the main journal has
+    /// decided on.
+    fn mark_failed_runs(&mut self) {
+        let failed = |reply: &FlowReply| self.is_failed_run(reply) && !decided_on(&self.journal, &reply.request);
+        let failed: Vec<bool> = self.replies.iter().map(failed).collect();
+        self.replies.iter_mut().zip(failed).for_each(|(reply, failed)| reply.retry = failed);
     }
 
     /// The typed checks of ADR 0044, beyond what the schema says.
@@ -1434,7 +1499,9 @@ impl<I, O> FlowState<I, O> {
                 return Err("only a run whose main code failed has a failed step".to_owned());
             }
             if self.failed_at(step).is_none() {
-                return Err(format!("the failed step `{step}` is no failed step of the journal"));
+                return Err(format!(
+                    "the failed step `{step}` is no failed step of the journal, nor a wait that got a failed run"
+                ));
             }
         }
         if ended && self.armed.is_some() && (self.reply.is_none() || self.replied) {
@@ -1459,6 +1526,34 @@ impl<I, O> FlowState<I, O> {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether a retry may drop `entry` with a failed one before it: another failed step, or a wait that ended, which did
+/// nothing outside the run.
+fn without_effect(entry: &JournalEntry) -> bool {
+    matches!(
+        entry,
+        JournalEntry::StepFailed { .. }
+            | JournalEntry::Wait { outcome: Some(_), .. }
+            | JournalEntry::Signal { outcome: Some(_), .. }
+    )
+}
+
+/// The signal that the wait `entry` took, if it is one that did.
+fn taken_signal(entry: &JournalEntry) -> Option<FlowSignal> {
+    match entry {
+        JournalEntry::Signal { id, outcome: Some(WaitOutcome::Received), value, .. } => {
+            Some(FlowSignal { name: id.clone(), value: value.clone() })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a closed wait of `journal` names `request`.
+fn decided_on(journal: &[JournalEntry], request: &MessageId) -> bool {
+    journal.iter().any(
+        |entry| matches!(entry, JournalEntry::Wait { requests, outcome: Some(_), .. } if requests.contains(request)),
+    )
 }
 
 /// Whether `tries` is left out of the wire.
@@ -2062,6 +2157,8 @@ enum Latch {
     /// A new entry to save with the next continuation, which a sleep's wake time delays and an open wait leaves out,
     /// and a send's or a request's actor effects.
     New(JournalEntry, Option<Box<Outbox>>),
+    /// A saved request to send again with its actor effects: a retry runs its target, a failed run, again.
+    Again(JournalEntry, Box<Outbox>),
     /// A saved sleep whose wake time has not come, or a saved open wait whose deadline has not come and whose reply has
     /// not: the next continuation is due then, and nothing is saved.
     Waiting(Timestamp),
@@ -2265,6 +2362,8 @@ pub struct Step {
     signals: Vec<FlowSignal>,
     /// The replies the run keeps, by request, in the order they were accepted.
     replies: Vec<(MessageId, Value)>,
+    /// The saved requests that this execution sends again: those whose reply has the mark [`FlowReply::retry`].
+    again: HashSet<MessageId>,
     /// The run's address: where replies go, and what a send may not target.
     address: ActorAddress,
     /// What a step key starts with: the run's address, or `<run address>/cancel` for the cleanup.
@@ -2298,6 +2397,7 @@ impl Step {
             seen: HashMap::new(),
             signals: Vec::new(),
             replies: Vec::new(),
+            again: HashSet::new(),
             address: address.clone(),
             prefix: address.as_str().to_owned(),
             main: None,
@@ -3049,7 +3149,7 @@ impl Step {
             return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("send", id.to_owned()));
-        let latch = match self.prepare(id, "send", to, |_| message.into()) {
+        let latch = match self.prepare(id, "send", to, MessageId::random(), |_| message.into()) {
             Ok((entry, outbox)) => Latch::New(entry, Some(Box::new(outbox))),
             Err(reason) => Latch::Permanent(reason),
         };
@@ -3140,20 +3240,33 @@ impl Step {
         if self.latch.is_some() {
             return self.suspend().await;
         }
-        match self.replay(id, "request") {
+        let saved = match self.replay(id, "request") {
             Err(reason) => return self.decided(Latch::Permanent(reason)).await,
-            Ok(Some(JournalEntry::Send { message, .. })) => return Ok(Request::new(message)),
+            Ok(Some(JournalEntry::Send { message, .. })) if !self.again.contains(&message) => {
+                return Ok(Request::new(message));
+            }
+            Ok(Some(JournalEntry::Send { message, to, .. })) => Some((message, to)),
             Ok(Some(_)) => unreachable!("replay matches the kind"),
-            Ok(None) => {}
-        }
-        if let Err(reason) = self.room(id, "request") {
+            Ok(None) => None,
+        };
+        if let Some(reason) = self.room(id, "request").err().filter(|_| saved.is_none()) {
             return self.decided(Latch::Permanent(reason)).await;
         }
         self.latch = Some(Latch::InProgress("request", id.to_owned()));
         let run = self.address.clone();
-        let latch = match self.prepare(id, "request", to, |message| build(ReplyTo::new(run, message.clone()))) {
-            Ok((entry, outbox)) => Latch::New(entry, Some(Box::new(Outbox { retry, ..outbox }))),
-            Err(reason) => Latch::Permanent(reason),
+        // Sent again, the request keeps its id, which the target's reply names.
+        let request = saved.as_ref().map_or_else(MessageId::random, |(message, _)| message.clone());
+        let prepared = self.prepare(id, "request", to, request, |message| build(ReplyTo::new(run, message.clone())));
+        let latch = match (prepared, saved) {
+            (Err(reason), _) => Latch::Permanent(reason),
+            (Ok((entry, outbox)), None) => Latch::New(entry, Some(Box::new(Outbox { retry, ..outbox }))),
+            (Ok((entry, outbox)), Some((_, before))) => match &entry {
+                JournalEntry::Send { to, .. } if *to != before => Latch::Permanent(format!(
+                    "request `{id}` went to {before}, which failed, and the code now names {to}: changed flow code \
+                     cannot replay this run"
+                )),
+                _ => Latch::Again(entry, Box::new(Outbox { retry, ..outbox })),
+            },
         };
         self.decided(latch).await
     }
@@ -3163,8 +3276,12 @@ impl Step {
     /// It is [`Step::request`] in every other way. The target is usually [`Target::child`] with the run's initial state,
     /// so the run and its `Start` commit with the request entry and deleting the caller removes the run; with
     /// [`Target::create`], a run that exists already keeps its state. A run has one caller: a run that saved another
-    /// route refuses this `Start` for good, and the wait stays open. The failure of the run is the reply, for good:
-    /// when somebody retries the run later, this flow ignores its second outcome.
+    /// route refuses this `Start` for good, and the wait stays open.
+    ///
+    /// The failure of the run is the reply, and a flow that waited for it ignores its end after somebody retried it.
+    /// When this flow fails right after that wait, [`FlowHandle::retry`] on this flow runs both again: this one goes
+    /// back to the wait, and the other to where it failed ([`FlowMsg::Retry`]). `to` is then built again and must name
+    /// the same run.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -3922,14 +4039,15 @@ impl Step {
     fn accepted(&self) -> Vec<&MessageId> {
         self.replies.iter().map(|(request, _)| request).collect()
     }
-    /// Converts and encodes a new send or request, in the order of ADR 0044: the target and its address, a fresh
-    /// message id, the message `make` builds for that id, then the initial state. A panic here leaves the entry's
+    /// Converts and encodes the send or request `message`, in the order of ADR 0044: the target and its address, the
+    /// message `make` builds for that id, then the initial state. A panic here leaves the entry's
     /// in-progress latch.
     fn prepare<'a, R, S>(
         &self,
         id: &str,
         kind: &str,
         to: impl Into<Target<'a, R, S>>,
+        message: MessageId,
         make: impl FnOnce(&MessageId) -> R::Message,
     ) -> Result<(JournalEntry, Outbox), String>
     where
@@ -3950,7 +4068,6 @@ impl Step {
             }
         }
         let on_cancel = target.on_cancel.map(|stop| check_on_cancel(id, kind, stop)).transpose()?;
-        let message = MessageId::random();
         let encoded = cicada::message::encode(&make(&message))
             .map_err(|e| format!("the message of {kind} `{id}` does not encode: {e}"))?;
         let state = match target.create {
@@ -4650,7 +4767,8 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// earliest), deadline or not: it decides without the clock and only records its claim time as the wait's `at` (ADR
 /// 0093). It cancels the armed continuation, if any (a deadline's), and arms a fresh one due now with `F::retry()` and
 /// the reply's correlation id; otherwise `armed` stays, also for a partial reply of a join. A failed run
-/// that can still be retried keeps a reply by the same checks and arms nothing; every other ended run ignores it. One
+/// that can still be retried keeps a reply by the same checks, but for the closed waits that a retry drops, and arms
+/// nothing; every other ended run ignores it. One
 /// exception holds: a `granted` answer of a permit or placement pool that the run will never use is answered with a
 /// `Release` of that grant, which the pool would otherwise keep. In a run of any status that is one to a request the
 /// run did not make, such as one of a deleted run at the same address, or that the pool answered `cancelled` before; in
@@ -4681,12 +4799,21 @@ fn joined_reason(main: &str, cleanup: &str) -> String {
 /// changes.
 ///
 /// A `Retry` runs a failed run again (ADR 0113), without flow code: in one commit it cuts the main journal at
-/// [`FlowState::failed_step`], which drops only failed steps, clears the failure, the end time, the removal time and
-/// the mark of a sent outcome, sets [`FlowState::rerun`], counts [`FlowState::retries`] and arms a `Continue` due now
-/// in place of the armed one, if any (an outcome not sent yet). The calls of a parallel step that succeeded are saved
-/// before those that failed, so the cut keeps them. A run that has not failed, one that was cancelled, one that saved
-/// anything but a failed step after its [`FlowState::failed_step`], and one whose cleanup saved an entry refuse it for
-/// good, unchanged.
+/// [`FlowState::failed_step`], which drops only failed steps and closed waits, puts the signals of those waits back
+/// before the kept ones, clears the failure, the end time, the removal time and the mark of a sent outcome, sets
+/// [`FlowState::rerun`], counts [`FlowState::retries`] and arms a `Continue` due now in place of the armed one, if any
+/// (an outcome not sent yet). The calls of a parallel step that succeeded are saved before those that failed, so the
+/// cut keeps them. A run that has not failed, one that was cancelled, one that saved anything but a failed step or a
+/// wait after its [`FlowState::failed_step`], one whose cleanup saved an entry and one without room for those signals
+/// refuse it for good, unchanged.
+///
+/// The `Retry` also marks each kept [`FlowOutcome::FlowFailed`] of a requested run that no wait left in the journal has
+/// decided on ([`FlowReply::retry`]). An execution whose replay reaches such a request commits its create and its
+/// message again, under a fresh message id but with the route of the saved request, then a `Retry` to the target with
+/// a retry policy, drops the reply and arms the next `Continue`, saving no entry. A run that gets a `Retry` from the
+/// flow of its saved route answers through that route in place of a refusal: a failed one that can go on goes on, a
+/// running or cancelling one ignores the message, as its end is still to come, and any other sends its outcome again, a
+/// failed one with the refusal before its reason.
 ///
 /// A `Start` saves its route as [`FlowMsg::Start`] says and then acts as a public `Continue`. The turn that ends a run
 /// with a saved route (done, cancelled or failed) arms a `Continue` in place of clearing `armed`; that `Continue`, or any
@@ -4741,9 +4868,10 @@ impl<F: Flow> Actor for FlowActor<F> {
                         turn.self_address(),
                         turn.state().status.name()
                     ))),
-                    FlowMsg::Continue => send_outcome(turn, self.flow.keep()).await,
-                    FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep()).await,
+                    FlowMsg::Continue => send_outcome(turn, self.flow.keep(), None).await,
+                    FlowMsg::Start { .. } if saved => send_outcome(turn, self.flow.keep(), None).await,
                     FlowMsg::Remove => remove(turn),
+                    FlowMsg::Retry if from_caller(turn) => answer_retry(turn, self.flow.keep()).await,
                     FlowMsg::Retry => retry(turn),
                     FlowMsg::Reply { request, value } => accept_ended(turn, request, value).await,
                     FlowMsg::Start { .. } | FlowMsg::Cancel => Ok(()),
@@ -4755,6 +4883,8 @@ impl<F: Flow> Actor for FlowActor<F> {
             FlowMsg::Reply { request, value } => return accept::<F>(turn, phase, request, value).await,
             FlowMsg::Signal { name, value } => return keep_signal::<F>(turn, phase, name, value),
             FlowMsg::Cancel if phase == Phase::Main => return cancel::<F>(turn),
+            // Somebody retried it first, or this `Retry` came with the `Start` that created it: its end is the answer.
+            FlowMsg::Retry if from_caller(turn) => return Ok(()),
             FlowMsg::Retry => return retry(turn),
             FlowMsg::Cancel | FlowMsg::Remove => return Ok(()),
         }
@@ -4774,6 +4904,7 @@ impl<F: Flow> Actor for FlowActor<F> {
             Phase::Main => {
                 let mut step = Step::new(state.journal.clone(), turn.self_address(), turn.now());
                 step.replies = replies;
+                step.again = state.replies.iter().filter(|r| r.retry).map(|r| r.request.clone()).collect();
                 step.signals = state.signals.clone();
                 step.may_have_run = may_have_run;
                 let returned =
@@ -4864,7 +4995,7 @@ async fn settle<F: Flow>(
                 _ => (None, false),
             };
             if let Some(outbox) = outbox {
-                apply(turn, &entry, *outbox).await?;
+                apply(turn, &entry, *outbox, false).await?;
             }
             let state = turn.state_mut();
             state.signals = step.signals;
@@ -4875,6 +5006,18 @@ async fn settle<F: Flow>(
                 return Ok(());
             }
             arm(turn, wake)
+        }
+        Some(Latch::Again(entry, outbox)) => {
+            apply(turn, &entry, *outbox, true).await?;
+            let JournalEntry::Send { to, message, .. } = entry else {
+                unreachable!("only a request is sent again");
+            };
+            tracing::info!("The flow run {} asks {to} to go on", turn.self_address());
+            let state = turn.state_mut();
+            state.replies.retain(|reply| reply.request != message);
+            // No entry is saved, so the next new step is the same one.
+            state.rerun = step.may_have_run;
+            arm(turn, None)
         }
         Some(Latch::Waiting(until)) => {
             // Nothing is saved, so the next new step is the same one: pass on what this execution knew of it.
@@ -4999,7 +5142,8 @@ fn settle_calls<F: Flow>(
             Some(pause) => format!("and is tried again in {}", time::format_duration(*pause)),
         };
         // The turn succeeds, so nothing else tells of the failure.
-        tracing::warn!("Step `{id}` of {} failed at attempt {tries} {next}: {}", turn.self_address(), error.reason());
+        let why = one_line(&error.reason());
+        tracing::warn!("Step `{id}` of {} failed at attempt {tries} {next}: {why}", turn.self_address());
     }
     let state = turn.state_mut();
     active(state, phase).extend(entries);
@@ -5098,8 +5242,13 @@ fn route_text(route: &ReplyRoute<FlowOutcome<Value>>) -> String {
 
 /// Sends an ended run's outcome through its saved route, when it has not been sent, marks it sent and clears `armed`,
 /// cancelling an armed `Continue` other than this message (ADR 0081), and arms the removal after `keep` unless the route
-/// is a flow's (ADR 0101). A send that fails leaves the run as it was, for a later `Continue`.
-async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
+/// is a flow's (ADR 0101). A send that fails leaves the run as it was, for a later `Continue`. With a `refusal`, why
+/// the run cannot be retried, the reason of a failed run starts with it.
+async fn send_outcome<F: Flow>(
+    turn: &mut Turn<FlowActor<F>>,
+    keep: Option<Duration>,
+    refusal: Option<String>,
+) -> HandlerResult {
     let state = turn.state();
     let Some(route) = state.reply.clone().filter(|_| !state.replied) else {
         return Ok(());
@@ -5115,7 +5264,11 @@ async fn send_outcome<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Durat
             FlowOutcome::FlowDone { run, output }
         }
         FlowOutcome::FlowCancelled { run } => FlowOutcome::FlowCancelled { run },
-        FlowOutcome::FlowFailed { run, reason } => FlowOutcome::FlowFailed { run, reason },
+        FlowOutcome::FlowFailed { run, reason: failure } => {
+            let failure =
+                refusal.map(|refusal| reason(&format!("{refusal}; it failed with: {failure}"))).unwrap_or(failure);
+            FlowOutcome::FlowFailed { run, reason: failure }
+        }
     };
     route.send(turn, &outcome).await.map_err(|e| match e {
         TurnError::Store(_) => HandlerError::new(e),
@@ -5171,20 +5324,24 @@ fn fail<F: Flow>(
     }
     let run = turn.self_address().clone();
     let why = error.reason();
-    let logged = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    let logged = one_line(&why);
     let state = turn.state_mut();
     match phase {
         Phase::Main => {
-            // An error of the flow's own code right after failed steps is about those.
-            let trailing = state.journal.iter().rev();
-            let trailing = trailing.take_while(|entry| matches!(entry, JournalEntry::StepFailed { .. })).last();
-            state.failed_step = step.or_else(|| trailing.map(|entry| entry.id().to_owned()));
+            // An error of the flow's own code right after failed steps, or waits for failed runs, is about those.
+            let at = match &step {
+                Some(step) => state.failed_at(step),
+                None => state.failed_at_the_end(),
+            };
+            let at = at.map(|at| &state.journal[at]);
+            tracing::warn!("The flow run {run} failed{}: {logged}", at_entry(at));
+            state.failed_step = at.map(|entry| entry.id().to_owned());
             state.failure = Some(reason(&why));
-            tracing::warn!("The flow run {run} failed{}: {logged}", at_step(state.failed_step.as_deref()));
             cancel::<F>(turn)
         }
         Phase::Cleanup => {
-            tracing::warn!("The cleanup of the flow run {run} failed{}: {logged}", at_step(step.as_deref()));
+            let at = step.map(|step| format!(" at step `{step}`")).unwrap_or_default();
+            tracing::warn!("The cleanup of the flow run {run} failed{at}: {logged}");
             state.main_failed = state.failure.is_some();
             state.failure = Some(match &state.failure {
                 Some(main) => joined_reason(main, &why),
@@ -5196,14 +5353,36 @@ fn fail<F: Flow>(
     }
 }
 
-/// Where a run failed, for a log line.
-fn at_step(step: Option<&str>) -> String {
-    step.map(|step| format!(" at step `{step}`")).unwrap_or_default()
+/// Where a run failed, for a log line: ` at step `ship``.
+fn at_entry(entry: Option<&JournalEntry>) -> String {
+    entry.map(|entry| format!(" at {} `{}`", entry.kind(), entry.id())).unwrap_or_default()
+}
+
+/// `reason` on one line, for the log.
+fn one_line(reason: &str) -> String {
+    reason.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the turn's message comes from the flow that waits for the end of this run.
+fn from_caller<F: Flow>(turn: &Turn<FlowActor<F>>) -> bool {
+    matches!(&turn.state().reply, Some(ReplyRoute::Flow(caller)) if turn.message().from.as_ref() == Some(&caller.run))
+}
+
+/// Handles the `Retry` of the caller, a flow that was retried itself, to an ended run (ADR 0113). The run goes on when
+/// it can, and its new end is the answer. Otherwise it sends its end again: a run that somebody else retried has one
+/// that the caller does not know, and a failed one says why it cannot be retried.
+async fn answer_retry<F: Flow>(turn: &mut Turn<FlowActor<F>>, keep: Option<Duration>) -> HandlerResult {
+    let Some(refusal) = turn.state().retry_refusal(turn.self_address()) else {
+        return retry(turn);
+    };
+    turn.state_mut().replied = false;
+    send_outcome(turn, keep, Some(refusal)).await
 }
 
 /// Handles a `Retry` (ADR 0113), without flow code: a failed run that can be retried goes back to its `failed_step`, or
-/// keeps its whole journal without one, forgets its failure and its end, and gets a fresh `Continue` in place of the
-/// armed one, if any (an outcome not sent yet). Every other run refuses it for good and is unchanged.
+/// keeps its whole journal without one, marks the failed runs it waits for, which it runs again when it reaches their
+/// requests, forgets its failure and its end, and gets a fresh `Continue` in place of the armed one, if any (an outcome
+/// not sent yet). Every other run refuses it for good and is unchanged.
 fn retry<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     let run = turn.self_address().clone();
     if let Some(refusal) = turn.state().retry_refusal(&run) {
@@ -5213,10 +5392,13 @@ fn retry<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
         turn.cancel(&old)?;
     }
     let state = turn.state_mut();
-    let step = state.failed_step.take();
-    if let Some(from) = step.as_deref().and_then(|step| state.failed_at(step)) {
-        state.journal.truncate(from);
+    let from = state.goes_back();
+    let at = from.map(|from| at_entry(state.journal.get(from)));
+    if let Some(from) = from {
+        state.cut(from);
     }
+    state.mark_failed_runs();
+    state.failed_step = None;
     state.status = FlowStatus::Running;
     state.failure = None;
     state.main_failed = false;
@@ -5227,10 +5409,8 @@ fn retry<F: Flow>(turn: &mut Turn<FlowActor<F>>) -> HandlerResult {
     // The failed step ran before and may have acted (ADR 0092).
     (state.rerun, state.tries) = (true, 0);
     let retries = state.retries;
-    match step {
-        Some(step) => tracing::info!("The flow run {run} goes on at step `{step}`, retry {retries}"),
-        None => tracing::info!("The flow run {run} goes on after its last saved entry, retry {retries}"),
-    }
+    let at = at.unwrap_or_else(|| " after its last saved entry".to_owned());
+    tracing::info!("The flow run {run} goes on{at}, retry {retries}");
     arm(turn, None)
 }
 
@@ -5251,22 +5431,23 @@ fn unwanted<I, O>(state: &FlowState<I, O>, request: &MessageId) -> bool {
 }
 
 /// Whether the reply in this turn is one the run keeps for `request`: it comes from the request's target, and it is the
-/// first, before a wait decided on the request.
-fn eligible<F: Flow>(turn: &Turn<FlowActor<F>>, request: &MessageId) -> bool {
+/// first, before a wait of the cleanup or of the first `until` entries of the main journal decided on the request.
+fn eligible<F: Flow>(turn: &Turn<FlowActor<F>>, request: &MessageId, until: usize) -> bool {
     let state = turn.state();
-    let closed = |entry: &JournalEntry| matches!(entry, JournalEntry::Wait { requests, outcome: Some(_), .. } if requests.contains(request));
     asked(state, request).is_some_and(|target| turn.message().from.as_ref() == Some(target))
         && !state.replies.iter().any(|r| r.request == *request)
-        && !state.journal.iter().chain(&state.cleanup).any(closed)
+        && !decided_on(&state.journal[..until], request)
+        && !decided_on(&state.cleanup, request)
 }
 
 /// Handles a `Reply` to an ended run, without flow code. A failed run that can still be retried keeps it, as a running
-/// one does (ADR 0113): its wait may come after the retry. Every other run ignores it, but gives a pool's grant back
-/// that it did not know of, as nobody will use it.
+/// one does (ADR 0113): its wait may come after the retry, also a second time, when the retry drops the closed one.
+/// Every other run ignores it, but gives a pool's grant back that it did not know of, as nobody will use it.
 async fn accept_ended<F: Flow>(turn: &mut Turn<FlowActor<F>>, request: MessageId, value: Value) -> HandlerResult {
     let state = turn.state();
     if !unwanted(state, &request) && state.retry_refusal(turn.self_address()).is_none() {
-        return if eligible(turn, &request) { keep_reply(turn, &request, value) } else { Ok(()) };
+        let kept = state.goes_back().unwrap_or(state.journal.len());
+        return if eligible(turn, &request, kept) { keep_reply(turn, &request, value) } else { Ok(()) };
     }
     if unwanted(state, &request) || !state.replies.iter().any(|r| r.request == request) {
         return pools::return_grant(turn, &value).await;
@@ -5287,7 +5468,7 @@ async fn accept<F: Flow>(
     if unwanted(turn.state(), &request) {
         return pools::return_grant(turn, &value).await;
     }
-    if !eligible(turn, &request) {
+    if !eligible(turn, &request, turn.state().journal.len()) {
         return Ok(());
     }
     keep_reply(turn, &request, value)?;
@@ -5321,7 +5502,7 @@ fn keep_reply<F: Flow>(turn: &mut Turn<FlowActor<F>>, request: &MessageId, value
     check_result(&value).map_err(|problem| {
         HandlerError::permanent(format!("the reply to request {request} cannot be kept: {problem}"))
     })?;
-    turn.state_mut().replies.push(FlowReply { request: request.clone(), value });
+    turn.state_mut().replies.push(FlowReply { request: request.clone(), value, retry: false });
     Ok(())
 }
 
@@ -5425,10 +5606,17 @@ fn listed(requests: &[&MessageId], mode: WaitMode) -> String {
 
 /// Buffers the create and the message of a new send or request entry with the turn's raw operations, so that they
 /// commit with the entry and the next continuation, or not at all. The message keeps the entry's id and the executing
-/// message's correlation id, and has the default retention and no retry policy unless a pool step sent it. A failed read of the registry keeps its
-/// typed error, so the failure's cause is `node` and the executing `Continue`'s policy retries it; a refusal is
-/// permanent.
-async fn apply<F: Flow>(turn: &mut Turn<FlowActor<F>>, entry: &JournalEntry, outbox: Outbox) -> HandlerResult {
+/// message's correlation id, and has the default retention and no retry policy unless a pool step sent it. A saved
+/// request that goes out `again` gets a message id of its own, as its first message had the entry's, and a `Retry`
+/// after it: the message starts a run that this create made anew, and the `Retry` one that is still there. A failed
+/// read of the registry keeps its typed error, so the failure's cause is `node` and the executing `Continue`'s policy
+/// retries it; a refusal is permanent.
+async fn apply<F: Flow>(
+    turn: &mut Turn<FlowActor<F>>,
+    entry: &JournalEntry,
+    outbox: Outbox,
+    again: bool,
+) -> HandlerResult {
     let JournalEntry::Send { id, to, message, create, .. } = entry else {
         unreachable!("only a send entry has an outbox");
     };
@@ -5449,10 +5637,15 @@ async fn apply<F: Flow>(turn: &mut Turn<FlowActor<F>>, entry: &JournalEntry, out
         _ => unreachable!("a send creates exactly when it has an initial state"),
     }
     let mut options = SendOptions::new();
-    options.id = Some(message.clone());
+    options.id = (!again).then(|| message.clone());
     options.retry = outbox.retry;
     options.correlation_id = turn.message().correlation_id.clone();
-    turn.send_raw(to, &outbox.message_type, outbox.payload, options).await.map_err(failed)?;
+    turn.send_raw(to, &outbox.message_type, outbox.payload, options.clone()).await.map_err(failed)?;
+    if again {
+        let retry = cicada::message::encode(&FlowMsg::Retry).map_err(HandlerError::permanent_from)?;
+        options.retry = Some(retry_policy());
+        turn.send_raw(to, &retry.message_type, retry.payload, options).await.map_err(failed)?;
+    }
     Ok(())
 }
 
@@ -5794,7 +5987,10 @@ mod state_tests {
         assert_eq!(serde_json::to_value(FlowMsg::Cancel).unwrap(), json!({"type": "Cancel"}));
 
         let state = accepted(running(vec![request("ask", "m1")], vec![reply("m1")]));
-        assert_eq!(state.replies, [FlowReply { request: MessageId::new("m1").unwrap(), value: Value::Null }]);
+        assert_eq!(
+            state.replies,
+            [FlowReply { request: MessageId::new("m1").unwrap(), value: Value::Null, retry: false }]
+        );
         refused(running(vec![request("ask", "m1")], vec![json!({"request": "m1"})]), "missing field `value`");
     }
 
@@ -6326,6 +6522,7 @@ mod send_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
+            Some(Latch::Again(entry, _)) => format!("again {}", entry.id()),
             Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
@@ -6632,6 +6829,32 @@ mod send_tests {
         assert_eq!(latched(&step), "new ask", "the first latch wins");
     }
 
+    /// A saved request that a retry sends again is built like a new one, with the route it had, and only for the target
+    /// it had.
+    #[test]
+    fn a_request_to_send_again_keeps_its_id_and_its_target() {
+        for (to, known) in [("jobs/j1", true), ("jobs/elsewhere", false)] {
+            let mut saved = saved_send("ask", true);
+            let JournalEntry::Send { to: before, .. } = &mut saved else { panic!() };
+            *before = ActorAddress::parse(to).unwrap();
+            let counters = Arc::new(Counters::default());
+            let mut step = execution(vec![saved]);
+            step.again.insert(MessageId::new("m-saved").unwrap());
+            assert!(request(&mut step, "ask", &counters).is_none(), "it suspends");
+            assert_eq!(counters.hits(), REQUEST_POINTS);
+            if let Some(Latch::Again(JournalEntry::Send { message, .. }, outbox)) = &step.latch {
+                assert!(known);
+                assert_eq!(message.as_str(), "m-saved");
+                assert_eq!(outbox.payload["reply"], json!({"run": "test.flow/k", "request": "m-saved"}));
+                assert_eq!(outbox.state, Some(json!({"size": 3})));
+            } else {
+                assert!(!known);
+                let why = "request `ask` went to jobs/elsewhere, which failed, and the code now names jobs/j1";
+                assert!(latched(&step).contains(why), "{}", latched(&step));
+            }
+        }
+    }
+
     /// Scenario: Request misuse and panic, of a caught panic.
     #[test]
     fn a_caught_panic_at_each_point_of_a_request_leaves_it_in_progress() {
@@ -6813,6 +7036,7 @@ mod sleep_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
+            Some(Latch::Again(entry, _)) => format!("again {}", entry.id()),
             Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
@@ -7027,6 +7251,7 @@ mod wait_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
+            Some(Latch::Again(entry, _)) => format!("again {}", entry.id()),
             Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
@@ -7348,6 +7573,7 @@ mod wait_timeout_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
+            Some(Latch::Again(entry, _)) => format!("again {}", entry.id()),
             Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
@@ -7740,6 +7966,7 @@ mod join_tests {
                 format!("close {index} {outcome:?} [{}]", selected.join(","))
             }
             Some(Latch::Parked) => "parked".to_owned(),
+            Some(Latch::Again(entry, _)) => format!("again {}", entry.id()),
             Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
@@ -8326,6 +8553,7 @@ mod cleanup_tests {
             Some(Latch::Permanent(reason)) => format!("permanent {reason}"),
             Some(Latch::Close(index, outcome, _)) => format!("close {index} {outcome:?}"),
             Some(Latch::Parked) => "parked".to_owned(),
+            Some(Latch::Again(entry, _)) => format!("again {}", entry.id()),
             Some(Latch::Waiting(_)) => "waiting".to_owned(),
             Some(Latch::Calls(called, _)) => format!("{} calls", called.len()),
             Some(Latch::Signal(index, _)) => format!("signal {index}"),

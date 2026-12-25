@@ -738,6 +738,87 @@ async fn replies_and_signals_from_before_the_retry_are_not_lost() {
     assert_eq!(retried(&test, &run).await, done("now"));
 }
 
+/// A retry that goes back over a wait for a signal keeps the signal: its sender does not send it again. The signals of
+/// a name are taken in the order they came, those that no wait took included.
+#[tokio::test(start_paused = true)]
+async fn a_signal_that_a_dropped_wait_took_is_there_for_the_retry() {
+    // The error in the flow's own words, and the error of the step passed on.
+    for end in [Op::Reword, Op::Rethrow] {
+        let world = World::broken(&["ship"]);
+        let test = node(&world).await;
+        let signal = |name: &str| Op::Signal(name.into());
+        let ops = [step("charge"), catch("ship"), signal("go"), signal("ok"), signal("go"), end, signal("go")];
+        let run = trip("r").start(test.system(), script(ops)).await.unwrap();
+        for (name, value) in [("go", "first"), ("ok", "fine"), ("go", "second"), ("go", "third")] {
+            run.signal(name, value).await.unwrap();
+        }
+        test.run_until_idle().await;
+        let before = state(&test, "r").await;
+        assert_eq!((before.status, before.failed_step.as_deref()), (FlowStatus::Failed, Some("ship")));
+        assert_eq!(ids(&before.journal), ["charge", "ship", "go", "ok", "go"]);
+        assert_eq!(before.signals.len(), 1, "the third");
+        world.fix();
+        world.called();
+        assert_eq!(retried(&test, &run).await, done("third"));
+        assert_eq!(world.called(), ["ship"]);
+        let after = state(&test, "r").await;
+        let taken = |entry: &JournalEntry| match entry {
+            JournalEntry::Signal { value, .. } => value.as_str().map(str::to_owned),
+            _ => None,
+        };
+        let taken: Vec<String> = after.journal.iter().filter_map(taken).collect();
+        assert_eq!((taken, after.signals.len()), (["first", "fine", "second", "third"].map(str::to_owned).to_vec(), 0));
+    }
+}
+
+/// A run keeps at most 100 signals, and a retry does not lose one: it is refused when it would have to.
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_would_keep_too_many_signals_is_refused() {
+    let world = World::broken(&["ship"]);
+    let test = node(&world).await;
+    let ops = [catch("ship"), Op::Signal("go".into()), Op::Signal("last".into()), Op::Reword];
+    let run = trip("r").start(test.system(), script(ops)).await.unwrap();
+    run.signal("go", "now").await.unwrap();
+    test.run_until_idle().await;
+    for n in 0..99 {
+        run.signal("spare", &n.to_string()).await.unwrap();
+    }
+    run.signal("last", "now").await.unwrap();
+    test.run_until_idle().await;
+    let ended = state(&test, "r").await;
+    assert_eq!((ended.status, ended.signals.len()), (FlowStatus::Failed, 99));
+    let why = "test.trip/r cannot be retried: it would keep 101 signals that no wait has taken, and the most is 100; \
+               start a new run under another key";
+    assert_eq!(run.retry().await.unwrap_err(), ActorApiError::Invalid(why.into()));
+    assert!(refused(&test, "r").await.contains(why));
+}
+
+/// A retry that goes back over the wait for a permit keeps the grant: the pool hears nothing of it, and the run gives
+/// the permit back once.
+#[tokio::test(start_paused = true)]
+async fn a_permit_that_a_dropped_wait_took_is_there_for_the_retry() {
+    let world = World::broken(&["ship"]);
+    let test = node(&world).await;
+    let id = || "permit".to_owned();
+    let ops = [Op::Permit(id()), catch("ship"), Op::Permitted(id()), Op::Reword, Op::Release(id())];
+    let run = failed(&test, script(ops)).await;
+    assert_eq!(ids(&state(&test, "r").await.journal), ["permit", "ship", "permit:wait"]);
+    let pool = async || test.state::<_, PermitsState>(&pool()).await;
+    let held = pool().await;
+    assert_eq!((held.holders.len(), held.waiting.len()), (1, 0));
+
+    // It fails again: the grant goes through as many retries as it takes.
+    run.retry().await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(pool().await, held, "the same grant, and nobody waits");
+    world.fix();
+    world.called();
+    assert!(matches!(retried(&test, &run).await, FlowOutcome::FlowDone { .. }));
+    assert_eq!(world.called(), ["ship"]);
+    let after = pool().await;
+    assert_eq!((after.holders.len(), after.waiting.len()), (0, 0), "given back");
+}
+
 /// A grant that comes to a failed run waits for the retry when there can be one, and goes back to the pool otherwise.
 #[tokio::test(start_paused = true)]
 async fn a_late_grant_is_kept_for_a_retry_or_goes_back() {

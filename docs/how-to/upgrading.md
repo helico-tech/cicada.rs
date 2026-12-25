@@ -422,15 +422,17 @@ message of `e` and those of its causes, joined by `: `. Look at code that compar
 
 **Every flow's contract changes once, in a rolling upgrade.** `cicada_actors::flow::FLOW_VERSION` goes from 2 to 3, as
 the journal gains the failed step, the signal and the `onCancel` of a request, the state `tries`, `signals`,
-`mainFailed`, `failedStep` and `retries`, and the flow the messages `Signal` and `Retry`. The first new node replaces
+`mainFailed`, `failedStep` and `retries`, a kept reply `retry`, and the flow the messages `Signal` and `Retry`. The first new node replaces
 each flow type's registration, and nodes of 0.40.2 then claim no more turns of the type; you raise no `VERSION`. Runs
 saved since 0.17 replay as they are, also those between two attempts of a step. Record the contract snapshots of your
 flows again with `CICADA_UPDATE_CONTRACTS=true`: they show `"baseVersion": 3`, `stepFailed`, `onCancel`, `tries`,
-`Signal` and `Retry`. A `match` or a literal of `JournalEntry::Send` that names every field needs `on_cancel`.
+`Signal` and `Retry`. A `match` or a literal of `JournalEntry::Send` that names every field needs `on_cancel`, and one of `FlowReply`
+`retry: false`.
 
 **A failed run can be retried**, also one that failed before the upgrade ([retry a failed
 run](../guide/actors.md#retry-a-failed-run)). An actor that started the run then gets a second outcome for it, so code
-that takes a run's first outcome as its last must accept another. A run from before 0.41.0 whose reason starts with
+that takes a run's first outcome as its last must accept another. A run that failed because a run it had requested
+failed runs that one again too, so retry the caller only. A run from before 0.41.0 whose reason starts with
 `cleanup: ` refuses the retry, as nothing tells whether it was cancelled.
 
 **`FlowRun::start` returns a handle, and the actor API is two traits.** Three edits in Rust:

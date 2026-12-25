@@ -134,10 +134,14 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// [`FlowMsg::Retry`] and returns once that is queued; [`Self::result`] then awaits the new end. What worked before
     /// the failed step is not repeated, and the step gets the idempotency key it had.
     ///
+    /// When the run failed because a run it had requested failed ([`Step::request_flow`](super::Step::request_flow)),
+    /// that one goes on where it failed too, and so on down the tree. One that cannot be retried ends the run with a
+    /// reason that names it.
+    ///
     /// It reads the run first. [`ActorApiError::Invalid`] with the reason, and nothing sent, for a run that has not
-    /// failed, for a cancelled run whose cleanup failed, for a run that saved anything but a failed step after the step
-    /// whose error it passed on, and for one whose cleanup saved any entry, as those may have undone earlier steps:
-    /// start a new run under another key. When somebody else retried the run in between, the message is refused,
+    /// failed, for a cancelled run whose cleanup failed, for a run that saved anything but a failed step or a wait
+    /// after the step whose error it passed on, and for one whose cleanup saved any entry, as those may have undone
+    /// earlier steps: start a new run under another key. When somebody else retried the run in between, the message is refused,
     /// and the result is the end of their retry.
     ///
     /// ```

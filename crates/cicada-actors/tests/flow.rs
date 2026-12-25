@@ -3015,7 +3015,7 @@ fn open_wait(id: &str, requests: &[&str], mode: WaitMode, until: Option<&str>) -
 }
 
 fn kept(request: &str, value: Value) -> FlowReply {
-    FlowReply { request: MessageId::new(request).unwrap(), value }
+    FlowReply { request: MessageId::new(request).unwrap(), value, retry: false }
 }
 
 /// The message id of the request `id` of the journal of `key`.
@@ -4274,7 +4274,7 @@ async fn partial_replies_keep_the_deadline_and_the_last_one_closes_the_join_in_r
 
 /// A kept reply to `request`.
 fn kept_reply(request: &MessageId, value: Value) -> FlowReply {
-    FlowReply { request: request.clone(), value }
+    FlowReply { request: request.clone(), value, retry: false }
 }
 
 /// Scenario: Parked or unrelated reply, of a parked join. A partial reply to an untimed join keeps `armed` null and

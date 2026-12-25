@@ -93,6 +93,12 @@ moves: a correction is a new version.
   cancelled, when its cleanup saved something, or when it saved something after the failed step and then passed that
   step's error on. Without a failed step to go back to, the retry runs the code again over the saved steps. An actor
   that started the run gets its outcome a second time ([retry a failed run](docs/guide/actors.md#retry-a-failed-run)).
+- `cicada-actors` — `run.retry()` on a flow run that failed because a child run failed reaches that child: it goes on at
+  the step that failed, and then the parent goes on. A child of a child too. When the child cannot be retried, the
+  parent's failure names it and says why. A child that was deleted starts again from the same input
+  ([retry a run whose child failed](docs/guide/actors.md#retry-a-run-whose-child-failed)).
+- `cicada-actors` — A retry also goes back over waits that ended after the failed step. The signals and replies that
+  they took stay, so nobody has to send them again.
 - `cicada-actors` — A flow run that fails logs a warning with the run, the step and the reason, after the one of the
   step's last attempt.
 - `cicada-actors` — An ended flow run that cannot be retried gives back the permit or place that a pool grants it late,
@@ -212,7 +218,8 @@ moves: a correction is a new version.
   nodes claim no turns of flows; saved runs replay. Record your contract snapshots again with
   `CICADA_UPDATE_CONTRACTS=true`, and add arms for `JournalEntry::StepFailed`, `JournalEntry::Signal`, `FlowMsg::Signal`
   and `FlowMsg::Retry` to an exhaustive `match`. A struct literal of `FlowState` needs the new fields `tries`,
-  `signals`, `main_failed`, `failed_step` and `retries`: end it with `..FlowState::new(input)`. See
+  `signals`, `main_failed`, `failed_step` and `retries`: end it with `..FlowState::new(input)`. One of `FlowReply` needs
+  `retry: false`. See
   [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 - **BREAKING** `cicada-actors` — `FlowRun::start` returns a `FlowHandle` instead of a `bool`. Where you used the `bool`,
   add `.created()`.

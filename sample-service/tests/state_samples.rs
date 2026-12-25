@@ -176,7 +176,7 @@ fn flow_onboarding() {
             at: None,
         },
     ]);
-    replied.replies.push(FlowReply { request, value: json!(null) });
+    replied.replies.push(FlowReply { request, value: json!(null), retry: false });
     record_state_sample(&dir, "sent-and-replied", &replied);
     // The ends of 0.27.0 (ADR 0080): a done run with the workspace id as its output, and a failed run with its reason.
     let mut done = sleeping.clone();
