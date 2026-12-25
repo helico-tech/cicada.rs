@@ -29,8 +29,8 @@ use crate::watch::{FailureCause, IntoWatchTarget, WatchChange, WatchTarget};
 /// The result of a handler.
 pub type HandlerResult = Result<(), HandlerError>;
 
-/// A handler failure: an ordinary failure (retried under the message's retry policy) or a permanent one (the
-/// receiver's veto: the message ends `failed` at once, whatever its retry policy).
+/// A handler failure: an ordinary failure (retried under the retry policy of the message, or else of the actor's type)
+/// or a permanent one (the receiver's veto: the message ends `failed` at once, whatever its retry policy).
 ///
 /// Any error converts into an ordinary failure with `?`. Build a permanent one with [`HandlerError::permanent`]
 /// (or [`Turn::fail`]): `return Err(turn.fail("declined"))`.
@@ -215,7 +215,8 @@ pub struct SendOptions {
     /// Headers passed through unchanged. An observer may add headers to a turn's sends (trace context); a header set
     /// here wins over one of the same name from an observer.
     pub headers: BTreeMap<String, String>,
-    /// The new message's retry policy; `None`: a failed handler run of it ends it `failed`.
+    /// The new message's retry policy; `None`: that of the receiving type ([`Actor::retry`]), which runs a message once
+    /// unless the type says otherwise.
     pub retry: Option<RetryPolicy>,
     /// How long the new message's record is kept once it finished; `None` for the store default.
     pub retention: Option<Retention>,
@@ -254,7 +255,7 @@ impl SendOptions {
         self
     }
 
-    /// Sets the retry policy.
+    /// Sets the retry policy. It wins over the one of the receiving type; [`RetryPolicy::none`] is no retry.
     pub fn retry(mut self, policy: RetryPolicy) -> Self {
         self.retry = Some(policy);
         self

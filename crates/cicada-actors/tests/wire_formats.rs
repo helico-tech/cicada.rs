@@ -238,11 +238,12 @@ fn a_changed_reference_at_the_same_version_fails_with_update_and_stays() {
 }
 
 /// The ready-made actors have version 1 and base version 0, and both pools version 2, for `Withdraw` (ADR 0111).
+/// The scheduler has version 2 too, for `clearRetry` (ADR 0119).
 #[test]
-fn the_ready_made_actors_have_version_1_and_the_pools_version_2() {
+fn the_ready_made_actors_have_version_1_and_the_pools_and_the_scheduler_version_2() {
     for contract in the_thirteen_contracts() {
         let name = contract.type_name().as_str();
-        let version = if matches!(name, "cicada.permits" | "cicada.placement") { 2 } else { 1 };
+        let version = if matches!(name, "cicada.permits" | "cicada.placement" | "cicada.scheduler") { 2 } else { 1 };
         assert_eq!((contract.version(), contract.base_version()), (version, 0), "{name}");
     }
 }
@@ -362,7 +363,7 @@ fn the_messages_are_written_in_camel_case_and_pass_their_samples() {
         (SchedulerMsg::Run { slot: Some(slot) }, json!({"type": "Run", "slot": "2026-11-13T02:00:00Z"})),
         (SchedulerMsg::Tick { slot }, json!({"type": "Tick", "slot": "2026-11-13T02:00:00Z"})),
         (
-            SchedulerMsg::Update { schedule: None, target: None, message: None, retry: None },
+            SchedulerMsg::Update { schedule: None, target: None, message: None, retry: None, clear_retry: false },
             json!({"type": "Update", "schedule": null, "target": null, "message": null, "retry": null}),
         ),
         (
@@ -371,6 +372,7 @@ fn the_messages_are_written_in_camel_case_and_pass_their_samples() {
                 target: Some(addr(&worker("b"))),
                 message: Some(StoredMessage::for_ref(&worker("b"), WorkerMsg::Note { text: "hi".into() }).unwrap()),
                 retry: Some(policy),
+                clear_retry: false,
             },
             json!({
                 "type": "Update",
@@ -381,7 +383,10 @@ fn the_messages_are_written_in_camel_case_and_pass_their_samples() {
             }),
         ),
     ];
-    for (message, written) in scheduler {
+    let clear = SchedulerMsg::Update { schedule: None, target: None, message: None, retry: None, clear_retry: true };
+    let written = json!({"type": "Update", "schedule": null, "target": null, "message": null, "retry": null,
+        "clearRetry": true});
+    for (message, written) in scheduler.into_iter().chain([(clear, written)]) {
         assert_eq!(json_of(&message), written);
         assert_message_sample::<SchedulerMsg>(&written);
     }

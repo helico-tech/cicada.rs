@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::address::{ActorAddress, ActorRef, RefBinding, TypeName};
 use crate::contract::Contract;
 use crate::message::{self, FamilyInfo};
+use crate::retry::RetryPolicy;
 use crate::runtime::effects::EffectBuffer;
 use crate::runtime::limits;
 use crate::runtime::resolver::TypeResolver;
@@ -120,8 +121,29 @@ pub trait Actor: Send + Sync + Sized + 'static {
         None
     }
 
+    /// The retry policy of a message that carries none of its own (ADR 0119): the author of a handler knows whether it
+    /// is safe to run again. By default [`RetryPolicy::none`]: such a message runs once.
+    ///
+    /// ```ignore
+    /// fn retry() -> RetryPolicy {
+    ///     RetryPolicy::exponential(5, Duration::from_secs(1), Duration::from_secs(60))
+    /// }
+    /// ```
+    ///
+    /// A policy the sender attached ([`SendOptions::retry`](crate::SendOptions::retry)) wins, also
+    /// [`RetryPolicy::none`]. The policy covers every other message: of a node, a turn or HTTP, a `Failed` or `Stopped`
+    /// notification, and the copy of an operator's retry. It is not stored with the message, so
+    /// [`turn.message().retry`](crate::store::Message::retry) stays `None`.
+    ///
+    /// It is read when the type is hosted, and the code that ran a handler decides with its own. It is no part of the
+    /// contract: a change needs no higher [`Self::VERSION`] and holds for messages that already wait.
+    fn retry() -> RetryPolicy {
+        RetryPolicy::none()
+    }
+
     /// Handles one message. Everything the handler does through `turn` is buffered and committed atomically when it
-    /// returns `Ok`; an `Err` discards it and fails the message (retried under its retry policy unless permanent).
+    /// returns `Ok`; an `Err` discards it and fails the message, which is retried under its retry policy or the type's
+    /// ([`Self::retry`]) unless the error is permanent.
     fn handle(
         &self,
         turn: &mut Turn<Self>,
@@ -195,6 +217,7 @@ pub(crate) trait HostedActor: Send + Sync {
     fn type_name(&self) -> Option<&TypeName>;
     fn contract(&self) -> Option<&Arc<Contract>>;
     fn max_turn(&self) -> Option<Duration>;
+    fn retry(&self) -> RetryPolicy;
     fn check_state(&self, state: &Value) -> Result<(), String>;
     fn check_payload(&self, message_type: &str, payload: &Value) -> Result<(), String>;
     fn address_problem(&self, address: &ActorAddress) -> Option<String>;
@@ -281,6 +304,10 @@ impl<A: Actor> HostedActor for Hosted<A> {
 
     fn max_turn(&self) -> Option<Duration> {
         A::MAX_TURN
+    }
+
+    fn retry(&self) -> RetryPolicy {
+        A::retry()
     }
 
     fn check_state(&self, state: &Value) -> Result<(), String> {

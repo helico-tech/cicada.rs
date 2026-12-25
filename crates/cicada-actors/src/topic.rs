@@ -38,7 +38,8 @@ pub enum TopicMsg {
     Subscribe {
         /// The subscriber.
         subscriber: ActorAddress,
-        /// The retry policy of each delivery to it; absent: none, so a failed turn of a delivery ends it `failed`.
+        /// The retry policy of each delivery to it; absent: that of its actor type, one attempt unless it says
+        /// otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<RetryPolicy>,
     },
@@ -69,7 +70,8 @@ pub enum TopicMsg {
 }
 
 impl TopicMsg {
-    /// A `Subscribe` of `subscriber` without a retry policy: a failed turn of a delivery ends it `failed`.
+    /// A `Subscribe` of `subscriber` without a retry policy: a delivery follows the policy of its actor type
+    /// ([`Actor::retry`]), one attempt unless it says otherwise.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -138,7 +140,7 @@ pub struct TopicState {
     /// The subscribers.
     #[serde(default)]
     pub subscribers: Vec<ActorAddress>,
-    /// The retry policy of each subscriber that has one, at most one entry per subscriber; absent: none.
+    /// The retry policy of each subscriber that gave one, at most one entry per subscriber.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retries: Vec<SubscriberRetry>,
 }
@@ -182,8 +184,9 @@ pub struct SubscriberRetry {
 /// tried again.
 ///
 /// A subscriber may give a retry policy in its `Subscribe`; each delivery to it is sent with that policy, read when the
-/// delivery runs, so its failed turns are tried again before the message ends `failed`. Without one, a failed turn ends
-/// the message `failed` at once. A retried turn runs later, so later deliveries can overtake it at the subscriber.
+/// delivery runs, so its failed turns are tried again before the message ends `failed`. Without one, the policy of
+/// the subscriber's type ([`Actor::retry`]) counts, one attempt unless it says otherwise. A retried turn runs later, so
+/// later deliveries can overtake it at the subscriber.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TopicActor;
 

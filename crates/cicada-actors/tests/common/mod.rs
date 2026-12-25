@@ -193,7 +193,7 @@ pub async fn fail_next_turn<R: ActorRef>(test: &TestActors, cause: FailureCause,
     let leased = system.lease_turns(&owner, &BTreeMap::from([(name, hash)]), 1).await.unwrap();
     let LeaseTurnsResult::Leased(mut turns) = leased else { panic!("{leased:?}") };
     let turn = turns.pop().expect("a due turn");
-    let report = TurnReport::Failed(TurnFailure { cause, retryable, reason: "injected".into() });
+    let report = TurnReport::Failed(TurnFailure { cause, retryable, reason: "injected".into(), default_retry: None });
     let completed = system.complete_turn(&turn.actor, turn.epoch, &turn.message.id, report).await.unwrap();
     assert!(matches!(completed, CompleteTurnResult::Completed(_)), "{completed:?}");
     turn.message

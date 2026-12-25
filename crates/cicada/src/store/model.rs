@@ -367,7 +367,7 @@ pub struct Message {
     pub seq: i64,
     /// Number of times the message has been claimed; 0 while it was never claimed.
     pub attempt: u32,
-    /// Number of failed handler runs that were retried under the message's `retry` policy.
+    /// Number of failed handler runs that were retried, under the message's `retry` policy or its type's.
     pub failures: u32,
     /// Number of claims of the message that were lost: another claim took their place although their turn neither
     /// committed nor gave the lease back (its node died, its lease ran out, or its commit could not get through). The
@@ -375,7 +375,8 @@ pub struct Message {
     pub lost_claims: u32,
     /// The error of the most recent failed run that was retried.
     pub last_error: Option<String>,
-    /// The retry policy its sender attached, or `None` (no retry).
+    /// The retry policy its sender attached, or `None`: the message follows its actor type's
+    /// ([`Actor::retry`](crate::Actor::retry)), which is no retry unless the type says otherwise.
     pub retry: Option<RetryPolicy>,
     /// The id of the message whose turn sent this one, or of the original message in an operator retry.
     /// For a `Stopped` notice, it is the id of the message handled by the turn that stopped or deleted the actor,
@@ -471,7 +472,7 @@ pub struct OutgoingMessage {
     pub correlation_id: Option<String>,
     /// Headers passed through, such as those an observer adds.
     pub headers: BTreeMap<String, String>,
-    /// The sender's retry policy.
+    /// The sender's retry policy; `None`: the message follows its actor type's.
     pub retry: Option<RetryPolicy>,
     /// The cause to record in [`Message::caused_by`]. The runtime sets it for turn sends and operator retries,
     /// and the store sets it for notices caused by a turn.
@@ -577,9 +578,9 @@ pub enum TurnOutcome {
     Failed(String),
     /// An operator stopped the running turn: outcome `cancelled`, no effects, no retry.
     Cancelled,
-    /// The handler failed and the dispatcher retries the message under its retry policy: the *same* message goes back
-    /// to pending, due at `delivery` resolved against store time, with a new `seq`, `failures` + 1 and `lastError` =
-    /// `error`. It gets no outcome.
+    /// The handler failed and the dispatcher retries the message under its retry policy or its type's: the *same*
+    /// message goes back to pending, due at `delivery` resolved against store time, with a new `seq`, `failures` + 1
+    /// and `lastError` = `error`. It gets no outcome.
     Rescheduled {
         /// When the retry is due.
         delivery: Delivery,

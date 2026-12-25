@@ -346,6 +346,22 @@ actor that does not exist, and a server of 0.40 refuses a worker that registers 
 1. Upgrade every node, with your types as they are.
 2. Add `create_on_send` (`createOnSend` in TypeScript) to a type, raise its `VERSION`, and start that code.
 
+**Give a type a retry policy only once every server runs 0.41.0.** With
+[`fn retry()`](../guide/core.md#retry), or `retry` in TypeScript, a worker over HTTP sends the policy with a failed turn.
+A server of 0.40 refuses that report: the message waits until the lease runs out, runs again, and fails at the
+[claim limit](../guide/core.md#claim-limit). A type without a policy is not affected, and nor is one that only your
+nodes host.
+
+**The scheduler has a new contract, version 2** (`cicada.scheduler`): an `Update` can take the retry policy away with
+`clear_retry`. The first new node replaces the registration, and nodes of 0.40 then claim no turns of schedulers; saved
+schedulers stay as they are. Add `clear_retry: false` where your code builds a `SchedulerMsg::Update`. `ensure` with a
+state without `retry` sends `clear_retry: true`, so upgrade the nodes before a client that calls it: a node of 0.40
+ignores the field and keeps the old policy. `ensure` of 0.40 stored a policy of one run at its second call, which the
+next `ensure` of 0.41 takes away.
+
+**`TurnFailure` has the field `default_retry`.** Only code that builds one by hand changes, such as a `TurnSource` of your
+own or a test: add `default_retry: None`. It is no longer `Eq`; compare with `==` as before.
+
 **The door's settings move to a catalog section of their own, `door`.** This breaks every agent catalog with an `llm`
 section. Move three keys, in the change that brings the new nodes; a node of 0.41.0 that finds one of them under `llm`
 does not load the catalog, and its error says where they went:

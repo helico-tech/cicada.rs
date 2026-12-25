@@ -126,7 +126,7 @@
               "type": "null"
             }
           ],
-          "description": "The retry policy of the message at the target; none: one attempt. A retry there does not pass the debouncer\nagain."
+          "description": "The retry policy of the message at the target; none: that of the target's type, one attempt unless it says\notherwise. A retry there does not pass the debouncer again."
         },
         "to": {
           "description": "The target.",
@@ -233,7 +233,7 @@
                 "type": "null"
               }
             ],
-            "description": "The retry policy of the message at the target; none: one attempt."
+            "description": "The retry policy of the message at the target; none: that of the target's type, one attempt unless it says\notherwise."
           },
           "to": {
             "description": "The target.",

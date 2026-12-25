@@ -40,8 +40,8 @@ pub enum RateLimiterMsg {
         to: ActorAddress,
         /// The message for the target.
         message: StoredMessage,
-        /// The retry policy of the message at the target; none: one attempt. A retry there does not pass the limiter
-        /// again.
+        /// The retry policy of the message at the target; none: that of the target's type, one attempt unless it says
+        /// otherwise. A retry there does not pass the limiter again.
         #[serde(default)]
         retry: Option<RetryPolicy>,
     },

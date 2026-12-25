@@ -321,7 +321,7 @@
               "type": "null"
             }
           ],
-          "description": "The retry policy of each delivery to it; absent: none, so a failed turn of a delivery ends it `failed`."
+          "description": "The retry policy of each delivery to it; absent: that of its actor type, one attempt unless it says\notherwise."
         },
         "subscriber": {
           "description": "The subscriber.",
@@ -461,7 +461,7 @@
     "description": "The state of a [`Topic`]: its subscribers, in the order they subscribed, each once, and the retry policy of each\nthat has one.",
     "properties": {
       "retries": {
-        "description": "The retry policy of each subscriber that has one, at most one entry per subscriber; absent: none.",
+        "description": "The retry policy of each subscriber that gave one, at most one entry per subscriber.",
         "items": {
           "$ref": "#/$defs/SubscriberRetry"
         },

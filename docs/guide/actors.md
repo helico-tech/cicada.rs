@@ -199,10 +199,10 @@ Deliveries carry the publication’s correlation id. Per-subscriber publication 
 at the subscriber, is retried: later deliveries can overtake it.
 
 A subscriber whose handler calls something flaky, such as an outside API or a disk that can fill, subscribes with
-`TopicMsg::subscribe_with_retry(subscriber, policy)`. Each delivery to it is sent with that policy, read
-when the delivery runs, so a failed turn is tried again before the message fails into dead letters. Without a policy,
-a failed turn fails the message at once. Subscribing again keeps the subscriber's place and replaces its policy
-(`subscribe` removes it); unsubscribing removes it.
+`TopicMsg::subscribe_with_retry(subscriber, policy)`. Each delivery to it is sent with that policy, read when the
+delivery runs, so a failed turn is tried again before the message fails into dead letters. Without a policy, the [one of
+the subscriber's type](core.md#retry) counts, which is no retry unless the type says otherwise. Subscribing again keeps
+the subscriber's place and replaces its policy (`subscribe` removes it); unsubscribing removes it.
 
 A missing instance rejects its delivery and the topic drops that subscriber after the failure notification, also one
 that was in the `TopicState` the topic was created with.
@@ -217,8 +217,10 @@ Build `SchedulerState::new(schedule, &target, message)` and call `Scheduler::nam
 start-up code. It creates the scheduler, or sends an existing one an `Update` with the state's schedule,
 target, message and retry policy, then sends `SchedulerMsg::Start`. It is safe at every boot, and a changed
 configuration takes effect. Of an existing scheduler only that configuration changes: its counts stay, and the state's
-`next_run`, `armed_tick`, `runs` and `last_run` are ignored. A state without `retry` turns an old retry policy off.
-`ensure` sends its `Start` without a correlation id, so after each boot the deliveries carry none.
+`next_run`, `armed_tick`, `runs` and `last_run` are ignored. A state without `retry` takes an old retry policy away: the
+deliveries then follow the one of the [target's type](core.md#retry). `state.retry = Some(RetryPolicy::none())` asks for
+one run, whatever the type says. `ensure` sends its `Start` without a correlation id, so after each boot the deliveries
+carry none.
 [The rustdoc of `Scheduler::ensure`](../../crates/cicada-actors/src/scheduler.rs) shows the call.
 A slot takes two turns: `Tick` arms the next tick and queues `Run`; `Run` forwards the currently configured message.
 
@@ -226,7 +228,7 @@ A slot takes two turns: `Tick` arms the next tick and queues `Run`; `Run` forwar
 | --- | --- |
 | `Start` | Start or repair the tick chain; safe to repeat; a slot already due still delivers, unless its tick waits for a retry or was moved with a deliver-now |
 | `Run` | Deliver now, even before Start, without moving the tick |
-| `Update` | Replace supplied schedule/target/message/retry fields; a changed schedule rearms the tick, after a slot already due |
+| `Update` | Replace supplied schedule/target/message/retry fields; `clear_retry` takes the retry policy away; a changed schedule rearms the tick, after a slot already due |
 
 ```mermaid
 sequenceDiagram
@@ -243,10 +245,11 @@ sequenceDiagram
 ```
 
 Here the configured target message is `WorkerMsg::Note`, as in [the scheduler tests](../../crates/cicada-actors/tests/scheduler.rs).
-Set `state.retry` for failures at the target. Scheduled deliveries carry `cicada-slot` in UTC to the second;
-a manual `Run` has no slot. A target reads it with `Scheduler::slot(turn.message())`: the slot of a
-scheduled delivery, or `None` for a manual `Run` and for a header in any form but the one the scheduler writes
-(`2026-11-13T02:00:00Z`; an offset, a fraction, an unpadded form or a leap second gives `None`). `SLOT_HEADER` names the
+Without `state.retry`, a failure at the target follows the [retry policy of its type](core.md#retry). Scheduled
+deliveries carry `cicada-slot` in UTC to the second; a manual `Run` has no slot. A target reads it with
+`Scheduler::slot(turn.message())`: the slot of a scheduled delivery, or `None` for a manual `Run` and for a header in
+any form but the one the scheduler writes (`2026-11-13T02:00:00Z`; an offset, a fraction, an unpadded form or a leap
+second gives `None`). `SLOT_HEADER` names the
 header for code that reads it by hand. Key work by the slot, so a delivery that runs twice does the work once. It
 reads only the header, not the sender, so a relay or a test may set it, and a `CopyHeaders` observer that names
 `cicada-slot` carries it to the messages the target sends.
@@ -1361,7 +1364,7 @@ create](#find-or-create-in-another-system).
 | Ids and size | Unique ids shared by steps, sleeps, sends, requests, waits and signals; only signals may repeat a name; 1–100 chars of `A-Za-z0-9._~-:`, at most 1000 entries |
 | Recovery | Public Continue rearms a running or cancelling run in its active phase; never restarts a done, cancelled or failed run. A failed run goes on with a [retry](#retry-a-failed-run) |
 | Completion | Done, cancelled and failed runs refuse a `Signal` and ignore all other flow messages, except that a failed run can be [retried](#retry-a-failed-run) and keeps replies for that, a run started with a reply route sends its outcome once per end, a due `Remove` removes the run, and a pool's grant that the run has no use for goes back to the pool; cancelling runs ignore Cancel. Progress, the output of a done run and the reason of a failed run stay until deletion, or until the flow's [keep](#removing-ended-runs) passed |
-| Send delivery | One enqueue per committed entry; the target's execution is at least once, with no retry policy but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
+| Send delivery | One enqueue per committed entry; the target's execution is at least once, with the [retry policy of its type](core.md#retry) but for the steps of a [permit](#permit-pool) or a [place](#placement-pool) |
 | Waiting | Single waits or joins of up to 100 requests, for all replies or the first; optional saved deadlines, stable committed outcomes. [Signals](#signals-waiting-for-a-person) for a value from outside |
 | Available | Steps, [parallel calls](#calls-side-by-side) of up to 100, sleeps, sends, requests, waits, joins, signals, cancellation and its cleanup |
 
@@ -1791,8 +1794,9 @@ permanently at the commit, also when the target exists, and the journal does not
 and checks nothing.
 
 Enqueueing is not target success. The message is due now, uses the executing Continue's correlation id and has **no
-retry policy**; only the steps that take and give back a permit or a place set one. Target failure leaves flow progress
-intact; design business-failure reporting and recovery explicitly.
+retry policy** of its own, so that of the [target's type](core.md#retry) counts; only the steps that take and give back
+a permit or a place set one. Target failure leaves flow progress intact; design business-failure reporting and recovery
+explicitly.
 
 | Problem | Outcome |
 | --- | --- |
@@ -1847,8 +1851,8 @@ decided.reply.send(turn, &Decision { approved, by }).await?;
 
 The route is `{run, request}`: run address and request message id, with the same wire form for every `T`.
 The request/create/entry/Continue commit together; replay returns the saved request without calling its builder.
-The reply commits with the target's turn, is due now, carries that turn's correlation id and has no retry policy.
-`reply.send` rejects encoding errors, NUL and values deeper than 61 levels with `TurnError::Invalid`.
+The reply commits with the target's turn, is due now, carries that turn's correlation id and has no retry policy of
+its own. `reply.send` rejects encoding errors, NUL and values deeper than 61 levels with `TurnError::Invalid`.
 
 For a port that serves actors as well as flows, declare `reply: ReplyRoute<T>` in its request. A flow's
 request builder puts `r.into()` in that field, and `step.wait` returns `T`; an actor puts

@@ -24,6 +24,12 @@ moves: a correction is a new version.
   type that is registered already it is a changed contract: upgrade every node to this version first, then raise
   `VERSION` ([create an actor](docs/guide/core.md#create-an-actor),
   [ADR 0118](docs/adr/0118-a-message-can-create-its-actor.md)).
+- `cicada`, `typescript/` — An actor type can have a retry policy, for each message whose sender gave none. Add
+  `fn retry() -> RetryPolicy { RetryPolicy::exponential(5, Duration::from_secs(1), Duration::from_secs(60)) }` to its
+  `impl Actor`, or `retry: { maxAttempts: 5, backoff: { … } }` to its `defineActor`. A policy of the sender wins, also
+  `RetryPolicy::none()`. It is not part of the contract, so it needs no new `VERSION`. A type without one runs such a
+  message once, as before. With workers over HTTP, upgrade every server first ([retry](docs/guide/core.md#retry),
+  [ADR 0119](docs/adr/0119-a-type-has-a-retry-policy.md)).
 - `cicada-containers` — Run a container in one call. Host `ContainerActor::generic(DockerRuntime::new(), settings)`,
   then write `step.container("scan", Run::image("alpine:3").cmd(["echo", "hello"])).await?` in a flow, or
   `Containers::new(&system).run(run).await?` in host code. Both wait for the end and return it, and the container is
@@ -162,6 +168,13 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada-actors` — `SchedulerMsg::Update` has the new field `clear_retry`, and `cicada.scheduler` a new
+  contract, version 2. Add `clear_retry: false` where you build an `Update` by hand. `Scheduler::ensure` with a state
+  without `retry` now takes an old policy away, so the deliveries follow the retry policy of the target's type; before,
+  it asked for one run. For one run, set `state.retry = Some(RetryPolicy::none())`.
+- **BREAKING** `cicada` — `TurnFailure` and `api::leases::TurnReportView::Failed` have the new field `default_retry`. Add
+  `default_retry: None` where you build one by hand, in a `TurnSource` of your own or a test, and `..` where you take one
+  apart. `TurnFailure` is `PartialEq` but no longer `Eq`.
 - **BREAKING** `cicada` — `api::TypeView` and `api::RegisterTypeRequest` have the new field `create_on_send`. Add
   `create_on_send: None` to a literal of either.
 - **BREAKING** `cicada` — `TurnSource::list_types` returns a `SourceTypes`. In a source of your own, return

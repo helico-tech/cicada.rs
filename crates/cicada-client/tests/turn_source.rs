@@ -273,11 +273,21 @@ async fn results_decode_strictly_with_extra_envelope_fields_ignored() {
     );
     let rejected = json!({"result": "rejected", "failure": {"cause": "commit", "retryable": false, "reason": "r"}});
     server.then(Script::Reply(200, rejected.to_string()));
-    let report = TurnReport::Failed(TurnFailure { cause: FailureCause::Handler, retryable: true, reason: "x".into() });
+    let report = TurnReport::Failed(TurnFailure {
+        cause: FailureCause::Handler,
+        retryable: true,
+        reason: "x".into(),
+        default_retry: None,
+    });
     let result = client.complete_turn(&actor(), 7, &MessageId::new("m").unwrap(), report).await.unwrap();
     assert_eq!(
         result,
-        CompleteTurnResult::Rejected(TurnFailure { cause: FailureCause::Commit, retryable: false, reason: "r".into() })
+        CompleteTurnResult::Rejected(TurnFailure {
+            cause: FailureCause::Commit,
+            retryable: false,
+            reason: "r".into(),
+            default_retry: None
+        })
     );
     let (path, body) = server.requests().pop().unwrap();
     assert_eq!(path, "POST /leases/complete");

@@ -233,13 +233,18 @@ pub enum TurnReportView via TurnReportViewWire = "TurnReportView" {
     },
     /// The handler failed, or the turn failed around it; no effects. Only `handler`, `node` and `timeout` may be
     /// retryable, and `claim-limit` cannot be reported.
+    #[serde(rename_all = "camelCase")]
     Failed {
         /// Why the message fails.
         cause: FailureCause,
-        /// True when the message's own retry policy may reschedule it.
+        /// True when a retry policy, the message's own or `defaultRetry`, may reschedule it.
         retryable: bool,
         /// The reason it is recorded with.
         reason: String,
+        /// Optional retry policy of the actor's type, which a message without a policy of its own follows; absent or
+        /// null: such a message is not retried. Ignored when the failure is not retryable.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "policy")]
+        default_retry: Option<RetryPolicy>,
     },
     /// An operator's cancel request came before the handler ended; no effects.
     Cancelled {},
@@ -496,7 +501,7 @@ pub struct TurnMessageView via TurnMessageViewWire = "TurnMessageView" {
     #[serde(deserialize_with = "nullable")]
     #[schemars(with = "Nullable<String>")]
     pub last_error: Option<String>,
-    /// The retry policy, or null.
+    /// The retry policy the sender attached, or null: the message follows the policy of its actor's type.
     #[serde(deserialize_with = "policy")]
     #[schemars(with = "Nullable<RetryPolicy>")]
     pub retry: Option<RetryPolicy>,
@@ -573,7 +578,7 @@ record! {
 pub struct TurnFailureView via TurnFailureViewWire = "TurnFailureView" {
     /// Why the message fails.
     pub cause: FailureCause,
-    /// True when the message's retry policy may reschedule it.
+    /// True when a retry policy may reschedule it.
     pub retryable: bool,
     /// The reason.
     pub reason: String,
@@ -594,7 +599,7 @@ pub enum TurnOutcomeView via TurnOutcomeViewWire = "TurnOutcomeView" {
         /// The recorded error.
         error: String,
     },
-    /// Put back into the mailbox by its retry policy, without an outcome. The retry is due at `deliverAt`, after
+    /// Put back into the mailbox by a retry policy, without an outcome. The retry is due at `deliverAt`, after
     /// `delay`, or now when neither is given; never both.
     Rescheduled {
         /// The failure, recorded as `lastError`.
@@ -765,7 +770,7 @@ impl From<TurnFailure> for TurnFailureView {
 
 impl From<TurnFailureView> for TurnFailure {
     fn from(f: TurnFailureView) -> Self {
-        Self { cause: f.cause, retryable: f.retryable, reason: f.reason }
+        Self { cause: f.cause, retryable: f.retryable, reason: f.reason, default_retry: None }
     }
 }
 
@@ -996,8 +1001,8 @@ impl From<TurnReport> for TurnReportView {
             TurnReport::Returned { state, effects } => {
                 TurnReportView::Returned { state: state.into(), effects: effects.into() }
             }
-            TurnReport::Failed(TurnFailure { cause, retryable, reason }) => {
-                TurnReportView::Failed { cause, retryable, reason }
+            TurnReport::Failed(TurnFailure { cause, retryable, reason, default_retry }) => {
+                TurnReportView::Failed { cause, retryable, reason, default_retry }
             }
             TurnReport::Cancelled => TurnReportView::Cancelled {},
         }
@@ -1013,8 +1018,8 @@ impl TryFrom<TurnReportView> for TurnReport {
             TurnReportView::Returned { state, effects } => {
                 TurnReport::Returned { state: state.into(), effects: effects.try_into()? }
             }
-            TurnReportView::Failed { cause, retryable, reason } => {
-                TurnReport::Failed(TurnFailure { cause, retryable, reason })
+            TurnReportView::Failed { cause, retryable, reason, default_retry } => {
+                TurnReport::Failed(TurnFailure { cause, retryable, reason, default_retry })
             }
             TurnReportView::Cancelled {} => TurnReport::Cancelled,
         })

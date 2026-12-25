@@ -119,7 +119,7 @@
               "type": "null"
             }
           ],
-          "description": "The retry policy of the message at the target; none: one attempt. A retry there does not pass the limiter\nagain."
+          "description": "The retry policy of the message at the target; none: that of the target's type, one attempt unless it says\notherwise. A retry there does not pass the limiter again."
         },
         "to": {
           "description": "The target.",

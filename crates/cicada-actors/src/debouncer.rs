@@ -42,8 +42,8 @@ pub enum DebouncerMsg {
         to: ActorAddress,
         /// The message for the target.
         message: StoredMessage,
-        /// The retry policy of the message at the target; none: one attempt. A retry there does not pass the debouncer
-        /// again.
+        /// The retry policy of the message at the target; none: that of the target's type, one attempt unless it says
+        /// otherwise. A retry there does not pass the debouncer again.
         #[serde(default)]
         retry: Option<RetryPolicy>,
     },
@@ -119,7 +119,8 @@ pub struct DebouncedMessage {
     pub to: ActorAddress,
     /// The message for the target.
     pub message: StoredMessage,
-    /// The retry policy of the message at the target; none: one attempt.
+    /// The retry policy of the message at the target; none: that of the target's type, one attempt unless it says
+    /// otherwise.
     #[serde(default)]
     pub retry: Option<RetryPolicy>,
     /// The correlation id of the submission, which the target's message carries.

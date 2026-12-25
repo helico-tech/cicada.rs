@@ -892,8 +892,8 @@ async fn deliver<J: ContainerJob>(turn: &mut ContainerTurn<J>, target: &EndTarge
     delivered(turn, sent)
 }
 
-/// Sends `end` through the flow's `route` with the turn's correlation id and no retry policy (ADR 0085), and saves the
-/// result as [`deliver`] does.
+/// Sends `end` through the flow's `route` with the turn's correlation id and no retry policy of its own (ADR 0085), and
+/// saves the result as [`deliver`] does.
 async fn answer<J: ContainerJob>(
     turn: &mut ContainerTurn<J>,
     route: &ReplyTo<ContainerEnd>,

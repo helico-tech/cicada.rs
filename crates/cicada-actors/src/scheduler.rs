@@ -33,9 +33,10 @@ impl Scheduler {
     /// when it exists, sends it an `Update` with the schedule, the target, the message and the retry policy of `state`,
     /// so a changed configuration takes effect; then sends `Start`. `true` when this call created it. Build `state`
     /// with [`SchedulerState::new`]: of an existing scheduler only that configuration changes, and its counts stay. A
-    /// state without a retry policy sends a policy of one attempt, which turns an old policy off. Safe to repeat: one
-    /// tick stays armed, and a slot that comes due meanwhile still delivers. A refusal is the [`ActorApiError`] of the
-    /// create or of a send.
+    /// state without a retry policy takes an old policy away, so the deliveries follow the policy of the target's type
+    /// ([`Actor::retry`]); a state with [`RetryPolicy::none`] asks for one run. Safe to repeat: one tick stays armed,
+    /// and a slot that comes due meanwhile still delivers. A refusal is the [`ActorApiError`] of the create or of a
+    /// send.
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -58,15 +59,12 @@ impl Scheduler {
     pub async fn ensure(&self, api: &dyn ActorCalls, state: SchedulerState) -> Result<bool, ActorApiError> {
         let created = api.create(self, &state).await?;
         if !created {
-            let retry = match state.retry {
-                Some(retry) => retry,
-                None => RetryPolicy::none(),
-            };
             let update = SchedulerMsg::Update {
                 schedule: Some(state.schedule),
                 target: Some(state.target),
                 message: Some(state.message),
-                retry: Some(retry),
+                clear_retry: state.retry.is_none(),
+                retry: state.retry,
             };
             api.send(self, update).await?;
         }
@@ -135,8 +133,13 @@ pub enum SchedulerMsg {
         target: Option<ActorAddress>,
         /// The new message.
         message: Option<StoredMessage>,
-        /// The new retry policy of the delivered message; a policy of one attempt turns retries off.
+        /// The new retry policy of the delivered message, which wins over the one of the target's type; a policy of one
+        /// attempt asks for one run. None leaves the policy as it is.
         retry: Option<RetryPolicy>,
+        /// Takes the retry policy away, so that the delivered message follows the one of the target's type. A `retry`
+        /// in the same update counts instead.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_retry: bool,
     },
     /// One slot: arms the next tick and sends the scheduler a `Run` with the slot. Sent by the scheduler to itself, with
     /// a retry policy.
@@ -157,7 +160,8 @@ pub struct SchedulerState {
     pub target: ActorAddress,
     /// What it sends.
     pub message: StoredMessage,
-    /// The retry policy of the delivered message; none: one attempt.
+    /// The retry policy of the delivered message; none: that of the target's type, one attempt unless it says
+    /// otherwise.
     #[serde(default)]
     pub retry: Option<RetryPolicy>,
     /// The slot of the armed tick.
@@ -262,13 +266,15 @@ pub struct SchedulerActor;
 impl Actor for SchedulerActor {
     type Ref = Scheduler;
     type State = SchedulerState;
+    /// 2: `clearRetry` of `Update`.
+    const VERSION: u32 = 2;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: SchedulerMsg) -> HandlerResult {
         match message {
             SchedulerMsg::Start => rearm(turn)?,
             SchedulerMsg::Run { slot } => run(turn, slot).await?,
-            SchedulerMsg::Update { schedule, target, message, retry } => {
-                update(turn, schedule, target, message, retry)?;
+            SchedulerMsg::Update { schedule, target, message, retry, clear_retry } => {
+                update(turn, schedule, target, message, retry, clear_retry)?;
             }
             SchedulerMsg::Tick { slot } => {
                 let own = turn.message().from.as_ref() == Some(turn.self_address());
@@ -314,8 +320,9 @@ fn update(
     target: Option<ActorAddress>,
     message: Option<StoredMessage>,
     retry: Option<RetryPolicy>,
+    clear_retry: bool,
 ) -> Result<(), TurnError> {
-    if schedule.is_none() && target.is_none() && message.is_none() && retry.is_none() {
+    if schedule.is_none() && target.is_none() && message.is_none() && retry.is_none() && !clear_retry {
         return Ok(());
     }
     let started = turn.state().armed_tick.is_some();
@@ -326,8 +333,8 @@ fn update(
     if let Some(message) = message {
         state.message = message;
     }
-    if let Some(retry) = retry {
-        state.retry = Some(retry);
+    if retry.is_some() || clear_retry {
+        state.retry = retry;
     }
     if let Some(schedule) = schedule
         && schedule != state.schedule

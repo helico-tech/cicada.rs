@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::observer::CopyHeaders;
@@ -154,7 +155,10 @@ fn the_state_and_the_update_of_the_design_decode_to_the_values_they_name() {
     )
     .unwrap();
     let message = StoredMessage { message_type: "Build".into(), payload: json!({"full": false}) };
-    assert_eq!(update, SchedulerMsg::Update { schedule: None, target: None, message: Some(message), retry: None });
+    assert_eq!(
+        update,
+        SchedulerMsg::Update { schedule: None, target: None, message: Some(message), retry: None, clear_retry: false }
+    );
     assert_eq!(cicada::message::decode::<SchedulerMsg>("Run", &json!({})).unwrap(), SchedulerMsg::Run { slot: None });
 }
 
@@ -406,7 +410,7 @@ async fn a_run_before_the_start_delivers_once_and_arms_nothing() {
 // An operator edits a schedule.
 
 fn update() -> SchedulerMsg {
-    SchedulerMsg::Update { schedule: None, target: None, message: None, retry: None }
+    SchedulerMsg::Update { schedule: None, target: None, message: None, retry: None, clear_retry: false }
 }
 
 /// Scenario: A new schedule.
@@ -415,7 +419,17 @@ async fn a_new_schedule_cancels_the_old_tick_and_arms_the_next_slot() {
     let test = node_at("2026-01-01T01:58:30Z").await;
     started(&test, note(daily(2, 0), "tick")).await;
     let old = armed(&test).await;
-    send(&test, SchedulerMsg::Update { schedule: Some(every(60)), target: None, message: None, retry: None }).await;
+    send(
+        &test,
+        SchedulerMsg::Update {
+            schedule: Some(every(60)),
+            target: None,
+            message: None,
+            retry: None,
+            clear_retry: false,
+        },
+    )
+    .await;
     assert_eq!(status(&test, &old).await, Some(OutcomeStatus::Cancelled));
     assert_eq!(held(&test).await.next_run, Some(ts("2026-01-01T01:59:00Z")));
     test.advance_time_by(2 * MINUTE).await;
@@ -429,7 +443,11 @@ async fn a_new_message_is_sent_from_the_next_slot_and_the_runs_count_on() {
     started(&test, note(every(60), "old")).await;
     test.advance_time_by(MINUTE).await;
     let message = StoredMessage::for_ref(&worker("a"), WorkerMsg::Note { text: "new".into() }).unwrap();
-    send(&test, SchedulerMsg::Update { schedule: None, target: None, message: Some(message), retry: None }).await;
+    send(
+        &test,
+        SchedulerMsg::Update { schedule: None, target: None, message: Some(message), retry: None, clear_retry: false },
+    )
+    .await;
     test.advance_time_by(MINUTE).await;
     assert_eq!(log(&test, "a").await, ["old", "new"]);
     assert_eq!(held(&test).await.runs, 2);
@@ -440,8 +458,17 @@ async fn a_new_message_is_sent_from_the_next_slot_and_the_runs_count_on() {
 async fn a_new_target_gets_the_message_from_the_next_slot() {
     let test = node().await;
     started(&test, note(every(60), "tick")).await;
-    send(&test, SchedulerMsg::Update { schedule: None, target: Some(addr(&worker("b"))), message: None, retry: None })
-        .await;
+    send(
+        &test,
+        SchedulerMsg::Update {
+            schedule: None,
+            target: Some(addr(&worker("b"))),
+            message: None,
+            retry: None,
+            clear_retry: false,
+        },
+    )
+    .await;
     test.advance_time_by(MINUTE).await;
     assert_eq!(log(&test, "b").await, ["tick"]);
     assert!(log(&test, "a").await.is_empty());
@@ -453,8 +480,17 @@ async fn a_new_retry_policy_retries_the_run_of_the_target() {
     let test = node().await;
     started(&test, SchedulerState::new(every(60), &worker("a"), WorkerMsg::FailOnce { text: "again".into() }).unwrap())
         .await;
-    send(&test, SchedulerMsg::Update { schedule: None, target: None, message: None, retry: Some(two_attempts()) })
-        .await;
+    send(
+        &test,
+        SchedulerMsg::Update {
+            schedule: None,
+            target: None,
+            message: None,
+            retry: Some(two_attempts()),
+            clear_retry: false,
+        },
+    )
+    .await;
     test.advance_time_by(MINUTE + Duration::from_secs(10)).await;
     assert_eq!(log(&test, "a").await, ["again"]);
 }
@@ -477,8 +513,11 @@ async fn a_waiting_run_sends_the_message_of_an_update_ahead_of_it() {
     let test = node().await;
     created(&test, note(every(60), "old")).await;
     let message = StoredMessage::for_ref(&worker("a"), WorkerMsg::Note { text: "new".into() }).unwrap();
-    test.send(&nightly(), SchedulerMsg::Update { schedule: None, target: None, message: Some(message), retry: None })
-        .await;
+    test.send(
+        &nightly(),
+        SchedulerMsg::Update { schedule: None, target: None, message: Some(message), retry: None, clear_retry: false },
+    )
+    .await;
     test.send(&nightly(), SchedulerMsg::Run { slot: None }).await;
     test.run_until_idle().await;
     assert_eq!(log(&test, "a").await, ["new"]);
@@ -489,7 +528,17 @@ async fn a_waiting_run_sends_the_message_of_an_update_ahead_of_it() {
 async fn a_new_schedule_before_the_start_is_kept_and_delivers_nothing() {
     let test = node().await;
     created(&test, note(daily(2, 0), "tick")).await;
-    send(&test, SchedulerMsg::Update { schedule: Some(every(60)), target: None, message: None, retry: None }).await;
+    send(
+        &test,
+        SchedulerMsg::Update {
+            schedule: Some(every(60)),
+            target: None,
+            message: None,
+            retry: None,
+            clear_retry: false,
+        },
+    )
+    .await;
     let state = held(&test).await;
     assert_eq!((state.schedule, state.armed_tick), (every(60), None));
     test.advance_time_by(3 * MINUTE).await;
@@ -529,12 +578,24 @@ async fn the_runs_of_a_schedule_carry_the_correlation_id_and_copied_headers_of_t
     test.advance_time_by(2 * MINUTE).await;
     assert_eq!(waiting(&test).await, [tagged("c1"), tagged("c1")]);
     // The next slots of this schedule are 00:02:30 and 00:03:20.
-    let schedule = SchedulerMsg::Update { schedule: Some(every(50)), target: None, message: None, retry: None };
+    let schedule = SchedulerMsg::Update {
+        schedule: Some(every(50)),
+        target: None,
+        message: None,
+        retry: None,
+        clear_retry: false,
+    };
     test.send_with(&nightly(), schedule, with("c2")).await;
     test.advance_time_by(MINUTE).await;
     assert_eq!(waiting(&test).await[2..], [tagged("c2")]);
     // An update without a schedule does not re-arm, and a run now carries its own id.
-    let retry = SchedulerMsg::Update { schedule: None, target: None, message: None, retry: Some(two_attempts()) };
+    let retry = SchedulerMsg::Update {
+        schedule: None,
+        target: None,
+        message: None,
+        retry: Some(two_attempts()),
+        clear_retry: false,
+    };
     test.send_with(&nightly(), retry, with("c3")).await;
     test.send_with(&nightly(), SchedulerMsg::Run { slot: None }, with("c4")).await;
     test.run_until_idle().await;
@@ -682,7 +743,17 @@ async fn a_start_after_a_tick_that_failed_for_good_arms_the_chain_again() {
 #[tokio::test(start_paused = true)]
 async fn an_update_with_a_schedule_after_a_tick_that_failed_for_good_arms_the_new_schedule() {
     let (test, _) = tick_failed_for_good().await;
-    send(&test, SchedulerMsg::Update { schedule: Some(every(600)), target: None, message: None, retry: None }).await;
+    send(
+        &test,
+        SchedulerMsg::Update {
+            schedule: Some(every(600)),
+            target: None,
+            message: None,
+            retry: None,
+            clear_retry: false,
+        },
+    )
+    .await;
     assert_eq!(armed(&test).await.deliver_at, ts("2026-01-01T00:10:00Z"));
     assert_eq!(held(&test).await.next_run, Some(ts("2026-01-01T00:10:00Z")));
 }
@@ -704,7 +775,7 @@ async fn handled_after_the_slot(message: SchedulerMsg) -> TestActors {
 }
 
 fn new_schedule(schedule: Schedule) -> SchedulerMsg {
-    SchedulerMsg::Update { schedule: Some(schedule), target: None, message: None, retry: None }
+    SchedulerMsg::Update { schedule: Some(schedule), target: None, message: None, retry: None, clear_retry: false }
 }
 
 #[tokio::test(start_paused = true)]
@@ -835,12 +906,30 @@ async fn an_update_takes_a_payload_of_62_levels_and_refuses_63() {
     created(&test, note(every(60), "x")).await;
     let ok = test
         .system()
-        .send(&nightly(), SchedulerMsg::Update { schedule: None, target: None, message: Some(deep(62)), retry: None })
+        .send(
+            &nightly(),
+            SchedulerMsg::Update {
+                schedule: None,
+                target: None,
+                message: Some(deep(62)),
+                retry: None,
+                clear_retry: false,
+            },
+        )
         .await;
     assert!(matches!(ok, Ok(cicada::SendResult::Accepted(_))), "{ok:?}");
     let refused = test
         .system()
-        .send(&nightly(), SchedulerMsg::Update { schedule: None, target: None, message: Some(deep(63)), retry: None })
+        .send(
+            &nightly(),
+            SchedulerMsg::Update {
+                schedule: None,
+                target: None,
+                message: Some(deep(63)),
+                retry: None,
+                clear_retry: false,
+            },
+        )
         .await;
     assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.contains("64")), "{refused:?}");
 }
@@ -870,22 +959,107 @@ async fn ensure_creates_and_starts_a_scheduler_and_a_second_one_updates_it() {
     assert_eq!((state.target, state.runs), (addr(&worker("b")), 2), "the counts stay");
 }
 
-/// Scenario: Retry turned off. A state without a retry policy sends a policy of one attempt, which replaces the old one.
+/// `patient/_`: fails each run and notes its time, and its type asks for three runs, a second apart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Patient;
+
+impl ActorRef for Patient {
+    const TYPE: &'static str = "patient";
+    type Message = Shout;
+}
+
+#[derive(Clone, Default)]
+struct PatientActor {
+    runs: Arc<Mutex<Vec<Timestamp>>>,
+}
+
+impl PatientActor {
+    /// How often it ran since the last call.
+    fn taken(&self) -> usize {
+        std::mem::take(&mut *self.runs.lock().unwrap()).len()
+    }
+}
+
+impl Actor for PatientActor {
+    type Ref = Patient;
+    type State = NoState;
+
+    fn create_on_send() -> Option<NoState> {
+        Some(NoState::default())
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy::fixed(3, Duration::from_secs(1))
+    }
+
+    async fn handle(&self, turn: &mut Turn<Self>, _: Shout) -> HandlerResult {
+        self.runs.lock().unwrap().push(turn.now());
+        Err(HandlerError::msg("not yet"))
+    }
+}
+
+/// A node with the scheduler type and `patient/_`.
+async fn patient_node() -> (TestActors, PatientActor) {
+    let patient = PatientActor::default();
+    let actor = patient.clone();
+    let test = TestActors::builder()
+        .start_at(ts("2026-01-01T00:00:00Z"))
+        .with(move |node| node.host(SchedulerActor).host(actor))
+        .build()
+        .await
+        .unwrap();
+    (test, patient)
+}
+
+/// Ensures `nightly` with `retry` for a message to `patient/_`: how often the delivery of the next slot runs.
+async fn runs_after_ensure(test: &TestActors, patient: &PatientActor, retry: Option<RetryPolicy>) -> usize {
+    let mut state = SchedulerState::new(every(60), &Patient, Shout::Shout { text: "hi".into() }).unwrap();
+    state.retry = retry;
+    nightly().ensure(test.system(), state).await.unwrap();
+    test.run_until_idle().await;
+    test.advance_time_by(MINUTE).await;
+    test.advance_time_by(Duration::from_secs(10)).await;
+    patient.taken()
+}
+
+/// Scenario: A host that starts again. Each `ensure` without a retry policy leaves the target's type its own.
 #[tokio::test(start_paused = true)]
-async fn ensure_with_a_state_without_retry_turns_an_old_policy_off() {
+async fn ensure_twice_without_a_policy_leaves_the_retries_to_the_type_of_the_target() {
+    let (test, patient) = patient_node().await;
+    assert_eq!(runs_after_ensure(&test, &patient, None).await, 3, "created");
+    assert_eq!(runs_after_ensure(&test, &patient, None).await, 3, "ensured again");
+    assert_eq!(held(&test).await.retry, None);
+}
+
+/// Scenario: A policy taken away. A state without one removes the old policy; [`RetryPolicy::none`] is a policy too.
+#[tokio::test(start_paused = true)]
+async fn ensure_without_a_policy_takes_an_old_one_away_and_none_asks_for_one_run() {
+    let (test, patient) = patient_node().await;
+    assert_eq!(runs_after_ensure(&test, &patient, Some(two_attempts())).await, 2);
+    assert_eq!(runs_after_ensure(&test, &patient, None).await, 3);
+    assert_eq!(runs_after_ensure(&test, &patient, Some(RetryPolicy::none())).await, 1);
+    assert_eq!(held(&test).await.retry, Some(RetryPolicy::none()));
+    assert_eq!(runs_after_ensure(&test, &patient, None).await, 3);
+}
+
+/// Scenario: An update of the retry policy. Without `retry` or `clear_retry` it stays; a `retry` counts before both.
+#[tokio::test(start_paused = true)]
+async fn an_update_keeps_the_retry_policy_unless_it_names_or_clears_it() {
     let test = node().await;
-    let api: &dyn ActorApi = test.system();
     let mut state = note(every(60), "tick");
     state.retry = Some(two_attempts());
-    nightly().ensure(api, state).await.unwrap();
-    test.run_until_idle().await;
-
-    nightly().ensure(api, note(every(60), "tick")).await.unwrap();
-    test.run_until_idle().await;
-    assert_eq!(held(&test).await.retry.map(|policy| policy.max_attempts()), Some(1));
-    test.system().pause_mailbox(&addr(&worker("a"))).await.unwrap();
-    test.advance_time_by(MINUTE).await;
-    let pending = test.pending(&worker("a")).await;
-    assert_eq!(pending.len(), 1, "{pending:?}");
-    assert_eq!(pending[0].retry.as_ref().map(RetryPolicy::max_attempts), Some(1), "the next Run has one attempt");
+    started(&test, state).await;
+    let update = |schedule, retry, clear_retry| SchedulerMsg::Update {
+        schedule,
+        target: None,
+        message: None,
+        retry,
+        clear_retry,
+    };
+    send(&test, update(Some(every(120)), None, false)).await;
+    assert_eq!(held(&test).await.retry, Some(two_attempts()));
+    send(&test, update(None, Some(RetryPolicy::none()), true)).await;
+    assert_eq!(held(&test).await.retry, Some(RetryPolicy::none()));
+    send(&test, update(None, None, true)).await;
+    assert_eq!(held(&test).await.retry, None);
 }

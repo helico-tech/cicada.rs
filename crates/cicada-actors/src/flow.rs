@@ -2031,9 +2031,9 @@ impl<T: Serialize> ReplyTo<T> {
     ///
     /// The value is encoded and checked now: one that does not encode, holds a NUL or is more than 61 arrays and objects
     /// deep returns [`TurnError::Invalid`] and buffers nothing. The future borrows only `turn`. The reply is due now,
-    /// carries the turn's correlation id, the observers' headers and the default retention, and has no retry policy;
-    /// a raw send's errors come back unchanged. A run that does not exist at commit rejects the whole commit of the
-    /// target's turn, as for any send. The run keeps only the first reply that comes from its request's target.
+    /// carries the turn's correlation id, the observers' headers and the default retention, and has no retry policy
+    /// of its own; a raw send's errors come back unchanged. A run that does not exist at commit rejects the whole commit
+    /// of the target's turn, as for any send. The run keeps only the first reply that comes from its request's target.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -3065,10 +3065,11 @@ impl Step {
     /// the message, the send entry and the next continuation together; what follows runs in the next turn.
     ///
     /// `to` is a `&ref` of an actor that exists, or a [`Target::create`] or [`Target::child`]. The message is due now,
-    /// carries the correlation id of the executing `Continue` and has no retry policy: a failure of the target's
-    /// handler ends it, whatever the flow's policy, and saved progress stays. A send enqueues its message once per
-    /// committed entry; the target executes it under the ordinary at-least-once rules, and the flow learns nothing of
-    /// its outcome.
+    /// carries the correlation id of the executing `Continue` and has no retry policy of its own: a failure of the
+    /// target's handler follows the policy of the target's type ([`Actor::retry`]), one attempt unless it says
+    /// otherwise, whatever the flow's policy, and saved progress stays. A send enqueues its message once per committed
+    /// entry; the target executes it under the ordinary at-least-once rules, and the flow learns nothing of its
+    /// outcome.
     ///
     /// Replay compares the id and the kind only. It never converts `to` or `message`, computes an address or serializes
     /// the message or the state: the saved entry says where the message went, also when the code now names another
@@ -3165,9 +3166,9 @@ impl Step {
     /// The route is `{run, request}`: the run's address and the id of the request's message. The run keeps the first
     /// reply that comes from the request's target, also before the flow waits for it, and ignores every other `Reply`.
     /// Replay compares the id and the kind only: a request is not a send. It never converts `to`, calls `build` or
-    /// serializes the message or the state. Everything else is as for [`Step::send`]: the message has no retry policy,
-    /// carries the executing `Continue`'s correlation id, and its target, message and state are checked the same way; a
-    /// caught panic in `build` fails the turn for good like one in a conversion.
+    /// serializes the message or the state. Everything else is as for [`Step::send`]: the message has no retry policy
+    /// of its own, carries the executing `Continue`'s correlation id, and its target, message and state are checked the
+    /// same way; a caught panic in `build` fails the turn for good like one in a conversion.
     ///
     /// ```
     /// use cicada::prelude::*;
@@ -5606,11 +5607,11 @@ fn listed(requests: &[&MessageId], mode: WaitMode) -> String {
 
 /// Buffers the create and the message of a new send or request entry with the turn's raw operations, so that they
 /// commit with the entry and the next continuation, or not at all. The message keeps the entry's id and the executing
-/// message's correlation id, and has the default retention and no retry policy unless a pool step sent it. A saved
-/// request that goes out `again` gets a message id of its own, as its first message had the entry's, and a `Retry`
-/// after it: the message starts a run that this create made anew, and the `Retry` one that is still there. A failed
-/// read of the registry keeps its typed error, so the failure's cause is `node` and the executing `Continue`'s policy
-/// retries it; a refusal is permanent.
+/// message's correlation id, and has the default retention and no retry policy of its own unless a pool step sent it. A
+/// saved request that goes out `again` gets a message id of its own, as its first message had the entry's, and a
+/// `Retry` after it: the message starts a run that this create made anew, and the `Retry` one that is still there. A
+/// failed read of the registry keeps its typed error, so the failure's cause is `node` and the executing `Continue`'s
+/// policy retries it; a refusal is permanent.
 async fn apply<F: Flow>(
     turn: &mut Turn<FlowActor<F>>,
     entry: &JournalEntry,

@@ -194,6 +194,13 @@ impl From<&TurnOutcome> for Ending {
 /// One thing that happened in a run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// The retry policy of an actor type, for its messages without one; the first events of a run.
+    TypePolicy {
+        /// The type name.
+        type_name: String,
+        /// The policy.
+        policy: RetryPolicy,
+    },
     /// A fault rule fired.
     Fault {
         /// The node.

@@ -77,8 +77,8 @@ pub trait Smtp: Send + Sync + 'static {
     fn send(&self, to: &str) -> impl Future<Output = Result<(), SmtpError>> + Send;
 }
 
-/// The mailer type. A message that fails ends `failed`: it has no retry policy, so it becomes a dead letter, and the
-/// failure of its handler is a fault of the mailer, which its supervisor restarts.
+/// The mailer type. A message that fails ends `failed`: neither it nor its type has a retry policy, so it becomes a
+/// dead letter, and the failure of its handler is a fault of the mailer, which its supervisor restarts.
 pub struct MailerActor<S> {
     /// The mail server.
     pub smtp: S,

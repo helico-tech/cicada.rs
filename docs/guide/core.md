@@ -210,14 +210,15 @@ send the next piece to yourself when it must survive a crash.
 | Turn size | Process one bounded piece and queue the next; a singleton serializes all its work | [Paged import](../../examples/src/sync.rs), [singleton](../../examples/src/singleton.rs) |
 | Message content | Carry the command/fact and data the receiver needs, including an explicit reply address when forwarding | [Request/reply](../../examples/src/reply/) |
 
-Internal effects commit once; external calls can repeat after an abandoned claim or sender-requested retry.
+Internal effects commit once; external calls can repeat after an abandoned claim or a [retry](#retry).
 Use `turn.message().id`, a flow step's key, or a business id that must deduplicate across messages. Attempt numbers,
 clocks and new random ids do not protect repeated work. Put separate durable steps between external effects that
 must retain independent progress; see [steps.rs](../../examples/src/steps.rs).
 
-A turn cut off at its maximum duration retries only under its message's policy. A handler that returns only after the
-maximum (blocking code) fails without replay. Use `spawn_blocking` for blocking work, but remember that cancelling its
-await does not stop the underlying call. Exact rules are in [turn semantics](../architecture.md#turn-semantics).
+A turn cut off at its maximum duration is a failed run: the [retry policy](#retry) of the message, or else of its type,
+decides whether it runs again. A handler that returns only after the maximum (blocking code) fails without replay. Use
+`spawn_blocking` for blocking work, but remember that cancelling its await does not stop the underlying call. Exact
+rules are in [turn semantics](../architecture.md#turn-semantics).
 
 Wait durably with [timers](#timers) or [flow sleep](actors.md#durable-sleep), rather than keeping a handler open to wait
 for time or another actor. Bounded service calls within the turn timeout are fine.
@@ -935,7 +936,8 @@ Implementors must read the complete [lease protocol](../architecture.md#leases-o
 
 ### Complete a leased turn
 
-`complete_turn` takes `TurnReport::Returned`, `Failed` or `Cancelled`. It makes one fenced commit attempt.
+`complete_turn` takes `TurnReport::Returned`, `Failed` or `Cancelled`. It makes one fenced commit attempt. The server may
+not know the type's [retry policy](#retry), so a retryable `Failed` carries it as `default_retry`; a `Worker` does that.
 
 | Result | Executor action |
 | --- | --- |
@@ -987,29 +989,85 @@ It observes heartbeats; it neither moves pins nor changes who may claim work.
 
 ## Retry
 
-The **sender** chooses each message’s `RetryPolicy` through `SendOptions::retry`. Without it, a failed handler is not
-retried. `max_attempts` includes the first run; backoff is fixed or capped exponential.
+A message runs once, and ends `failed` when its handler fails. To have it tried again, put a policy on the actor type:
+you know whether its handler is safe to run twice, and then no sender has to think of it.
 
 ```rust
 use std::time::Duration;
 use cicada::prelude::*;
 
+#[cicada::actor_ref(type = "mailer", message = MailerMsg)]
+struct Mailer {
+    list: String,
+}
+
+#[cicada::message]
+enum MailerMsg {
+    Welcome { to: String },
+}
+
+struct MailerActor;
+
+impl Actor for MailerActor {
+    type Ref = Mailer;
+    type State = NoState;
+
+    // Five runs at most: the first, then others after 1, 2, 4 and 8 seconds.
+    fn retry() -> RetryPolicy {
+        RetryPolicy::exponential(5, Duration::from_secs(1), Duration::from_secs(60))
+    }
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: MailerMsg) -> HandlerResult {
+        let MailerMsg::Welcome { to } = message;
+        // The same id at every run, so that the mail service sends one mail.
+        send_mail(&to, turn.message().id.as_str()).await
+    }
+}
+# async fn send_mail(_to: &str, _key: &str) -> HandlerResult { Ok(()) }
+```
+
+The policy counts for every message without one of its own: from a node, a turn, HTTP or an operator, and for the
+`Failed` and `Stopped` of a [watch](#watches). It is not part of the contract, so you can change it without a new
+`VERSION`, and it holds at once for messages that already wait.
+
+**A sender can say otherwise for one message**, with `SendOptions::retry` and `send_with(&target, message, options)`. Its
+policy wins over the type's. `RetryPolicy::none()` asks for one run:
+
+```rust
+use std::time::Duration;
+use cicada::prelude::*;
+
+let once = SendOptions::new().retry(RetryPolicy::none());
 // Four runs at most: the first, then others after 1, 2 and 4 seconds, and never more than 30 seconds apart.
 let options = SendOptions::new().retry(RetryPolicy::exponential(4, Duration::from_secs(1), Duration::from_secs(30)));
 ```
 
-`RetryPolicy::fixed(attempts, delay)` waits the same time before each retry, and `RetryPolicy::none()` runs once. These
-three never fail: they move a value out of range to the nearest allowed one, such as 0 attempts to 1. For a policy from
-settings that you want to check, or a factor other than 2, use `RetryPolicy::new` with a `Backoff`: both return an
-error.
+The number of attempts includes the first run. `RetryPolicy::exponential(attempts, first, max)` doubles the pause each
+time, up to `max`; `RetryPolicy::fixed(attempts, delay)` waits the same time before each retry. These three never fail:
+they move a value out of range to the nearest allowed one, such as 0 attempts to 1. For a policy from settings that you
+want to check, or a factor other than 2, use `RetryPolicy::new` with a `Backoff`: both return an error.
 
-Use `send_with(&target, message, options)` to apply it. Retries discard the failed run’s buffered effects and keep the
-message id. `turn.fail(..)` / `HandlerError::permanent(..)` veto retries. `error.context("charging order 7")` on a
+Retries discard the failed run’s buffered effects and keep the message id. A turn cut off at its maximum duration is
+retried too. `turn.fail(..)` / `HandlerError::permanent(..)` veto retries. `error.context("charging order 7")` on a
 `HandlerError` puts your text in front of its reason and keeps the rest, a veto included. Undecodable state/messages and
 rejected commits are not retried. See [saga](../../examples/src/saga/) for sender policy and external-call idempotency.
 
+`turn.message().retry` is the policy the sender attached: it is `None` for a message that follows its type. A handler
+that must know whether this is its last run takes the type's policy then:
+
+```rust
+# use cicada::prelude::*;
+# fn last_run<A: Actor>(turn: &Turn<A>) -> bool {
+let message = turn.message();
+let policy = message.retry.clone().unwrap_or_else(A::retry);
+let last = !policy.retries_after(message.failures + 1);
+# last
+# }
+```
+
 `attempt` counts claims, `failures` counts failed runs rescheduled by policy, and `lost_claims` counts replaced claims.
-A crash recovery does not consume a policy attempt. Unknown stored policies are read as no policy, with a warning.
+A crash recovery does not consume a policy attempt. A stored policy that this version cannot read is ignored, with a
+warning: the message then follows its type.
 
 ## Claim limit
 

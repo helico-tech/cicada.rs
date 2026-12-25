@@ -413,6 +413,7 @@ async fn a_refused_retry_of_a_failure_switches_to_the_failure_it_was_given() {
         cause: FailureCause::Handler,
         retryable: false,
         reason: "boom (commit refused: out of range)".into(),
+        default_retry: None,
     };
     f.source.script([Complete::Answer(CompleteTurnResult::Rejected(refusal.clone()))]);
     f.worker.run_due_turns(10).await.unwrap();
@@ -429,9 +430,12 @@ async fn a_refused_retry_of_a_failure_switches_to_the_failure_it_was_given() {
 /// Scenario: A retryable failure's reschedule is refused.
 #[tokio::test(start_paused = true)]
 async fn malformed_completion_results_abandon_the_turn_without_release() {
-    let terminal = TurnFailure { cause: FailureCause::Commit, retryable: false, reason: "x".into() };
-    let retryable = TurnFailure { cause: FailureCause::Handler, retryable: true, reason: "x".into() };
-    let limit = TurnFailure { cause: FailureCause::ClaimLimit, retryable: false, reason: "x".into() };
+    let terminal =
+        TurnFailure { cause: FailureCause::Commit, retryable: false, reason: "x".into(), default_retry: None };
+    let retryable =
+        TurnFailure { cause: FailureCause::Handler, retryable: true, reason: "x".into(), default_retry: None };
+    let limit =
+        TurnFailure { cause: FailureCause::ClaimLimit, retryable: false, reason: "x".into(), default_retry: None };
     // A rejection of a failure that cannot be replaced, and rejections that carry a failure nobody may submit.
     let cases = [
         (CounterMsg::Add { n: 1 }, false, retryable),

@@ -48,7 +48,7 @@ For the [websocket session](#a-websocket-session), one pass gives these decision
 | Lifecycle | Host creates; operator deletion ends the stream |
 | Bounds | 100 retained frames, 1024 UTF-8 bytes per body, sequences through 2^53 − 1 |
 | Outside effects | None in the session handler; the host owns socket I/O |
-| Recovery | A failed turn applies no changes; sender policy controls retries. The host/client reconnect and replay |
+| Recovery | A failed turn applies no changes; the retry policy of the type or the sender controls retries. The host/client reconnect and replay |
 
 ## Choose actors and identities
 
@@ -242,11 +242,12 @@ A payment gateway can be unavailable while an order remains valid. Decide who re
 recovery restores. A declined payment is a reply; an unavailable dependency may fail the turn. Give one layer the
 retry budget rather than multiplying retries through the call chain.
 
-A failed Cicada turn applies none of its new state or buffered effects, leaving the last committed state.
-The sender chooses [handler retry](core.md#retry); abandoned claims have separate [recovery limits](core.md#claim-limit).
-[Watches](core.md#watches) deliver `Failed` and `Stopped` as messages. The
-[supervisor](actors.md#supervisor) restarts one child, deliberately resetting its state; [dead letters](actors.md#dead-letters)
-keep failed work for inspection and redrive. [supervision.rs](../../examples/src/supervision.rs) connects them.
+A failed Cicada turn applies none of its new state or buffered effects, leaving the last committed state. The actor type
+sets [handler retry](core.md#retry), and a sender can set another for one message; abandoned claims have separate
+[recovery limits](core.md#claim-limit). [Watches](core.md#watches) deliver `Failed` and `Stopped` as messages. The
+[supervisor](actors.md#supervisor) restarts one child, deliberately resetting its state; [dead
+letters](actors.md#dead-letters) keep failed work for inspection and redrive.
+[supervision.rs](../../examples/src/supervision.rs) connects them.
 
 A flow run that fails for good ends with its `failure` in its state; it tells no watcher and leaves no dead letter, so
 dead letters are the wrong place to look for it, unless a caller with a reply route records its `FlowFailed`. The node
@@ -352,7 +353,8 @@ Two things can still lose the poll, and then nothing is armed:
 
 - **A turn cut off at its maximum duration.** Send the poll with a retry policy. A call that hangs can use up every
   attempt, so the last one makes no outside call: it arms the next poll or ends the work as failed. An attempt is the
-  last when the `retry` policy of `turn.message()` says `!policy.retries_after(message.failures + 1)`.
+  last when the `retry` policy of `turn.message()`, or without one [the type's](core.md#retry), says
+  `!policy.retries_after(message.failures + 1)`.
 - **A node that dies in the turn.** After five lost claims, the [claim limit](core.md#claim-limit), the poll fails
   without running the handler, so no code of the actor helps. Have another actor [watch](core.md#watches) it: that one
   gets a `Failed` with the cause `claim-limit`, and sends the message that arms a poll again. A

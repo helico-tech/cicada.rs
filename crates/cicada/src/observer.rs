@@ -9,7 +9,7 @@
 //! | Turn | `turn_started` | `turn_ended` |
 //! | --- | --- | --- |
 //! | Handler returns | yes | `done`, or the `failed` the node committed in place of a rejected commit |
-//! | Handler fails or exceeds its maximum duration | yes | `failed`, or a reschedule when the message's retry policy retries it |
+//! | Handler fails or exceeds its maximum duration | yes | `failed`, or a reschedule when its retry policy or its type's retries it |
 //! | Message or state cannot be decoded | yes | `failed` |
 //! | An operator cancels the turn | yes | `cancelled` |
 //! | The claim limit fails the message | after its commit | `failed`, right after the start |

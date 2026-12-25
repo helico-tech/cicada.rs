@@ -13,6 +13,9 @@ beyond the storage limits does. The actor would fail at its first notification o
 reads the registry for that, not the hosted types. Whether the schemas of the two messages are the right ones stays the
 executor's check, so a worker of another release still ends its turns.
 
+Amended by [ADR 0119](0119-a-type-has-a-retry-policy.md): a failed report may name the retry policy of the actor's type,
+which counts for a message without one of its own.
+
 ## Context
 
 ADR 0037 leases turns without hosting their handlers. Those trusted executors next need to submit a finished handler

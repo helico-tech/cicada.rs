@@ -568,7 +568,7 @@ Attach [ActorTelemetry](guide/core.md#opentelemetry) and configure the host’s 
 | --- | --- |
 | Rising `cicada.message.lag` | Too little capacity for a type or slower handlers/dependencies |
 | `cicada.turn.duration`, outcome failed | Terminal failures; inspect span exception |
-| Outcome rescheduled | Sender policies are absorbing failures; inspect the dependency |
+| Outcome rescheduled | Retry policies, of a type or a sender, are absorbing failures; inspect the dependency |
 | Outcome abandoned | No acknowledged commit: lost lease, interrupted stop or uncertain commit |
 | Growing pending count / oldestDue | Queue backlog; read stats for a targeted prefix |
 

@@ -489,7 +489,24 @@ const order = defineActor({
 ```
 
 All of it happens together once the handler has returned, or not at all. After an error the state is as before and
-nothing is sent. The node then tries the message again when it has a [retry policy](core.md#retry). Throw a
+nothing is sent. The message then fails, unless a [retry policy](core.md#retry) asks for another run. Give the type one
+when its handler is safe to run twice:
+
+```ts
+const mailer = defineActor({
+  type: "mailer",
+  state: t.object({}),
+  messages: { Welcome: t.object({ to: t.string() }) },
+  retry: { maxAttempts: 5, backoff: { kind: "exponential", initial: "1s", max: "1m" } },
+  async handle(turn, message) {
+    const body = JSON.stringify({ to: message.payload.to, key: turn.message.id });
+    const answer = await fetch("https://mail.example/send", { method: "POST", body, signal: turn.signal });
+    if (!answer.ok) throw new Error(`the mail server answered ${answer.status}`);
+  },
+});
+```
+
+It counts for each message whose sender gave no `retry`, and can change without a new `version`. Throw a
 `PermanentFailure` when a retry has no use.
 
 The calls copy the value you give, so you can change and use the object again. A call that cannot be done throws a
@@ -604,7 +621,7 @@ const report = defineActor({
 | --- | --- |
 | The worker stops, and the handler took longer than `shutdownGracePeriodMs` | It runs again, on another worker or on this one when it is back. A handler that still returns is reported |
 | An operator cancelled it | It ends as `cancelled`, also when the worker stops or the time is over meanwhile |
-| The handler takes longer than `maxTurnMs` | It fails as a timeout. It is tried again by its retry policy, unless the handler returned |
+| The handler takes longer than `maxTurnMs` | It fails as a timeout. It is tried again by its retry policy or the type's, unless the handler returned |
 | The lease was lost, for example because the node was away too long | Nothing is reported, and it runs again |
 
 - After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again

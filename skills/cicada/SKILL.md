@@ -72,8 +72,9 @@ These hold in current Cicada; check the details for the version in hand.
   Size actors by invariant and key them by a stable identity (`docs/guide/core.md#design-an-actor`).
 - Effects inside the system happen once; handlers and calls to outside services run at least once. Give each outside
   call a stable idempotency key: the message id, a flow step's key, or a business id (`docs/guide/core.md#retry`).
-- Retry is chosen by the sender of a message; a handler failure without a policy ends the message `failed`. Lost
-  claims are capped separately by the claim limit (`docs/guide/core.md#claim-limit`).
+- Look for the retry policy on the actor type first, then on the send: the sender's wins. Without either, a handler
+  failure ends the message `failed` (`docs/guide/core.md#retry`). Lost claims are capped separately by the claim limit
+  (`docs/guide/core.md#claim-limit`).
 - Cancelling a running turn is cooperative: a handler stops at its next `.await`; blocking code runs on. Stopping a
   business process, such as a flow run, is another thing: look for what the source offers (deleting or pausing an
   actor, cancelling a pending message) in `docs/guide/core.md#control-effects`.

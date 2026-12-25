@@ -221,6 +221,7 @@ fn every_renewal_and_completion_result_round_trips() {
             cause: FailureCause::Commit,
             retryable: false,
             reason: "No such target".into(),
+            default_retry: None,
         }),
         CompleteTurnResult::LeaseLost,
     ] {
@@ -237,7 +238,18 @@ fn every_report_round_trips_keeping_effect_order_and_delivery_kinds() {
         TurnReport::Returned { state: StateReport::Unchanged, effects: TurnEffects::default() },
         TurnReport::Returned { state: StateReport::Stop, effects: TurnEffects::default() },
         TurnReport::Returned { state: StateReport::Set(Value::Null), effects: TurnEffects::default() },
-        TurnReport::Failed(TurnFailure { cause: FailureCause::Timeout, retryable: true, reason: "slow".into() }),
+        TurnReport::Failed(TurnFailure {
+            cause: FailureCause::Timeout,
+            retryable: true,
+            reason: "slow".into(),
+            default_retry: None,
+        }),
+        TurnReport::Failed(TurnFailure {
+            cause: FailureCause::Handler,
+            retryable: true,
+            reason: "smtp".into(),
+            default_retry: Some(RetryPolicy::exponential(5, Duration::from_secs(1), Duration::from_secs(60))),
+        }),
         TurnReport::Cancelled,
     ] {
         let request = CompleteTurnRequest {
@@ -249,6 +261,35 @@ fn every_report_round_trips_keeping_effect_order_and_delivery_kinds() {
         let back = wire(&request);
         assert_eq!(back, request);
         assert_eq!(TurnReport::try_from(back.report).unwrap(), report);
+    }
+}
+
+/// ADR 0119: a report names the policy of the actor's type only when there is one, and it is read as strictly as any.
+#[test]
+fn a_failed_report_carries_the_retry_policy_of_the_type() {
+    let failed = |default_retry| {
+        let cause = FailureCause::Handler;
+        TurnReportView::from(TurnReport::Failed(TurnFailure {
+            cause,
+            retryable: true,
+            reason: "smtp".into(),
+            default_retry,
+        }))
+    };
+    let without = json!({"kind": "failed", "cause": "handler", "retryable": true, "reason": "smtp"});
+    assert_eq!(serde_json::to_value(failed(None)).unwrap(), without);
+    let mut with = without.clone();
+    with["defaultRetry"] = json!({"maxAttempts": 2, "backoff": {"kind": "fixed", "delay": "PT5S"}});
+    let policy = RetryPolicy::fixed(2, Duration::from_secs(5));
+    assert_eq!(serde_json::to_value(failed(Some(policy.clone()))).unwrap(), with);
+    assert_eq!(decode::<TurnReportView>(with.clone()).unwrap(), failed(Some(policy)));
+
+    with["defaultRetry"] = Value::Null;
+    assert_eq!(decode::<TurnReportView>(with.clone()).unwrap(), failed(None));
+    for bad in [json!({"maxAttempts": 0, "backoff": {"kind": "fixed", "delay": "PT5S"}}), json!([2, ["fixed", "PT5S"]])]
+    {
+        with["defaultRetry"] = bad.clone();
+        assert!(decode::<TurnReportView>(with.clone()).is_err(), "{bad}");
     }
 }
 

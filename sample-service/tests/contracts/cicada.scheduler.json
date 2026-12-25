@@ -193,6 +193,10 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "Replaces each field it gives and keeps the counts. A changed schedule on a started scheduler cancels the armed\ntick and arms one at the new schedule's next slot; an armed tick that is already due runs first, as at a\n`Start`, and the schedule it has already leaves the tick alone. A new target, message or retry policy counts from\nthe next `Run`, also one that is already waiting. With no field it changes nothing.",
       "properties": {
+        "clearRetry": {
+          "description": "Takes the retry policy away, so that the delivered message follows the one of the target's type. A `retry`\nin the same update counts instead.",
+          "type": "boolean"
+        },
         "message": {
           "anyOf": [
             {
@@ -213,7 +217,7 @@
               "type": "null"
             }
           ],
-          "description": "The new retry policy of the delivered message; a policy of one attempt turns retries off."
+          "description": "The new retry policy of the delivered message, which wins over the one of the target's type; a policy of one\nattempt asks for one run. None leaves the policy as it is."
         },
         "schedule": {
           "anyOf": [
@@ -430,7 +434,7 @@
             "type": "null"
           }
         ],
-        "description": "The retry policy of the delivered message; none: one attempt."
+        "description": "The retry policy of the delivered message; none: that of the target's type, one attempt unless it says\notherwise."
       },
       "runs": {
         "default": 0,
@@ -457,5 +461,6 @@
     "title": "SchedulerState",
     "type": "object"
   },
-  "type": "cicada.scheduler"
+  "type": "cicada.scheduler",
+  "version": 2
 }

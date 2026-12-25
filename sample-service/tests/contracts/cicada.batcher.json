@@ -159,7 +159,7 @@
             "type": "null"
           }
         ],
-        "description": "The retry policy of each batch at the target; absent or null: one attempt."
+        "description": "The retry policy of each batch at the target; absent or null: that of the target's type, one attempt unless it\nsays otherwise."
       },
       "target": {
         "description": "The target of each batch.",

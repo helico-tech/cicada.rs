@@ -4,7 +4,9 @@ Date: 2026-11-11
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR 0119](0119-a-type-has-a-retry-policy.md): a notification still has no retry policy of its
+own, but it follows that of the watcher's type. One that fails is tried again as the type says, and ends `failed` at
+once only without such a policy.
 
 ## Context
 

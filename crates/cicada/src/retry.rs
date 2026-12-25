@@ -1,4 +1,4 @@
-//! Per-message retry: part of a message's delivery, set by its sender.
+//! Retry of a failed handler run: the policy a message's sender attached, or else that of the actor's type.
 
 use std::time::Duration;
 
@@ -11,15 +11,18 @@ use crate::time::{MAX_DELAY, format_duration, serde_duration};
 #[error("{0}")]
 pub struct RetryError(String);
 
-/// How the runtime retries one message: part of the message's delivery, set by its **sender** next to the delivery
-/// time, and stored with the message. Without a policy nothing is retried: a failed handler run ends the message
+/// How the runtime retries one message. An actor type names its policy with [`Actor::retry`](crate::Actor::retry). A
+/// **sender** can attach another one to a message, next to the delivery time ([`SendOptions::retry`]): it is stored with
+/// the message and wins over the type's. Without either nothing is retried: a failed handler run ends the message
 /// `failed`.
 ///
-/// When a handler run of a message with a policy fails (the handler returns an error, panics or exceeds the type's
-/// maximum turn), the failure is not permanent and attempts are left (`failures + 1 < max_attempts`), the dispatcher
-/// puts the *same* message back into the mailbox, due after [`Backoff::delay`] of the number of failures so far: same
-/// id, `failures` + 1, `lastError` set, no outcome in between. Otherwise the message ends `failed` with the handler's
-/// error.
+/// [`SendOptions::retry`]: crate::SendOptions::retry
+///
+/// When a handler run of a message with a policy, its own or its type's, fails (the handler returns an error, panics or
+/// exceeds the type's maximum turn), the failure is not permanent and attempts are left (`failures + 1 <
+/// max_attempts`), the dispatcher puts the *same* message back into the mailbox, due after [`Backoff::delay`] of the
+/// number of failures so far: same id, `failures` + 1, `lastError` set, no outcome in between. Otherwise the message
+/// ends `failed` with the handler's error.
 ///
 /// JSON (HTTP and storage):
 /// `{"maxAttempts": 4, "backoff": {"kind": "exponential", "initial": "PT1S", "factor": 2.0, "max": "PT1M"}}` or

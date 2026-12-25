@@ -319,7 +319,8 @@ export class Worker {
     // A handler that never waits holds up the timer too, so the time is looked at as well.
     if (why === "out of time" || (!why && at >= late)) {
       const reason = `The handler took longer than ${this.#maxTurnMs} ms`;
-      return { kind: "failed", cause: "timeout", retryable: mayRepeat, reason };
+      const defaultRetry = report.kind === "failed" ? report.defaultRetry : undefined;
+      return { kind: "failed", cause: "timeout", retryable: mayRepeat, reason, ...(defaultRetry && { defaultRetry }) };
     }
     // What it threw after the signal is the stop itself. A handler that returned did its work: that is reported.
     return why === "worker stops" && mayRepeat ? undefined : report;

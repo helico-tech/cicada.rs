@@ -90,7 +90,8 @@ pub struct BatcherState {
     /// The longest time from the first item of a batch to its scheduled flush.
     #[serde(serialize_with = "serde_duration::serialize")]
     pub max_wait: Duration,
-    /// The retry policy of each batch at the target; none: one attempt.
+    /// The retry policy of each batch at the target; none: that of the target's type, one attempt unless it says
+    /// otherwise.
     pub retry: Option<RetryPolicy>,
     /// The items held, in handling order; always fewer than `max_items`.
     pub items: Vec<Value>,
@@ -119,7 +120,8 @@ struct RawState {
     #[serde(deserialize_with = "serde_duration::deserialize")]
     #[schemars(with = "String")]
     max_wait: Duration,
-    /// The retry policy of each batch at the target; absent or null: one attempt.
+    /// The retry policy of each batch at the target; absent or null: that of the target's type, one attempt unless it
+    /// says otherwise.
     #[serde(default)]
     retry: Option<RetryPolicy>,
     /// The items held, in handling order; fewer than `maxItems`; absent: none.
@@ -154,9 +156,9 @@ impl TryFrom<RawState> for BatcherState {
 
 impl BatcherState {
     /// A batcher that sends `message_type` with `{"items": [...]}` to `target` once it holds `max_items` items, and at
-    /// the latest `max_wait` after a batch's first item; it holds nothing and sends with no retry policy. Fails for a
-    /// ref without an address, unless `1 <= max_items <= 1000` and `0 < max_wait <= MAX_DELAY`, and for a message type
-    /// that is empty, longer than `MAX_TYPE_LENGTH` characters or holds a NUL.
+    /// the latest `max_wait` after a batch's first item; it holds nothing and sends with no retry policy of its own.
+    /// Fails for a ref without an address, unless `1 <= max_items <= 1000` and `0 < max_wait <= MAX_DELAY`, and for a
+    /// message type that is empty, longer than `MAX_TYPE_LENGTH` characters or holds a NUL.
     ///
     /// ```
     /// # use cicada::prelude::*;

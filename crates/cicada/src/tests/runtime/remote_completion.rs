@@ -171,7 +171,12 @@ fn sending(to: &str) -> TurnReport {
 }
 
 fn failure(retryable: bool) -> TurnReport {
-    TurnReport::Failed(TurnFailure { cause: FailureCause::Handler, retryable, reason: "flaky".into() })
+    TurnReport::Failed(TurnFailure {
+        cause: FailureCause::Handler,
+        retryable,
+        reason: "flaky".into(),
+        default_retry: None,
+    })
 }
 
 fn completed(result: Result<CompleteTurnResult, OpError>) -> TurnOutcome {

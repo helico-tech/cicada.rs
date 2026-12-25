@@ -177,7 +177,7 @@
             "type": "null"
           }
         ],
-        "description": "The retry policy of the alarm at the target; absent or null: one attempt."
+        "description": "The retry policy of the alarm at the target; absent or null: that of the target's type, one attempt unless it\nsays otherwise."
       },
       "silence": {
         "description": "How long the watched thing may be silent before the alarm, as an ISO-8601 duration; positive and at most\n`MAX_DELAY`.",

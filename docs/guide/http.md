@@ -237,6 +237,10 @@ curl -X POST http://localhost:8080/actors/job/a/messages -H 'content-type: appli
 }'
 ```
 
+Without `retry` the send follows the [policy of the actor's type](core.md#retry), which is one run unless the type says
+otherwise. A message then has `"retry": null` wherever you read it, as `retry` is what the sender gave. `failures`,
+`lastError` and `deliverAt` show how often it failed and when it runs again.
+
 Write a duration, such as `delay`, `initial` or the `age` of a retention, in one of three forms:
 
 | Form | Example |
@@ -385,6 +389,16 @@ runs actors pinned to it and unpinned actors of its types. `Turn::node_id()` ret
 in a `/leases/complete` report accept optional `pinnedTo` and `labels`, with the same bounds and
 absent/null rules as HTTP creates; a child create gets the leased actor's labels at the commit.
 
+The [retry policy of a type](core.md#retry) goes with the failure, as the server may not know the type. This `failed`
+report asks for a second run after five seconds, unless the message has a policy of its own:
+
+```json
+{ "kind": "failed", "cause": "handler", "retryable": true, "reason": "no answer from the mail server",
+  "defaultRetry": { "maxAttempts": 2, "backoff": { "kind": "fixed", "delay": "PT5S" } } }
+```
+
+A `Worker` does this by itself. In a worker of your own, leave `defaultRetry` out for a type without a policy.
+
 A worker leaves a row in `GET /workers` (`ActorClient::workers()`) from its first lease request on, also
 when it finds no work, so an operator can tell a worker that is down from one that polls and finds nothing. Each row
 has the types of its latest request, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s since
@@ -400,8 +414,8 @@ decide who runs what. A worker never deregisters; rows last seen more than a day
 - A random worker id leaves a dead row for up to a day after each restart; a stable `worker_id` avoids that.
 - An older server answers `404`, which `ActorClient::workers()` returns as an error.
 
-Upgrade all servers before a client or a worker sends a new request field, such as `pinnedTo` or `labels`: an older
-server refuses a body or a report with a field it does not know.
+Upgrade all servers before a client or a worker sends a new request field, such as `pinnedTo`, `labels` or
+`defaultRetry`: an older server refuses a body or a report with a field it does not know.
 
 When constructing your own HTTP client, disable redirects and transport retry layers. Each lease call must issue
 one request; the worker controls completion retries with the same report. `turn_timeout` bounds all four calls through

@@ -186,7 +186,8 @@ pub struct SendRequest {
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     /// The message's retry policy, e.g. `{"maxAttempts": 4, "backoff": {"kind": "exponential", "initial": "PT1S",
-    /// "max": "PT1M"}}`; absent for no retry. An invalid policy is `400`. Ignored on a duplicate send.
+    /// "max": "PT1M"}}`; absent for the policy of the actor's type, which is no retry unless the type says otherwise.
+    /// An invalid policy is `400`. Ignored on a duplicate send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetryPolicy>,
     /// How long the message's record is kept once it finished, e.g. `{"done": {"kind": "remove"}}`; absent for the
@@ -278,7 +279,7 @@ pub struct MessageView {
     pub seq: i64,
     /// Number of claims, including crash recoveries and runs before a reschedule.
     pub attempt: u32,
-    /// Number of failed runs that were retried under [`Self::retry`]; 0 when it never failed.
+    /// Number of failed runs that were retried, under [`Self::retry`] or the actor type's policy; 0 when it never failed.
     #[serde(default)]
     pub failures: u32,
     /// Number of claims that another claim replaced although their turn neither committed nor gave the lease back
@@ -289,8 +290,9 @@ pub struct MessageView {
     /// The error of the most recent retried failure, or null.
     #[serde(default)]
     pub last_error: Option<String>,
-    /// The retry policy the sender attached, or null (no retry). Decoded tolerantly: a policy this version cannot read
-    /// (e.g. a backoff kind of a newer node) is null rather than failing the whole response.
+    /// The retry policy the sender attached, or null: the message follows the policy of its actor's type, which is no
+    /// retry unless the type says otherwise. Decoded tolerantly: a policy this version cannot read (e.g. a backoff kind
+    /// of a newer node) is null rather than failing the whole response.
     #[serde(default, deserialize_with = "lenient_retry")]
     pub retry: Option<RetryPolicy>,
     /// The id of the message whose turn sent this one, or of the original message in an operator retry.
@@ -375,8 +377,8 @@ pub struct MessageStatusView {
     /// Error of a failed message.
     #[serde(default)]
     pub error: Option<String>,
-    /// Number of failed runs of this message that were retried under its retry policy: a `pending` message with
-    /// `failures > 0` is waiting for its next attempt.
+    /// Number of failed runs of this message that were retried under its retry policy or its type's: a `pending`
+    /// message with `failures > 0` is waiting for its next attempt.
     #[serde(default)]
     pub failures: u32,
     /// The error of the most recent retried failure, or null.

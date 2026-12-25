@@ -1269,9 +1269,9 @@ impl ActorSystem {
     /// `Failed` or no `Stopped`, fails the message instead, without effects and without retry: cause `commit`, `Commit
     /// refused: …`. So does a new own state that cannot be stored, with cause `handler` and `State cannot be stored:
     /// …`. These derived failures are committed in this call. A retryable failure reads the message once: when it is
-    /// pending or running for `actor`, its retry policy and failures decide between a reschedule and `failed`, as for a
-    /// local turn; a failed read is the store's error, with nothing committed. Every send gets `actor` as sender and
-    /// `message_id` as cause, and keeps its id.
+    /// pending or running for `actor`, its retry policy, or without one the failure's `default_retry`, and its failures
+    /// decide between a reschedule and `failed`, as for a local turn; a failed read is the store's error, with nothing
+    /// committed. Every send gets `actor` as sender and `message_id` as cause, and keeps its id.
     ///
     /// Then exactly one commit attempt. [`CompleteTurnResult::Completed`] when it applied;
     /// [`CompleteTurnResult::LeaseLost`] when the epoch is no longer held, also for a report repeated after its commit
@@ -1302,18 +1302,19 @@ impl ActorSystem {
                 cause: FailureCause::Commit,
                 retryable: false,
                 reason: format!("Commit refused: {e}"),
+                default_retry: None,
             }),
         };
         let snapshot = match &report {
             TurnReport::Failed(failure) if failure.retryable => match self.inner.store.status(message_id).await? {
                 Some(MessageStatus::Pending(m) | MessageStatus::Running { message: m, .. }) if &m.to == actor => {
-                    m.retry.map(|policy| (policy, m.failures))
+                    Some((m.retry, m.failures))
                 }
                 _ => None,
             },
             _ => None,
         };
-        let retry = snapshot.as_ref().map(|(policy, failures)| (policy, *failures));
+        let retry = snapshot.as_ref().map(|(own, failures)| (own.as_ref(), *failures));
         let decision = completion::report_decision(report, actor, message_id, retry);
         let terminal_failure = matches!(decision.outcome, TurnOutcome::Failed(_));
         let (request, prepared) = completion::prepare(actor, epoch, message_id, decision);

@@ -4091,6 +4091,7 @@ impl TurnSource for RejectingDecisions {
                 cause: FailureCause::Commit,
                 retryable: false,
                 reason,
+                default_retry: None,
             }));
         }
         TurnSource::complete_turn(&self.system, actor, epoch, message_id, report).await
@@ -5392,6 +5393,7 @@ impl TurnSource for CancelFaults {
                 cause: FailureCause::Commit,
                 retryable: false,
                 reason: "the store rejected the commit".to_owned(),
+                default_retry: None,
             })),
             Some(Fault::Drop) => Err(SourceError::Invalid("the commit was lost on its way".to_owned())),
             Some(Fault::LoseAnswer) => {

@@ -341,6 +341,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, F10. F10. A flow asked for with plain `step.request`, without an initial state, and deleted before the
   retry fails the parent's turn, and the parent stays running; `request_flow` always creates its child, so the
   documented way is safe.
+- 2026-12-25, K03. K03. ADR 0023 says that a notification ends `failed` at once "only without such a policy"; one
+  whose handler returns a permanent error does so too. `examples/src/steps.rs` advises a retry policy on each send,
+  where `Actor::retry` is now the first choice.
 
 ## Log
 
@@ -535,3 +538,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   then creates it, in one transaction, from Rust, HTTP, the command line and TypeScript (ADR 0118).
 - 2026-12-25, F10. One retry of a flow reaches the child run that failed, also a child of a child: only the step that
   failed is called again, and a child that cannot be retried says why.
+- 2026-12-25, K03. A type may say with `fn retry()`, in TypeScript `retry`, that its failed messages are tried again;
+  a sender's own policy still wins (ADR 0119, G6).

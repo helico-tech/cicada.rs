@@ -843,7 +843,7 @@ export interface components {
             attempt: number;
             /**
              * Format: uint32
-             * @description Number of failed runs that were retried under [`Self::retry`]; 0 when it never failed.
+             * @description Number of failed runs that were retried, under [`Self::retry`] or the actor type's policy; 0 when it never failed.
              * @default 0
              */
             failures?: number;
@@ -861,8 +861,9 @@ export interface components {
              */
             lastError?: string | null;
             /**
-             * @description The retry policy the sender attached, or null (no retry). Decoded tolerantly: a policy this version cannot read
-             *     (e.g. a backoff kind of a newer node) is null rather than failing the whole response.
+             * @description The retry policy the sender attached, or null: the message follows the policy of its actor's type, which is no
+             *     retry unless the type says otherwise. Decoded tolerantly: a policy this version cannot read (e.g. a backoff kind
+             *     of a newer node) is null rather than failing the whole response.
              * @default null
              */
             retry?: components["schemas"]["RetryPolicy"] | null;
@@ -939,8 +940,8 @@ export interface components {
             error?: string | null;
             /**
              * Format: uint32
-             * @description Number of failed runs of this message that were retried under its retry policy: a `pending` message with
-             *     `failures > 0` is waiting for its next attempt.
+             * @description Number of failed runs of this message that were retried under its retry policy or its type's: a `pending`
+             *     message with `failures > 0` is waiting for its next attempt.
              * @default 0
              */
             failures?: number;
@@ -1004,7 +1005,7 @@ export interface components {
             attempt: number;
             /**
              * Format: uint32
-             * @description Number of failed runs that were retried under [`Self::retry`]; 0 when it never failed.
+             * @description Number of failed runs that were retried, under [`Self::retry`] or the actor type's policy; 0 when it never failed.
              * @default 0
              */
             failures?: number;
@@ -1022,8 +1023,9 @@ export interface components {
              */
             lastError?: string | null;
             /**
-             * @description The retry policy the sender attached, or null (no retry). Decoded tolerantly: a policy this version cannot read
-             *     (e.g. a backoff kind of a newer node) is null rather than failing the whole response.
+             * @description The retry policy the sender attached, or null: the message follows the policy of its actor's type, which is no
+             *     retry unless the type says otherwise. Decoded tolerantly: a policy this version cannot read (e.g. a backoff kind
+             *     of a newer node) is null rather than failing the whole response.
              * @default null
              */
             retry?: components["schemas"]["RetryPolicy"] | null;
@@ -1697,7 +1699,8 @@ export interface components {
             };
             /**
              * @description The message's retry policy, e.g. `{"maxAttempts": 4, "backoff": {"kind": "exponential", "initial": "PT1S",
-             *     "max": "PT1M"}}`; absent for no retry. An invalid policy is `400`. Ignored on a duplicate send.
+             *     "max": "PT1M"}}`; absent for the policy of the actor's type, which is no retry unless the type says otherwise.
+             *     An invalid policy is `400`. Ignored on a duplicate send.
              */
             retry?: components["schemas"]["RetryPolicy"] | null;
             /**
@@ -1862,7 +1865,7 @@ export interface components {
             lostClaims: number;
             /** @description The error of the most recent retried failure, or null. */
             lastError: string | null;
-            /** @description The retry policy, or null. */
+            /** @description The retry policy the sender attached, or null: the message follows the policy of its actor's type. */
             retry: components["schemas"]["RetryPolicy"] | null;
             /** @description The message whose turn sent this one, or null. */
             causedBy: string | null;
@@ -1938,10 +1941,15 @@ export interface components {
             kind: "failed";
             /** @description Why the message fails. */
             cause: "handler" | "node" | "refused" | "timeout" | "message" | "state" | "commit" | "claim-limit";
-            /** @description True when the message's own retry policy may reschedule it. */
+            /** @description True when a retry policy, the message's own or `defaultRetry`, may reschedule it. */
             retryable: boolean;
             /** @description The reason it is recorded with. */
             reason: string;
+            /**
+             * @description Optional retry policy of the actor's type, which a message without a policy of its own follows; absent or
+             *     null: such a message is not retried. Ignored when the failure is not retryable.
+             */
+            defaultRetry?: components["schemas"]["RetryPolicy"] | null;
         } | {
             /** @constant */
             kind: "cancelled";
@@ -2127,7 +2135,7 @@ export interface components {
         TurnFailureView: {
             /** @description Why the message fails. */
             cause: "handler" | "node" | "refused" | "timeout" | "message" | "state" | "commit" | "claim-limit";
-            /** @description True when the message's retry policy may reschedule it. */
+            /** @description True when a retry policy may reschedule it. */
             retryable: boolean;
             /** @description The reason. */
             reason: string;

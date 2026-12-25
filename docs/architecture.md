@@ -29,7 +29,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Topology | Embedded peer nodes, one shared store | No coordinator and no cluster protocol. |
 | Runtime | tokio; the HTTP API is an axum `Router` | Services that host actors are tokio services. axum supplies HTTP; `serve` starts only with auth (ADR 0090): scoped bearer tokens from the host's `App::tokens` or `App::tokens_with`, which only `serve` calls (ADR 0087), the host's own layer (`App::host_auth`), or an explicit `--no-auth`, with which it refuses the requests of web pages by their `Host`, `Origin` and `Sec-Fetch-Site` (ADR 0112); there is no tokens file. `dev` serves without auth behind the same check (ADR 0114). |
 | Long work | Lease + heartbeat | A handler may run for minutes. A turn whose node dies can run again on an eligible executor, until its message reaches the claim limit. |
-| Retries | Per message, at dispatch | The sender attaches a retry policy; a failed run puts the same message back until the policy is exhausted. |
+| Retries | Per message, at dispatch | The policy the sender attached counts, or else that of the actor type (ADR 0119); a failed run puts the same message back until the policy is exhausted. |
 | Validation | serde at the turn; the registered JSON Schema at the HTTP door | JSON Schemas are generated (schemars) and published. A send and a create over HTTP must match them on every node; a node that hosts the type with the registered contract also decodes with serde, and serde stays the only judge at the turn (ADR 0026). |
 | Messaging | One-way send only | A reply is an ordinary send to the sender's address. |
 | Mailbox + state | One transaction boundary | State, outgoing messages and message completion commit atomically. |
@@ -125,7 +125,7 @@ A notification that fails tells nobody.
 | G3 One outcome | Every accepted message reaches exactly one outcome. None is lost; none completes twice. |
 | G4 Effects once | Effects inside the system, notifications included, are exactly-once. Handler execution and external side effects are at-least-once: a handler runs again only when its turn ended without a commit. A message whose claims were lost as often as the claim limit allows ends `failed`, whether or not its handler ever ran (ADR 0025). |
 | G5 Order | Per instance, delivery follows `(deliverAt, seq)` and never happens early. |
-| G6 No hidden retry | The runtime never re-runs a handler that returned. It re-runs a handler that failed only when the message's own retry policy asks for it. |
+| G6 No hidden retry | The runtime never re-runs a handler that returned. It re-runs a handler that failed only when the message's own retry policy, or else its type's, asks for it. |
 
 A handler that calls an external system passes `turn.message().id` as idempotency key; `attempt > 1` tells it that an
 earlier run may have got part-way.
@@ -435,16 +435,18 @@ A `TurnLease` is the claim (actor, epoch, message, state, version, store times) 
 system of the store, also an unstarted or stopped one or one with an invalid configuration, while the store is open.
 The report is `Returned { state, effects }` (state `Unchanged`, `Set(value)` or `Stop`; effects the finished buffer of
 watches, creates, sends, cancels and controls, after the executor applied `Turn`'s buffering rules),
-`Failed(TurnFailure { cause, retryable, reason })` or `Cancelled`. It never names an outcome, a retry policy, a sender
-or an event id: the serving system derives them, with the policy the local executor uses.
+`Failed(TurnFailure { cause, retryable, reason, default_retry })` or `Cancelled`. It never names an outcome, a sender or
+an event id: the serving system derives them, with the policy the local executor uses.
 
 - **Policy.** Only `handler`, `node` and `timeout` failures may be retryable; `refused`, `message`, `state` and `commit`
   only not, and `claim-limit` never: any other combination is `OpError::Invalid` before the store. A retryable failure
   reads the message once; when it is pending or running for the actor, its policy and `failures + 1` decide between a
-  reschedule after the capped backoff and `failed`, as for a local turn. The read is not atomic with the commit: while
-  the epoch is held nothing else changes them, and the epoch fences the commit. A failed read returns the store's error
-  with nothing committed. Every send gets the actor as sender and the message as cause and keeps the executor's id;
-  each call draws a new event id. Reasons get NUL replaced; a reschedule's error is cut to 1,000 characters.
+  reschedule after the capped backoff and `failed`, as for a local turn. For a message without a policy it is
+  `default_retry`, the policy of the actor's type, which the serving system may not know (ADR 0119): the executor sends
+  it when that asks for more than one run. The read is not atomic with the commit: while the epoch is held nothing else
+  changes them, and the epoch fences the commit. A failed read returns the store's error with nothing committed. Every
+  send gets the actor as sender and the message as cause and keeps the executor's id; each call draws a new event id.
+  Reasons get NUL replaced; a reschedule's error is cut to 1,000 characters.
 - **Validation.** A returned create with an out-of-bounds pin is `OpError::Invalid` before the store, leaving the
   lease held; it is not converted to a terminal failure. Otherwise the serving system checks storage limits, not types:
   a send beyond the send limits or delivery bounds, or a create whose state is `null`, has a NUL or is too deep, commits

@@ -40,6 +40,7 @@ export interface SendOptions {
   correlationId?: string;
   /** Passed through to the handler. */
   headers?: Record<string, string>;
+  /** When its handler fails. The policy of the actor's type where absent, which is one run unless the type says more. */
   retry?: RetryPolicy;
   retention?: Retention;
 }
@@ -67,7 +68,7 @@ export function sendRequest(id: string, type: string, payload: unknown, options:
     ...(deliverAt !== undefined && { deliverAt: instant(deliverAt) }),
     ...(correlationId !== undefined && { correlationId }),
     ...(headers && { headers }),
-    ...(retry && { retry: { ...retry, backoff: wireBackoff(retry.backoff) } }),
+    ...(retry && { retry: wireRetry(retry) }),
     ...(retention && {
       retention: {
         ...(retention.done && { done: wireKeep(retention.done) }),
@@ -77,10 +78,16 @@ export function sendRequest(id: string, type: string, payload: unknown, options:
   };
 }
 
-function wireBackoff(backoff: RetryPolicy["backoff"]): wire.Backoff {
-  return backoff.kind === "fixed"
-    ? { ...backoff, delay: isoDuration(backoff.delay) }
-    : { ...backoff, initial: isoDuration(backoff.initial), max: isoDuration(backoff.max) };
+/** `policy` as it is sent. */
+export function wireRetry(policy: RetryPolicy): wire.RetryPolicy {
+  const { backoff } = policy;
+  return {
+    ...policy,
+    backoff:
+      backoff.kind === "fixed"
+        ? { ...backoff, delay: isoDuration(backoff.delay) }
+        : { ...backoff, initial: isoDuration(backoff.initial), max: isoDuration(backoff.max) },
+  };
 }
 
 function wireKeep(keep: Keep): wire.Keep {

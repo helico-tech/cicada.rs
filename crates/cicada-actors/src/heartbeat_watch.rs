@@ -82,7 +82,8 @@ pub struct HeartbeatWatchState {
     pub target: ActorAddress,
     /// The alarm.
     pub alarm: StoredMessage,
-    /// The retry policy of the alarm at the target; none: one attempt.
+    /// The retry policy of the alarm at the target; none: that of the target's type, one attempt unless it says
+    /// otherwise.
     pub retry: Option<RetryPolicy>,
     /// Where the watch is in its round.
     pub status: HeartbeatStatus,
@@ -105,7 +106,8 @@ struct RawState {
     target: ActorAddress,
     /// The alarm.
     alarm: StoredMessage,
-    /// The retry policy of the alarm at the target; absent or null: one attempt.
+    /// The retry policy of the alarm at the target; absent or null: that of the target's type, one attempt unless it
+    /// says otherwise.
     #[serde(default)]
     retry: Option<RetryPolicy>,
     /// `waiting`, `alive` or `silent`; absent: `waiting`.
@@ -139,7 +141,7 @@ impl TryFrom<RawState> for HeartbeatWatchState {
 
 impl HeartbeatWatchState {
     /// A `waiting` watch that sends `alarm` to `target` once the watched thing was silent for `silence` after a handled
-    /// `Beat`, with no retry policy for it: the compiler checks that `target` takes the alarm, as for a send. Fails
+    /// `Beat`, with no retry policy of its own: the compiler checks that `target` takes the alarm, as for a send. Fails
     /// unless `0 < silence <= MAX_DELAY`, for a ref without an address, and for a value that is not a message family.
     /// Set the retry policy of the alarm with `state.retry = Some(policy)`.
     ///

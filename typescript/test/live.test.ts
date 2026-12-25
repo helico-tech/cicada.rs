@@ -200,6 +200,38 @@ test("a worker written with the package runs a counter; a completion whose answe
   await running;
 });
 
+test("a type with a retry policy is tried again by it, and by the sender's when there is one", live, async context => {
+  const runs: number[] = [];
+  const flaky = defineActor({
+    type: "ts.flaky",
+    state: t.object({}),
+    messages: { Try: t.object({}) },
+    retry: { maxAttempts: 3, backoff: { kind: "fixed", delay: "50ms" } },
+    handle(turn) {
+      runs.push(turn.message.failures);
+      throw new Error(`run ${turn.message.failures + 1}`);
+    },
+  });
+  const owner = `ts-${randomUUID()}`;
+  const worker = new Worker({ server: server ?? "", token, owner, actors: [flaky], pollIntervalMs: 50, log: () => {} });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+  context.after(() => stop.abort());
+
+  const cicada = new Cicada(server ?? "", { token });
+  const actor = flaky.ref(randomUUID());
+  await cicada.create(actor, {}, { pinnedTo: owner });
+  context.after(() => cicada.delete(actor));
+  const followed = await cicada.sendAndWait(actor, "Try", {}, { timeoutMs: 10_000 });
+  assert.deepEqual([followed?.status, followed?.error, runs], ["failed", "run 3", [0, 1, 2]]);
+  const retry = { maxAttempts: 1, backoff: { kind: "fixed", delay: "50ms" } } as const;
+  const own = await cicada.sendAndWait(actor, "Try", {}, { timeoutMs: 10_000, retry });
+  assert.deepEqual([own?.status, own?.error], ["failed", "run 1"]);
+  stop.abort();
+  await running;
+});
+
 test("actors written with t: the counter of the guide, a child, its watcher, and what the node refuses", live, async context => {
   const child = defineActor({
     type: "ts.t-child",

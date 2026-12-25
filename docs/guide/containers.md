@@ -915,8 +915,8 @@ taking the message) is saved as `undelivered`, and the actor goes on.
 With `StartWithReply` the end goes through the flow's route instead of to a target, in the same commit, and alone,
 without a key: the flow knows which container it asked. A route the registry refuses is saved as `undelivered`, as for
 a target. The reply carries the correlation id of the message that last armed the poll, as an end to a target does,
-and has no retry policy. The same route sent again to an ended container sends the saved end again; the run keeps its
-first reply.
+and has no retry policy of its own. The same route sent again to an ended container sends the saved end again; the run
+keeps its first reply.
 
 | `FailureKind` | When |
 | --- | --- |

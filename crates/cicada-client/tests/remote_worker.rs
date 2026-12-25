@@ -103,6 +103,39 @@ impl Default for Probe {
 
 struct LedgerActor(Probe);
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Mailer {
+    id: String,
+}
+
+impl ActorRef for Mailer {
+    const TYPE: &'static str = "mailer";
+    type Message = MailerMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum MailerMsg {
+    /// Fails at every run.
+    Welcome,
+}
+
+/// A type with a retry policy of its own: three runs, 30 seconds apart.
+struct MailerActor;
+
+impl Actor for MailerActor {
+    type Ref = Mailer;
+    type State = NoState;
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy::fixed(3, Duration::from_secs(30))
+    }
+
+    async fn handle(&self, turn: &mut Turn<Self>, _: MailerMsg) -> HandlerResult {
+        Err(HandlerError::msg(format!("smtp {}", turn.message().failures + 1)))
+    }
+}
+
 impl Actor for LedgerActor {
     type Ref = Ledger;
     type State = Balance;
@@ -280,6 +313,7 @@ async fn setup(first_store: Store, second_store: Store, peer_ttl: Duration) -> S
     let probe = Probe::default();
     let worker = Worker::builder(Barrier(source))
         .host(LedgerActor(probe.clone()))
+        .host(MailerActor)
         .config(WorkerConfig {
             poll_interval: Duration::from_millis(20),
             shutdown_grace_period: Duration::from_secs(1),
@@ -382,6 +416,41 @@ async fn a_watch_existing_of_an_absent_actor_over_http_writes_the_stopped_of_a_l
     assert_eq!(notification.envelope.caused_by.as_ref(), Some(&tracked), "caused by the turn's message");
     assert_eq!(notification.envelope.from.as_ref(), Some(&gone), "sent by the absent actor");
     assert!(s.second.watches(None, None, None, 10).await.unwrap().items.is_empty(), "no watch on nothing");
+    s.worker.stop().await;
+}
+
+/// The retry policy of a type that only the worker knows (ADR 0119): it goes with the failure, and the server follows it
+/// for a message without a policy. A sender's policy wins.
+#[tokio::test(start_paused = true)]
+async fn a_type_hosted_by_a_worker_over_http_retries_by_its_own_policy() {
+    let store = virtual_store();
+    let s = setup(store.clone(), store, Duration::from_secs(2)).await;
+    let mailer = Mailer { id: "a".into() };
+    s.first.create(&mailer, &NoState {}).await.unwrap();
+    let sent = async |options| match s.first.send_with(&mailer, MailerMsg::Welcome, options).await.unwrap() {
+        cicada::SendResult::Accepted(m) => m.id,
+        other => panic!("not accepted: {other:?}"),
+    };
+    let reports = || -> Vec<Value> {
+        s.balancer.bodies("/leases/complete").into_iter().map(|mut body| body["report"].take()).collect()
+    };
+
+    let follows = sent(SendOptions::new()).await;
+    eventually(async || reports().len() == 1).await;
+    let policy = json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT30S"}});
+    assert_eq!(
+        reports()[0],
+        json!({"kind": "failed", "cause": "handler", "retryable": true, "reason": "smtp 1", "defaultRetry": policy})
+    );
+    let started = Instant::now();
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert!(matches!(s.second.status(&follows).await.unwrap(), Some(MessageStatus::Pending(m)) if m.failures == 1));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(ended(&s.second, &follows).await, (OutcomeStatus::Failed, Some("smtp 3".into())));
+    assert_eq!((reports().len(), started.elapsed().as_secs()), (3, 85));
+
+    let own = sent(SendOptions::new().retry(RetryPolicy::none())).await;
+    assert_eq!(ended(&s.second, &own).await, (OutcomeStatus::Failed, Some("smtp 1".into())));
     s.worker.stop().await;
 }
 

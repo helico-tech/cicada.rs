@@ -42,6 +42,24 @@ fn reaches_the_limit(events: &[Event]) -> bool {
     events.iter().any(|e| matches!(e, Event::Committed { ending: Ending::ClaimLimit, .. }))
 }
 
+/// How many commits put a message without a policy of its own back: its type's asked for it.
+fn retried_by_the_type(events: &[Event]) -> usize {
+    let mut own: BTreeMap<(&str, i64), bool> = BTreeMap::new();
+    let mut count = 0;
+    for event in events {
+        match event {
+            Event::Claimed { address, epoch, retry, .. } => {
+                own.insert((address, *epoch), retry.is_some());
+            }
+            Event::Committed { address, epoch, ending: Ending::Rescheduled, .. } => {
+                count += usize::from(!own[&(address.as_str(), *epoch)]);
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
 /// The scenarios run and those that reached the claim limit, for the line the run prints at its end.
 static RUN: AtomicU32 = AtomicU32::new(0);
 static AT_THE_LIMIT: AtomicU32 = AtomicU32::new(0);
@@ -104,6 +122,7 @@ async fn each_script_action_happens() {
     let child = Action::Send { to: 1, delay_ms: 100, retry: None, actions: vec![Action::Create { to: 2 }] };
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![
             send(0, vec![child, sleep_action(50)]),
             with_retry(1, 2, vec![Action::Fail { times: 1 }]),
@@ -137,9 +156,30 @@ async fn each_script_action_happens() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_policy_of_the_type_counts_for_a_message_without_one() {
+    let scenario = Scenario {
+        nodes: 1,
+        type_runs: 3,
+        steps: vec![
+            send(0, vec![Action::Fail { times: 2 }]),
+            with_retry(1, 1, vec![Action::Panic { times: 1 }]),
+            send(2, vec![Action::Fail { times: 3 }]),
+        ],
+        faults: Vec::new(),
+    };
+    let events = run(&scenario).await;
+    check_all(&events).unwrap();
+    assert_eq!(outcome_of(&events, "m0"), Some(&OutcomeStatus::Done), "{events:#?}");
+    assert_eq!(outcome_of(&events, "m1"), Some(&OutcomeStatus::Failed), "its own policy is one run: {events:#?}");
+    assert_eq!(outcome_of(&events, "m2"), Some(&OutcomeStatus::Failed), "three runs: {events:#?}");
+    assert_eq!(retried_by_the_type(&events), 4, "{events:#?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_scenario_without_faults_drains_with_every_message_done() {
     let scenario = Scenario {
         nodes: 2,
+        type_runs: 1,
         steps: vec![send(0, vec![sleep_action(5_000)]), ms(10), send(0, Vec::new()), send(1, vec![sleep_action(100)])],
         faults: Vec::new(),
     };
@@ -154,6 +194,7 @@ async fn a_scenario_without_faults_drains_with_every_message_done() {
 async fn a_lost_acknowledgement_does_not_run_the_handler_again() {
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![send(0, Vec::new()), ms(1_000)],
         faults: vec![fault(0, Method::Commit, 0, Fault::After)],
     };
@@ -168,6 +209,7 @@ async fn a_lost_acknowledgement_does_not_run_the_handler_again() {
 async fn the_work_of_a_dead_node_moves_to_another_node() {
     let scenario = Scenario {
         nodes: 2,
+        type_runs: 1,
         steps: vec![ms(1_000), send(1, vec![sleep_action(2_000)]), ms(5_000)],
         faults: vec![
             fault(0, Method::ClaimDue, 0, Fault::Delay(Duration::from_secs(8))),
@@ -186,6 +228,7 @@ async fn a_recreated_instance_is_a_new_instance() {
     let child = |actions| Action::Send { to: 2, delay_ms: 0, retry: None, actions };
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![
             send(0, vec![child(vec![sleep_action(1)])]),
             Step::Delete { node: 0, to: 2 },
@@ -214,6 +257,7 @@ fn notified<'a>(events: &'a [Event], wanted: &str) -> Vec<(&'a str, &'a str)> {
 async fn the_watcher_is_told_of_a_failure_a_stop_and_a_delete() {
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![
             send(0, vec![Action::Fail { times: 1 }]),
             send(1, vec![Action::Stop]),
@@ -236,6 +280,7 @@ async fn the_watcher_is_told_of_a_failure_a_stop_and_a_delete() {
 async fn a_failed_commit_whose_acknowledgement_is_lost_tells_the_watcher_once() {
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![send(0, vec![Action::Fail { times: 1 }]), ms(1_000)],
         faults: vec![fault(0, Method::Commit, 0, Fault::After)],
     };
@@ -252,6 +297,7 @@ async fn a_failed_commit_whose_acknowledgement_is_lost_tells_the_watcher_once() 
 async fn a_restart_whose_acknowledgement_is_lost_is_applied_once_and_ends_the_running_turn() {
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![send(2, vec![sleep_action(2_000)]), ms(100), send(0, vec![Action::Restart { to: 2 }]), ms(5_000)],
         faults: vec![fault(0, Method::Commit, 0, Fault::After)],
     };
@@ -273,6 +319,7 @@ async fn a_restart_whose_acknowledgement_is_lost_is_applied_once_and_ends_the_ru
 async fn a_message_whose_two_claims_lose_their_lease_fails_at_the_claim_limit() {
     let scenario = Scenario {
         nodes: 1,
+        type_runs: 1,
         steps: vec![send(0, vec![sleep_action(5_000)]), ms(10_000)],
         faults: (0..30).map(|n| fault(0, Method::Renew, n, Fault::Before)).collect(),
     };
@@ -288,6 +335,7 @@ async fn a_message_whose_two_claims_lose_their_lease_fails_at_the_claim_limit() 
 fn one_scenario_with_faults_replays_the_same() {
     let scenario = Scenario {
         nodes: 3,
+        type_runs: 1,
         steps: vec![
             send(0, vec![sleep_action(4_000), Action::Send { to: 1, delay_ms: 0, retry: None, actions: Vec::new() }]),
             ms(500),
@@ -354,6 +402,7 @@ fn generated_scenarios_reach_deep_states() {
         mark("told of a failure", &|e| matches!(e, Event::Notified { kind, .. } if kind == "Failed"));
         mark("told of a removal", &|e| matches!(e, Event::Notified { kind, .. } if kind == "Stopped"));
         mark("bursts", &|e| matches!(e, Event::Fault { fault: Fault::Burst(_), .. }));
+        *marks.entry("rescheduled by the type's policy").or_insert(0) += retried_by_the_type(&events);
         *marks.entry("removed by another actor").or_insert(0) += removed_by_another(&events);
         *marks.entry("scenarios at the claim limit").or_insert(0) += usize::from(reaches_the_limit(&events));
         *marks.entry("scenarios that run a message after a lost claim").or_insert(0) +=
@@ -376,6 +425,7 @@ fn generated_scenarios_reach_deep_states() {
         ("commit refused", 100),
         ("reclaimed", 60),
         ("rescheduled", 40),
+        ("rescheduled by the type's policy", 20),
         ("dropped", 20),
         ("panicked", 30),
         ("removed", 120),

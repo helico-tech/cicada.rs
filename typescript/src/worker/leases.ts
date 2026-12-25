@@ -198,7 +198,8 @@ const backoff = checked(
   value => value.kind === "fixed" || nanoseconds(`${value.max}`) >= nanoseconds(`${value.initial}`),
   "a max of at least the initial delay",
 );
-const retry = object<wire.RetryPolicy>({ maxAttempts: integer(1, 100), backoff });
+/** A retry policy, as a node reads it. */
+export const retryPolicy = object<wire.RetryPolicy>({ maxAttempts: integer(1, 100), backoff });
 const keep = tagged<"kind", wire.Keep>("kind", {
   remove: {},
   for: { age: policyDuration },
@@ -237,7 +238,7 @@ export const turnSend = checked(
     delay: optional(duration),
     correlationId: optional(text),
     headers: defaulted(map(text), {}),
-    retry: optional(retry),
+    retry: optional(retryPolicy),
     retention: optional(retention),
   }),
   oneDelivery,
@@ -292,7 +293,7 @@ const turnReport = tagged<"kind", TurnReport>("kind", {
       ),
     }),
   },
-  failed: { cause, retryable: flag, reason: text },
+  failed: { cause, retryable: flag, reason: text, defaultRetry: optional(retryPolicy) },
   cancelled: {},
 });
 
@@ -328,7 +329,7 @@ const message = object<TurnMessage>(
     failures: uint32,
     lostClaims: uint32,
     lastError: nullable(text),
-    retry: nullable(retry),
+    retry: nullable(retryPolicy),
     causedBy: nullable(id),
     retention: nullable(retention),
     notification: flag,

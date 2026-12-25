@@ -206,14 +206,19 @@ struct ClaimFacts<'a> {
     retry: &'a Option<RetryPolicy>,
 }
 
-/// G6: a handler runs again only when its retry policy asked for it, or when its turn was lost before a commit. A
-/// handler that ended on its own never has its lease released.
+/// G6: a handler runs again only when the message's own retry policy, or without one its type's, asked for it, or when
+/// its turn was lost before a commit. A handler that ended on its own never has its lease released. The other way round,
+/// a handler that failed is run again when that policy asks for it.
 pub fn g6(events: &[Event]) -> Result<(), Violation> {
     let mut claims: BTreeMap<(&str, i64), ClaimFacts> = BTreeMap::new();
     let mut ends: BTreeMap<(&str, u32), HandlerEnd> = BTreeMap::new();
     let mut finished: BTreeSet<&str> = BTreeSet::new();
+    let mut of_type: BTreeMap<&str, &RetryPolicy> = BTreeMap::new();
     for event in events {
         match event {
+            Event::TypePolicy { type_name, policy } => {
+                of_type.insert(type_name, policy);
+            }
             Event::Claimed { address, epoch, id, attempt, failures, retry, .. } => {
                 claims.insert((address, *epoch), ClaimFacts { id, attempt: *attempt, failures: *failures, retry });
             }
@@ -233,8 +238,21 @@ pub fn g6(events: &[Event]) -> Result<(), Violation> {
                 }
             }
             Event::Committed { address, epoch, id, ending, .. } => {
+                let policy = |claim: &ClaimFacts<'_>| {
+                    let (type_name, _) = address.split_once('/').unwrap_or((address, ""));
+                    let policy = claim.retry.as_ref().or(of_type.get(type_name).copied());
+                    policy.is_some_and(|policy| policy.retries_after(claim.failures + 1))
+                };
                 if *ending != Ending::Rescheduled {
                     finished.insert(id);
+                    let claim = claims.get(&(address.as_str(), *epoch)).filter(|_| *ending == Ending::Failed);
+                    let failed = claim.filter(|claim| {
+                        let end = ends.get(&(claim.id, claim.attempt));
+                        matches!(end, Some(HandlerEnd::Failed | HandlerEnd::Panicked))
+                    });
+                    if failed.is_some_and(policy) {
+                        return broken("G6", format!("{id} failed for good, its retry policy asks for another run"));
+                    }
                     continue;
                 }
                 let Some(claim) = claims.get(&(address.as_str(), *epoch)) else {
@@ -247,8 +265,7 @@ pub fn g6(events: &[Event]) -> Result<(), Violation> {
                     }
                     Some(_) => {}
                 }
-                let allowed = claim.retry.as_ref().is_some_and(|policy| policy.retries_after(claim.failures + 1));
-                if !allowed {
+                if !policy(claim) {
                     return broken("G6", format!("{id} was rescheduled, its retry policy does not ask for that"));
                 }
             }
@@ -612,6 +629,20 @@ mod tests {
             committed(2, "m", Ending::Done),
         ])
         .unwrap();
+    }
+
+    /// The type's policy counts for a message without one; a message's own wins, also when it asks for less.
+    #[test]
+    fn g6_takes_the_policy_of_the_type_for_a_message_without_one() {
+        let policy = RetryPolicy::fixed(2, Duration::from_secs(1));
+        let failed_run = |claim: Event, ending| {
+            let of_type = Event::TypePolicy { type_name: s("script"), policy: policy.clone() };
+            [of_type, claim, start("m", 1), end("m", 1, HandlerEnd::Failed), committed(1, "m", ending)]
+        };
+        g6(&failed_run(claimed(1, "m", 1), Ending::Rescheduled)).unwrap();
+        failure(g6(&failed_run(claimed(1, "m", 1), Ending::Failed)), "G6", "asks for another run");
+        g6(&failed_run(retried(claimed(1, "m", 1), 0, 1), Ending::Failed)).unwrap();
+        failure(g6(&failed_run(retried(claimed(1, "m", 1), 0, 1), Ending::Rescheduled)), "G6", "does not ask");
     }
 
     #[test]

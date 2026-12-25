@@ -1,6 +1,13 @@
 import { type ActorRef, addressOf, type Messages, typeName, watchTarget } from "../address.ts";
 import { parseJson, writeJson } from "../json.ts";
-import { type CreateOptions, type PayloadAnd, type SendOptions, sendRequest } from "../send.ts";
+import {
+  type CreateOptions,
+  type PayloadAnd,
+  type RetryPolicy,
+  type SendOptions,
+  sendRequest,
+  wireRetry,
+} from "../send.ts";
 import { canonicalJson } from "./canonical.ts";
 import {
   type ActorCreate,
@@ -8,6 +15,7 @@ import {
   type Control,
   id as messageId,
   part,
+  retryPolicy,
   type TurnLease,
   type TurnMessage,
   type TurnReport,
@@ -190,21 +198,28 @@ function codecsOf(actor: ActorRef | string): Codecs | undefined {
  *
  * With `createOnSend`, a message to an actor that does not exist creates it with this state; without it, such a message
  * is refused. It is part of the contract: adding, changing or removing it needs a higher `version` too.
+ *
+ * With `retry`, a message whose sender gave it no retry policy is tried again as this one says when its handler fails;
+ * without it, such a message runs once. It is not part of the contract.
  */
 export function defineActor<S, M extends MessageCodecs>(definition: {
   type: string;
   version?: number;
   state: Codec<S>;
   createOnSend?: NoInfer<Plain<S>>;
+  retry?: RetryPolicy;
   messages: M;
   handle(turn: Turn<S, M>, message: MessageOf<M>): void | Promise<void>;
 }): ActorType<S, M> {
-  const { version, state, createOnSend, messages, handle } = definition;
+  const { version, state, createOnSend, retry, messages, handle } = definition;
   const type = typeName(definition.type);
   const watches = mayWatch(messages);
   const first = createOnSend === undefined ? undefined : copy(createOnSend, "createOnSend");
   if (first === null) throw new TypeError("createOnSend: the state of an actor cannot be null");
   if (first !== undefined) part("createOnSend", given => state.parse(given), copy(first));
+  const given = retry && part("retry", retryPolicy, wireRetry(retry));
+  // One run is what a node does without a policy.
+  const defaultRetry = given && given.maxAttempts > 1 ? given : undefined;
 
   const codecOf = (name: string): Codec<unknown> => {
     const codec = Object.hasOwn(messages, name) ? messages[name] : undefined;
@@ -214,11 +229,13 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
   const codecs: Codecs = { state, message: codecOf };
 
   async function run(lease: TurnLease, owner: string, signal: AbortSignal): Promise<Omit<HandlerEnd, "at">> {
-    const failed = (cause: "state" | "message" | "handler" | "refused", error: unknown) => ({
-      report: { kind: "failed", cause, retryable: cause === "handler", reason: reasonOf(error) } as const,
-      error,
-      interruption: signal.reason,
-    });
+    const failed = (cause: "state" | "message" | "handler" | "refused", error: unknown) => {
+      const retryable = cause === "handler";
+      const reason = reasonOf(error);
+      const policy = retryable && defaultRetry && { defaultRetry };
+      const report = { kind: "failed", cause, retryable, reason, ...policy } as const;
+      return { report, error, interruption: signal.reason };
+    };
     let initial: S;
     let before: string;
     try {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { InvalidError, UnauthorizedError, UnavailableError } from "../src/index.ts";
+import { InvalidError, type RetryPolicy, UnauthorizedError, UnavailableError } from "../src/index.ts";
 import {
   type Codec,
   type CompleteResult,
@@ -46,8 +46,9 @@ const completed: CompleteResult = {
 function harness(
   handle: (turn: CounterTurn, message: { type: "Add"; payload: number }) => void | Promise<void>,
   options: Partial<WorkerOptions> = {},
+  retry?: RetryPolicy,
 ) {
-  const actor = defineActor({ type: "counter", state: integer, messages, handle });
+  const actor = defineActor({ type: "counter", state: integer, messages, handle, ...(retry && { retry }) });
   const lease: TurnLease = {
     ...{ actor: "counter/a", epoch: 9007199254740993n, ttl: "PT0.3S", state: 17, version: 1 },
     ...{ claimedAt: "2026-01-01T00:00:00Z", leaseUntil: "2026-01-01T00:00:00Z" },
@@ -204,6 +205,51 @@ test("an error of a handler drops its effects and is logged; a PermanentFailure 
     assert.deepEqual(reports, [{ kind: "failed", cause, retryable, reason: error.message }]);
     assert.match(logged.join(), new RegExp(`counter/a for Add m1 failed: ${error.message}`));
   }
+});
+
+test("the retry policy of a type goes with a failure that may be tried again, and not into the contract", async t => {
+  const policy: RetryPolicy = { maxAttempts: 5, backoff: { kind: "exponential", initial: "1s", max: "1m" } };
+  const defaultRetry = {
+    maxAttempts: 5,
+    backoff: { kind: "exponential", initial: "PT1S", factor: 2, max: "PT60S" },
+  };
+  const boom = (error: Error) => () => {
+    throw error;
+  };
+  const again = harness(boom(new Error("again")), {}, policy);
+  await again.worker.runOnce();
+  assert.deepEqual(again.reports, [
+    { kind: "failed", cause: "handler", retryable: true, reason: "again", defaultRetry },
+  ]);
+  assert.deepEqual(again.actor.contract, harness(() => {}).actor.contract);
+
+  const never = harness(boom(new PermanentFailure("never")), {}, policy);
+  await never.worker.runOnce();
+  assert.deepEqual(never.reports, [{ kind: "failed", cause: "refused", retryable: false, reason: "never" }]);
+
+  const once = harness(boom(new Error("once")), {}, { ...policy, maxAttempts: 1 });
+  await once.worker.runOnce();
+  assert.deepEqual(once.reports, [{ kind: "failed", cause: "handler", retryable: true, reason: "once" }]);
+
+  const time = clock(t);
+  const late = harness(turn => interrupted(turn.signal), { maxTurnMs: 25 }, policy);
+  await late.worker.register();
+  const run = late.worker.runOnce();
+  await settle();
+  await time.advance(25);
+  await run;
+  const [report] = late.reports;
+  assert.ok(report?.kind === "failed" && report.cause === "timeout");
+  assert.deepEqual(report.defaultRetry, defaultRetry);
+});
+
+test("a retry policy that no node takes is refused at the definition", () => {
+  const backoff = { kind: "fixed", delay: "5s" } as const;
+  for (const maxAttempts of [0, 1.5, 101]) {
+    assert.throws(() => harness(() => {}, {}, { maxAttempts, backoff }), { message: /^retry: maxAttempts: / });
+  }
+  const shrinking = { kind: "exponential", initial: "1m", max: "1s" } as const;
+  assert.throws(() => harness(() => {}, {}, { maxAttempts: 2, backoff: shrinking }), { message: /^retry: backoff: / });
 });
 
 test("a handler that throws what has no text fails too", async () => {

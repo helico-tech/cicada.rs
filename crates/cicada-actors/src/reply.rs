@@ -65,8 +65,8 @@ impl<T: Serialize> ReplyRoute<T> {
     ///
     /// Encoding happens when called. A value that cannot encode into the route's message returns
     /// [`TurnError::Invalid`] and buffers nothing. The future borrows only `turn`. The reply is due now with
-    /// the observers' headers, default retention and no retry policy. It carries the replying turn's correlation
-    /// id unless the actor route supplies one. The recipient must exist at commit, unless its type is
+    /// the observers' headers, default retention and no retry policy of its own. It carries the replying turn's
+    /// correlation id unless the actor route supplies one. The recipient must exist at commit, unless its type is
     /// [created by a message](cicada::Actor::create_on_send), so a reply to a caller that may be gone goes out from a
     /// self-message's turn: a missing caller then fails only that message (cause `commit`), and the turn that did the
     /// work commits.

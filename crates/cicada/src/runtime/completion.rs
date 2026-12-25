@@ -20,7 +20,7 @@ use crate::watch::{FailureCause, WatchChange};
 
 /// How the handler of a leased turn ended, as its executor reports it to
 /// [`ActorSystem::complete_turn`](super::ActorSystem::complete_turn). The serving system derives the outcome from it:
-/// a report names no outcome, retry policy, sender or event id.
+/// a report names no outcome, sender or event id, and of retry policies only the default of the actor's type.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnReport {
     /// The handler returned: its state and its finished buffer of effects, applied together or not at all.
@@ -30,8 +30,8 @@ pub enum TurnReport {
         /// The effects the handler buffered.
         effects: TurnEffects,
     },
-    /// The handler failed, or the turn failed around it: the message is retried under its own policy or ends `failed`,
-    /// without effects.
+    /// The handler failed, or the turn failed around it: the message is retried under its own policy, or without one
+    /// under [`TurnFailure::default_retry`], or ends `failed`, without effects.
     Failed(TurnFailure),
     /// An operator's cancel request came before the handler ended (the executor decides which came first): the message
     /// ends `cancelled`, without effects.
@@ -114,14 +114,17 @@ impl TurnSend {
 /// A failed turn: why (the [`FailureCause`] its watchers are told), whether its message may be retried, and the reason
 /// it is recorded with. Only `handler`, `node` and `timeout` may be retryable; `refused`, `message`, `state` and
 /// `commit` may be reported as not retryable, and `claim-limit` never.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TurnFailure {
     /// Why the message fails.
     pub cause: FailureCause,
-    /// True when the message's own retry policy may reschedule it.
+    /// True when a retry policy, the message's own or [`Self::default_retry`], may reschedule it.
     pub retryable: bool,
     /// The reason, recorded as the error of a `failed` outcome or as the `lastError` of a reschedule.
     pub reason: String,
+    /// The retry policy of the actor's type ([`Actor::retry`](crate::Actor::retry)), which a message without a policy of
+    /// its own follows (ADR 0119); `None`: such a message is not retried. Only a retryable failure uses it.
+    pub default_retry: Option<RetryPolicy>,
 }
 
 /// Result of [`ActorSystem::complete_turn`](super::ActorSystem::complete_turn).
@@ -172,7 +175,7 @@ pub(crate) struct Decision {
 impl Decision {
     /// The message fails for `cause` with `reason`, without effects and without retry.
     pub fn failed(cause: FailureCause, reason: impl Into<String>) -> Self {
-        failure_decision(TurnFailure { cause, retryable: false, reason: reason.into() }, None)
+        failure_decision(TurnFailure { cause, retryable: false, reason: reason.into(), default_retry: None }, None)
     }
 
     /// A decision without effects: `outcome` is not `failed` (see [`Self::failed`]).
@@ -191,19 +194,18 @@ impl Decision {
     }
 }
 
-/// The retry policy and the failures so far of the turn's message, when it has a policy.
-pub(crate) type RetrySnapshot<'a> = Option<(&'a RetryPolicy, u32)>;
+/// The retry policy of the turn's message, when it has one, and its failures so far; `None` when the message is unknown.
+pub(crate) type RetrySnapshot<'a> = Option<(Option<&'a RetryPolicy>, u32)>;
 
-/// A failed turn without effects. A retryable failure with a policy that allows another run is a reschedule after the
-/// policy's backoff for `failures + 1` runs, capped at [`MAX_DELAY`](crate::time::MAX_DELAY); else `failed`.
+/// A failed turn without effects. The policy is the message's own, or without one the default of the failure. A
+/// retryable failure with a policy that allows another run is a reschedule after the policy's backoff for
+/// `failures + 1` runs, capped at [`MAX_DELAY`](crate::time::MAX_DELAY); else `failed`.
 pub(crate) fn failure_decision(failure: TurnFailure, retry: RetrySnapshot<'_>) -> Decision {
-    let TurnFailure { cause, retryable, reason } = failure;
-    let retry_delay = match retry {
-        Some((policy, failures)) if retryable && policy.retries_after(failures + 1) => {
-            Some(policy.backoff().delay(failures + 1).min(crate::time::MAX_DELAY))
-        }
-        _ => None,
-    };
+    let TurnFailure { cause, retryable, reason, default_retry } = failure;
+    let retry_delay = retry.filter(|_| retryable).and_then(|(own, failures)| {
+        let policy = own.or(default_retry.as_ref()).filter(|policy| policy.retries_after(failures + 1))?;
+        Some(policy.backoff().delay(failures + 1).min(crate::time::MAX_DELAY))
+    });
     let outcome = match retry_delay {
         Some(delay) => TurnOutcome::Rescheduled { delivery: Delivery::After(delay), error: reason.clone() },
         None => TurnOutcome::Failed(reason.clone()),
@@ -279,7 +281,8 @@ pub(crate) fn run_report(run: RunResult) -> TurnReport {
             None => StateReport::Unchanged,
             Some(Err(e)) => {
                 let reason = format!("State cannot be encoded: {e}");
-                return TurnReport::Failed(TurnFailure { cause: FailureCause::Handler, retryable: false, reason });
+                let cause = FailureCause::Handler;
+                return TurnReport::Failed(TurnFailure { cause, retryable: false, reason, default_retry: None });
             }
             Some(Ok(state)) => StateReport::Set(state),
         }
@@ -434,7 +437,7 @@ pub(crate) fn fallback(prepared: &Prepared, refusal: Refusal<'_>) -> TurnFailure
         (Refusal::Invalid(reason), _, _) => (FailureCause::Commit, format!("Commit refused: {reason}")),
         (Refusal::Rejected(reason), _, _) => (FailureCause::Commit, reason.to_owned()),
     };
-    TurnFailure { cause, retryable: false, reason: sanitize(&reason) }
+    TurnFailure { cause, retryable: false, reason: sanitize(&reason), default_retry: None }
 }
 
 /// True when a commit of `outcome` that sent `sent` should wake the dispatch loop: for the messages sent, a rescheduled

@@ -7,6 +7,8 @@
 //! One more actor, the watcher, watches every script actor from the start and is never removed: it is told of every
 //! failure and every removal, and the checks count its notifications. A script actor can restart another (ADR 0024),
 //! which ends the other's life in the commit of its turn.
+//!
+//! The script type has a retry policy of its own in some scenarios (ADR 0119), for the messages sent without one.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,7 +38,7 @@ pub const MAX_TURN: Duration = Duration::from_secs(10);
 pub const MAX_SEND_DELAY: Duration = Duration::from_secs(5);
 /// The wait before a retry.
 pub const BACKOFF: Duration = Duration::from_secs(1);
-/// The most handler runs a retry policy asks for.
+/// The most handler runs a retry policy asks for, of a message or of the script type.
 pub const MAX_ATTEMPTS: u32 = 3;
 /// The longest injected delay. It is longer than the lease, so that a commit can arrive after the lease expired.
 pub const MAX_FAULT_DELAY: Duration = Duration::from_secs(8);
@@ -187,6 +189,8 @@ pub struct PlannedFault {
 pub struct Scenario {
     /// How many nodes, at least one.
     pub nodes: usize,
+    /// The handler runs that the retry policy of the script type asks for, 1 to [`MAX_ATTEMPTS`]; 1 is no policy.
+    pub type_runs: u32,
     /// What clients do and how time passes.
     pub steps: Vec<Step>,
     /// What goes wrong. A `Dead` rule on node 0 is ignored, as one node must stay alive.
@@ -230,8 +234,8 @@ pub struct ScriptState {
     pub ids: Vec<String>,
 }
 
-/// Runs scripts on one node.
-pub struct ScriptActor {
+/// Runs scripts on one node. Its type's retry policy asks for `RUNS` handler runs.
+pub struct ScriptActor<const RUNS: u32> {
     node: String,
     log: Log,
 }
@@ -265,13 +269,12 @@ fn options(id: String, delay_ms: u64, retry: Option<u32>) -> SendOptions {
         options = options.delay(Duration::from_millis(delay_ms));
     }
     if let Some(max_attempts) = retry {
-        let backoff = Backoff::fixed(BACKOFF).expect("a valid backoff");
-        options = options.retry(RetryPolicy::new(max_attempts, backoff).expect("a valid policy"));
+        options = options.retry(RetryPolicy::fixed(max_attempts, BACKOFF));
     }
     options
 }
 
-impl ScriptActor {
+impl<const RUNS: u32> ScriptActor<RUNS> {
     async fn perform(&self, turn: &mut Turn<Self>, actions: Vec<Action>) -> HandlerResult {
         let message = turn.message().clone();
         for (index, action) in actions.into_iter().enumerate() {
@@ -299,10 +302,14 @@ impl ScriptActor {
     }
 }
 
-impl Actor for ScriptActor {
+impl<const RUNS: u32> Actor for ScriptActor<RUNS> {
     type Ref = Script;
     type State = ScriptState;
     const MAX_TURN: Option<Duration> = Some(MAX_TURN);
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy::fixed(RUNS, BACKOFF)
+    }
 
     async fn handle(&self, turn: &mut Turn<Self>, message: ScriptMsg) -> HandlerResult {
         let ScriptMsg::Run { actions } = message;
@@ -381,6 +388,10 @@ impl Runner {
         let log = Log::default();
         let clock = Arc::new(TokioClock::new(default_start()));
         let memory = Arc::new(InMemoryStore::new(clock, RETENTION));
+        log.push(Event::TypePolicy {
+            type_name: Script::TYPE.to_owned(),
+            policy: RetryPolicy::fixed(scenario.type_runs, BACKOFF),
+        });
         let count = scenario.nodes.max(1);
         let mut nodes = Vec::new();
         for index in 0..count {
@@ -400,12 +411,15 @@ impl Runner {
                 max_lost_claims: Some(CLAIM_LIMIT),
                 ..NodeConfig::default()
             };
-            let actor = ScriptActor { node: name, log: log.clone() };
-            let system = ActorSystem::builder(Store::from_backend(store.clone()))
-                .config(config)
-                .host(ActorType::new(actor))
-                .host(WatcherActor)
-                .build();
+            let builder = ActorSystem::builder(Store::from_backend(store.clone())).config(config).host(WatcherActor);
+            let log = log.clone();
+            let system = match scenario.type_runs {
+                1 => builder.host(ScriptActor::<1> { node: name, log }),
+                2 => builder.host(ScriptActor::<2> { node: name, log }),
+                MAX_ATTEMPTS => builder.host(ScriptActor::<MAX_ATTEMPTS> { node: name, log }),
+                runs => panic!("a type policy of {runs} runs"),
+            }
+            .build();
             system.start().await.expect("the node starts");
             nodes.push(Node { store, system });
         }
@@ -714,9 +728,11 @@ pub fn scenario() -> impl Strategy<Value = Scenario> {
         proptest::collection::vec(step(), 1..30),
         proptest::collection::vec(planned_fault(), 0..10),
         proptest::collection::vec(outage(), 0..4),
+        prop_oneof![1 => Just(1), 1 => 2..=MAX_ATTEMPTS],
     )
-        .prop_map(|(nodes, steps, faults, outages)| Scenario {
+        .prop_map(|(nodes, steps, faults, outages, type_runs)| Scenario {
             nodes,
+            type_runs,
             steps,
             faults: faults.into_iter().chain(outages.into_iter().flatten()).collect(),
         })

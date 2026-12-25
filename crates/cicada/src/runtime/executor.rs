@@ -14,9 +14,9 @@
 //! lease, so the message is only handed to another node when the lease expires. A commit the store refuses as invalid
 //! data is treated like a rejected commit: the message is committed `failed` without effects.
 //!
-//! **Retry.** When the handler fails or exceeds its maximum turn, the message's own retry policy decides: with a
-//! policy, attempts left and a failure that is not permanent, the commit is a reschedule after the backoff, else
-//! `failed`.
+//! **Retry.** When the handler fails or exceeds its maximum turn, the message's own retry policy decides, or without
+//! one its type's (ADR 0119), which the report of the failure carries: with a policy, attempts left and a failure that
+//! is not permanent, the commit is a reschedule after the backoff, else `failed`.
 //!
 //! **Observers.** The node's observers are told that a turn starts once it is claimed, before anything is decoded, and
 //! the values they return are told the outcome once its commit succeeded (the `failed` that replaced a rejected or
@@ -80,6 +80,7 @@ use super::source::{SourceError, TurnSource};
 use crate::actor::{HostedActor, RunEnd, RunResult, panic_message};
 use crate::address::{ActorAddress, TypeName};
 use crate::observer::{Observed, Observers};
+use crate::retry::RetryPolicy;
 use crate::store::{
     Backend, Claim, CommitRequest, CommitResult, Message, MessageId, NodeId, RenewResult, Store, StoreError,
     TurnOutcome,
@@ -101,13 +102,16 @@ pub(crate) const MIN_GRANT: Duration = Duration::from_nanos(2);
 pub(crate) struct HostedType {
     pub actor: Arc<dyn HostedActor>,
     pub max_turn: Duration,
+    /// The policy of a message without one of its own ([`Actor::retry`](crate::Actor::retry)), when it allows a retry.
+    default_retry: Option<RetryPolicy>,
     /// Set once [`checker`] has logged that another contract is registered for the type.
     replaced_logged: Arc<AtomicBool>,
 }
 
 impl HostedType {
     pub fn new(actor: Arc<dyn HostedActor>, max_turn: Duration) -> Self {
-        Self { actor, max_turn, replaced_logged: Arc::default() }
+        let default_retry = Some(actor.retry()).filter(|policy| policy.max_attempts() > 1);
+        Self { actor, max_turn, default_retry, replaced_logged: Arc::default() }
     }
 }
 
@@ -576,8 +580,8 @@ impl TurnExecutor {
     async fn finish(&self, claim: &Claim, report: TurnReport, guard: &LeaseGuard, observed: Observed) {
         match &self.holder {
             Holder::Store { store, .. } => {
-                let retry = claim.message.retry.as_ref().map(|policy| (policy, claim.message.failures));
-                let decision = report_decision(report, &claim.actor, &claim.message.id, retry);
+                let retry = (claim.message.retry.as_ref(), claim.message.failures);
+                let decision = report_decision(report, &claim.actor, &claim.message.id, Some(retry));
                 self.commit(store, claim, decision, guard, observed).await
             }
             Holder::Source(source) => self.complete(source.as_ref(), claim, report, guard, observed).await,
@@ -768,10 +772,10 @@ impl TurnExecutor {
         // A handler that only blocked its thread past max_turn returns its value: judge the duration ourselves.
         let overran = started.elapsed() > hosted.max_turn;
         match ended {
-            // Cut off at max_turn: a handler failure, retried under the message's policy.
+            // Cut off at max_turn: a handler failure, retried under the message's or the type's policy.
             Err(_) => {
                 let failure = HandlerFailure::Timeout { max_turn: hosted.max_turn };
-                handler_failed(info, failure, "timeout".into(), true)
+                handler_failed(hosted, info, failure, "timeout".into(), true)
             }
             // It ended, but only after max_turn (blocking code): still a timeout. Re-running is allowed only when the
             // handler itself failed; one that returned or vetoed, or a message that did not decode, ends
@@ -779,7 +783,7 @@ impl TurnExecutor {
             Ok(run) if overran => {
                 let retryable = matches!(&run.end, RunEnd::Threw(f) if !f.is_permanent());
                 let failure = HandlerFailure::Timeout { max_turn: hosted.max_turn };
-                handler_failed(info, failure, "timeout".into(), retryable)
+                handler_failed(hosted, info, failure, "timeout".into(), retryable)
             }
             Ok(run) => match run.end {
                 RunEnd::Undecodable(reason) => {
@@ -788,7 +792,7 @@ impl TurnExecutor {
                 }
                 RunEnd::Threw(failure) => {
                     let reason = failure.reason();
-                    handler_failed(info, failure, reason, true)
+                    handler_failed(hosted, info, failure, reason, true)
                 }
                 RunEnd::Returned => self.after_return(run, guard).await,
             },
@@ -1097,14 +1101,22 @@ impl TurnExecutor {
 
 /// A failure without retry, as the report of a turn.
 fn failed(cause: FailureCause, reason: impl Into<String>) -> TurnReport {
-    TurnReport::Failed(TurnFailure { cause, retryable: false, reason: reason.into() })
+    TurnReport::Failed(TurnFailure { cause, retryable: false, reason: reason.into(), default_retry: None })
 }
 
-/// The handler failed; its effects are discarded. The message's retry policy later decides between a reschedule and
-/// `failed`; the failure decides the cause (ADR 0028).
-fn handler_failed(info: &TurnInfo, failure: HandlerFailure, reason: String, retryable: bool) -> TurnReport {
+/// The handler failed; its effects are discarded. The message's retry policy, or that of its type `hosted`, later
+/// decides between a reschedule and `failed`; the failure decides the cause (ADR 0028).
+fn handler_failed(
+    hosted: &HostedType,
+    info: &TurnInfo,
+    failure: HandlerFailure,
+    reason: String,
+    retryable: bool,
+) -> TurnReport {
     tracing::debug!("Handler of {} failed on {}: {failure}", info.self_address, info.message.id);
-    TurnReport::Failed(TurnFailure { cause: failure.cause(), retryable: retryable && !failure.is_permanent(), reason })
+    let retryable = retryable && !failure.is_permanent();
+    let default_retry = hosted.default_retry.clone().filter(|_| retryable);
+    TurnReport::Failed(TurnFailure { cause: failure.cause(), retryable, reason, default_retry })
 }
 
 /// Logs a warning when the handler is still running a while after its maximum turn duration: it does not yield.

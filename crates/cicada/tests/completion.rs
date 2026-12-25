@@ -158,7 +158,12 @@ fn returned(state: StateReport, effects: TurnEffects) -> TurnReport {
 }
 
 fn failure(cause: FailureCause, retryable: bool, reason: &str) -> TurnReport {
-    TurnReport::Failed(TurnFailure { cause, retryable, reason: reason.to_owned() })
+    TurnReport::Failed(TurnFailure { cause, retryable, reason: reason.to_owned(), default_retry: None })
+}
+
+/// [`failure`] of a type with the retry policy `policy`.
+fn failure_of_type(cause: FailureCause, retryable: bool, policy: RetryPolicy) -> TurnReport {
+    TurnReport::Failed(TurnFailure { cause, retryable, reason: "flaky".into(), default_retry: Some(policy) })
 }
 
 fn sends(sends: Vec<TurnSend>) -> TurnEffects {
@@ -432,6 +437,33 @@ async fn a_retryable_failure_is_rescheduled_by_the_messages_policy_until_its_att
     let held = leased(&server, "c1").await;
     let done = completed(complete(&server, &held, failure(FailureCause::Timeout, true, "timeout")).await);
     assert_eq!((done.outcome, done.cause), (TurnOutcome::Failed("timeout".into()), Some(FailureCause::Timeout)));
+}
+
+/// The type's policy, which the report carries, decides for a message without one; a message's own wins.
+#[tokio::test(start_paused = true)]
+async fn a_retryable_failure_of_a_message_without_a_policy_follows_the_one_of_its_type() {
+    let store = store();
+    let server = server(&store);
+    setup(&server, &["c1"]).await;
+    let of_type = |retryable| failure_of_type(FailureCause::Timeout, retryable, RetryPolicy::fixed(2, secs(7)));
+
+    let m = send(&server, "c1").await;
+    let done = completed(complete(&server, &lease(&server).await, of_type(true)).await);
+    let expected = TurnOutcome::Rescheduled { delivery: Delivery::After(secs(7)), error: "flaky".into() };
+    assert_eq!((done.outcome, done.cause), (expected, None));
+    let MessageStatus::Pending(waiting) = status(&server, &m.id).await else { panic!("pending") };
+    assert_eq!((waiting.failures, waiting.retry), (1, None), "the policy is not stored");
+    advance(secs(7)).await;
+    let done = completed(complete(&server, &lease(&server).await, of_type(true)).await);
+    assert_eq!(done.outcome, TurnOutcome::Failed("flaky".into()), "both runs are used");
+
+    let held = leased(&server, "c1").await;
+    let done = completed(complete(&server, &held, of_type(false)).await);
+    assert_eq!(done.outcome, TurnOutcome::Failed("flaky".into()), "not retryable");
+
+    send_with(&server, "c1", SendOptions::new().retry(RetryPolicy::none())).await;
+    let done = completed(complete(&server, &lease(&server).await, of_type(true)).await);
+    assert_eq!(done.outcome, TurnOutcome::Failed("flaky".into()), "the sender wants no retry");
 }
 
 /// Scenario: An expired but still held message.

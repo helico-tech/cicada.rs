@@ -3626,7 +3626,7 @@
             "minimum": 0
           },
           "failures": {
-            "description": "Number of failed runs that were retried under [`Self::retry`]; 0 when it never failed.",
+            "description": "Number of failed runs that were retried, under [`Self::retry`] or the actor type's policy; 0 when it never failed.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -3648,7 +3648,7 @@
             "default": null
           },
           "retry": {
-            "description": "The retry policy the sender attached, or null (no retry). Decoded tolerantly: a policy this version cannot read\n(e.g. a backoff kind of a newer node) is null rather than failing the whole response.",
+            "description": "The retry policy the sender attached, or null: the message follows the policy of its actor's type, which is no\nretry unless the type says otherwise. Decoded tolerantly: a policy this version cannot read (e.g. a backoff kind\nof a newer node) is null rather than failing the whole response.",
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RetryPolicy"
@@ -3944,7 +3944,7 @@
             "default": null
           },
           "failures": {
-            "description": "Number of failed runs of this message that were retried under its retry policy: a `pending` message with\n`failures > 0` is waiting for its next attempt.",
+            "description": "Number of failed runs of this message that were retried under its retry policy or its type's: a `pending`\nmessage with `failures > 0` is waiting for its next attempt.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -4059,7 +4059,7 @@
             "minimum": 0
           },
           "failures": {
-            "description": "Number of failed runs that were retried under [`Self::retry`]; 0 when it never failed.",
+            "description": "Number of failed runs that were retried, under [`Self::retry`] or the actor type's policy; 0 when it never failed.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -4081,7 +4081,7 @@
             "default": null
           },
           "retry": {
-            "description": "The retry policy the sender attached, or null (no retry). Decoded tolerantly: a policy this version cannot read\n(e.g. a backoff kind of a newer node) is null rather than failing the whole response.",
+            "description": "The retry policy the sender attached, or null: the message follows the policy of its actor's type, which is no\nretry unless the type says otherwise. Decoded tolerantly: a policy this version cannot read (e.g. a backoff kind\nof a newer node) is null rather than failing the whole response.",
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RetryPolicy"
@@ -5471,7 +5471,7 @@
             "default": {}
           },
           "retry": {
-            "description": "The message's retry policy, e.g. `{\"maxAttempts\": 4, \"backoff\": {\"kind\": \"exponential\", \"initial\": \"PT1S\",\n\"max\": \"PT1M\"}}`; absent for no retry. An invalid policy is `400`. Ignored on a duplicate send.",
+            "description": "The message's retry policy, e.g. `{\"maxAttempts\": 4, \"backoff\": {\"kind\": \"exponential\", \"initial\": \"PT1S\",\n\"max\": \"PT1M\"}}`; absent for the policy of the actor's type, which is no retry unless the type says otherwise.\nAn invalid policy is `400`. Ignored on a duplicate send.",
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RetryPolicy"
@@ -5826,7 +5826,7 @@
             ]
           },
           "retry": {
-            "description": "The retry policy, or null.",
+            "description": "The retry policy the sender attached, or null: the message follows the policy of its actor's type.",
             "anyOf": [
               {
                 "$ref": "#/components/schemas/RetryPolicy"
@@ -6098,12 +6098,23 @@
                 ]
               },
               "retryable": {
-                "description": "True when the message's own retry policy may reschedule it.",
+                "description": "True when a retry policy, the message's own or `defaultRetry`, may reschedule it.",
                 "type": "boolean"
               },
               "reason": {
                 "description": "The reason it is recorded with.",
                 "type": "string"
+              },
+              "defaultRetry": {
+                "description": "Optional retry policy of the actor's type, which a message without a policy of its own follows; absent or\nnull: such a message is not retried. Ignored when the failure is not retryable.",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RetryPolicy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "additionalProperties": false,
@@ -6620,7 +6631,7 @@
             ]
           },
           {
-            "description": "Put back into the mailbox by its retry policy, without an outcome. The retry is due at `deliverAt`, after\n`delay`, or now when neither is given; never both.",
+            "description": "Put back into the mailbox by a retry policy, without an outcome. The retry is due at `deliverAt`, after\n`delay`, or now when neither is given; never both.",
             "type": "object",
             "properties": {
               "kind": {
@@ -6704,7 +6715,7 @@
             ]
           },
           "retryable": {
-            "description": "True when the message's retry policy may reschedule it.",
+            "description": "True when a retry policy may reschedule it.",
             "type": "boolean"
           },
           "reason": {
