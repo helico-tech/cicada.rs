@@ -47,6 +47,10 @@ use cicada::{actors::flow::Flow, app::App, containers::Run};
   `tokens`): refuse it at the start. `docs/guide/server.md` does not say that a container that runs `worker` needs
   `--no-healthcheck`, nor that a flow taken out of `CICADA_FLOWS` keeps its rows.
 
+- From the review of K07: `docs/architecture.md` says `OpError::Invalid` in two places (near lines 284 and 1266) for a
+  refusal of any call; a typed call gives `ActorApiError::Invalid`. The rustdoc of `ActorSystem::send` has a line of 142
+  columns.
+
 ## Done when
 
 - [ ] A test project with only the one line builds an app with an actor, a flow and a container job, on SQLite.
