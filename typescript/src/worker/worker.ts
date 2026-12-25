@@ -20,8 +20,10 @@ export interface WorkerOptions {
    * again to pin actors to it, and to know it in the logs and in the node's list of workers.
    */
   owner?: string;
-  /** The types it hosts: 1 to 100. */
-  actors: readonly ActorDefinition[];
+  /** The types it hosts: 1 to 100, together with the flows. */
+  actors?: readonly ActorDefinition[];
+  /** The flows it hosts, of `defineFlow`. */
+  flows?: readonly ActorDefinition[];
   /** How many turns run at once; 16 by default. */
   concurrency?: number;
   /** The longest pause before it asks again when it got fewer turns than it asked for; 500 by default. */
@@ -73,6 +75,8 @@ export class Worker {
   readonly #log: (text: string, error?: unknown) => void;
   #hashes: Record<string, string> | undefined;
   #running = false;
+  /** The runs of flows whose code has not ended, also of a turn that was given up. */
+  readonly #busy = new Set<string>();
 
   constructor(options: WorkerOptions) {
     const { server, token, source } = options;
@@ -105,7 +109,7 @@ export class Worker {
     for (const ms of [this.#pollIntervalMs, this.#maxTurnMs, this.#cancelTimeoutMs]) {
       if (!(ms > 0 && ms < Infinity)) throw new TypeError(`A time of a worker is more than 0 ms: ${ms}`);
     }
-    for (const actor of options.actors) {
+    for (const actor of [...(options.actors ?? []), ...(options.flows ?? [])]) {
       if (this.#actors.has(actor.type)) throw new TypeError(`The worker has the type ${actor.type} twice`);
       this.#actors.set(actor.type, actor);
     }
@@ -209,8 +213,26 @@ export class Worker {
     }
   }
 
-  /** Asks once for at most `limit` turns, starts them and gives their number. */
+  /**
+   * Asks for at most `limit` turns, starts them and gives their number. A run that is held back would be the first at
+   * each call and keep its place from the others: while this worker has its lease, the node gives the next ones.
+   */
   async #lease(limit: number, shutdown: AbortSignal, turns: Turns): Promise<number> {
+    const held = new Map<string, TurnLease>();
+    let started = 0;
+    try {
+      for (let before = -1; before < held.size && started < limit && !shutdown.aborted; ) {
+        before = held.size;
+        started += await this.#ask(limit - started, shutdown, turns, held);
+      }
+      return started;
+    } finally {
+      await Promise.all(Array.from(held.values(), lease => this.#release(lease)));
+    }
+  }
+
+  /** Asks once. The leases of runs that are held back go to `held`. */
+  async #ask(limit: number, shutdown: AbortSignal, turns: Turns, held: Map<string, TurnLease>): Promise<number> {
     await this.register(shutdown);
     if (shutdown.aborted) return 0;
     const sent = performance.now();
@@ -231,12 +253,17 @@ export class Worker {
       throw new CicadaError(`The node gave ${wrong}`);
     }
     let started = 0;
-    const late: TurnLease[] = [];
+    const unused: TurnLease[] = [];
     for (const lease of leases) {
       const actor = this.#actorOf(lease);
       // Looked at for each: the handler of the one before may have held the thread, or stopped the worker.
-      if (!actor || shutdown.aborted || performance.now() >= deadline(sent, milliseconds(lease.ttl))) {
-        late.push(lease);
+      const late = shutdown.aborted || performance.now() >= deadline(sent, milliseconds(lease.ttl));
+      if (!actor || late || held.has(lease.actor)) {
+        unused.push(lease);
+        continue;
+      }
+      if (this.#busy.has(lease.actor)) {
+        held.set(lease.actor, lease);
         continue;
       }
       turns.start(interrupt =>
@@ -246,7 +273,7 @@ export class Worker {
       );
       started++;
     }
-    await Promise.all(late.map(lease => this.#release(lease)));
+    await Promise.all(unused.map(lease => this.#release(lease)));
     return started;
   }
 
@@ -286,7 +313,14 @@ export class Worker {
     const cancelOvertime = at(late, () => stop("out of time"));
     try {
       // The signal keeps its first reason. A cancel that comes after a stop, while the handler ends, still counts.
-      const work = actor.execute(lease, this.#owner, interrupt.signal).then(end => {
+      if (actor.replays) this.#busy.add(lease.actor);
+      const ran = actor.execute(lease, this.#owner, interrupt.signal, {
+        log: this.#log,
+        cancelTimeoutMs: this.#cancelTimeoutMs,
+      });
+      const free = () => void this.#busy.delete(lease.actor);
+      ran.then(({ rest }) => (rest ? rest.then(free) : free()), free);
+      const work = ran.then(end => {
         return cancelled && end.interruption ? { ...end, interruption: new TurnInterrupted("cancelled") } : end;
       });
       let end = await until(work, interrupt.signal);
@@ -299,7 +333,7 @@ export class Worker {
       }
       if (!grant.live()) return this.#log(`${name} is given up: its lease was lost`, end?.error);
       if (!end) return this.#log(`${name} is given up: the handler does not end after its signal aborted`);
-      const report = this.#reportOf(end, late);
+      const report = this.#reportOf(end, late, actor.replays);
       if (!report) return await this.#release(lease);
       if (report.kind === "failed") this.#log(`${name} failed: ${report.reason}`, end.error);
       const why = await this.#complete(lease, grant, report, shutdown);
@@ -312,7 +346,7 @@ export class Worker {
   }
 
   /** What to report of a handler that ended; undefined for one that was stopped before its work was done. */
-  #reportOf({ report, interruption, at }: HandlerEnd, late: number): TurnReport | undefined {
+  #reportOf({ report, interruption, at }: HandlerEnd, late: number, replays = false): TurnReport | undefined {
     const mayRepeat = report.kind === "failed" && report.retryable;
     const why = interruption instanceof TurnInterrupted ? interruption.why : undefined;
     if (why === "cancelled") return { kind: "cancelled" };
@@ -320,7 +354,8 @@ export class Worker {
     if (why === "out of time" || (!why && at >= late)) {
       const reason = `The handler took longer than ${this.#maxTurnMs} ms`;
       const defaultRetry = report.kind === "failed" ? report.defaultRetry : undefined;
-      return { kind: "failed", cause: "timeout", retryable: mayRepeat, reason, ...(defaultRetry && { defaultRetry }) };
+      const retryable = mayRepeat || (replays && report.kind === "returned");
+      return { kind: "failed", cause: "timeout", retryable, reason, ...(defaultRetry && { defaultRetry }) };
     }
     // What it threw after the signal is the stop itself. A handler that returned did its work: that is reported.
     return why === "worker stops" && mayRepeat ? undefined : report;

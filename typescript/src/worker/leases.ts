@@ -69,7 +69,7 @@ export function fieldsOf(value: unknown): Record<string, unknown> {
  * unknown one is refused in what a worker sends and in a policy; in an answer it is `ignored`, as a newer node may
  * send more.
  */
-function object<T>(fields: Fields<T>, unknown: "refused" | "ignored" = "refused"): Read<T> {
+export function object<T>(fields: Fields<T>, unknown: "refused" | "ignored" = "refused"): Read<T> {
   return value => {
     const given = fieldsOf(value);
     if (unknown === "refused") {
@@ -85,7 +85,7 @@ function object<T>(fields: Fields<T>, unknown: "refused" | "ignored" = "refused"
 }
 
 /** One of several objects, which the text in its field `tag` tells apart. */
-function tagged<Tag extends string, T extends Record<Tag, string>>(
+export function tagged<Tag extends string, T extends Record<Tag, string>>(
   tag: Tag,
   variants: { [K in T[Tag]]: Fields<Omit<Extract<T, Record<Tag, K>>, Tag>> },
   unknown?: "ignored",
@@ -102,7 +102,7 @@ function tagged<Tag extends string, T extends Record<Tag, string>>(
   };
 }
 
-const list =
+export const list =
   <T>(read: Read<T>): Read<T[]> =>
   value =>
     Array.isArray(value) ? value.map((item, index) => part(index, read, item)) : expected("an array");
@@ -111,17 +111,17 @@ const map =
   value =>
     Object.fromEntries(Object.entries(fieldsOf(value)).map(([key, item]) => [name(key), part(key, read, item)]));
 /** What may be null, but not absent. */
-const nullable =
+export const nullable =
   <T>(read: Read<T>): Read<T | null> =>
   value =>
     value === null ? null : read(value);
 /** What may be absent, or null for the same. */
-const optional =
+export const optional =
   <T>(read: Read<T>): Read<T | undefined> =>
   value =>
     value == null ? undefined : read(value);
 /** What is `fallback` when absent, and never null. */
-const defaulted =
+export const defaulted =
   <T>(read: Read<T>, fallback: T): Read<T> =>
   value =>
     value === undefined ? fallback : read(value);
@@ -133,13 +133,13 @@ const checked =
   };
 
 /** JSON of a user: a state, a payload or a schema. Its floats become plain numbers. */
-function data(value: unknown): unknown {
+export function data(value: unknown): unknown {
   return value === undefined ? expected("a value") : plain(value);
 }
 export function text(value: unknown): string {
   return typeof value === "string" ? value : expected("a text");
 }
-function flag(value: unknown): boolean {
+export function flag(value: unknown): boolean {
   return typeof value === "boolean" ? value : expected("true or false");
 }
 /** The id of a message. */
@@ -150,7 +150,7 @@ export const owner = checked(
   value => [...value].length <= 200 && !value.includes("\0"),
   "at most 200 characters, no NUL",
 );
-const address: Read<string> = value => addressOf(text(value));
+export const address: Read<string> = value => addressOf(text(value));
 function int64(value: unknown): Int64 {
   const whole = typeof value === "bigint" ? BigInt.asIntN(64, value) === value : Number.isSafeInteger(value);
   return whole ? (value as Int64) : expected("an integer of 64 bits");
@@ -162,10 +162,10 @@ export const integer =
     Number.isInteger(value) && (value as number) >= least && (value as number) <= most
       ? (value as number)
       : expected(`an integer from ${least} to ${most}`);
-const uint32 = integer(0, 2 ** 32 - 1);
+export const uint32 = integer(0, 2 ** 32 - 1);
 const INSTANT =
   /^(\d{4}-\d\d-\d\d)[Tt ](?:[01]\d|2[0-3]):[0-5]\d:(?:[0-5]\d|60)(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
-const instant = checked(
+export const instant = checked(
   text,
   value => {
     const [, date] = INSTANT.exec(value) ?? [];

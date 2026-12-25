@@ -1,8 +1,8 @@
 # TypeScript: use Cicada from Node
 
 The package `@helico-tech/cicada` is for services and scripts written in TypeScript. It talks to a Cicada node over
-HTTP, and it can [run actors that you write in TypeScript](#write-an-actor-in-typescript). The node keeps the store; a
-TypeScript program never opens it.
+HTTP, and it can run [actors](#write-an-actor-in-typescript) and [durable flows](#write-a-flow-in-typescript) that you
+write in TypeScript. The node keeps the store; a TypeScript program never opens it.
 
 ## What it needs
 
@@ -627,7 +627,8 @@ const report = defineActor({
 - After the abort a handler has `cancelTimeoutMs` to end. One that goes on is left alone, and its message runs again
   when the lease is over.
 - A handler that ignores its signal can still run when the same worker starts the actor's next turn, for example after
-  a lost lease. What it still does on its `turn` is dropped, but its calls to other services are not.
+  a lost lease. What it still does on its `turn` is dropped, but its calls to other services are not. For a flow
+  [it waits](#when-a-turn-of-a-flow-is-interrupted).
 - The worker reports the whole state in one request. A node takes 1 MiB at most; for larger states raise
   `serve --max-body`.
 
@@ -663,4 +664,255 @@ handler still reads the old states and messages, raise the version: `defineActor
 new contract then replaces the old one, and `run` of a worker with the old one throws. Otherwise use another name.
 [Changing a contract](../operations.md#changing-a-contract) has the rules.
 
-[ADR 0108](../adr/0108-a-typescript-package-in-this-repository.md) has the plan for flows in TypeScript.
+## Write a flow in TypeScript
+
+A flow is a job in steps that goes on where it was after a crash, a restart or a week. You write it as one `async`
+function. This one makes an account, waits a minute, waits for a person and sends a mail:
+
+```ts
+import { defineFlow } from "@helico-tech/cicada/flow";
+
+async function call(path: string, key: string, body: object, signal?: AbortSignal): Promise<{ id: string }> {
+  const headers = { "content-type": "application/json", "idempotency-key": key };
+  const init = { method: "POST", headers, body: JSON.stringify(body), signal: signal ?? null };
+  const answer = await fetch(`https://accounts.internal/${path}`, init);
+  if (!answer.ok) throw new Error(`${path} answered ${answer.status}`);
+  return (await answer.json()) as { id: string };
+}
+
+const signUp = defineFlow({
+  type: "flows.sign-up",
+  input: t.object({ email: t.string() }),
+  output: t.object({ account: t.string() }),
+  async run(step, { email }) {
+    const account = await step.run("create-account", (key, signal) => call("accounts", key, { email }, signal));
+    await step.sleep("cool-off", "1m");
+    const approval = await step.signal("approval", t.object({ by: t.string() }), { timeout: "7d" });
+    if (!approval) throw new PermanentFailure("nobody approved in time");
+    await step.run("welcome", (key, signal) => call("mails", key, { email, approvedBy: approval.by }, signal));
+    return { account: account.id };
+  },
+});
+```
+
+Give it to a worker in `flows`, beside your `actors`. Then create a run with its input, and send it `Continue`:
+
+```ts
+const flowWorker = new Worker({ server: "http://127.0.0.1:8080", token: process.env.CICADA_TOKEN, flows: [signUp] });
+await flowWorker.register();
+const flowsRunning = flowWorker.run(shutdown.signal);
+
+const jan = signUp.ref("jan");
+await cicada.create(jan, signUp.initial({ email: "jan@example.com" }));
+await cicada.send(jan, "Continue");
+
+await cicada.send(jan, "Signal", { name: "approval", value: { by: "ann" } });
+const ended = await cicada.waitState(jan, run => run.endedAt != null, { timeoutMs: 120_000 });
+console.log(ended?.status, ended?.output); // done { account: "…" }
+await flowsRunning;
+```
+
+Stop the worker during the minute and start it again: the account is not made twice. The state of the run holds a
+journal with the result of each step. The function runs again from its start for each new step. A step in the journal
+gives its result at once, and the first one that is not in it does its work.
+
+A flow in TypeScript has the state and the messages of [a flow in Rust](actors.md#flows), and follows the same rules.
+Each can ask for a run of the other.
+
+### The steps
+
+The first argument is the id of the step. Each id is used once in a flow, but a signal of one name can be awaited more
+than once.
+
+| On `step` | What it does |
+| --- | --- |
+| `run(id, call, { retry, as })` | Calls `call(key, signal)` and saves what it gives |
+| `all(id, [call, …], { retry })` | Runs up to 100 calls side by side and gives their results as a list |
+| `sleep(id, time)` | Waits, also while no worker runs |
+| `signal(name, codec, { timeout })` | Waits for a [signal](actors.md#signals-waiting-for-a-person) from outside |
+| `send(id, to, type, payload, options)` | Sends a message to an actor |
+| `request(id, to, type, reply => payload, codec, options)` | Sends a message that an actor [answers](#ask-an-actor-or-another-flow) |
+| `requestFlow(id, flow, key, input, options)` | Starts [another flow](#ask-an-actor-or-another-flow) |
+| `wait(id, request, { timeout })` | Waits for the answer. `waitAll` waits for a list, `waitFirst` for one of a list |
+| `actor`, `mayHaveRun`, `replaying` | The address of the run; whether the next step [may have run before](actors.md#find-or-create-in-another-system); whether the next step comes from the journal |
+
+- A wait with a `timeout` gives `undefined` when the time is over.
+- `key` is the same each time a step is called for this run. A step can run twice, for example when the worker is killed
+  before the result is saved. Give the key to the service, so that it does the work once.
+- Results are saved as JSON. The types say what comes back: a `Date` is a text, and a call that gave nothing gives
+  `null`. Use `as` with a codec to check a result or to get a `bigint`.
+- Every new step is a turn of its own, with two requests to the node, and the whole journal is reported each time. A
+  journal has at most 1,000 entries, and a report 1 MiB at most (`serve --max-body`). Save an id, not a file.
+
+### What may stand between the steps
+
+The code between the steps runs again in every turn. It must come to the same steps in the same order each time:
+
+| Between steps | Instead |
+| --- | --- |
+| Compute, branch and loop on the input and on what the steps gave | This is fine |
+| `Date.now()`, `Math.random()`, `crypto.randomUUID()` | Take it in a step: `await step.run("id", () => crypto.randomUUID())` |
+| `fetch`, a database, `cicada.send` | Do it in a step. Outside one it is done again in every turn, and can answer something else each time |
+| `setTimeout` | `step.sleep` |
+| Write a log line | Only `if (!step.replaying)`, or it is written in every turn |
+
+A run whose steps do not match its journal fails its turn, and the reason names both: change the ids or the order of
+steps only for a flow without open runs, or use a new type name. A new step at the end is safe.
+
+**One step at a time.** Await each step before you call the next one. Work side by side goes into `step.all`:
+
+```ts
+const sizes = defineFlow({
+  type: "flows.sizes",
+  input: t.object({ files: t.array(t.string()) }),
+  output: t.number(),
+  async run(step, { files }) {
+    const measure = (file: string) => async (_key: string, signal: AbortSignal) => {
+      const answer = await fetch(file, { signal });
+      return (await answer.bytes()).length;
+    };
+    const lengths = await step.all("measure", files.map(measure));
+    return lengths.reduce((sum, length) => sum + length, 0);
+  },
+});
+```
+
+A forgotten `await`, or `Promise.all` or `Promise.race` over steps, fails the turn before anything is called:
+
+```text
+the flow calls step `welcome` while step `create-account` still runs: await each step before the next one, and use
+step.all for work side by side
+```
+
+The same goes for a step in the call of another step, and for a step that failed and that nobody awaited. None of these
+ends the worker. A promise of your own does: when it is rejected and nobody awaits it, Node ends the process, and the
+turn runs again in the next one. A forgotten `await` before a function of your own that calls steps is such a promise,
+so let a linter look for them, such as `no-floating-promises` of typescript-eslint.
+
+For a deadline use the `timeout` of a wait, or the `signal` of a call. Fix the code, start the worker again and send the
+run a `Continue`: it goes on with what it has saved.
+
+**No `finally` and no `using` across a step.** A new step ends the turn, and the code after its `await` does not run in
+that turn. At `await step.sleep("cool-off", "1m")` nothing waits in memory for a minute: the code is dropped, and a
+later turn starts again from the top. So a `finally` around a step does not run when the turn ends there, and what
+`using` holds is not released. Open and close such a thing within one step, and undo the work of a run in
+[`onCancel`](#cancel-and-clean-up).
+
+### Errors and retries
+
+A call that throws is tried again with the `retry` of the step, else that of the flow, else 7 times in about a minute.
+A `PermanentFailure` is not tried again. The last error is saved, and your `await` throws it as a `StepError`. Catch it,
+and the flow goes on:
+
+```ts
+import { StepError } from "@helico-tech/cicada/flow";
+
+const charge = defineFlow({
+  type: "flows.charge",
+  input: t.object({ order: t.string() }),
+  retry: { maxAttempts: 5, backoff: { kind: "fixed", delay: "10s" } },
+  keep: "30d",
+  async run(step, { order }) {
+    try {
+      const once = { retry: { maxAttempts: 1, backoff: { kind: "fixed", delay: "1s" } } } as const;
+      await step.run("charge", (key, signal) => call("charges", key, { order }, signal), once);
+    } catch (error) {
+      if (!(error instanceof StepError)) throw error;
+      await step.run("tell", key => call("mails", key, { order, problem: error.message }));
+    }
+  },
+});
+```
+
+- A `StepError` that you do not catch, or that is the `cause` of what you throw, ends the run as `failed`, with its text
+  in `failure`. `step` is the id of the step, and `permanent` tells a `PermanentFailure` from a last attempt.
+- Another error of the code between the steps is tried again with the policy of the flow, and then ends the run.
+- After a fix, `cicada.send(charge.ref(key), "Retry")` runs a failed run again [from where it
+  failed](actors.md#retry-a-failed-run).
+- A mistake that no retry can solve does not end the run, but fails its turn: a step that does not match the journal, or
+  a value that JSON cannot hold. The error is in the outcome of its `Continue`. After a fix, send `Continue`.
+- With `keep` a run deletes itself that long after its end. When an actor started it and waits for the outcome, the time
+  counts from when the outcome was sent. A run that a flow asked for never deletes itself: as a child it goes with that
+  flow, and with `child: false` it stays until you [delete it](actors.md#removing-ended-runs). Without `keep` every run
+  stays until you delete it.
+
+### Ask an actor or another flow
+
+An actor answers a request with `sendReply`. Give its message a field with the codec `replyTo` for the address:
+
+```ts
+import { replyTo, sendReply } from "@helico-tech/cicada/flow";
+
+const reviewer = defineActor({
+  type: "reviewer",
+  state: t.object({ seen: t.int() }),
+  messages: { Review: t.object({ order: t.string(), reply: replyTo }) },
+  handle(turn, { payload }) {
+    turn.state.seen++;
+    sendReply(turn, payload.reply, { ok: true });
+  },
+});
+
+const ship = defineFlow({
+  type: "flows.ship",
+  input: t.object({ order: t.string() }),
+  output: t.string(),
+  async run(step, { order }) {
+    const desk = reviewer.ref("ann");
+    const verdict = t.object({ ok: t.boolean() });
+    const create = { seen: 0 };
+    const asked = await step.request("ask", desk, "Review", reply => ({ order, reply }), verdict, { create });
+    const review = await step.wait("reviewed", asked, { timeout: "2d" });
+    if (!review?.ok) throw new PermanentFailure("the review was refused");
+
+    const payment = await step.requestFlow("charge", charge, order, { order });
+    const end = await step.wait("charged", payment);
+    if (end.type === "FlowFailed") throw new PermanentFailure(`the charge failed: ${end.reason}`);
+    const label = await step.run("label", (key, signal) => call("labels", key, { order }, signal));
+    return label.id;
+  },
+  async onCancel(cleanup, { order }) {
+    await cleanup.cancelFlow("charge", charge, "1m");
+    const label = cleanup.mainKey("label");
+    await cleanup.run("void-label", (key, signal) => call("labels/void", key, { order, label }, signal));
+  },
+});
+```
+
+- `sendReply` can also come in a later turn: save `payload.reply` in the state of the actor.
+- `create` and `child` make the actor first, with this state. A `child` is deleted together with the run. With one of
+  them, `labels` and `pinnedTo` are allowed too.
+- `requestFlow` starts a child under this key. With `child: false` the run is one of its own. The answer is how it
+  ended: `FlowDone` with the `output`, `FlowCancelled` or `FlowFailed` with the `reason`.
+- For a flow in Rust, or one in another program, its types are enough:
+  `{ type: "verify", input: t.string(), output: t.uint32() }`.
+- With `onCancel: { type: "Stop" }` in the options of a request, the actor gets that message when the run is cancelled,
+  or fails, before the answer came.
+
+### Cancel and clean up
+
+`cicada.send(ship.ref("7"), "Cancel")` stops a run. `onCancel` then runs, as it does after a failure, and undoes what
+the flow did. It is a flow of its own with the same steps, and its own ids. It also sees the flow:
+
+| On `cleanup` | What it gives |
+| --- | --- |
+| `failure` | Why the flow failed; `undefined` when it was cancelled |
+| `mainResult(id, codec)` | The result of a step of the flow, or `undefined` |
+| `mainKey(id)` | The key of a step of the flow, to undo a call that may have been done |
+| `mainRequest(id, codec)`, `mainReply(request)` | A request of the flow; whether it is `open`, `closed` or `replied` |
+| `cancelFlow(id, flow, time)` | Cancels a flow that this one started, and waits for its end |
+
+A step that was interrupted may have done its work and left no result. So undo by `mainKey`, and not only when
+`mainResult` has a value.
+
+### When a turn of a flow is interrupted
+
+The `signal` of a call aborts in the cases of [Long turns, and stopping](#long-turns-and-stopping): the worker stops,
+the lease is lost, or the turn takes longer than `maxTurnMs`. Pass it on to `fetch`. An error after that does not count
+as a failure of the step, and the step is called again later with the same key.
+
+The signal also aborts when the turn fails while a call runs, for example because a second step was called beside it.
+The call then has `cancelTimeoutMs` to end before the worker reports the failure.
+
+A call that ignores its signal can go on after its turn has ended. This worker then starts no second turn of the same
+run until the call has ended, and goes on with the other runs. Another worker may run it.

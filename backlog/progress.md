@@ -368,6 +368,8 @@ Problems seen outside the task at hand that did not become a task.
   (`crates/cicada-app/src/operator.rs`).
 - 2026-12-25, F02. F02. `FlowRun::start` on a running run sends a fresh `Continue`, which gives its failing step all
   attempts again, as its doc says; `PUT /flows/{type}/{key}` does not.
+- 2026-12-25, T06. T06. The worker waits for the release of a held-back lease before it tells an error of the next
+  request, up to 10 s when the node hangs (`#lease` in `typescript/src/worker/worker.ts`).
 
 ## Log
 
@@ -571,3 +573,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, F02. Flow runs over HTTP and on the command line: `.routes(cicada_actors::flow_routes)` in the app, then
   `run TYPE/KEY --input JSON --wait`, `get run`, `signal run`, `cancel run` and `retry run`; a `worker` token is
   enough (ADR 0122).
+- 2026-12-25, T06. Durable flows in TypeScript: `defineFlow` with `run(step, input)`, hosted by the worker with
+  `flows: [..]`; the engine passes all 387 shared cases, and a node cannot tell its runs from those of a Rust flow.

@@ -815,7 +815,8 @@ starts or recovers a run. `FlowRun::start_child_in` starts a run as an actor's c
 
 ##### Executions
 
-[Shared cases](flow-cases.md) state what one turn of a run does, for an engine in another language.
+[Shared cases](flow-cases.md) state what one turn of a run does, for an engine in another language. The one in
+TypeScript ([ADR 0108](adr/0108-a-typescript-package-in-this-repository.md)) passes them all and has the same contract.
 
 Each execution, only by the armed `Continue`, replays the journal and runs one of these:
 

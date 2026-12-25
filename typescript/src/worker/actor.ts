@@ -153,6 +153,8 @@ export interface HandlerEnd {
   at: number;
   /** The reason of the turn's signal when that aborted before the handler ended. */
   interruption: unknown;
+  /** Settles when work has ended that the handler left behind. */
+  rest?: Promise<unknown>;
 }
 
 /** An actor type that a {@link Worker} can host. */
@@ -161,9 +163,25 @@ export interface ActorDefinition {
   readonly type: string;
   /** What the worker registers. */
   readonly contract: Contract;
+  /**
+   * Whether a turn is made to run again: a flow's is, as its steps are saved. One that took too long is then tried
+   * again even when it returned. And the worker starts no turn of an actor while its code of an earlier one still runs.
+   */
+  readonly replays?: boolean;
   /** Runs one turn. It never rejects: a failure is in the report. */
-  execute(lease: TurnLease, owner: string, signal: AbortSignal): Promise<HandlerEnd>;
+  execute(lease: TurnLease, owner: string, signal: AbortSignal, settings?: ExecuteSettings): Promise<HandlerEnd>;
 }
+
+/** What a worker tells a turn that it runs. */
+export interface ExecuteSettings {
+  /** Is told what the report does not say, such as a step of a flow that is tried again. */
+  log?: Log;
+  /** The time that work has to end after its signal aborted; 5,000 ms by default. */
+  cancelTimeoutMs?: number;
+}
+
+/** Where a worker writes what goes wrong. */
+export type Log = (text: string, error?: unknown) => void;
 
 /** An actor type with the types of its state and messages; {@link defineActor} makes it. */
 export interface ActorType<S, M extends MessageCodecs> extends ActorDefinition {
@@ -177,7 +195,7 @@ export interface ActorType<S, M extends MessageCodecs> extends ActorDefinition {
 }
 
 /** What a definition knows of the values of its type. */
-interface Codecs {
+export interface Codecs {
   readonly state: Codec<unknown>;
   /** The codec of a message, or an error that names the message. */
   message(name: string): Codec<unknown>;
@@ -186,7 +204,7 @@ interface Codecs {
 /** The definition behind a reference. Beside the reference and not in it: JSON, equality and a client do not see it. */
 const definitions = new WeakMap<object, Codecs>();
 
-function codecsOf(actor: ActorRef | string): Codecs | undefined {
+export function codecsOf(actor: ActorRef | string): Codecs | undefined {
   return typeof actor === "string" ? undefined : definitions.get(actor);
 }
 
@@ -211,7 +229,31 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
   messages: M;
   handle(turn: Turn<S, M>, message: MessageOf<M>): void | Promise<void>;
 }): ActorType<S, M> {
-  const { version, state, createOnSend, retry, messages, handle } = definition;
+  return makeActor(definition);
+}
+
+/** What an actor of this package knows of its turn beyond {@link Turn}. */
+export interface Host {
+  readonly lease: TurnLease;
+  readonly log: Log;
+  readonly cancelTimeoutMs: number;
+  /** Holds back the next turn of the actor in this worker until `rest` settles, and not the report of this one. */
+  leave(rest: Promise<unknown>): void;
+}
+
+/** {@link defineActor} for the actors of this package, which have a base version and see the lease. */
+export function makeActor<S, M extends MessageCodecs>(definition: {
+  type: string;
+  version?: number;
+  baseVersion?: number;
+  replays?: boolean;
+  state: Codec<S>;
+  createOnSend?: NoInfer<Plain<S>>;
+  retry?: RetryPolicy;
+  messages: M;
+  handle(turn: Turn<S, M>, message: MessageOf<M>, host: Host): void | Promise<void>;
+}): ActorType<S, M> {
+  const { version, baseVersion, replays, state, createOnSend, retry, messages, handle } = definition;
   const type = typeName(definition.type);
   const watches = mayWatch(messages);
   const first = createOnSend === undefined ? undefined : copy(createOnSend, "createOnSend");
@@ -228,7 +270,12 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
   };
   const codecs: Codecs = { state, message: codecOf };
 
-  async function run(lease: TurnLease, owner: string, signal: AbortSignal): Promise<Omit<HandlerEnd, "at">> {
+  async function run(
+    lease: TurnLease,
+    owner: string,
+    signal: AbortSignal,
+    { log = () => {}, cancelTimeoutMs = 5_000 }: ExecuteSettings,
+  ): Promise<Omit<HandlerEnd, "at">> {
     const failed = (cause: "state" | "message" | "handler" | "refused", error: unknown) => {
       const retryable = cause === "handler";
       const reason = reasonOf(error);
@@ -252,6 +299,8 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
       return failed("message", error);
     }
 
+    let rest: Promise<unknown> | undefined;
+    const leave = (left: Promise<unknown>) => void (rest = left);
     const effects = new Effects(lease, watches);
     const turn: Turn<S, M> = {
       actor: lease.actor,
@@ -277,12 +326,12 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
       delete: target => fitting("delete", () => effects.control("delete", target)),
     };
     try {
-      await handle(turn, { type: lease.message.type, payload } as MessageOf<M>);
+      await handle(turn, { type: lease.message.type, payload } as MessageOf<M>, { lease, log, cancelTimeoutMs, leave });
       const after = effects.stopped ? before : fitting("state", () => textOf(state.parse(copy(turn.state))));
       const next = after === before ? ({ kind: "unchanged" } as const) : { kind: "set" as const, value: parseJson(after) };
       return { report: effects.report(next), interruption: signal.reason };
     } catch (error) {
-      return failed(error instanceof PermanentFailure ? "refused" : "handler", error);
+      return { ...failed(error instanceof PermanentFailure ? "refused" : "handler", error), ...(rest && { rest }) };
     }
   }
 
@@ -294,6 +343,7 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
       state: state.schema,
       messages: Object.fromEntries(Object.entries(messages).map(([name, codec]) => [name, codec.schema])),
       ...(version !== undefined && { version }),
+      ...(baseVersion !== undefined && { baseVersion }),
       ...(first !== undefined && { createOnSend: first }),
     },
     ref(key) {
@@ -301,7 +351,11 @@ export function defineActor<S, M extends MessageCodecs>(definition: {
       definitions.set(ref, codecs);
       return ref;
     },
-    execute: async (lease, owner, signal) => ({ ...(await run(lease, owner, signal)), at: performance.now() }),
+    ...(replays && { replays }),
+    execute: async (lease, owner, signal, settings = {}) => ({
+      ...(await run(lease, owner, signal, settings)),
+      at: performance.now(),
+    }),
   };
 }
 
@@ -402,7 +456,7 @@ function textOf(value: unknown, what?: string): string {
 }
 
 /** `value` as it is now, by way of its JSON: what the caller changes in it later is not in the copy. */
-function copy(value: unknown, what?: string): unknown {
+export function copy(value: unknown, what?: string): unknown {
   return parseJson(textOf(value, what));
 }
 
@@ -416,7 +470,7 @@ function fitting<T>(call: string, work: () => T): T {
 }
 
 /** The text of what was thrown. It never throws: a handler may throw anything, and its turn must still be reported. */
-function reasonOf(error: unknown): string {
+export function reasonOf(error: unknown): string {
   try {
     // Half a surrogate pair would make a report that no node reads.
     return String(error instanceof Error ? error.message || error.name : error).toWellFormed();

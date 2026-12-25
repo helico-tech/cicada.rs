@@ -34,6 +34,7 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "version",
       "wire.gen",
       ...["actor", "canonical", "index", "leases", "notifications", "source", "t", "worker"].map(name => `worker/${name}`),
+      ...["contract", "engine", "index", "play", "state", "step", "time"].map(name => `flow/${name}`),
     ].flatMap(name => [`dist/${name}.d.ts`, `dist/${name}.js`]),
     "package.json",
   ].sort());
@@ -45,6 +46,7 @@ test("the packed package holds what a user needs, and a project can use it", t =
   writeFileSync(
     join(project, "use.ts"),
     `import { Cicada, version, type wire } from "@helico-tech/cicada";
+import { defineFlow } from "@helico-tech/cicada/flow";
 import { testTurn } from "@helico-tech/cicada/testing";
 import { defineActor, t, Worker } from "@helico-tech/cicada/worker";
 const send: wire.SendRequest["type"] = "Add";
@@ -61,6 +63,9 @@ const counter = defineActor({
 });
 const { state } = await testTurn(counter, { state: { total: 1 }, message: { type: "Add", payload: { amount: 2 } } });
 if (state.total !== 3) throw new Error("no turn");
+const flow = defineFlow({ type: "flow", input: t.int(), output: t.int(), run: (step, n) => step.run("a", () => n + 1) });
+const turn = { state: { ...flow.initial(1), armed: "m" }, message: { type: "Continue", id: "m" } } as const;
+if ((await testTurn(flow, turn)).state.journal.length !== 1) throw new Error("no step");
 console.log(version);
 `,
   );

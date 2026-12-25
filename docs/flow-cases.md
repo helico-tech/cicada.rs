@@ -2,8 +2,9 @@
 
 [fixtures/flows.json](../fixtures/flows.json) holds the rules of the flow engine as data. It is for whoever writes a
 second engine in another language. The Rust engine runs every case in `cargo test -p cicada-actors --test flow_cases`,
-and a second engine that passes them all agrees with it on what one turn of a flow does. What a flow is and how you
-write one is in [Flows](guide/actors.md#flows).
+the one in TypeScript in [flow-cases.test.ts](../typescript/test/flow-cases.test.ts). A new engine that passes them all
+agrees with both on what one turn of a flow does. What a flow is and how you write one is in
+[Flows](guide/actors.md#flows).
 
 Each case is one turn. What a worker leases goes in: the state of the run and a message. What it reports comes out: the
 new state and the effects, or a failure. Here is a whole case:
@@ -158,5 +159,7 @@ decoder of the language.
 - **`replaying`, log lines, and `both`**, which saves what an `all` of two calls saves.
 - **The check that the type of a target is registered**, and a message or a state that does not decode. Both happen
   outside the engine.
+- **A pin or a label on a target that the send does not create.** It fails for good, before anything is sent. The types
+  of an engine may refuse it first.
 - **A state that the engine never writes**, such as an open wait in the middle of the journal.
 - **A run over several turns.** Test whole flows in your own language.

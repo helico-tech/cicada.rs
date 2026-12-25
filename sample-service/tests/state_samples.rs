@@ -256,6 +256,28 @@ fn flow_onboarding() {
     (again.failed_step, again.retries) = (Some("provision-workspace".into()), 1);
     record_state_sample(&dir, "failed-again", &again);
     assert_state_decodes::<FlowState<OnboardingInput, String>>(&dir);
+    // What the engine in TypeScript stored (ADR 0108); `typescript/test/flow.test.ts` writes it.
+    let written = std::fs::read_to_string(dir.join("written-by-typescript.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let state: FlowState<OnboardingInput, String> = serde_json::from_value(written.clone()).unwrap();
+    assert!(matches!(
+        &state.journal[..],
+        [
+            JournalEntry::Step { .. },
+            JournalEntry::Step { .. },
+            JournalEntry::StepFailed { permanent: true, .. },
+            JournalEntry::Sleep { .. },
+            JournalEntry::Send { create: Some(CreateKind::Child), .. },
+            JournalEntry::Send { on_cancel: Some(_), .. },
+            JournalEntry::Wait { outcome: Some(WaitOutcome::TimedOut), .. },
+            JournalEntry::Send { on_cancel: None, .. },
+            JournalEntry::Wait { outcome: Some(WaitOutcome::Received), .. },
+            JournalEntry::Signal { outcome: Some(WaitOutcome::Received), .. },
+            JournalEntry::Signal { outcome: None, dropped: Some(_), .. },
+        ]
+    ));
+    assert_eq!((state.replies.len(), state.signals.len(), state.reply.is_some()), (1, 1, true));
+    assert_eq!(serde_json::to_value(&state).unwrap(), written, "the engine in Rust would store the same");
 }
 
 /// The samples of the dead letters start again with 0.14.0: their contract changed, and the letters of 0.13.0 are lost

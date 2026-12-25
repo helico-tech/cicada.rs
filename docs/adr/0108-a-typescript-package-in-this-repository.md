@@ -15,7 +15,7 @@ cheap:
 
 - `docs/openapi.json` describes every route and is checked against the code.
 - The fixtures (ADR 0047) and the referee (ADR 0089) already judge a worker in any language.
-- A flow is an actor whose state holds a journal: plain JSON, five messages, four kinds of journal entry.
+- A flow is an actor whose state holds a journal: plain JSON, and few messages.
 
 A prototype of the worker exists on the branch `t3/typescript-worker-protocol` (about 980 lines, no dependencies,
 built against 0.29.0). The owner wants the full layer: a client, actors, flows and tests in TypeScript, for teams that

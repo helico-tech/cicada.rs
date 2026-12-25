@@ -59,6 +59,11 @@ moves: a correction is a new version.
   ([write an actor in TypeScript](docs/guide/typescript.md#write-an-actor-in-typescript)).
 - `typescript/` — `@helico-tech/cicada/testing` has `testTurn`, which runs one turn in a test without a node and gives
   the state and what it sent, created and watched ([test a turn](docs/guide/typescript.md#test-a-turn)).
+- `typescript/` — `@helico-tech/cicada/flow` runs durable flows written in TypeScript. `defineFlow` makes one of an
+  `async` function: `step.run`, `step.all`, `step.sleep`, `step.signal`, requests to actors and to other flows, retries
+  and a cleanup, with the types of what each step gives. Host it with `new Worker({ flows: [signUp] })`. It has the
+  state and the messages of a flow in Rust, and passes the same cases
+  ([write a flow in TypeScript](docs/guide/typescript.md#write-a-flow-in-typescript)).
 - `typescript/` — `cicada.watch(watcher, target)` sets a watch.
 - `typescript/` — `cicada-ts gen` writes typed actor references from the contracts of a node or of a folder, so that a
   wrong message name or payload does not compile

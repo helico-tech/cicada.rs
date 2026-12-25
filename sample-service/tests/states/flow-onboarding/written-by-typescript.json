@@ -1,0 +1,130 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc of bob@example.test",
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "step",
+      "id": "send-welcome",
+      "result": null,
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "stepFailed",
+      "id": "find-coupon",
+      "error": "no such coupon",
+      "permanent": true,
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "sleep",
+      "id": "cool-off",
+      "until": "2026-12-24T10:01:30.123456Z",
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "send",
+      "id": "notify",
+      "to": "mailers/bob",
+      "message": "00000000-0000-4000-8000-000000000006",
+      "create": "child",
+      "reply": false,
+      "at": "2026-12-24T10:01:30.123456Z"
+    },
+    {
+      "kind": "send",
+      "id": "review",
+      "to": "reviews/bob",
+      "message": "00000000-0000-4000-8000-000000000008",
+      "create": null,
+      "reply": true,
+      "onCancel": {
+        "type": "Stop",
+        "payload": {}
+      },
+      "at": "2026-12-24T10:01:30.123456Z"
+    },
+    {
+      "kind": "wait",
+      "id": "reviewed",
+      "requests": [
+        "00000000-0000-4000-8000-000000000008"
+      ],
+      "mode": "all",
+      "until": "2026-12-24T11:01:30.123456Z",
+      "outcome": "timedOut",
+      "received": [],
+      "at": "2026-12-24T11:01:30.123456Z"
+    },
+    {
+      "kind": "send",
+      "id": "second-review",
+      "to": "reviews/bob",
+      "message": "00000000-0000-4000-8000-000000000012",
+      "create": null,
+      "reply": true,
+      "at": "2026-12-24T11:01:30.123456Z"
+    },
+    {
+      "kind": "wait",
+      "id": "reviewed-again",
+      "requests": [
+        "00000000-0000-4000-8000-000000000012"
+      ],
+      "mode": "all",
+      "until": null,
+      "outcome": "received",
+      "received": [
+        "00000000-0000-4000-8000-000000000012"
+      ],
+      "at": "2026-12-24T11:01:30.123456Z"
+    },
+    {
+      "kind": "signal",
+      "id": "approval",
+      "until": "2026-12-26T11:01:30.123456Z",
+      "outcome": "received",
+      "value": {
+        "ok": true
+      },
+      "at": "2026-12-24T11:01:30.123456Z"
+    },
+    {
+      "kind": "signal",
+      "id": "plan",
+      "until": null,
+      "outcome": null,
+      "dropped": "the signal does not decode as the type the flow asks for: seats: expected a value",
+      "at": "2026-12-24T11:01:30.123456Z"
+    }
+  ],
+  "status": "running",
+  "armed": null,
+  "replies": [
+    {
+      "request": "00000000-0000-4000-8000-000000000012",
+      "value": {
+        "ok": true
+      }
+    }
+  ],
+  "cleanup": [],
+  "reply": {
+    "actor": "crm/bob",
+    "correlation": "c1"
+  },
+  "signals": [
+    {
+      "name": "address",
+      "value": {
+        "city": "Utrecht"
+      }
+    }
+  ]
+}

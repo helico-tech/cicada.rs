@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
 import { addressOf } from "../src/address.ts";
+import { defineFlow, replyTo, sendReply } from "../src/flow/index.ts";
 import { type Codec, defineActor, HttpTurnSource, notifications, PermanentFailure, t, Worker } from "../src/worker/index.ts";
+import { signUp } from "./flow-worker.ts";
 
 // Against a node that hosts the sample service's types, such as
 // `cargo run -p cicada-sample-service -- serve --store /tmp/cicada.db --no-auth`, or the same with `dev`.
@@ -336,6 +344,131 @@ test("a changed contract at the same version: `dev` takes it and a turn runs wit
   assert.equal((await cicada.sendAndWait(actor, "Add", { amount: 1 }, { timeoutMs: 10_000 }))?.status, "done");
   assert.deepEqual(await cicada.state(actor), { after: 2 });
   await assert.rejects(old.runOnce(), /the contract was replaced after this worker started/);
+  stop.abort();
+  await running;
+});
+
+test("a flow goes on in a new worker after the first is killed, and calls no step twice", live, async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cicada-flow-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const calls = join(folder, "calls");
+  const owner = `ts-${randomUUID()}`;
+  /** Starts a worker in a process of its own, and gives what kills it. */
+  const start = (): (() => Promise<void>) => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("flow-worker.ts", import.meta.url))], {
+      env: { ...process.env, CICADA_FLOW_CALLS: calls, CICADA_FLOW_OWNER: owner, NODE_TEST_CONTEXT: "" },
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    const kill = async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill("SIGKILL");
+      await once(child, "exit");
+    };
+    context.after(kill);
+    return kill;
+  };
+  const lines = () => {
+    const file = readFileSync(calls, { encoding: "utf8", flag: "a+" });
+    return file.split("\n").filter(Boolean);
+  };
+  const started = async (count: number) => {
+    while (lines().filter(line => line === "started").length < count) await new Promise(resolve => setTimeout(resolve, 20));
+  };
+
+  const cicada = new Cicada(server ?? "", { token });
+  const run = signUp.ref(randomUUID());
+  const address = addressOf(run);
+  const kill = start();
+  await started(1);
+  // It naps for longer than the second worker takes to start: the first one is killed in it.
+  await cicada.create(run, signUp.initial({ email: "a@example.test", nap: "2s" }), { pinnedTo: owner });
+  context.after(() => cicada.delete(run));
+  await cicada.send(run, "Continue");
+  const asleep = await cicada.waitState(run, state => state.journal.length === 2, { timeoutMs: 20_000 });
+  await kill();
+  assert.deepEqual(asleep?.journal.map(entry => entry.id), ["create-account", "cool-off"]);
+  const killSecond = start();
+  await started(2);
+  const waiting = await cicada.waitState(run, state => state.journal.length === 3, { timeoutMs: 20_000 });
+  assert.equal(waiting?.journal[2]?.kind, "signal");
+  await killSecond();
+  // The signal comes while no worker runs.
+  await cicada.send(run, "Signal", { name: "approval", value: { by: "ann" } });
+  start();
+  const done = await cicada.waitState(run, state => state.status === "done", { timeoutMs: 20_000 });
+  assert.deepEqual(done?.output, { account: "account of a@example.test" });
+  assert.deepEqual(lines().filter(line => line !== "started"), [
+    `${address}/create-account`,
+    `${address}/welcome account of a@example.test ann`,
+  ]);
+});
+
+test("a flow asks an actor and a flow, tries a step again, and undoes its work when it is cancelled", live, async context => {
+  const undone: string[] = [];
+  let tries = 0;
+  const desk = defineActor({
+    type: "ts.desk",
+    state: t.object({}),
+    messages: { Review: t.object({ pull: t.int(), reply: replyTo }) },
+    handle: (turn, { payload }) => void sendReply(turn, payload.reply, { ok: payload.pull > 1 }),
+  });
+  const build = defineFlow({
+    ...{ type: "ts.build", input: t.object({ pull: t.int(), hold: t.boolean() }), output: t.string() },
+    async run(step, { pull, hold }) {
+      if (hold) await step.signal("never", t.json());
+      const once = { retry: { maxAttempts: 2, backoff: { kind: "fixed", delay: "50ms" } } } as const;
+      return step.run("compile", () => {
+        if (++tries === 1) throw new Error("out of memory");
+        return `build ${pull}`;
+      }, once);
+    },
+    onCancel: async cleanup => cleanup.run("clean", () => void undone.push("build")).then(() => {}),
+  });
+  const ship = defineFlow({
+    ...{ type: "ts.ship", input: t.object({ pull: t.int(), hold: t.boolean() }), output: t.array(t.string()) },
+    async run(step, { pull, hold }) {
+      const make = { child: {}, pinnedTo: owner };
+      const asked = await step.request("ask", desk.ref(`${step.actor}`), "Review", reply => ({ pull, reply }), t.object({ ok: t.boolean() }), make);
+      const review = await step.wait("reviewed", asked);
+      const [lint, size] = await step.all("checks", [key => `lint ${key.split("/").at(-1)}`, () => pull]);
+      const made = await step.requestFlow("build", build, step.actor, { pull, hold }, { pinnedTo: owner });
+      const end = await step.wait("built", made);
+      if (end.type !== "FlowDone") throw new PermanentFailure(end.type);
+      return [`ok ${review.ok}`, lint, `size ${size}`, end.output];
+    },
+    async onCancel(cleanup) {
+      const end = await cleanup.cancelFlow("build", build, "10s");
+      await cleanup.run("undo", () => void undone.push(`ship after ${end === "timedOut" ? end : end?.type}`));
+    },
+  });
+  const owner = `ts-${randomUUID()}`;
+  const logged: string[] = [];
+  const log = (text: string) => void logged.push(text);
+  const worker = new Worker({ server: server ?? "", token, owner, actors: [desk], flows: [build, ship], pollIntervalMs: 50, log });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+  context.after(() => stop.abort());
+
+  const cicada = new Cicada(server ?? "", { token });
+  const start = async (input: { pull: number; hold: boolean }) => {
+    const run = ship.ref(randomUUID());
+    await cicada.create(run, ship.initial(input), { pinnedTo: owner });
+    context.after(() => cicada.delete(run));
+    await cicada.send(run, "Continue");
+    return run;
+  };
+  const run = await start({ pull: 7, hold: false });
+  const done = await cicada.waitState(run, state => state.status === "done", { timeoutMs: 20_000 });
+  assert.deepEqual(done?.output, ["ok true", "lint checks:0", "size 7", "build 7"]);
+  assert.match(logged.join("\n"), /^Step `compile` of ts\.build\/\S+ failed at attempt 1 and is tried again in PT0\.050S: out of memory$/);
+
+  const held = await start({ pull: 1, hold: true });
+  await cicada.waitState(held, state => state.journal.at(-1)?.id === "built", { timeoutMs: 20_000 });
+  await cicada.send(held, "Cancel");
+  const cancelled = await cicada.waitState(held, state => state.status === "cancelled", { timeoutMs: 20_000 });
+  assert.equal(cancelled?.status, "cancelled");
+  assert.deepEqual(undone, ["build", "ship after FlowCancelled"]);
   stop.abort();
   await running;
 });
