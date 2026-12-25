@@ -136,8 +136,9 @@ one work loop.
 - Flow: one session, `/work` (`.claude/skills/work/SKILL.md`), takes the tasks that may start, has up to three
   `builder` subagents build them at once, each in its own worktree on the branch `task/<id>`, has a fresh `reviewer`
   subagent check each built task, lands each as one commit on `main` and gates each batch with E2E (ADR 0083). Tasks
-  that touch the same crate or area are never built at once. The loop decides what a brief leaves open and writes it
-  down; pushing, releasing and removing a feature wait for the owner.
+  that touch the same crate or area are never built at once, but for two in `cicada` that change different files. The
+  loop decides what a brief leaves open and writes it down; pushing, releasing and removing a feature wait for the
+  owner.
 - The only edits to `backlog/tasks.json` are a status, through `scripts/backlog.py set`, and a new task. A task is
   never deleted or rewritten to fit what was built; one that turned out wrong is `dropped` with a note.
 - A new idea, or a finding outside the task at hand, becomes a new task with a brief.

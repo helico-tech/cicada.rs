@@ -39,8 +39,10 @@ Every time the skill is invoked, and again whenever your context was summarised:
 ## Pick
 
 `python3 scripts/backlog.py next -n <free slots>` names what may start: at most three builders run at once, and the
-tool never names two tasks that touch the same thing. For each task: `python3 scripts/backlog.py set <id> doing`,
-then start its builder. When nothing can start and builders run, wait for them.
+tool never names two tasks that touch the same thing. Two tasks that touch `cicada` may still be built at once when they
+change different files: compare their briefs, start the second by hand and write it under Decisions. For each task:
+`python3 scripts/backlog.py set <id> doing`, then start its builder. When nothing can start and builders run, wait for
+them.
 
 After a release the top heading of `CHANGELOG.md` is dated. Before the next task that touches a crate, add a task
 that opens the next version, with `backlog/briefs/P01-open-0.41.0.md` as its model, and build it first.
@@ -76,7 +78,8 @@ From round 2 on, add `Previous: <head of the round before>` and the blocking fin
 - `Verdict: pass`: go to Land. Its notes go under Found in `backlog/progress.md` when they are worth keeping.
 - `Verdict: fix needed`: check each blocking finding against the code. Drop one only when it is plainly wrong. Send
   the rest to the builder with SendMessage, and ask for the next round when it reports.
-- Still blocked after round 3: block the task (Blocked), keep its worktree, go on.
+- From round 4 on, add: `Look only at these findings and at what their fix touched.`
+- Still blocked after round 5: block the task (Blocked), keep its worktree, go on.
 
 ## Land
 

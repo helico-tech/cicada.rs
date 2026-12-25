@@ -12,6 +12,11 @@ The owner's standing decisions. Only the owner's word changes this section.
   the audit), and build the full TypeScript layer in this repository (ADR 0108).
 - 2026-12-24. OpenSpec is removed; work is tracked in `backlog/` (ADR 0109). Builders and reviewers are subagents on
   `claude-opus-5-6`.
+- 2026-12-25. A task may take five review rounds. A round after the third looks only at the finding that is open and at
+  what its fix touched.
+- 2026-12-25. Two tasks in the crate `cicada` may be built at once when they change different files.
+- 2026-12-25. K03 may change guarantee G6: a failed handler is run again only when the message's own retry policy, or
+  else its type's, asks for it.
 - Pushing `main`: no standing yes. Commit locally; ask before a push.
 - A release, a tag, publishing a package or an image: no standing yes.
 
@@ -132,6 +137,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - L02 design: go. The store gives each life of an actor a number of its own, private to the store; a projection result
   names the life it was read from (migration 18, additive, an amendment of ADR 0102). A 0.40.2 node that still runs can
   cause the old fault until it stops.
+- 2026-12-25, F07, A07 and K01 go on: the owner gave each one more round. K03's design is approved as written, with G6's
+  new text; its four open points are confirmed. It starts when K01 has landed, as both change `actor.rs`, the wire types
+  and the TypeScript worker.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
@@ -144,33 +152,13 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
-- A07, blocked again on 2026-12-24 after its fourth review round. The finding of round 3 is fixed: beside a `LogArchiver`
-  a collection now ends in 3 turns. The rebase over A08 brought one new fault, in `collect` of
-  `crates/cicada-containers/src/actor/mod.rs`: the check of the container's owner now runs before the log is read, and
-  when Docker stops answering between two polls of a collection, the job ends with `log_cut: false` for a log that was
-  cut. The fix is small: take `log_cut` from the store there, as the `Remove` path does, with a test. The branch is
-  `task/A07` at `3c97ed2f`, its worktree is kept. The question: a fifth round for that (recommended), or not? A07 holds
-  the ADR number 0110.
-- F07, blocked on 2026-12-24 after its third review round. The code passed; one sentence is untrue, the doc of
-  `FlowStatus::Failed` (`crates/cicada-actors/src/flow.rs:734` in the branch), which is also in four contract snapshots:
-  it leaves out that a retry is refused when the flow went on after the failed step. The fix is that sentence and the
-  snapshots. The branch is `task/F07` at `065183ba`, its worktree is kept. The question: a fourth round for that
-  (recommended), or not? F10, F02 and F09 wait for it, and with them S01 and the rest of the TypeScript tasks.
-- K01, a send can create its actor: three review rounds are used, and the store, the runtime and the wire passed all of
-  them. The third found one fault, which is real: `cicada send counter/b --create='{"total":100}'` sends first and
-  creates only after a 404 (`send_command` in `crates/cicada-app/src/operator.rs`); for a type with a first state the
-  404 never comes, so the actor starts with the type's state and the given one is lost. The fix is one branch in that
-  command and a test. The branch `task/K01` (head `a141beb0`) and its worktree `agent-a42a551f36d7dc0ba` stay. The
-  question: a fourth round? K07 waits for it.
-- K03, a type's default retry policy, waits for a yes before any code is written. G6 says today: the runtime re-runs a
-  handler that failed "only when the message's own retry policy asks for it". With `fn retry() -> RetryPolicy` on an
-  actor, a message without a policy of its own is tried as its type says. A type that does not use it behaves as today,
-  and a handler that returned is still never run again. The design is in the brief on the branch `task/K03`, worktree
-  `agent-a19941ec8630b5708`. The question: may G6 read "only when the message's own retry policy, or else its type's,
-  asks for it"? I recommend yes: the author of a handler knows whether it is safe to run again, and its senders do not.
-- The limit of three review rounds has now stopped A07, F07 and K01, each with its code passed or nearly so and one small
-  finding left. The question: five rounds as the limit, with the rule that a round after the third looks only at the
-  finding and at what its fix touched?
+- The Docker VM at 16 GB: the owner said yes on 2026-12-25, but the restart was held back the same morning, for a reason
+  that the question did not name. The dev stack of another project runs on that VM under `process-compose`, and it
+  stops a service with `docker compose rm -fsv`, which deletes the container with its unnamed volume. Its database is on
+  such a volume, so a restart under a running stack may cost that data. The way: the owner stops that stack, or says that
+  its data may go. Then `colima stop && colima start --memory 16`, and `docker start` for the containers of another project and
+  ours, which do not start by themselves. Home-manager writes `memory: 8` back at its next switch, so its setting has to
+  change too.
 - To know for the push and the release: since K04 the README and `docs/how-to/install.md` name the tag `v0.41.0`, as their
   first example needs the macros of that version. They work once that release exists, so push `main` with the release,
   or shortly before it.
@@ -180,8 +168,7 @@ Questions, blocked tasks, and what waits for a yes.
   kernel killed the Java process of a FusionAuth container several times, which restarted by itself, and the Redpanda of
   another project once, which has no restart policy and was started again at 21:16, not by the loop. A server process
   of the PostgreSQL of another project was killed at 20:54 as well; it has a limit of its own of 3 GB, so the cause is not known. All
-  were up and healthy at 21:23. A34 makes the loop careful. The question: a larger VM, 16 GB of the machine's 64, which
-  restarts all containers in it?
+  were up and healthy at 21:23. A34 makes the loop careful, and a larger VM is the entry above.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
