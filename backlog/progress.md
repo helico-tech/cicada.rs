@@ -158,6 +158,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   `cancel` and `retry` below it. All five take a `worker` token, as a worker can already create, send to and lease every
   actor. `App::routes` is new because routes merged with `App::http_with` have no token check. The commands take one
   argument `TYPE/KEY`, not two as the brief says, as every other command does. ADR 0122.
+- T06 design: go. `defineFlow` with `run(step, input)`; the state and the messages are Rust's, nothing new on the wire. A
+  wait whose time is over gives `undefined`. Two open steps at once (`Promise.all`, a forgotten `await`) fail the run and
+  name the steps, as nothing refuses them at compile time; `step.all` is for calls side by side. A step that waits never
+  settles, so `finally` does not run there.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
