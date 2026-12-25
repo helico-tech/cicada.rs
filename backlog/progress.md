@@ -162,6 +162,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   wait whose time is over gives `undefined`. Two open steps at once (`Promise.all`, a forgotten `await`) fail the run and
   name the steps, as nothing refuses them at compile time; `step.all` is for calls side by side. A step that waits never
   settles, so `finally` does not run there.
+- S01 design: go. `cicada-server` hosts 12 ready-made actors, `cicada.container` and the flow routes; its settings are
+  variables, `CICADA_FLOWS` and `CICADA_CONTAINER_IMAGES` among them. Every image may run unless that names some: a run
+  over the wire cannot ask for a mount, a network or a privilege. The image's command is `serve`, which refuses to start
+  without a token or `CICADA_NO_AUTH=true`; the Docker socket is in a compose file of its own.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
