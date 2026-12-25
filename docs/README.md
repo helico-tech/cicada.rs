@@ -34,6 +34,7 @@ The guides assume you know Rust, serde and async functions.
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
 | Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [change a type](guide/core.md#change-a-type), [contract changes](operations.md#changing-a-contract) |
 | Run a node without writing Rust | [The stock server](guide/server.md) |
+| Try TypeScript in three commands | [The quickstart](../typescript/examples/quickstart/README.md) |
 | Use the HTTP API from TypeScript | [TypeScript](guide/typescript.md) |
 | Write actors in TypeScript | [An actor in TypeScript](guide/typescript.md#write-an-actor-in-typescript) |
 | Write durable flows in TypeScript | [A flow in TypeScript](guide/typescript.md#write-a-flow-in-typescript) |

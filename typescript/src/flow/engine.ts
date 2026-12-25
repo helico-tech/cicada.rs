@@ -310,7 +310,8 @@ export class Run {
     const run = this.#turn.actor;
     const why = whyOf(error);
     if (state.status === "running") {
-      const index = step === undefined ? this.#failedAtTheEnd() : this.#failedAt(step);
+      // A step with no entry in the journal (an id that is refused) says nothing: look at the end, as Rust does.
+      const index = (step === undefined ? undefined : this.#failedAt(step)) ?? this.#failedAtTheEnd();
       const entry = index === undefined ? undefined : state.journal[index];
       this.#log(`The flow run ${run} failed${atEntry(entry)}: ${oneLine(why)}`, error);
       this.#set("failedStep", entry?.id);

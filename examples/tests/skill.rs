@@ -40,7 +40,7 @@ fn design_template() -> String {
 const SELF_SECTION: &str = "## Working on Cicada itself";
 
 /// The starts of a code span that is a route into the source.
-const ROUTE_STARTS: [&str; 9] = [
+const ROUTE_STARTS: [&str; 10] = [
     "README.md",
     "CHANGELOG.md",
     "AGENTS.md",
@@ -48,6 +48,7 @@ const ROUTE_STARTS: [&str; 9] = [
     "examples/",
     "crates/",
     "sample-service/",
+    "typescript/",
     "backlog/",
     ".claude/",
 ];
@@ -332,6 +333,7 @@ fn required_paths(root: &Path) -> Vec<String> {
         "docs/reference/contracts/",
         "examples/tests/",
         "sample-service/",
+        "typescript/examples/quickstart/README.md",
     ]
     .map(str::to_owned)
     .into();

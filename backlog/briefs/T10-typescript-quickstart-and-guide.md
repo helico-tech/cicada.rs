@@ -23,10 +23,10 @@ at most 93 characters" of `docs/guide/typescript.md` is far too long.
 
 ## Done when
 
-- [ ] In an empty folder outside the repository, with the packed tarball installed, the quickstart runs by its
+- [x] In an empty folder outside the repository, with the packed tarball installed, the quickstart runs by its
       README alone. Say in your report where you had to look elsewhere, and fix each such place.
 - [ ] The E2E class passes. Name it.
-- [ ] The docs and skill tests pass.
+- [x] The docs and skill tests pass.
 
 ## Check
 

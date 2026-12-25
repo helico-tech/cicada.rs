@@ -92,6 +92,34 @@ Inspect actors and their mailboxes with the [terminal UI](docs/guide/app.md#comm
 
 ![Cicada terminal UI: actor state and pending mailbox messages](docs/assets/tui.png)
 
+## TypeScript
+
+A service or script in TypeScript uses the same nodes over HTTP, and can host actors and durable flows of its own. This
+flow makes a greeting, tells an actor, sleeps, waits for a signal and runs a container; a run goes on where it was after
+a crash or a restart:
+
+```ts
+const welcome = defineFlow({
+  type: "quickstart.welcome",
+  input: t.object({ name: t.string() }),
+  output: t.object({ greeting: t.string(), approvedBy: t.string() }),
+  signals: { approval: t.object({ by: t.string() }) },
+  async run(step, { name }) {
+    const greeting = await step.run("greeting", () => `Welcome, ${name}!`);
+    await step.send("greet", greeter.ref("all"), "Greet", { name });
+    await step.sleep("pause", "2s");
+    const approval = await step.signal("approval", t.object({ by: t.string() }), { timeout: "1m" });
+    if (!approval) throw new PermanentFailure("nobody approved in time");
+    const end = await step.container("shout", { image: "busybox:1.37.0", cmd: ["echo", greeting], timeout: "2m" });
+    if (!succeeded(end)) throw new PermanentFailure(`the container failed: ${end.reason}`);
+    return { greeting: end.logs.trim(), approvedBy: approval.by };
+  },
+});
+```
+
+[The quickstart](typescript/examples/quickstart/README.md) runs it in three commands against `cicada-server dev`, and
+[the TypeScript guide](docs/guide/typescript.md) has the rest.
+
 ## Documentation
 
 [Start here](docs/README.md) for the reading paths. Each guide starts with the task it helps you complete.
@@ -105,6 +133,7 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 | An HTTP API or typed client | `cicada-axum`, `cicada-client` | [HTTP](docs/guide/http.md) |
 | A binary with dev, serve, worker and operator commands | `cicada-app` | [App](docs/guide/app.md) |
 | A node without writing Rust, as a binary or an image | `cicada-server` | [The stock server](docs/guide/server.md) |
+| A client, actors or flows in TypeScript | `@helico-tech/cicada` | [TypeScript](docs/guide/typescript.md) |
 | Supervision, scheduling, flows, permit pools, job graphs and message processing | `cicada-actors` | [Ready-made actors](docs/guide/actors.md) |
 | Containers run from an application (optional) | `cicada-containers` | [Containers](docs/guide/containers.md) |
 | Agents run in containers: the spec, its check and the run (optional) | `cicada-agents` | [Agents](docs/guide/agents.md) |

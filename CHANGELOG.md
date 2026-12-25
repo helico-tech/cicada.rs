@@ -11,6 +11,12 @@ moves: a correction is a new version.
 
 ### Added
 
+- `typescript/` — A quickstart for the TypeScript package, `typescript/examples/quickstart`: one actor and one flow with a
+  step, a sleep, a signal and a container, a worker and a script, which run against `cicada-server dev` in three
+  commands. [The TypeScript guide](docs/guide/typescript.md) is now one page from install and a first node to tests
+  and, in one place at its end, the limits: large integers, body and journal size, no browsers, what a leased turn
+  cannot do and the two HTTP calls of each step. The README has a TypeScript section, and the consumer skill routes a
+  TypeScript project to the guide and the example.
 - `cicada` — Three macros write what every actor repeats: `#[cicada::actor_ref(type = "counter", message = CounterMsg)]`
   on the reference, `#[cicada::message]` on the enum of messages and `#[cicada::state]` on the state and the types
   inside it. A crate that uses them needs no `serde` or `schemars` of its own. The contract is that of the same type
@@ -385,6 +391,9 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `typescript/` — A flow run that fails on a step that has no entry in its journal, such as a container step with an id
+  that is too long, after the code caught a failed step, keeps that failed step as its `failedStep`, as the Rust engine
+  does. A `retry` goes back to it.
 - `cicada-axum` — A node refuses an integer up to 1,024 below -2^63 where the schema has a `minimum` of -2^63, as
   `t.int64()` of the TypeScript package has. It used to take it and round it to -2^63.
 - `cicada-client` — A successful answer that is not UTF-8 is a `ClientError::Body`, as in the TypeScript client. Its

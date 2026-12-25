@@ -2,6 +2,8 @@
 //! with its Docker socket, a TypeScript worker (`e2e/typescript/worker.ts`, run by the host's `node`) and a Rust worker in
 //! this process, both over HTTP. A TypeScript flow runs a container through `cicada.container`; a TypeScript parent
 //! awaits a Rust child, and a Rust parent a TypeScript child; a run cancelled while its container works leaves none.
+//! The quickstart of `typescript/examples/quickstart` runs as its README says, with the packed package, against the
+//! same server.
 
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -101,6 +103,7 @@ pub fn class() -> Class {
                 step!(a_typescript_parent_awaits_a_rust_child),
                 step!(a_rust_parent_awaits_a_typescript_child),
                 step!(a_cancel_while_the_container_runs_leaves_no_container),
+                step!(the_quickstart_runs_as_its_readme_says),
             ],
         )
     }
@@ -233,4 +236,94 @@ async fn a_cancel_while_the_container_runs_leaves_no_container() {
         Ok(stock::containers(stock::FLOWS_JOB_PREFIX).is_empty().then_some(()))
     })
     .await;
+}
+
+/// Runs `program` with `args` in `dir` to its end, with the stock server's address, and gives its output; a failure
+/// panics with what the program printed.
+async fn run_in(dir: &std::path::Path, program: &str, args: &[&str], server: Option<&str>) -> String {
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).current_dir(dir).stdin(Stdio::null());
+    if let Some(server) = server {
+        command.env("CICADA_SERVER", server);
+    }
+    let output = command.output().await.unwrap_or_else(|e| panic!("`{program}` starts: {e}"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    assert!(
+        output.status.success(),
+        "`{program} {}` ended with {}:\n{}\n{}",
+        args.join(" "),
+        output.status,
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    text(&output.stdout)
+}
+
+/// A child process that is killed when this goes out of scope, also when a test panics.
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The quickstart as its README gives it: the package packed from a copy of `typescript/` in a folder of its own, so
+/// that the checkout gets no `node_modules` or `dist`, installed in a copy of the example, a worker, and
+/// `node start.ts`, against the stock server and its Docker. The folder goes away also when the test fails.
+async fn the_quickstart_runs_as_its_readme_says() {
+    let node = &parts().node;
+    let server = format!("http://127.0.0.1:{}", node.port);
+    let typescript = root().join("typescript");
+    let work = tempfile::tempdir().expect("a folder of its own");
+    let copy = work.path().join("typescript");
+    std::fs::create_dir(&copy).unwrap();
+    for entry in ["package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json", "src"] {
+        run_in(work.path(), "cp", &["-R", typescript.join(entry).to_str().unwrap(), copy.to_str().unwrap()], None)
+            .await;
+    }
+    run_in(&copy, "npm", &["ci", "--no-audit", "--no-fund"], None).await;
+    let packed =
+        run_in(&copy, "npm", &["pack", "--silent", "--pack-destination", work.path().to_str().unwrap()], None).await;
+    let archive = packed.lines().last().expect("npm pack names the file").trim().to_owned();
+    let project = work.path().join("quickstart");
+    std::fs::create_dir(&project).unwrap();
+    for file in ["package.json", "flow.ts", "worker.ts", "start.ts"] {
+        std::fs::copy(typescript.join("examples/quickstart").join(file), project.join(file)).unwrap();
+    }
+    run_in(
+        &project,
+        "npm",
+        &["install", "--no-audit", "--no-fund", work.path().join(&archive).to_str().unwrap()],
+        None,
+    )
+    .await;
+
+    let log = std::fs::File::create(logs_dir().join("typescript-quickstart-worker.log")).expect("a log file");
+    let _worker = Killed(
+        Command::new("node")
+            .arg("worker.ts")
+            .current_dir(&project)
+            .env("CICADA_SERVER", &server)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .expect("`node` runs the quickstart's worker"),
+    );
+    let name = format!("E2E{}", run_id());
+    let printed = tokio::time::timeout(secs(240), async {
+        eventually("the quickstart's flow is registered", secs(60), async || {
+            let types = node.client.types().await?;
+            Ok(types.iter().any(|t| t.name.as_str() == "quickstart.welcome").then_some(()))
+        })
+        .await;
+        run_in(&project, "node", &["start.ts", &name], Some(&server)).await
+    })
+    .await
+    .expect("the quickstart's script ends in time");
+    assert!(printed.contains(&format!("greeting: 'Welcome, {name}!'")), "{printed}");
+    assert!(printed.contains("approvedBy: 'you'"), "{printed}");
+    assert!(printed.contains("greeted: "), "{printed}");
 }

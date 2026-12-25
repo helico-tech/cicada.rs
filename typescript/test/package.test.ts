@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -125,5 +125,18 @@ console.log(version);
       stdio: ["ignore", "inherit", "inherit"],
     });
   }
+  // The quickstart, as a project that installed the package has it.
+  const quickstart = ["flow.ts", "worker.ts", "start.ts"];
+  for (const file of quickstart) copyFileSync(join(root, "examples/quickstart", file), join(project, `quickstart-${file}`));
+  const imports = (text: string) => text.replaceAll('"./flow.ts"', '"./quickstart-flow.ts"');
+  for (const file of quickstart) {
+    const path = join(project, `quickstart-${file}`);
+    writeFileSync(path, imports(readFileSync(path, "utf8")));
+  }
+  execFileSync(
+    process.execPath,
+    [tsc, "--module", "nodenext", ...node, ...strict, "--allowImportingTsExtensions", ...quickstart.map(file => `quickstart-${file}`)],
+    { cwd: project, stdio: ["ignore", "inherit", "inherit"] },
+  );
   assert.equal(execFileSync(process.execPath, ["use.ts"], { cwd: project, encoding: "utf8" }).trim(), version);
 });

@@ -406,6 +406,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, T07. T07. In the TypeScript engine a duration text that is no duration, given to `step.sleep` or as a
   container's `timeout`, refuses the turn, so the run stays as it is instead of ending `failed`; the types catch
   literals. `isoDuration("10m")` writes `PT600S`, Rust writes `PT10M`; the node reads both.
+- 2026-12-25, T10. T10: one line in "Limits" of `docs/guide/typescript.md` has about 145 columns, and `run_in` in
+  `e2e/tests/suite/typescript_flows.rs` does not set `kill_on_drop`.
 
 ## Log
 
@@ -642,3 +644,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, gate on `f25624c1` (the same four and T07): red on `a_worker_handles_a_message_on_postgres` of
   `cicada-app`, which had passed earlier in the same run: PostgreSQL could not be reached. Colima was restarted at 14:47,
   not by the loop, but `lazydocker` stayed open and filled the new tunnel in about 15 minutes. The next run waits until it is closed.
+- 2026-12-25, T10. a TypeScript quickstart that runs from the packed package, a guide that works from top to bottom
+  with its limits in one place, and routes to both from the skill; a flow that fails outside a step names its failed
+  step as Rust does. Two review rounds; its E2E class passed (5 of 5) before landing.

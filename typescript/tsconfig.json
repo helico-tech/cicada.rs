@@ -18,5 +18,5 @@
       "@helico-tech/cicada/testing": ["./src/testing.ts"]
     }
   },
-  "include": ["src", "test", "conformance"]
+  "include": ["src", "test", "conformance", "examples"]
 }

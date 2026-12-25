@@ -4,6 +4,11 @@ The package `@helico-tech/cicada` is for services and scripts written in TypeScr
 HTTP, and it can run [actors](#write-an-actor-in-typescript) and [durable flows](#write-a-flow-in-typescript) that you
 write in TypeScript. The node keeps the store; a TypeScript program never opens it.
 
+To see it work first, run [the quickstart](../../typescript/examples/quickstart/README.md): one actor and one flow, in
+three commands. The rest of this page goes from the first call to the limits: [install](#install),
+[start a node](#start-a-node), [the client](#send-a-message-and-read-the-state), [actors](#write-an-actor-in-typescript),
+[flows](#write-a-flow-in-typescript), [tests](#test-a-flow-and-run-a-node-in-a-test) and [the limits](#limits).
+
 ## What it needs
 
 - Node 26 or later.
@@ -26,10 +31,43 @@ npm install ./cicada-typescript-vX.Y.Z.tgz
 Your `package.json` now names that file, so commit it with your project. To upgrade, install the file of the new release
 and delete the old one.
 
+## Start a node
+
+While you develop, start the [stock server](server.md#start-it-while-you-develop) with `dev`. It needs no setting and no
+token, keeps its store in `./.cicada` and runs containers on your Docker:
+
+```sh
+cicada-server dev
+```
+
+It listens on `http://127.0.0.1:8080`, the address of every example here. A node that you run for others asks for
+tokens: give one to `new Cicada(url, { token })` and to `new Worker({ token })`. A worker needs the `worker`
+[scope](app.md#authentication), and a client that creates, sends and reads, the `operator` scope.
+
 ## Send a message and read the state
 
-This creates a counter, sends it a message, waits for the message to end and reads the state. The node must host the
-type `counter`, here with the message `Add`:
+A node hosts nothing of yours until a worker does. The examples from here to
+[Write an actor in TypeScript](#write-an-actor-in-typescript) use a type `counter` with the message `Add`, so start a
+worker for it first. Save this as `counter-worker.ts` and run `node counter-worker.ts` in a terminal of its own. [The
+actor section](#write-an-actor-in-typescript) explains each part:
+
+```ts
+import { defineActor, t, Worker } from "@helico-tech/cicada/worker";
+
+const counterActor = defineActor({
+  type: "counter",
+  state: t.object({ total: t.int() }),
+  messages: { Add: t.object({ amount: t.int() }) },
+  handle(turn, message) {
+    turn.state.total += message.payload.amount;
+  },
+});
+
+const counterWorker = new Worker({ server: "http://127.0.0.1:8080", actors: [counterActor] });
+await counterWorker.run(new AbortController().signal);
+```
+
+This program creates a counter, sends it a message, waits for the message to end and reads the state:
 
 ```ts
 import { Cicada } from "@helico-tech/cicada";
@@ -87,6 +125,7 @@ for await (const address of cicada.list({ prefix: "counter/", labels: { repo: "m
   console.log(address);
 }
 
+// "code-findings" is a projection that your own node declares; a node without it answers 404
 const findings = cicada.rows<{ repo: string }>("code-findings", { filter: { repo: "mono" }, limit: 50 });
 const first = await findings.page();
 const second = first.next && (await findings.page(first.next));
@@ -307,10 +346,11 @@ A worker runs actors that you write in TypeScript. It asks a node for turns over
 how it ended. The node keeps the states and the messages, and to every other program such an actor is like one in Rust.
 You need no Rust of your own: any node will do.
 
-An actor type has a name, a state, messages and a handler:
+An actor type has a name, a state, messages and a handler. This one has a second message and a refusal.
+`defineActor`, `t` and `Worker` are imported as in the worker above:
 
 ```ts
-import { defineActor, PermanentFailure, t, Worker } from "@helico-tech/cicada/worker";
+import { PermanentFailure } from "@helico-tech/cicada/worker";
 
 const tally = defineActor({
   type: "tally",
@@ -925,10 +965,10 @@ const scan = defineFlow({
 - **A cancel stops it.** When the run is cancelled, or fails, while the container works, the container is stopped and
   removed before your `onCancel` starts. You write nothing for it. A run that is deleted runs no cleanup, and leaves its
   container to the node's orphan watch.
-- **The id is at most 93 characters.** A longer one is a permanent `StepError` of your code, as in Rust: catch it, or the
-  run fails and its cleanup runs. Nothing is saved or sent for it. The step saves the request `scan`, which makes the container's actor
-  `cicada.container/<run key>-scan-<random>` as a child of the run, and the wait `scan:wait`. The container's name is
-  the node's prefix and that key.
+- **The id is at most 93 characters.** A longer one is a permanent `StepError` of your code, as in Rust: catch it, or
+  the run fails and its cleanup runs. Nothing is saved or sent for it.
+- **What the step saves.** The request `scan`, which makes the container's actor `cicada.container/<run key>-scan-<random>`
+  as a child of the run, and the wait `scan:wait`. The container's name is the node's prefix and that key.
 
 ### Take a permit or a place
 
@@ -1233,3 +1273,27 @@ test("a tally counts on a real node", async () => {
 - **The settings are its own.** The `CICADA_` variables of your process do not reach the node. Give it `env`, such as
   `{ CICADA_FLOWS: "flows.sign-up" }`. `timeoutMs` is how long the start may take, 30 seconds by default.
 - **It is a `dev` node:** no tokens, and a changed contract replaces the stored one. It is for tests, not for production.
+
+## Limits
+
+What the package does not do, and where it stops, in one place:
+
+- **Node 26 or later, ES modules only.** There is no CommonJS build, and the package has no dependencies.
+- **No browsers.** A node sends no CORS headers, and its tokens are for operators and workers: a token in a page is
+  open to everyone who reads the page. Call the node from a server of your own.
+- **Large integers.** An integer beyond 2^53 is a `bigint` in states, payloads and rows, so such a field has the type
+  `number | bigint`. See [Large integers](#large-integers).
+- **A request body is 1 MiB** by default (`serve --max-body`), else the node answers 413. A worker reports a whole turn in
+  one body: the state and every message that the turn sends. Keep states small, and save an id, not a file.
+- **A journal has at most 1,000 entries,** and its report 1 MiB at most. A flow that loops without end, or that
+  collects a large result, runs into it: end the run and start another from the last result.
+- **A leased turn is short work on the node's data.** All that a handler does to the state and to other actors happens
+  when it returns, so it cannot read what it has just sent, and an error undoes all of it but its calls to other
+  services. It may run twice. It cannot be stopped from outside: after `maxTurnMs` its `turn.signal` aborts, and a
+  handler that ignores the signal runs on. To read other actors, use the [client](#the-calls). See [What a turn can do](#what-a-turn-can-do) and
+  [Long turns, and stopping](#long-turns-and-stopping).
+- **Each step of a flow is two HTTP calls,** the lease of its turn and the report of it, and the whole journal goes with
+  the report. A flow is for steps that take seconds or more, not for a loop over a thousand items: put those in one
+  step, or in [`step.all`](#the-steps), which holds up to 100 calls.
+- **A flow's code runs again for every step,** so it stays free of the clock, of random numbers and of calls outside a
+  step. See [What may stand between the steps](#what-may-stand-between-the-steps).

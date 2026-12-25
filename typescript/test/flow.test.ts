@@ -685,6 +685,16 @@ test("the error of a saved step may be caught later, after work of the flow's ow
   assert.partialDeepStrictEqual(report.state.value, { status: "done", output: "caught no stock" });
 });
 
+test("a run that fails on a step without an entry keeps the failed step that it caught, as Rust does", async () => {
+  const { report } = await reported(async step => {
+    await step.run("a", () => 1).catch(() => {});
+    // An id that is too long is a StepError of the code, and nothing is saved for it.
+    await step.container("x".repeat(100), { image: "busybox", cmd: ["true"] });
+  }, [failedStep]);
+  assert.ok(report?.kind === "returned" && report.state.kind === "set");
+  assert.partialDeepStrictEqual(report.state.value, { status: "cancelling", failedStep: "a" });
+});
+
 test("the error of a saved step that nobody awaits fails the turn, and the reason has it", async () => {
   const forgets = async (step: Step) => {
     step.run("a", () => 1);

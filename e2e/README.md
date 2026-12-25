@@ -105,7 +105,11 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `PATH`, no packages needed); and a Rust worker in the test process, both over HTTP. It runs a TypeScript flow that
   runs `busybox:1.37.0` through `step.container` and gets its end; a TypeScript parent that awaits a Rust child; a Rust
   parent that awaits a TypeScript child; and a TypeScript flow whose container runs `sleep 300`, which the test cancels
-  while the container works: the run ends cancelled, and no container named `cicada-rs-e2e-flows-job-*` is left. The
+  while the container works: the run ends cancelled, and no container named `cicada-rs-e2e-flows-job-*` is left. It
+  also runs the quickstart of `typescript/examples/quickstart` as its README says: `npm ci` and `npm pack` in a copy of
+  `typescript/` in a temporary folder (the checkout gets no `node_modules` or `dist`), `npm install` of that file in a
+  copy of the example in a folder of its own, its worker, and `node start.ts`, whose output must hold the greeting of
+  its container; the worker's output is in `target/e2e-logs/typescript-quickstart-worker.log`. The
   class's hook and the suite's teardown remove the project with its volumes and those containers, and the hook stops
   `node`; the worker's output is in `target/e2e-logs/typescript-worker.log`. Run only this class with
   `CICADA_E2E_ONLY=TypeScriptFlowDockerTest` (the stack still comes up first).
