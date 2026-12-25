@@ -850,6 +850,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cicada-server"
+version = "0.41.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "cicada",
+ "cicada-actors",
+ "cicada-app",
+ "cicada-client",
+ "cicada-conformance",
+ "cicada-containers",
+ "reqwest",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "cicada-test"
 version = "0.41.0"
 dependencies = [

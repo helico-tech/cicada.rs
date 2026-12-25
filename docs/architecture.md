@@ -592,6 +592,7 @@ A linked crate has a section with its details below the table.
 | `cicada-otel` | OpenTelemetry observer (`ActorTelemetry`) |
 | [`cicada-actors`](#cicada-actors) | Layer 3 (ADR 0018, ADR 0028): ready-made actors and durable flows, on the public API only |
 | [`cicada-containers`](#cicada-containers) | An optional layer for applications that run containers (ADR 0056) |
+| [`cicada-server`](#cicada-server) | The stock server (ADR 0108), a node for teams that write no Rust; a binary |
 | [`cicada-conformance`](#cicada-conformance) | The referee of a worker over HTTP (ADR 0089), not published |
 | [`cicada-sandbox`](#cicada-sandbox) | The part of the agent sandbox (ADR 0097) that runs inside the agent's container |
 | [`cicada-agents`](#cicada-agents) | The agent run (ADR 0097), an optional layer on `cicada-actors`, `cicada-containers` and `cicada-sandbox` |
@@ -1047,6 +1048,16 @@ host's `ContainerJob` type name.
   records it. After that it removes a container that was collected or never started (`remove_on_end`, on by default).
 - With an output store it first collects the rest of the log and the job's output folder in its own turns, and the end
   reports what was kept (ADR 0065 sends progress, ADR 0066 collects).
+
+### `cicada-server`
+
+- One `App` with every ready-made actor of `cicada-actors` but the node-down monitor, which needs a reader on the
+  store before the node is built, and with the container job `cicada.container` on `DockerRuntime::new()`. It merges
+  the routes of flow runs. It creates no actor and sets no watch.
+- Its own settings are variables: the flows that `cicada.flow-runs` lists, the images and the name prefix of the
+  containers, and one token per scope, which it hashes for `App::tokens_with`. `dev` reads those but the tokens.
+- Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no
+  network and no privilege, and a member it does not know is ignored. A test of the binary pins that list.
 
 ### `cicada-conformance`
 

@@ -17,6 +17,9 @@
 # - cicada-containers builds object_store only with objects, and then no HTTP client or TLS library; objects-aws and
 #   objects-azure each build object_store and rustls, and neither native-tls nor openssl (openssl-probe, which only
 #   finds the system's certificates, is allowed).
+# - cicada-server, the stock server, is a binary and no library, so it may build cicada-containers: alone, without the
+#   features that the rest of the workspace turns on, it builds both store drivers, the Docker client and the terminal
+#   library, and neither the agents' crates nor those of tests and examples.
 set -euo pipefail
 trees=$(mktemp -d)
 trap 'rm -rf "$trees"' EXIT
@@ -50,6 +53,14 @@ for crate in cicada cicada-macros cicada-test cicada-axum cicada-client cicada-o
 done
 if grep -E '^cicada(-[a-z]+)* v' "$trees/lib-cicada-sandbox.txt" | grep -qv '^cicada-sandbox v'; then
     echo "cicada-sandbox depends on a Cicada crate"; exit 1
+fi
+
+cargo tree -p cicada-server -e normal --prefix none > "$trees/server.txt"
+for part in sqlx-sqlite sqlx-postgres bollard ratatui; do
+    grep -q "^$part v" "$trees/server.txt" || { echo "cicada-server does not build $part"; exit 1; }
+done
+if grep -E '^cicada-(sandbox|agents|test|conformance|examples|sample-service) v' "$trees/server.txt"; then
+    echo "cicada-server builds a crate that is not for it"; exit 1
 fi
 
 cargo tree -p cicada-sandbox -e normal --target all > "$trees/sandbox.txt"

@@ -372,6 +372,9 @@ Problems seen outside the task at hand that did not become a task.
   attempts again, as its doc says; `PUT /flows/{type}/{key}` does not.
 - 2026-12-25, T06. T06. The worker waits for the release of a held-back lease before it tells an error of the next
   request, up to 10 s when the node hangs (`#lease` in `typescript/src/worker/worker.ts`).
+- 2026-12-25, S01. S01. After a clean stop of `cicada-server dev`, `dev.db-wal` and `dev.db-shm` stay beside `dev.db`;
+  the cause is not known. The test that compares the table of `docs/guide/server.md` with the binary does not run in
+  the gate's docs checks.
 
 ## Log
 
@@ -577,3 +580,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   enough (ADR 0122).
 - 2026-12-25, T06. Durable flows in TypeScript: `defineFlow` with `run(step, input)`, hosted by the worker with
   `flows: [..]`; the engine passes all 387 shared cases, and a node cannot tell its runs from those of a Rust flow.
+- 2026-12-25, S01. A node that needs no Rust: `cicada-server`, as a binary and an image with compose files for SQLite
+  and PostgreSQL. It hosts the ready-made actors, runs containers, and serves the flow routes; a TypeScript worker
+  brings the rest.

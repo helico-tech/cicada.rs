@@ -46,13 +46,12 @@ pub(crate) struct DevArgs {
 #[derive(Debug, Clone, Parser)]
 #[command(name = "serve")]
 pub(crate) struct ServeArgs {
-    /// The address to listen on; 0.0.0.0:8080 opens it to every network, so let the host give tokens with App::tokens
-    /// rather than run with --no-auth [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
+    /// The address to listen on; 0.0.0.0:8080 opens it to every network, so run it with tokens there and not with
+    /// --no-auth [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
     #[arg(long, value_name = "ADDRESS", value_parser = socket_address)]
     pub listen: Option<SocketAddr>,
-    /// Run without auth, when the host gives no tokens (App::tokens) and has no layer of its own (App::host_auth):
-    /// every program that reaches the address can use the API; only requests of web pages are refused
-    /// [env: CICADA_NO_AUTH]
+    /// Run without auth, when this node has no tokens and no login of its own: every program that reaches the address
+    /// can use the API; only requests of web pages are refused [env: CICADA_NO_AUTH]
     #[arg(long)]
     pub no_auth: bool,
     /// More host names, with commas, by which a node without auth is called. Without it, localhost, IP addresses, names
@@ -362,8 +361,14 @@ pub(crate) fn turn_log(flag: Option<bool>, env: &Env, quiet: bool) -> Result<boo
 /// variable of the removed tokens file, is refused, so that no operator believes it still checks tokens. The tokens are
 /// loaded last, when everything else holds: the function of `App::tokens_with` is called only then. An error names the
 /// flag, the variable or the method, and a line of the tokens only by its number; an error of the function is a
-/// failure, every other one a usage error.
-pub(crate) fn auth(tokens: Option<HostTokens>, host_auth: bool, no_auth: bool, env: &Env) -> Result<Auth, AppError> {
+/// failure, every other one a usage error. `help` is the text of `App::auth_help`, in place of the names of methods.
+pub(crate) fn auth(
+    tokens: Option<HostTokens>,
+    host_auth: bool,
+    no_auth: bool,
+    help: Option<&str>,
+    env: &Env,
+) -> Result<Auth, AppError> {
     let usage = |message: &str| Err(AppError::Usage(message.to_owned()));
     if variable(env, "CICADA_TOKENS_FILE").is_some() {
         return usage(
@@ -378,19 +383,24 @@ pub(crate) fn auth(tokens: Option<HostTokens>, host_auth: bool, no_auth: bool, e
         (false, Some(_)) => return usage("CICADA_NO_AUTH: expected true or false"),
     };
     match (opt_out, tokens) {
-        (Some(source), Some(tokens)) => {
-            usage(&format!("{source} conflicts with the tokens the host gives with {}", tokens.method()))
-        }
+        (Some(source), Some(tokens)) => match help {
+            Some(help) => {
+                usage(&format!("{source} conflicts with the tokens of this node, use one of the two: {help}"))
+            }
+            None => usage(&format!("{source} conflicts with the tokens the host gives with {}", tokens.method())),
+        },
         (Some(source), None) if host_auth => {
             usage(&format!("{source} conflicts with App::host_auth, the host's statement that it authenticates"))
         }
         (Some(_), None) => Ok(Auth::Off),
         (None, Some(tokens)) => tokens.load().map(Auth::Tokens),
         (None, None) if host_auth => Ok(Auth::Host),
-        (None, None) => usage(
-            "serve needs auth: the host gives tokens with App::tokens, or calls App::host_auth when its own layer \
-             authenticates; pass --no-auth (or CICADA_NO_AUTH=true) to run without",
-        ),
+        (None, None) => usage(&format!(
+            "{SERVE_NEEDS}auth: {}; pass --no-auth (or CICADA_NO_AUTH=true) to run without",
+            help.unwrap_or(
+                "the host gives tokens with App::tokens, or calls App::host_auth when its own layer authenticates"
+            )
+        )),
     }
 }
 
@@ -763,7 +773,7 @@ mod tests {
     fn serve_auth(flags: &[&str], env: &Env, tokens: Option<&str>, host_auth: bool) -> Result<Auth, String> {
         let serve = ServeArgs::try_parse_from(std::iter::once("serve").chain(flags.iter().copied())).unwrap();
         let tokens = tokens.map(|text| HostTokens::Lines(text.to_owned()));
-        auth(tokens, host_auth, serve.no_auth, env).map_err(|e| {
+        auth(tokens, host_auth, serve.no_auth, None, env).map_err(|e| {
             assert_eq!(e.exit_code(), 2, "{e}");
             e.to_string()
         })
@@ -781,20 +791,20 @@ mod tests {
                 text.map_err(anyhow::Error::msg)
             })))
         };
-        assert!(matches!(auth(with(Ok(line.clone())), false, false, &Env::new()), Ok(Auth::Tokens(_))));
-        let error = auth(with(Err("the vault is sealed")), false, false, &Env::new()).unwrap_err();
+        assert!(matches!(auth(with(Ok(line.clone())), false, false, None, &Env::new()), Ok(Auth::Tokens(_))));
+        let error = auth(with(Err("the vault is sealed")), false, false, None, &Env::new()).unwrap_err();
         assert!(error.exit_code() == 1 && error.to_string() == "the vault is sealed", "{error}");
-        let error = auth(with(Ok("worker 0123456789".into())), false, false, &Env::new()).unwrap_err();
+        let error = auth(with(Ok("worker 0123456789".into())), false, false, None, &Env::new()).unwrap_err();
         let text = error.to_string();
         assert!(error.exit_code() == 2 && text.starts_with("App::tokens_with: line 1"), "{text}");
         assert!(!text.contains("0123456789"), "{text}");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         for (no_auth, env) in [(true, Env::new()), (false, env(&[("CICADA_NO_AUTH", "true")]))] {
-            let error = auth(with(Ok(line.clone())), false, no_auth, &env).unwrap_err();
+            let error = auth(with(Ok(line.clone())), false, no_auth, None, &env).unwrap_err();
             assert!(error.exit_code() == 2 && error.to_string().contains("App::tokens_with"), "{error}");
         }
         let left_over = env(&[("CICADA_TOKENS_FILE", "/run/tokens")]);
-        assert_eq!(auth(with(Ok(line)), false, false, &left_over).unwrap_err().exit_code(), 2);
+        assert_eq!(auth(with(Ok(line)), false, false, None, &left_over).unwrap_err().exit_code(), 2);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "not called when serve is refused");
     }
 
@@ -806,6 +816,17 @@ mod tests {
             assert!(error.starts_with("serve needs auth: "), "{error}");
             assert!(["App::tokens", "App::host_auth", "--no-auth"].iter().all(|n| error.contains(n)), "{error}");
         }
+    }
+
+    /// The text of `App::auth_help` stands in for the names of methods, which its user does not know.
+    #[test]
+    fn the_host_s_help_replaces_the_names_of_methods() {
+        let help = Some("set MY_TOKEN");
+        let missing = auth(None, false, false, help, &Env::new()).unwrap_err().to_string();
+        assert_eq!(missing, "serve needs auth: set MY_TOKEN; pass --no-auth (or CICADA_NO_AUTH=true) to run without");
+        let tokens = Some(HostTokens::Lines(format!("worker sha256:{}\n", "ab".repeat(32))));
+        let both = auth(tokens, false, true, help, &Env::new()).unwrap_err().to_string();
+        assert_eq!(both, "--no-auth conflicts with the tokens of this node, use one of the two: set MY_TOKEN");
     }
 
     /// The opt-out by the flag or the variable; the flag wins over a variable that it would refuse.

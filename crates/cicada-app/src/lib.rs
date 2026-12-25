@@ -117,6 +117,7 @@ pub struct App {
     tasks: Vec<HostTask>,
     tokens: Option<HostTokens>,
     host_auth: bool,
+    auth_help: Option<String>,
     version: Option<String>,
     commands: Vec<HostCommand>,
     node_help: Option<String>,
@@ -153,6 +154,7 @@ impl fmt::Debug for App {
             .field("tasks", &self.tasks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>())
             .field("tokens", &self.tokens.as_ref().map(HostTokens::method))
             .field("host_auth", &self.host_auth)
+            .field("auth_help", &self.auth_help)
             .field("version", &self.version)
             .field("commands", &self.commands.iter().map(|c| c.command.get_name()).collect::<Vec<_>>())
             .field("node_help", &self.node_help.is_some())
@@ -182,6 +184,7 @@ impl App {
             tasks: Vec::new(),
             tokens: None,
             host_auth: false,
+            auth_help: None,
             version: None,
             commands: Vec::new(),
             node_help: None,
@@ -369,6 +372,18 @@ impl App {
     /// it is a usage error.
     pub fn host_auth(mut self) -> Self {
         self.host_auth = true;
+        self
+    }
+
+    /// How the user of this binary gives it tokens, such as `set MYAPP_TOKEN to a secret text`. Without auth `serve`
+    /// refuses to start and names [`Self::tokens`] and [`Self::host_auth`], which only its developer knows; it says this
+    /// text instead, there and when the tokens are given together with `--no-auth`. The last call wins.
+    ///
+    /// ```
+    /// cicada_app::App::new().auth_help("set MYAPP_TOKEN to a secret text of at least 32 characters");
+    /// ```
+    pub fn auth_help(mut self, text: impl Into<String>) -> Self {
+        self.auth_help = Some(text.into());
         self
     }
 
@@ -634,8 +649,14 @@ impl App {
                         .map_err(|e| or_dev(AppError::usage(e), &name))?;
                     let config = settings::api(args.max_body, &env).map_err(AppError::usage)?;
                     let allowed_hosts = settings::allowed_hosts(args.allowed_hosts, &env).map_err(AppError::usage)?;
-                    let auth = settings::auth(self.tokens.take(), self.host_auth, args.no_auth, &env)
-                        .map_err(|e| or_dev(e, &name))?;
+                    let auth = settings::auth(
+                        self.tokens.take(),
+                        self.host_auth,
+                        args.no_auth,
+                        self.auth_help.as_deref(),
+                        &env,
+                    )
+                    .map_err(|e| or_dev(e, &name))?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
                     let http = HttpSide { config, auth, allowed_hosts, dev: None };
                     node::serve(self.into_parts(), settings, http, &mut out, stop).await

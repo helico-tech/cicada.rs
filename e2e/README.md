@@ -99,6 +99,14 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and
   networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack
   still comes up first).
+- `StockServerDockerTest` runs last: the stock server, `cicada-server`, from the image of `images/server/Dockerfile`
+  and with the two compose files next to it as they are, under the compose project `cicada-rs-e2e-server`. The API has
+  the host port that Docker picks, and the image the tag `cicada-rs-e2e-server:e2e`, so a `cicada-server` of your own
+  stays. It starts on SQLite with the Docker socket, runs `busybox:1.37.0` through `cicada.container` over HTTP and
+  finds no container left, stops with exit code 0, and starts again on PostgreSQL without the socket, as the user
+  `cicada` and with a token. The class's hook and the suite's teardown remove the project with its volumes, the
+  containers named `cicada-rs-e2e-server-job-*` and the tag. Run only this class with
+  `CICADA_E2E_ONLY=StockServerDockerTest` (the stack still comes up first).
 
 ## Run the suite
 
@@ -144,16 +152,16 @@ Colima gives containers the name `host.docker.internal`, as Docker Desktop and O
 The test waits for another run, removes leftovers of an aborted run, builds the image (`docker build -f
 sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images (the `command`, `claude-code` and `door`
 targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose build installs curl from Debian's apt mirror
-and so needs network access), starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
+and so needs network access) and the stock server's image, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
 under load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again,
-full cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores, agent runs), and always
+full cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores, agent runs, the stock server), and always
 removes every container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C. Every
 test is bounded by 4 minutes. A run takes about 8 minutes, plus the first image builds, which compile the workspace and
 `cicada-sandbox` in Docker. `--nocapture` shows progress (`E2E: PASS …` per test); without it the output appears only
 when the suite fails.
 
 Container logs of every run are saved to `target/e2e-logs/` before teardown (`compose-<time>.log`,
-`sqlite-<time>.log`, `executor-<time>.log`).
+`sqlite-<time>.log`, `executor-<time>.log`, `stock-server-<time>.log`).
 
 To remove what an aborted container, object store or agent run class left by hand:
 
@@ -163,6 +171,9 @@ docker network rm $(docker network ls -q --filter label=cicada-rs-e2e=containers
 docker volume rm $(docker volume ls -q --filter label=cicada-rs-e2e=containers)
 docker rm -f -v $(docker ps -aq --filter name=^cicada-rs-e2e-agent-)
 docker network rm $(docker network ls -q --filter name=^cicada-rs-e2e-agent-)
+docker compose -p cicada-rs-e2e-server -f images/server/compose.yml --profile postgres down -v
+docker rm -f -v $(docker ps -aq --filter name=^cicada-rs-e2e-server-job-)
+docker image rm cicada-rs-e2e-server:e2e
 ```
 
 Useful variations:

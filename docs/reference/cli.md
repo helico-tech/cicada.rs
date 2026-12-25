@@ -2494,8 +2494,8 @@ Host the types and serve the HTTP API, until SIGTERM or SIGINT; it needs the hos
 Usage: myapp serve [OPTIONS]
 
 Options:
-      --listen <ADDRESS>       The address to listen on; 0.0.0.0:8080 opens it to every network, so let the host give tokens with App::tokens rather than run with --no-auth [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
-      --no-auth                Run without auth, when the host gives no tokens (App::tokens) and has no layer of its own (App::host_auth): every program that reaches the address can use the API; only requests of web pages are refused [env: CICADA_NO_AUTH]
+      --listen <ADDRESS>       The address to listen on; 0.0.0.0:8080 opens it to every network, so run it with tokens there and not with --no-auth [env: CICADA_LISTEN] [default: 127.0.0.1:8080]
+      --no-auth                Run without auth, when this node has no tokens and no login of its own: every program that reaches the address can use the API; only requests of web pages are refused [env: CICADA_NO_AUTH]
       --allowed-hosts <HOSTS>  More host names, with commas, by which a node without auth is called. Without it, localhost, IP addresses, names without a dot and names under .localhost and .internal pass, and a request to another name gets 403, as a web page could have sent it [env: CICADA_ALLOWED_HOSTS]
       --max-body <BYTES>       The most bytes of a request body on the routes of the API, else 413; it does not cover a route that the host adds. A worker over HTTP reports a whole turn in one body: its state and every message it sends [env: CICADA_MAX_BODY] [default: 1048576]
   -h, --help                   Print help

@@ -1,0 +1,43 @@
+# The stock server on your own machine: docs/guide/server.md. From the repository root:
+#   docker compose -f images/server/compose.yml up -d                       # SQLite, on the volume `data`
+#   CICADA_STORE=postgres://cicada:cicada@postgres/cicada \
+#     docker compose -f images/server/compose.yml --profile postgres up -d  # PostgreSQL, the second service
+#
+# It runs WITHOUT TOKENS, so it is open on 127.0.0.1 only. Before you open it to other machines, set
+# CICADA_OPERATOR_TOKEN and CICADA_WORKER_TOKEN, and CICADA_NO_AUTH=false.
+name: cicada
+
+services:
+  cicada:
+    image: ${CICADA_IMAGE:-cicada-server}
+    build:
+      context: ../..
+      dockerfile: images/server/Dockerfile
+    ports:
+      - "127.0.0.1:${CICADA_PORT:-8080}:8080"
+    environment:
+      CICADA_STORE: ${CICADA_STORE:-/data/cicada.db}
+      CICADA_NO_AUTH: ${CICADA_NO_AUTH:-true}
+      CICADA_OPERATOR_TOKEN: ${CICADA_OPERATOR_TOKEN:-}
+      CICADA_WORKER_TOKEN: ${CICADA_WORKER_TOKEN:-}
+      CICADA_FLOWS: ${CICADA_FLOWS:-}
+      CICADA_CONTAINER_IMAGES: ${CICADA_CONTAINER_IMAGES:-}
+      CICADA_CONTAINER_PREFIX: ${CICADA_CONTAINER_PREFIX:-}
+    volumes:
+      - data:/data
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17.5-alpine
+    profiles: [postgres]
+    environment:
+      POSTGRES_USER: cicada
+      POSTGRES_PASSWORD: cicada
+      POSTGRES_DB: cicada
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    restart: unless-stopped
+
+volumes:
+  data:
+  postgres:

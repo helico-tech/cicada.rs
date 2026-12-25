@@ -1,0 +1,357 @@
+//! The binary `cicada-server` as a user starts it: each test runs it in an empty folder of its own, with only the
+//! variables it names, on a free port that it reads from the output, and stops it with SIGTERM.
+#![cfg(unix)]
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use cicada_client::ActorClient;
+use cicada_conformance::app::{Probe, ProbeMsg, ProbeRef, ProbeState, start};
+use serde_json::{Value, json};
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// `program` in `folder` with only `env`, no config file and, unless `env` says otherwise, no Docker.
+fn command(program: &str, folder: &Path, env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(folder)
+        .env_clear()
+        .env("CICADA_CONFIG", folder.join("no-config.toml"))
+        .env("DOCKER_HOST", "unix:///nonexistent/docker.sock")
+        .envs(env.iter().copied());
+    command
+}
+
+/// What `cicada-server <args>` printed, on both outputs, and its exit code.
+fn run(folder: &Path, env: &[(&str, &str)], args: &[&str]) -> (String, i32) {
+    let output = command(env!("CARGO_BIN_EXE_cicada-server"), folder, env).args(args).output().unwrap();
+    let text = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap()).concat();
+    (text, output.status.code().unwrap())
+}
+
+/// A process that is killed when a test fails before it stopped it.
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Process {
+    /// Stops it with SIGTERM; its exit code.
+    fn stop(mut self) -> i32 {
+        let killed = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status().unwrap();
+        assert!(killed.success());
+        let stopped = Instant::now();
+        while stopped.elapsed() < PATIENCE {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status.code().expect("an exit code");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the process did not stop on SIGTERM");
+    }
+}
+
+/// A node of the binary.
+struct Node {
+    process: Process,
+    base: String,
+    output: Arc<Mutex<String>>,
+}
+
+impl Node {
+    /// Starts `cicada-server <args> --listen 127.0.0.1:0` and reads its address from the line `Listening on <url>`.
+    fn start(folder: &Path, env: &[(&str, &str)], args: &[&str]) -> Self {
+        let mut command = command(env!("CARGO_BIN_EXE_cicada-server"), folder, env);
+        command.args(args).args(["--listen", "127.0.0.1:0"]).stdout(Stdio::piped());
+        let mut process = Process(command.spawn().unwrap());
+        let lines = BufReader::new(process.0.stdout.take().unwrap()).lines();
+        let output = Arc::new(Mutex::new(String::new()));
+        let (found, address) = std::sync::mpsc::channel();
+        let written = output.clone();
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if let Some(base) = line.strip_prefix("Listening on ") {
+                    let _ = found.send(base.to_owned());
+                }
+                written.lock().unwrap().push_str(&(line + "\n"));
+            }
+        });
+        match address.recv_timeout(PATIENCE) {
+            Ok(base) => Self { process, base, output },
+            Err(e) => panic!("the node did not listen: {e}\n{}", output.lock().unwrap()),
+        }
+    }
+
+    fn client(&self) -> ActorClient {
+        ActorClient::new(&self.base)
+    }
+
+    fn output(&self) -> String {
+        self.output.lock().unwrap().clone()
+    }
+
+    /// The status of `method path` with `token` and the JSON `body`, and the answer's JSON, null when it has none.
+    async fn ask(&self, method: Method, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut request = reqwest::Client::new().request(method, format!("{}{path}", self.base));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        if !body.is_null() {
+            request = request.json(&body);
+        }
+        let answer = request.send().await.unwrap();
+        let status = answer.status();
+        (status, answer.json().await.unwrap_or_default())
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (status, answer) = self.ask(Method::GET, path, None, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+        answer
+    }
+}
+
+/// Asks `check` until it gives a value.
+async fn eventually<T>(what: &str, node: &Node, mut check: impl AsyncFnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(value) = check().await {
+            return value;
+        }
+        assert!(started.elapsed() < PATIENCE, "not in time: {what}\n{}", node.output());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The process of the test below: this test binary, started again, hosts the conformance app as a worker of
+/// `CICADA_SERVER`. Cargo gives a test no path to a binary of another crate.
+#[test]
+#[ignore = "the worker process that a_worker_of_another_process_registers_its_type_and_runs_its_actors starts"]
+fn worker_process() {
+    if std::env::var_os("CICADA_SERVER").is_some() {
+        let app = cicada_app::App::new().host(Probe::default()).on_start(start);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let args = ["worker", "worker"].map(Into::into).to_vec();
+        runtime
+            .block_on(app.run_with(args, std::env::vars().collect(), std::io::sink(), std::future::pending()))
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_worker_of_another_process_registers_its_type_and_runs_its_actors() {
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[], &["dev"]);
+    let program = std::env::current_exe().unwrap();
+    let mut worker = command(program.to_str().unwrap(), folder.path(), &[("CICADA_SERVER", &node.base)]);
+    let worker =
+        Process(worker.args(["--ignored", "--exact", "worker_process"]).stdout(Stdio::null()).spawn().unwrap());
+    let client = node.client();
+    let state = |key: &str| {
+        let actor = ProbeRef(key.to_owned());
+        let client = client.clone();
+        async move { client.state::<_, ProbeState>(&actor).await.unwrap() }
+    };
+    eventually("the worker's own start-up step ran", &node, async || state("a").await.filter(|s| s.pings == 1)).await;
+    let probe = ProbeRef("b".into());
+    client.create(&probe, &ProbeState::default()).await.unwrap();
+    client.send(&probe, ProbeMsg::Ping {}).await.unwrap();
+    eventually("the message from outside ran", &node, async || state("b").await.filter(|s| s.pings == 1)).await;
+    drop(worker);
+    assert_eq!(node.process.stop(), 0);
+}
+
+/// What a test kit relies on: the first folder holds the whole store, `/ready` answers, and a stop is clean.
+#[tokio::test]
+async fn dev_leaves_only_its_store_in_the_folder_it_runs_in() {
+    let folder = tempfile::tempdir().unwrap();
+    // Neither a store nor a token of a deployment reaches `dev`.
+    let deployed = [("CICADA_STORE", "deployed.db"), ("CICADA_OPERATOR_TOKEN", "too short")];
+    let node = Node::start(folder.path(), &deployed, &["dev"]);
+    assert_eq!(reqwest::get(format!("{}/ready", node.base)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(node.process.stop(), 0);
+    let names = |path: &Path| -> BTreeSet<String> {
+        let entries = std::fs::read_dir(path).unwrap();
+        entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
+    };
+    assert_eq!(names(folder.path()), [".cicada".to_owned()].into());
+    let store = names(&folder.path().join(".cicada"));
+    assert!(store.iter().all(|name| name == ".gitignore" || name.starts_with("dev.db")), "{store:?}");
+}
+
+#[tokio::test]
+async fn a_flow_given_by_name_shows_in_the_list_of_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[("CICADA_FLOWS", "flows.onboarding, flows.offboarding")], &["dev"]);
+    let get_rows = ["get", "rows", "cicada.flow-runs", "--server", &node.base, "-o", "json"];
+    let (text, code) = run(folder.path(), &[], &get_rows);
+    assert!(code == 0 && !text.contains("flows."), "no run yet: {text}");
+
+    // As a worker in another language does: its type by contract, and a run of it.
+    let contract = json!({"version": 1, "state": {"type": "object"}, "messages": {"Continue": {"type": "object"}}});
+    let (status, answer) = node.ask(Method::PUT, "/types/flows.onboarding", None, contract).await;
+    assert!(status.is_success(), "{status}: {answer}");
+    let run_of = json!({"state": {"input": null, "status": "running"}});
+    let (status, answer) = node.ask(Method::PUT, "/actors/flows.onboarding/user-42", None, run_of).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+
+    let rows = eventually("the row of the run", &node, async || {
+        let (text, _) = run(folder.path(), &[], &get_rows);
+        text.contains("user-42").then_some(text)
+    })
+    .await;
+    assert!(rows.contains(r#""status": "running""#), "{rows}");
+    assert_eq!(node.process.stop(), 0);
+}
+
+#[tokio::test]
+async fn the_guide_lists_the_types_that_the_binary_registers() {
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[], &["dev"]);
+    let types = node.get("/types").await;
+    let registered: Vec<&str> =
+        types["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let guide = include_str!("../../../docs/guide/server.md");
+    let mut listed: Vec<&str> = guide
+        .lines()
+        .filter_map(|line| line.strip_prefix("| [`cicada.")?.split_once('`'))
+        .map(|(name, _)| name)
+        .collect();
+    listed.sort_unstable();
+    let mut short: Vec<&str> = registered.iter().map(|name| name.strip_prefix("cicada.").unwrap()).collect();
+    short.sort_unstable();
+    assert_eq!(listed, short, "the table of docs/guide/server.md");
+    assert_eq!(node.process.stop(), 0);
+}
+
+#[tokio::test]
+async fn serve_checks_the_token_of_each_scope() {
+    let folder = tempfile::tempdir().unwrap();
+    let (operator, worker) = ("operator-".repeat(4), "worker-".repeat(5));
+    let env = [("CICADA_STORE", "a.db"), ("CICADA_OPERATOR_TOKEN", &operator), ("CICADA_WORKER_TOKEN", &worker)];
+    let node = Node::start(folder.path(), &env, &["serve"]);
+    for (path, token, expected) in [
+        ("/actors", None, StatusCode::UNAUTHORIZED),
+        ("/actors", Some(operator.as_str()), StatusCode::OK),
+        ("/actors", Some(&worker), StatusCode::FORBIDDEN),
+        ("/types", Some(&worker), StatusCode::OK),
+        // The routes of flow runs are there, for a worker token too: without them it would be a 403.
+        ("/flows/flows.onboarding/a", Some(&worker), StatusCode::NOT_FOUND),
+        ("/flows/flows.onboarding/a", None, StatusCode::UNAUTHORIZED),
+    ] {
+        assert_eq!(node.ask(Method::GET, path, token, Value::Null).await.0, expected, "{path}");
+    }
+    assert!(node.output().contains("CICADA_CONTAINER_IMAGES names the ones that may"), "{}", node.output());
+    assert_eq!(node.process.stop(), 0);
+}
+
+#[test]
+fn serve_without_a_usable_token_says_which_variable_to_set() {
+    let folder = tempfile::tempdir().unwrap();
+    let serve = ["serve", "--store", "a.db"];
+    let (text, code) = run(folder.path(), &[], &serve);
+    assert!(code == 2 && text.contains("set CICADA_OPERATOR_TOKEN") && text.contains("--no-auth"), "{code}: {text}");
+    assert!(!text.contains("App::"), "no Rust in the message: {text}");
+
+    let long = "t".repeat(32);
+    let both = [("CICADA_OPERATOR_TOKEN", long.as_str()), ("CICADA_NO_AUTH", "true")];
+    let (text, code) = run(folder.path(), &both, &serve);
+    assert!(code == 2 && text.contains("CICADA_NO_AUTH=true conflicts") && !text.contains("App::"), "{code}: {text}");
+
+    let (text, code) = run(folder.path(), &[("CICADA_WORKER_TOKEN", "hunter2")], &serve);
+    assert!(code == 1 && text.contains("CICADA_WORKER_TOKEN: ") && !text.contains("hunter2"), "{code}: {text}");
+    assert!(!folder.path().join("a.db").exists(), "the store was not opened");
+}
+
+/// The bodies of the containers that were asked for, by the name in the query.
+type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A Docker daemon that has every image and refuses to create a container, after it kept what was asked for.
+async fn fake_docker(State(asked): State<Asked>, method: Method, uri: Uri, body: Bytes) -> Response {
+    let path = uri.path();
+    if path.ends_with("/_ping") {
+        return ([("Api-Version", "1.47")], "OK").into_response();
+    }
+    if path.ends_with("/version") {
+        return axum::Json(json!({"Version": "27.0.0", "ApiVersion": "1.47", "MinAPIVersion": "1.24"})).into_response();
+    }
+    if path.contains("/images/") {
+        return axum::Json(json!({"Id": "sha256:0"})).into_response();
+    }
+    if method == Method::POST && path.ends_with("/containers/create") {
+        asked.lock().unwrap().push((uri.query().unwrap().to_owned(), serde_json::from_slice(&body).unwrap()));
+        return (StatusCode::BAD_REQUEST, axum::Json(json!({"message": "refused by the test"}))).into_response();
+    }
+    (StatusCode::NOT_FOUND, axum::Json(json!({"message": "not here"}))).into_response()
+}
+
+/// The reason why this server runs every image by default: whoever may send a message gets a plain container, and
+/// nothing of the machine with it.
+///
+/// If the list below no longer holds, a member was added to `cicada_containers::Run`. Every holder of a token of this
+/// server can set it. If it gives more than a plain container (a mount, a network, a privilege), the server must not
+/// take it by default: change that, or the default of `CICADA_CONTAINER_IMAGES`, and `docs/guide/server.md`, before
+/// you change this list.
+#[tokio::test]
+async fn a_request_cannot_ask_for_more_than_a_plain_container() {
+    let asked = Asked::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let docker = format!("tcp://{}", listener.local_addr().unwrap());
+    let daemon = Router::new().fallback(fake_docker).with_state(asked.clone());
+    tokio::spawn(async move { axum::serve(listener, daemon).await.unwrap() });
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[("DOCKER_HOST", &docker)], &["dev"]);
+
+    let contract = node.get("/types/cicada.container").await;
+    let state = &contract["state"];
+    let members: Vec<&str> = state["$defs"]["Run"]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{contract}"))
+        .keys()
+        .map(|k| &**k)
+        .collect();
+    assert_eq!(
+        members,
+        ["image", "entrypoint", "cmd", "env", "workdir", "user", "cpuMillis", "memoryBytes", "timeout"],
+        "read the comment of this test"
+    );
+
+    let more = json!({
+        "image": "alpine:3", "cmd": ["id"], "privileged": true, "network": "host", "networks": ["host"],
+        "networkMode": "host", "pid": "host", "capAdd": ["ALL"], "devices": ["/dev/mem"], "secretFiles": true,
+        "mounts": [{"source": "/", "target": "/host"}], "volumes": ["/:/host"], "binds": ["/:/host"],
+        "hostConfig": {"Privileged": true, "Binds": ["/:/host"]}, "HostConfig": {"Privileged": true}
+    });
+    for (key, request) in [("plain", json!({"image": "alpine:3", "cmd": ["id"]})), ("more", more)] {
+        let path = format!("/actors/cicada.container/{key}");
+        let state = json!({"state": {"request": request, "goal": "run"}});
+        let (status, answer) = node.ask(Method::PUT, &path, None, state).await;
+        assert_eq!(status, StatusCode::CREATED, "{key}: {answer}");
+        let check = json!({"type": "Check", "payload": {}});
+        let (status, answer) = node.ask(Method::POST, &format!("{path}/messages"), None, check).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{key}: {answer}");
+        eventually("Docker was asked", &node, async || {
+            asked.lock().unwrap().iter().any(|(query, _)| query.contains(&format!("cicada-{key}"))).then_some(())
+        })
+        .await;
+    }
+    let asked = asked.lock().unwrap().clone();
+    let body = |key: &str| &asked.iter().find(|(query, _)| query.contains(&format!("cicada-{key}"))).unwrap().1;
+    assert_eq!(body("plain")["Cmd"], json!(["id"]), "{asked:?}");
+    assert_eq!(body("more"), body("plain"), "a member that is not in the list is ignored");
+    assert_eq!(node.process.stop(), 0);
+}

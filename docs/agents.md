@@ -23,6 +23,7 @@ If the dependency tree lacks these docs, use that version’s Rust source/rustdo
 | Design keys/state/turns | [Actor design](guide/core.md#design-an-actor) | [Turn](../crates/cicada/src/turn.rs) |
 | Integrate an HTTP service/client | [HTTP](guide/http.md) | [OpenAPI](openapi.json), [flow runs](openapi-flows.json), [client](../crates/cicada-client/src/lib.rs) |
 | Run App or a remote worker | [App](guide/app.md) | [CLI reference](reference/cli.md), [remote worker example](../examples/src/remote_worker.rs) |
+| Run a node without writing Rust | [The stock server](guide/server.md) | [Its reference](reference/server.md), [source](../crates/cicada-server/src/main.rs) |
 | Choose a ready-made actor | [Pattern chooser](guide/actors.md) | [Contracts](reference/contracts/) |
 | Write/change a flow | [Flows](guide/actors.md#flows) | [Flow source](../crates/cicada-actors/src/flow.rs) |
 | Run an agent in a container | [Agents](guide/agents.md) | [Agent run source](../crates/cicada-agents/src/lib.rs), [tests](../crates/cicada-agents/tests/run.rs) |

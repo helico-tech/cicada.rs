@@ -112,6 +112,9 @@ pub fn run_suite(classes: Vec<Class>) {
     let build = Instant::now();
     docker::build_agent_images();
     println!("E2E: agent images built in {:.1?}", build.elapsed());
+    let build = Instant::now();
+    docker::stock::build_image();
+    println!("E2E: image {} built in {:.1?}", docker::stock::IMAGE, build.elapsed());
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a tokio runtime");
     let results = runtime.block_on(async {
@@ -214,8 +217,8 @@ impl Drop for Stack {
 static TORN_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Removes the compose stack (containers, network, volumes), the single containers and their volume, the executor
-/// class's containers and network, what carries [`CONTAINER_LABEL`] and the containers and networks named
-/// [`AGENT_PREFIX`]`*`. With
+/// class's containers and network, what carries [`CONTAINER_LABEL`], the containers and networks named
+/// [`AGENT_PREFIX`]`*`, and the stock server with its volumes, its containers and the tag of its image. With
 /// `final_run`, saves the compose logs first and does it only once.
 fn teardown(final_run: bool) {
     if final_run {
@@ -235,6 +238,7 @@ fn teardown(final_run: bool) {
     docker_blocking(&["network", "rm", "-f", EXECUTOR_NETWORK]);
     remove_labelled();
     remove_agent_leftovers();
+    docker::stock::remove_blocking();
 }
 
 /// The names of the containers whose name starts with [`AGENT_PREFIX`].

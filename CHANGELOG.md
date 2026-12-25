@@ -37,6 +37,14 @@ moves: a correction is a new version.
   cancelled, or fails, stops its container before it ends. The ready-made job, of the type `cicada.container`, runs any
   image until you list them with `images` ([run a container in one
   call](docs/guide/containers.md#run-a-container-in-one-call)).
+- `cicada-server` — The stock server: a node that needs no Rust. `cicada-server dev` starts it in an empty folder, with
+  the HTTP API, the ready-made actors, the routes of flow runs and the container job `cicada.container`; your workers,
+  in TypeScript for example, register their types over HTTP. `CICADA_FLOWS` names the flows that `cicada.flow-runs`
+  lists, `CICADA_CONTAINER_IMAGES` the images that may run, and `CICADA_OPERATOR_TOKEN` and `CICADA_WORKER_TOKEN` are
+  the tokens of `serve`. `images/server` has its Dockerfile and compose files, on SQLite or PostgreSQL; no image is
+  published ([the stock server](docs/guide/server.md)).
+- `cicada-app` — `App::auth_help(text)`: what `serve` tells its user when it has no auth, in place of the names of
+  methods of `App` ([authentication](docs/guide/app.md#authentication)).
 - `cicada-actors` — `Target::on_cancel(message)` says with a request which message stops its work:
   `Target::child(&job, &initial).on_cancel(JobMsg::Stop)`. A run that is cancelled, or fails, sends it once to each such
   request without a reply, waits for the replies and then runs your `on_cancel`

@@ -8,7 +8,7 @@ write in TypeScript. The node keeps the store; a TypeScript program never opens 
 
 - Node 26 or later.
 - A project of ES modules: `"type": "module"` in its `package.json`. There is no CommonJS build.
-- A running node that serves the [HTTP API](http.md).
+- A running node that serves the [HTTP API](http.md). [The stock server](server.md) is one that needs no Rust.
 
 The package has no dependencies. It is not for browsers: a node sends no CORS headers, and its tokens are for
 operators and workers.

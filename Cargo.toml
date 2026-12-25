@@ -9,6 +9,7 @@ members = [
     "crates/cicada-otel",
     "crates/cicada-actors",
     "crates/cicada-app",
+    "crates/cicada-server",
     "crates/cicada-containers",
     "crates/cicada-conformance",
     "crates/cicada-sandbox",

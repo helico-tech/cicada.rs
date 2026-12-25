@@ -1,0 +1,11 @@
+# Gives the stock server of compose.yml your Docker, so that it runs containers:
+#   docker compose -f images/server/compose.yml -f images/server/compose.docker.yml up -d
+#
+# FOR DEVELOPMENT ON YOUR OWN MACHINE. Together with the CICADA_NO_AUTH=true of compose.yml, every program that reaches
+# 127.0.0.1:8080 can run any image on your Docker. For anything else set the tokens and CICADA_NO_AUTH=false first.
+# The node runs as root, as the group of the socket differs per machine; who has the socket is root there anyway.
+services:
+  cicada:
+    user: root
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

@@ -12,6 +12,7 @@ mod ordering;
 mod outcomes_under_fault;
 mod sample_executor;
 mod sqlite_node;
+mod stock_server;
 mod store_outage;
 
 use std::time::Duration;
@@ -44,5 +45,6 @@ fn e2e() {
         container_docker::class(),     // @Order(10)
         object_store_docker::class(),  // @Order(11)
         agent_run_docker::class(),     // @Order(12)
+        stock_server::class(),         // @Order(13)
     ]);
 }

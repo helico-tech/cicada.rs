@@ -1,6 +1,7 @@
 # App: run and operate a binary
 
 Use `cicada-app` when you want actor hosting, HTTP and operator commands in one binary.
+A team that writes no Rust runs [the stock server](server.md) instead.
 Enable `sqlite` or `postgres` for a store and `tui` for the terminal UI; none is enabled by default.
 
 ## Run it as a binary
@@ -302,6 +303,9 @@ the flag wins over the variable. With no auth, `serve` logs a warning at every s
 that reaches the address can use the API. Only [web pages](#web-pages-and-a-node-without-auth) are refused. `worker` has
 no `--no-auth`.
 `serve --token` is refused: a client token does not protect a server.
+
+When others run your binary, tell them how to give it a token: `App::auth_help("set MYAPP_TOKEN to a secret text")`.
+`serve` then says this when it has no auth, in place of the methods of `App`.
 
 **Tokens.** `App::tokens` takes the lines from the host's own config: a variable, a secret, or a file the host reads.
 Each line is `<scope> sha256:<64 hex digits>`, the scope `worker` or `operator`; blank lines and lines starting with

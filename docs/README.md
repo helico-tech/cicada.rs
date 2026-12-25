@@ -33,6 +33,7 @@ The guides assume you know Rust, serde and async functions.
 | Build a live view of actor state | [Change hints](guide/http.md#follow-changes-over-http) |
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
 | Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [change a type](guide/core.md#change-a-type), [contract changes](operations.md#changing-a-contract) |
+| Run a node without writing Rust | [The stock server](guide/server.md) |
 | Use the HTTP API from TypeScript | [TypeScript](guide/typescript.md) |
 | Write actors in TypeScript | [An actor in TypeScript](guide/typescript.md#write-an-actor-in-typescript) |
 | Write durable flows in TypeScript | [A flow in TypeScript](guide/typescript.md#write-a-flow-in-typescript) |
@@ -48,7 +49,7 @@ The guides assume you know Rust, serde and async functions.
 | [Guarantees and tests](guarantees.md) | Tests proving G1–G6 and S1–S10 |
 | [Worker rules](worker-rules.md) | Rules W1–W12 of a worker over HTTP and the referee's case for each |
 | [Flow cases](flow-cases.md) | The form of `fixtures/flows.json`, the rules of the flow engine as data |
-| [CLI](reference/cli.md) | Generated command help |
+| [CLI](reference/cli.md), [of the stock server](reference/server.md) | Generated command help |
 | [Actor contracts](reference/contracts/) | Checked state and message wire formats |
 | [OpenAPI](openapi.json) | Generated HTTP schema |
 | [OpenAPI of flow runs](openapi-flows.json) | Generated schema of the routes a host adds with `flow_routes` |
