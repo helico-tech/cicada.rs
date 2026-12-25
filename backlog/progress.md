@@ -656,3 +656,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, X01. a Rust quickstart, a ten-minute tutorial with the output of every command, and a README whose first
   screen is what Cicada is, the program and how to run it. Two review rounds; two reviewers followed the tutorial
   outside the repository.
+- 2026-12-25, gate on `60e82224` (A41, K07, T09, A07, T07, T10 and K05): green, the full checks and E2E with 119 passed
+  and 0 failed. `lazydocker` was still open, but its connections had dropped to about 140.
+- 2026-12-25: every task of the list is done or dropped. The last gate runs on X01.
