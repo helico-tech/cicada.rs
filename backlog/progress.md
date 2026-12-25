@@ -53,7 +53,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-24, A04. An `Update` with the same schedule leaves the armed tick alone, so it no longer repairs a purged
   chain; `Start` does. The brief also asked that every old test pass unchanged, which contradicts this: the test of the
   correlation id now sends a changed schedule, with its assertions as they were.
-- 2026-12-24, A15. Added after the gate on `a2003ab5` and placed right after A01, which has the same file in work. The
+- 2026-12-24, A15. Added after the gate on `32c0d03d` and placed right after A01, which has the same file in work. The
   gate's one failure is in `crates/cicada`, which that batch did not change, so landing goes on.
 - 2026-12-24, A16. Added from what A05 found, after A06: a run could stay `cancelling` for ever.
 - 2026-12-24, A07. Only a `Remove` cuts the collection of a container's outputs short; the brief also named `Stop`. A
@@ -83,7 +83,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   is saved, only the rest is tried again, and the first failed call in the list is the step's error. At most 100 calls.
   Against the letter of the brief: a node that dies in the middle of that turn calls all of them again, with the same
   keys. To save each result as it comes would need a commit in the middle of a turn, which changes a guarantee.
-- The gate under load (2026-12-24): since `84c3bbbb` every gate was red on one test, each time another one, none of them
+- The gate under load (2026-12-24): since `af2275d5` every gate was red on one test, each time another one, none of them
   a fault of a landed task. So no new builder starts while a gate is due and none is green: the ones at work finish,
   A22 lands, then the gate runs on a quiet machine. Reviewed work still lands, and that gate covers it.
 - A07 and A08 (the owner, 2026-12-24): one more review round each, the fourth and last. A08 goes first, as it is nearest
@@ -186,6 +186,11 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   has passed, which needs Docker. K05's code starts on top of that branch meanwhile, against the line above: nothing else
   is in work, and T10's files stay as they are unless that class fails. A note for T10: one line in "Limits" of the
   TypeScript guide has 145 columns.
+- The push and the release of 0.41.0 (the owner, 2026-12-25): yes to both, after the names of the owner's other projects
+  were taken out of the commits that were not pushed yet. Those commits were written again: only `backlog/progress.md`
+  changed in them, and their hashes. The hashes in `backlog/` are the new ones. The GitHub repository is public: keep
+  names of other projects, their containers and their folders out of these notes, the briefs and the commit messages.
+  This yes is for this release only.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
@@ -198,25 +203,18 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 
 Questions, blocked tasks, and what waits for a yes.
 
-- The backup push to `wip/0.41.0`, approved by the owner on 2026-12-25, is held: the GitHub repository is public, which the
-  question had left out, and these notes name other projects of the owner, in older commits too. The same holds for the
-  push of `main` and the release. The question: a private repository for the backup (recommended), the push as it is, or
-  the names out of the unpushed commits first?
 - To know: the Docker VM has 16 GB since 2026-12-25 08:39. Home-manager still sets 8 for that profile, and its next
   switch writes that back into `~/.colima/default/colima.yaml`; the owner changes it there.
 - To know before you upgrade a project of your own to 0.41.0: with F02 `run` and `signal` are built-in commands, so a
   binary that has a host command of either name is refused at the start, on every command line, `serve` included. The old
   doc of `App::command` named "Factory's `run`". The cure is another name for that command; the upgrade guide says so.
-- To know for the push and the release: since K04 the README and `docs/how-to/install.md` name the tag `v0.41.0`, as their
-  first example needs the macros of that version. They work once that release exists, so push `main` with the release,
-  or shortly before it.
 - To know: on 2026-12-24 the Docker VM ran out of memory (8 GB for all projects), and the loop had part in it. Three loads
   ran at once: an image build of another project (20:38 to 21:16, not the loop's), the image build of our gate
   (21:03 to 21:16), and a million rows that A24's builder loaded at about 21:10. Between 21:12 and 21:16 local time the
   kernel killed the Java process of a FusionAuth container several times, which restarted by itself, and the Redpanda of
   another project once, which has no restart policy and was started again at 21:16, not by the loop. A server process
-  of the PostgreSQL of another project was killed at 20:54 as well; it has a limit of its own of 3 GB, so the cause is not known. All
-  were up and healthy at 21:23. A34 makes the loop careful, and the VM has 16 GB now.
+  of the PostgreSQL of another project was killed at 20:54 as well; it has a limit of its own of 3 GB, so the cause is
+  not known. All were up and healthy at 21:23. A34 makes the loop careful, and the VM has 16 GB now.
 - To know, no answer needed: on 2026-12-24, about 14:20 UTC, the builder of D03 ran a check by hand against
   `127.0.0.1:18099`. Its own node had not started, as the port was taken, so its commands reached another Cicada node
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
@@ -237,7 +235,7 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   the first image builds. The one that fails is
   `AgentRunDockerTest::a_run_checks_out_of_a_reftable_mirror_on_both_images`; A13 has the cause. A gate before A13
   lands is red on that test alone: that is known, and not the batch's doing.
-- The gate's checks on `db81a1e2`: the script tests, the format check and clippy pass in the gate. The workspace
+- The gate's checks on `c62baef0`: the script tests, the format check and clippy pass in the gate. The workspace
   tests fail on one test, `launcher::tests::a_worker_the_shell_does_not_exec_has_ended_only_when_its_group_is_empty`,
   because `sh` on the `PATH` is bash 5.3 from nix; A14 has the cause. Run by hand in the main checkout, every other
   test and check passes: 171 of 173 test binaries, the feature builds, the app alone, the dependency trees, the
@@ -245,7 +243,7 @@ What the owner's machine gives the loop, checked on 2026-12-24.
 - The gate's worktree was made anew on 2026-12-24: the old one carried the repository's former path, and its
   build cache of 244 GB went with it on the owner's word.
 - The Docker VM has 16 GB and 4 CPUs since 2026-12-25 (8 GB before), on the owner's word. The dev stack of
-  another project was stopped for that restart, on the owner's word too; it was not started again.
+  The dev stack of another project was stopped for that restart, on the owner's word too; it was not started again.
 - `/opt/homebrew/bin` is before the folder of nix on the `PATH`. On 2026-12-25 an install by Homebrew put its own `rustc`
   there for two minutes; the gate and a builder compiled with both and failed with E0514. The gate runs with
   `PATH="$HOME/.cache/cicada-tmp/toolchain:$PATH"` since then, a folder of links to the compiler of nix. After an E0514:
@@ -428,7 +426,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   their agent images.
 - 2026-12-24, A09. Opening the transcript of an ended run reads at most 32 MiB and says when the file is larger; the
   guides name the disk an agent run can fill.
-- 2026-12-24, gate with E2E on `a2003ab5` (P01, P02, A14, A04, A13): red. The script tests, the format check and clippy
+- 2026-12-24, gate with E2E on `32c0d03d` (P01, P02, A14, A04, A13): red. The script tests, the format check and clippy
   pass; the workspace tests stop at `a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks` (A15), so the
   crates after `cicada` and the E2E tests did not run.
 - 2026-12-24, A05. A flow that waits for a permit or a place gets its answer when a store call of the pool fails: the
@@ -443,7 +441,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   reports every node; a topic created with subscribers drops the deleted ones.
 - 2026-12-24, A15. A delete of a tree of 40,000 actors takes about half a second on PostgreSQL and no longer one round
   trip or more per actor.
-- 2026-12-24, gate with E2E on `f35875ed` (A09, A05, A11, A01, T01, A06, A15 since the last): red on one script test,
+- 2026-12-24, gate with E2E on `dcf50744` (A09, A05, A11, A01, T01, A06, A15 since the last): red on one script test,
   `test_term_while_reading_tool_versions_leaves_the_record_unusable`, which passes 6 of 6 alone on that commit (A17).
   Nothing after the script tests ran.
 - 2026-12-24, A10. An agent run's door takes a place before it reads a request's body, gets 512 MiB by default, and
@@ -457,16 +455,16 @@ One line per landed task and per gate run: the date, the id, what users get.
   paused: the cleanup sends the new `Withdraw`, which is always answered. Both pool contracts are version 2.
 - 2026-12-24, T02. The TypeScript client `Cicada`: actors, messages, outcomes, listings with `for await`, typed
   errors, `sendAndWait`, `waitState` and the change stream, with 64-bit integers kept whole.
-- 2026-12-24, gate with E2E on `84c3bbbb` (the same seven tasks as the run before): red by a collision, not by the code.
+- 2026-12-24, gate with E2E on `af2275d5` (the same seven tasks as the run before): red by a collision, not by the code.
   The script tests, the format check, clippy, the workspace tests, the feature builds and the other full checks pass, for
   the first time on this machine. E2E: 106 passed, 3 failed (a node killed, a store outage, a cluster restart): the E2E
   run of L03's builder ended in the middle and removed the shared stack `cicada-rs-e2e` (A20). Nothing in the batch is
   broken, so landing goes on. Until A20 lands, builders and reviewers run no E2E while the gate runs.
 - 2026-12-24, L03. The agent catalog has a `door` section of its own, so a host without an LLM can give its command
   runs egress; the old keys under `llm` fail with the place they moved to.
-- 2026-12-24, gate with E2E on `8e3f5730` (A10, A12, A02, A16, T02 since the last): red on the script test of A17 again,
+- 2026-12-24, gate with E2E on `91495a95` (A10, A12, A02, A16, T02 since the last): red on the script test of A17 again,
   `test_term_while_reading_tool_versions_leaves_the_record_unusable`, this time in the case `full`; the script tests took
-  385 s beside three builders and two reviewers. Nothing after them ran. The test failed the same way on `f35875ed`, so
+  385 s beside three builders and two reviewers. Nothing after them ran. The test failed the same way on `dcf50744`, so
   the batch is not at fault. The next gate waits for A17.
 - 2026-12-24, T03. `cicada-ts gen` writes TypeScript types from a node's contracts or a folder of snapshots, so the
   client checks an actor's messages and state as you type.
@@ -481,12 +479,12 @@ One line per landed task and per gate run: the date, the id, what users get.
   it is permanent, and a replay takes the same branch. The contract of every flow changes.
 - 2026-12-24, A17. The gate no longer leaves a running command behind when a signal comes just as it starts one; that
   fault, not the load, was what made its script tests red. Users see no change.
-- 2026-12-24, gate with E2E on `9162c329` (A10, A12, A02, A16, T02, L03, T03, D03, A20, A03, F03, A17 since `84c3bbbb`):
+- 2026-12-24, gate with E2E on `0ea5500c` (A10, A12, A02, A16, T02, L03, T03, D03, A20, A03, F03, A17 since `af2275d5`):
   red on one test of the door, `a_door_that_is_killed_leaves_the_start_value_of_a_request_under_way`, "the door never
   became ready". The script tests, the format check, clippy and the tests of the crates before `cicada-sandbox` pass;
   what comes after it did not run. The likely cause is a race for a free port in a test helper older than the batch
   (A22). Nothing lands until a gate is green or that is proven.
-- 2026-12-24, gate with E2E on `6d673d69` (the same twelve tasks): red on one of the 2,024 tests of `cicada`,
+- 2026-12-24, gate with E2E on `4bcb34ce` (the same twelve tasks): red on one of the 2,024 tests of `cicada`,
   `control_a_pause_a_resume_and_a_purge_by_a_commit_…` on PostgreSQL: "unexpected response from SSLRequest: 0x00" when it
   connected. PostgreSQL's log has nothing at that time and 13 of 500 connections were in use, so the port that Colima
   forwards is the likely cause. The script tests, the format check and clippy pass; the rest did not run.
@@ -498,7 +496,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   node over HTTP; the referee passes it on W1 to W12.
 - 2026-12-24, A22. The agent sandbox's door prints the address it listens on, so it can run on port 0; its tests use
   that and no longer race for a free port, which had made a gate red.
-- 2026-12-24, gate with E2E on `48e0070a`: green, the first of this session: all full checks, and E2E 109 passed, 0
+- 2026-12-24, gate with E2E on `48f7ea07`: green, the first of this session: all full checks, and E2E 109 passed, 0
   failed, in 17 minutes on a machine without builders. It covers everything landed up to A22. Tasks start again.
 - 2026-12-24, T12. The TypeScript worker runs 16 turns side by side by default, and a stop gives the running ones 30
   seconds to end.
@@ -518,7 +516,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   runner's own failure, and the hint for a moved catalog key names only keys that are valid.
 - 2026-12-24, A23. For who works on Cicada: the conformance suite on the real clock holds on a busy machine, as a case
   that ran later than it may runs again with a longer tick; a case that races never does.
-- 2026-12-24, gate with E2E on `08d62468`: green in 16 minutes, beside two builders and a reviewer: all full checks, and
+- 2026-12-24, gate with E2E on `981efe35`: green in 16 minutes, beside two builders and a reviewer: all full checks, and
   E2E 110 passed, 0 failed. It covers T12, A08, T05, T11, A25, A29 and A31. With A23 landed, a gate no longer waits for
   a quiet machine, and builders start while one runs.
 - 2026-12-24, F08. `FlowRuns` lists flows by name, so a node shows the runs of flows that a worker in another process
@@ -531,7 +529,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   itself once its log and outputs are safe; a long pull no longer hangs the job.
 - 2026-12-24, F04. A flow waits for a named signal from outside, with or without a time limit, so a human approval
   needs no actor of its own.
-- 2026-12-24, gate with E2E on `ab7cba30`: green in 20 minutes, beside three builders: all full checks, and E2E 110
+- 2026-12-24, gate with E2E on `94a1ea88`: green in 20 minutes, beside three builders: all full checks, and E2E 110
   passed, 0 failed. It covers A27, A23, F08, F01 and A30. Its Docker part waited for the E2E run of C01's builder, as
   two E2E runs use the same container names and nothing keeps them apart: a builder runs no E2E while a gate runs.
 - 2026-12-24, D01. A node logs one line for each failed turn by default, with the actor, the message and the reason;
@@ -544,7 +542,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   and a changed contract that replaces the stored one; `--reset` starts empty.
 - 2026-12-24, A33. Every warning of the container actor is one line, and it warns whenever it gives up, also when
   files were left out of an end.
-- 2026-12-24, gate with E2E on `0534adfd`: green in 35 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
+- 2026-12-24, gate with E2E on `c8f6fc2e`: green in 35 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
   C01, F04, D01, C03 and A32. Building the sample's image took 821 s of it, against 76 s the time before, as two other
   loads ran in the Docker VM (see For the owner).
 - 2026-12-24, A24. A sweep that has nothing to strip takes about 1 ms on a store with a million old records, where it
@@ -555,7 +553,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   retry policy of its own; a retry policy is made without a `Result`.
 - 2026-12-24, A26. Small leftovers of the flows and the ready-made actors: the handle of a run reads once more at its
   deadline, the guide names what loses a poll, and four behaviours have a test they lacked.
-- 2026-12-24, gate with E2E on `3c2d3a65`: green in 22 minutes, beside three builders: all full checks, and E2E 110
+- 2026-12-24, gate with E2E on `ea2003df`: green in 22 minutes, beside three builders: all full checks, and E2E 110
   passed, 0 failed. It covers D02, A33, A24, A34 and F06.
 - 2026-12-24, A21. The newest outcomes come first on request: `order=desc` over HTTP, `--desc` on the command line,
   `outcomes_newest_first` in Rust; the terminal UI shows the latest outcomes of a busy actor, not its oldest thousand
@@ -569,7 +567,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   same version on a `dev` node; against `serve` it is refused as before (ADR 0114).
 - 2026-12-24, C04. `containers.run` deletes its actor once the container is gone, and `ActorCalls` can delete an
   actor, in a node, a client and a worker.
-- 2026-12-24, gate with E2E on `5922f2d0`: green in 21 minutes, beside two builders: all full checks, and E2E 110
+- 2026-12-24, gate with E2E on `4df249b8`: green in 21 minutes, beside two builders: all full checks, and E2E 110
   passed, 0 failed. It covers A26, A21, A35, C02 and D04.
 - 2026-12-24, A36. The gate runs the TypeScript tests against a real node, with `serve` and with `dev`, and fails when
   one is skipped.
@@ -577,7 +575,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   true, the guide says how to find what a dropped call left, and the agent image builds with two jobs.
 - 2026-12-25, A38. Small leftovers of the loop and its scripts: an agent stops only processes it started, and the
   TypeScript checks run whatever settings of an old node the shell has.
-- 2026-12-25, gate with E2E on `a5936d10`: green in 30 minutes, beside one builder: all full checks, and E2E 110 passed,
+- 2026-12-25, gate with E2E on `d8553f2c`: green in 30 minutes, beside one builder: all full checks, and E2E 110 passed,
   0 failed. It covers C04, A36, A37 and A38. Its Docker tests first waited for memory, as another project built an image.
 - 2026-12-25, K02. Host code waits for a result without a loop of its own: `send_and_wait`, `wait_outcome` and
   `wait_state`, the same on a node and on a client, each with one deadline.
@@ -590,14 +588,14 @@ One line per landed task and per gate run: the date, the id, what users get.
   contract is replaced, it checks a create or a send like a node without the type (ADR 0121).
 - 2026-12-25, L02. A projection never keeps a row of a deleted actor for one created again at the same address,
   whatever the clock says (migration 18).
-- 2026-12-25, gate with E2E on `faeb56f1`: green in 21 minutes, beside two builders: all full checks, and E2E 110 passed,
+- 2026-12-25, gate with E2E on `9aa09dc2`: green in 21 minutes, beside two builders: all full checks, and E2E 110 passed,
   0 failed. It covers K02, K04, K06, L01 and L02.
 - 2026-12-25, A40. Small leftovers of the app and HTTP: a timed-out `send --wait -o json` names the last attempt's
   error, the terminal UI says when a list stops at 1,000 rows, and the client refuses an answer that is not UTF-8.
 - 2026-12-25, A39. Small leftovers of the core: a message variant that serde cannot write is refused at the start of a
   node and not at its first send, `1000.0` is a whole number of milliseconds, and tests that failed on a busy machine
   have room.
-- 2026-12-25, gate with E2E on `c50b6b9b`: green in 18 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
+- 2026-12-25, gate with E2E on `bdd8434e`: green in 18 minutes: all full checks, and E2E 110 passed, 0 failed. It covers
   A40 and A39. The loop stops here: every task that is left waits for an answer under For the owner.
 - 2026-12-25, F07. A failed run can be retried from the step that failed, from a node, a client or a message; what
   succeeded before is kept, and a run that cannot be retried says why.
@@ -607,7 +605,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   failed is called again, and a child that cannot be retried says why.
 - 2026-12-25, K03. A type may say with `fn retry()`, in TypeScript `retry`, that its failed messages are tried again;
   a sender's own policy still wins (ADR 0119, G6).
-- 2026-12-25, gate with E2E on `d3ec2bc3`: green in 19 minutes, beside one builder: all full checks, and E2E 110 passed,
+- 2026-12-25, gate with E2E on `dd6a5f5d`: green in 19 minutes, beside one builder: all full checks, and E2E 110 passed,
   0 failed. It covers F07, K01, F10 and K03. The first gate on the Docker VM with 16 GB; it did not wait for memory.
 - 2026-12-25, F09. The rules of the flow engine are data: 387 cases in `fixtures/flows.json`, each one turn of a flow,
   which Rust runs and an engine in another language can run (`docs/flow-cases.md`).
@@ -622,13 +620,13 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, T08. The TypeScript client starts, reads, signals, cancels and retries a flow run, and waits for its
   end, typed by the flow: `cicada.flow(signUp, "ada").start(…)`, `.result()`. The first task built by Sonnet; two
   rounds of fixes, the last on Opus.
-- 2026-12-25, gate with E2E on `d447720e` (F09, F02, T06, S01): red twice, neither time on the batch. The first run
+- 2026-12-25, gate with E2E on `8203ede8` (F09, F02, T06, S01): red twice, neither time on the batch. The first run
   compiled with two copies of `rustc` (see Machine). The second failed on one of 2,174 tests of `cicada`,
   `projections_a_write_against_a_completion_leaves_no_lower_row` on PostgreSQL: "unexpected response from SSLRequest:
   0x00", the fault of the forwarded port, on a connection that A30 does not cover. A41 does; the gate runs again.
 - 2026-12-25, A41. A call on an open PostgreSQL store tries again, briefly, when a new connection of its pool gets a
   broken answer or none; one such answer had made two gates red.
-- 2026-12-25, gate with E2E on `2cb8f492` (F09, F02, T06, S01, T08): green, all full checks, and E2E 114 passed, 0 failed,
+- 2026-12-25, gate with E2E on `869c0368` (F09, F02, T06, S01, T08): green, all full checks, and E2E 114 passed, 0 failed,
   in 24 minutes with three builders beside it.
 - 2026-12-25, K07. **BREAKING.** A typed `send`, `create` or `watch` on `ActorSystem` that is refused is an error
   (`ActorApiError`) that names the actor and the cure, so `?` is enough; before, a message to an absent actor was an
@@ -642,9 +640,9 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, T07. A TypeScript flow runs a container (`step.container`), takes and gives back permits and places, and
   starts Rust flows as children, as Rust flows start its; `testFlow` scripts these steps too. Built by Sonnet, two
   rounds.
-- 2026-12-25, gate with E2E on `f04cc418` (A41, K07, T09, A07): all full checks green; the E2E run failed from 14:06 on,
+- 2026-12-25, gate with E2E on `5c5af753` (A41, K07, T09, A07): all full checks green; the E2E run failed from 14:06 on,
   as Docker could not be reached any more (see Machine). Every class before that passed. It runs again.
-- 2026-12-25, gate on `f25624c1` (the same four and T07): red on `a_worker_handles_a_message_on_postgres` of
+- 2026-12-25, gate on `56b0347c` (the same four and T07): red on `a_worker_handles_a_message_on_postgres` of
   `cicada-app`, which had passed earlier in the same run: PostgreSQL could not be reached. Colima was restarted at 14:47,
   not by the loop, but `lazydocker` stayed open and filled the new tunnel in about 15 minutes. The next run waits until it is closed.
 - 2026-12-25, T10. a TypeScript quickstart that runs from the packed package, a guide that works from top to bottom
@@ -656,9 +654,9 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, X01. a Rust quickstart, a ten-minute tutorial with the output of every command, and a README whose first
   screen is what Cicada is, the program and how to run it. Two review rounds; two reviewers followed the tutorial
   outside the repository.
-- 2026-12-25, gate on `60e82224` (A41, K07, T09, A07, T07, T10 and K05): green, the full checks and E2E with 119 passed
+- 2026-12-25, gate on `22608617` (A41, K07, T09, A07, T07, T10 and K05): green, the full checks and E2E with 119 passed
   and 0 failed. `lazydocker` was still open, but its connections had dropped to about 140.
 - 2026-12-25: every task of the list is done or dropped. The last gate runs on X01.
-- 2026-12-25, last gate on `e0c82ff3` (all tasks, X01 included): green, the full checks and E2E with 119 passed and 0
+- 2026-12-25, last gate on `b1f8fee6` (all tasks, X01 included): green, the full checks and E2E with 119 passed and 0
   failed. The loop stops here: nothing is left to start, nothing is blocked. The push, the release of 0.41.0 and the
   names in these notes wait for the owner.

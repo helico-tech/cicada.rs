@@ -1,6 +1,6 @@
 # A30 — One broken answer when a test connects to PostgreSQL does not fail the run
 
-Source: the gate on `6d673d69` and the builder of A23, 2026-12-24.
+Source: the gate on `4bcb34ce` and the builder of A23, 2026-12-24.
 
 ## Problem
 

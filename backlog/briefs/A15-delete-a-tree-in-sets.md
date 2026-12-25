@@ -1,6 +1,6 @@
 # A15 — A delete of a large tree does not depend on the way to PostgreSQL
 
-Source: the gate run on `a2003ab5`, 2026-12-24, and the builder of A01. The gate stops at the workspace tests on one
+Source: the gate run on `32c0d03d`, 2026-12-24, and the builder of A01. The gate stops at the workspace tests on one
 test. It is built before the other tasks of the core: until it lands, a gate passes here only on a quiet machine.
 
 ## Problem
@@ -18,7 +18,7 @@ statements: the `SELECT` of its mailbox (`purge_mailbox`, `:1345`) and its `DELE
 takes less than 0.375 ms.
 
 Measured on this machine, where PostgreSQL runs in Colima and the gate and three builders share it: 0.65 ms from the
-host (52 s for the tree), 0.037 ms inside the container. A quiet machine is just fast enough; the gate on `db81a1e2`
+host (52 s for the tree), 0.037 ms inside the container. A quiet machine is just fast enough; the gate on `c62baef0`
 passed this test. The server is idle while the delete runs: the time is all spent on the way.
 
 Users have it too: on a database one millisecond away, no tree of more than about 15,000 actors can be deleted, and

@@ -1,6 +1,6 @@
 # A41 — One broken answer when the pool opens a connection does not fail the call
 
-Source: the gate on `d447720e`, 2026-12-25. A30 did the same for the first connection.
+Source: the gate on `8203ede8`, 2026-12-25. A30 did the same for the first connection.
 
 ## Problem
 
