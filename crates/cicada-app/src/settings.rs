@@ -640,24 +640,7 @@ fn pick_types(kind: Kind, value: &str, hosted: &[&'static str]) -> Result<Vec<&'
 
 /// A duration: a whole number with `ms`, `s`, `m`, `h` or `d` (`250ms`, `5s`, `7d`), or ISO 8601 (`PT5S`, `P7D`).
 pub(crate) fn duration(text: &str) -> Result<Duration, String> {
-    let expected = || "expected a duration such as 250ms, 5s, 7d or PT5S".to_owned();
-    let text = text.trim();
-    let digits = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
-    if digits == 0 {
-        return cicada::time::parse_duration(text).map_err(|_| expected());
-    }
-    let (number, unit) = text.split_at(digits);
-    let number: u64 = number.parse().map_err(|_| expected())?;
-    let seconds = |factor: u64| number.checked_mul(factor).map(Duration::from_secs);
-    match unit {
-        "ms" => Some(Duration::from_millis(number)),
-        "s" => seconds(1),
-        "m" => seconds(60),
-        "h" => seconds(3600),
-        "d" => seconds(86_400),
-        _ => None,
-    }
-    .ok_or_else(expected)
+    cicada::time::parse_duration(text).map_err(|_| "expected a duration such as 250ms, 5s, 7d or PT5S".to_owned())
 }
 
 fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {

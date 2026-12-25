@@ -16,7 +16,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0009](0009-one-baseline-schema.md) | The six early migrations are merged into one schema at version 1. |
 | [0010](0010-openspec-for-work-tracking.md) | Superseded by 0109. Changes, designs and tasks live in `openspec/` (OpenSpec). |
 | [0011](0011-library-only.md) | A library only: no console, no container handles. Partly superseded by 0056. |
-| [0012](0012-slimmer-api-and-wire-format.md) | A slimmer API and wire format: turn hooks that only observe (replaced by one observer in 0018), one way to configure and send, ISO-8601 durations only, twelve endpoints. |
+| [0012](0012-slimmer-api-and-wire-format.md) | A slimmer API and wire format: turn hooks that only observe (replaced by one observer in 0018), one way to configure and send, ISO-8601 durations only (requests take short forms and milliseconds again, amended 2026-12-25), twelve endpoints. |
 | [0013](0013-type-and-key-addresses.md) | Actors are addressed by type name and key (`sync/acme`) instead of URIs. |
 | [0014](0014-management-reads-and-type-removal.md) | Management reads over HTTP (outcomes, stats, caused-by) and removing a type's registration. |
 | [0015](0015-operator-actions.md) | Operator actions: node table, cancelling a running turn, pausing and purging a mailbox, retrying a message, bulk actions; the store refuses creates of an unregistered type. |

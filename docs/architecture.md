@@ -1170,7 +1170,7 @@ runs' doors, as the MCP server `app`, behind a secret of the host's.
 
 ## HTTP contract
 
-See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document. Durations are ISO-8601 strings (`PT5S`); instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
+See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document. Durations are written as ISO-8601 strings (`PT5S`); a request may also give a short form (`5s`) or a whole number of milliseconds ([ADR 0012](adr/0012-slimmer-api-and-wire-format.md)), and the store holds ISO-8601. Instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
 axum `Router` that the host nests into its own router and wraps in its own authentication layers. The bodies are the
 types of `cicada::api`, used by both `cicada-axum` and `cicada-client`; request envelopes decode strictly (an unknown
 key is `400`). The limits of an envelope and of a value come first, on every send and create, also one from code: a

@@ -35,7 +35,7 @@ use crate::runtime::{
     TurnLease, TurnReport, TurnSend,
 };
 use crate::store::{ActorCreate, Control, ControlEffect, Delivery, Message, MessageId, NodeId, TurnOutcome};
-use crate::time::{Timestamp, serde_duration, serde_instant};
+use crate::time::{Timestamp, iso_duration, serde_duration, serde_instant};
 use crate::watch::{FailureCause, WatchChange, WatchTarget};
 
 /// A field that must be present and may be `null`: serde's default for an `Option` would read a missing field as
@@ -80,6 +80,13 @@ fn policy<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(deserialize
         }
         Some(value) => T::deserialize(value).map(Some).map_err(serde::de::Error::custom),
     }
+}
+
+/// The TTL in an answer: ISO-8601 alone, as a server writes it. The other forms are for what a person writes.
+fn ttl<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    iso_duration(text.trim())
+        .ok_or_else(|| serde::de::Error::custom(format_args!("'{text}' is not an ISO-8601 duration")))
 }
 
 /// A deserializer that hands its visitor only a JSON object: the derived decoder of a record also takes the record's
@@ -300,8 +307,9 @@ pub struct TurnSendView via TurnSendViewWire = "TurnSendView" {
     #[schemars(with = "Option<Timestamp>")]
     #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_instant::option")]
     pub deliver_at: Option<Timestamp>,
-    /// Optional relative delivery time, as an ISO-8601 duration.
-    #[schemars(with = "Option<String>")]
+    /// Optional relative delivery time: an ISO-8601 duration, a short form such as `5s`, or a whole number of
+    /// milliseconds.
+    #[schemars(schema_with = "crate::retry::optional_duration_schema")]
     #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_duration::option")]
     pub delay: Option<Duration>,
     /// Optional opaque string passed through.
@@ -442,7 +450,7 @@ pub struct TurnLeaseView via TurnLeaseViewWire = "TurnLeaseView" {
     pub lease_until: Timestamp,
     /// The TTL the server asked the store for, as an ISO-8601 duration.
     #[schemars(with = "String")]
-    #[serde(with = "serde_duration")]
+    #[serde(serialize_with = "serde_duration::serialize", deserialize_with = "ttl")]
     pub ttl: Duration,
 }
 }
@@ -518,7 +526,7 @@ pub enum RenewTurnResponse via RenewTurnResponseWire = "RenewTurnResponse" {
         lease_until: Timestamp,
         /// The TTL the server asked the store for.
         #[schemars(with = "String")]
-        #[serde(with = "serde_duration")]
+        #[serde(serialize_with = "serde_duration::serialize", deserialize_with = "ttl")]
         ttl: Duration,
         /// An operator asked to cancel this turn; the lease is extended all the same.
         cancel_requested: bool,

@@ -7,6 +7,14 @@ Date: 2026-11-09
 Accepted. ADR 0018 removes `Unhandled` and `UNHANDLED`: there is no unhandled policy, a message that cannot be decoded
 fails.
 
+Amended 2026-12-25 (task `K06`): a duration that a node reads may again be a short form (`5s`: a whole number and one of
+`ms`, `s`, `m`, `h`, `d`) or a whole number of milliseconds. The schema of the policies kept promising both, so what
+fitted it got a `400`; to narrow the schema would have changed the hash of every contract that holds a policy. The rule
+holds for every field of `time::serde_duration`: the policies, the `delay` of a send, over HTTP and in a worker's report,
+and the durations in payloads and states, as far as the type's schema allows. Cicada still writes ISO-8601 alone, on the
+wire and in the store, and the `ttl` in an answer to a worker is read as ISO-8601 alone. A negative duration and a
+fraction of a millisecond as a number stay refused. An older node refuses the new forms.
+
 ## Context
 
 A review on 2026-11-09 found features nothing used, places with two ways to do one thing, and leftovers of the Kotlin
@@ -31,7 +39,7 @@ context travels without code in handlers, and `cicada_otel::trace_headers` is go
 
 **Wire format.**
 
-- Durations are ISO-8601 strings only (`PT5S`). The short form (`5s`) and a number of milliseconds are not accepted,
+- (Amended, see Status.) Durations are ISO-8601 strings only (`PT5S`). The short form (`5s`) and a number of milliseconds are not accepted,
   and a negative duration is refused (`400`), also as a send's `delay`.
 - Retry and retention policies have one decoder, strict everywhere: an unknown key is an error in a request (`400`)
   and makes a stored policy read as none.

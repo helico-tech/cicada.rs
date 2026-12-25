@@ -488,3 +488,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, K04. Three macros replace the derive lists of a small actor: `#[cicada::actor_ref]`,
   `#[cicada::message]` and `#[cicada::state]`, with the same contract as by hand and errors that say what to write; a
   crate needs no `serde` or `schemars` of its own (ADR 0120).
+- 2026-12-25, K06. A duration in a request may be `"5m"`, `"PT5M"` or whole milliseconds, as the schemas say, and
+  `send --delay 5s` works too.

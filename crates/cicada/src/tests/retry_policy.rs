@@ -113,10 +113,26 @@ fn json_form_kind_discriminator_iso_durations_round_trip() {
         .unwrap(),
         exp
     );
-    // Durations are ISO-8601 strings only: not a short string, not a number of milliseconds.
-    for (initial, max) in [(json!(1000), json!("PT1M")), (json!("PT1S"), json!("1m"))] {
+    // A duration is also read in its short form and as milliseconds, as the schema says; it is written as ISO-8601.
+    let read = |initial: &serde_json::Value, max: &serde_json::Value| {
         let backoff = json!({"kind": "exponential", "initial": initial, "max": max});
-        assert!(serde_json::from_value::<RetryPolicy>(json!({"maxAttempts": 4, "backoff": backoff})).is_err());
+        serde_json::from_value::<RetryPolicy>(json!({"maxAttempts": 4, "backoff": backoff}))
+    };
+    for (initial, max) in [
+        (json!("PT1S"), json!("PT1M")),
+        (json!("1s"), json!("1m")),
+        (json!(1000), json!(60_000)),
+        (json!("1000ms"), json!("60s")),
+    ] {
+        let policy = read(&initial, &max).unwrap();
+        assert_eq!(policy, exp, "{initial} {max}");
+        assert_eq!(policy.to_json(), exp.to_json());
+    }
+    for bad in [json!(-1), json!(1.5), json!("1 week"), json!("")] {
+        let error = read(&bad, &json!("PT1M")).unwrap_err().to_string();
+        for form in ["PT5S", "30s", "a whole number of milliseconds"] {
+            assert!(error.contains(form), "{bad}: {error}");
+        }
     }
     assert!(
         serde_json::from_value::<RetryPolicy>(json!({"maxAttempts": 0, "backoff": {"kind": "fixed", "delay": "PT1S"}}))

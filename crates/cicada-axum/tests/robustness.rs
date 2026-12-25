@@ -127,9 +127,6 @@ async fn an_invalid_retry_policy_is_refused_with_400_valid_forms_are_accepted() 
         r#"{"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT1S", "jitter": 0.1}}"#,
         r#"{"maxAttempts": 3, "backoff": {"kind": "exponential", "initial": "PT1S", "max": "PT1M", "cap": "PT1H"}}"#,
         r#""three times""#,
-        // A duration is an ISO-8601 string: not the short form, not a number of milliseconds.
-        r#"{"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "5s"}}"#,
-        r#"{"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": 1500}}"#,
     ] {
         let reply = post(
             &app,
@@ -143,6 +140,8 @@ async fn an_invalid_retry_policy_is_refused_with_400_valid_forms_are_accepted() 
         r#"{"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT5S"}}"#,
         r#"{"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT1.5S"}}"#,
         r#"{"maxAttempts": 100, "backoff": {"kind": "exponential", "initial": "PT1S", "max": "PT1M"}}"#,
+        r#"{"maxAttempts": 3, "backoff": {"kind": "exponential", "initial": "1s", "max": "1m"}}"#,
+        r#"{"maxAttempts": 3, "backoff": {"kind": "exponential", "initial": 1000, "max": 60000}}"#,
         "null",
     ] {
         let reply = post(
@@ -167,8 +166,7 @@ async fn an_invalid_retention_policy_is_refused_with_400_valid_forms_are_accepte
         r#"{"failed": {"kind": "for", "age": "PT0S"}}"#,
         r#"{"failed": {"kind": "for", "age": "soon"}}"#,
         r#"{"failed": {"kind": "for"}}"#,
-        r#"{"failed": {"kind": "for", "age": 60000}}"#,
-        r#"{"failed": {"kind": "for", "age": "60s"}}"#,
+        r#"{"failed": {"kind": "for", "age": -60000}}"#,
         r#"{"cancelled": {"kind": "remove"}}"#,
         r#""remove""#,
     ] {
@@ -182,6 +180,8 @@ async fn an_invalid_retention_policy_is_refused_with_400_valid_forms_are_accepte
         r#"{"done": {"kind": "last", "count": 10}, "failed": {"kind": "for", "age": "PT1M"}}"#,
         "{}",
         "null",
+        r#"{"failed": {"kind": "for", "age": "60s"}}"#,
+        r#"{"failed": {"kind": "for", "age": 60000}}"#,
     ] {
         let body = format!(r#"{{"type": "Add", "payload": {{"n": 1}}, "delay": "PT1H", "retention": {retention}}}"#);
         let reply = post(&app, path, &body).await;
@@ -191,6 +191,44 @@ async fn an_invalid_retention_policy_is_refused_with_400_valid_forms_are_accepte
     let served: Vec<&Value> = items(&page).iter().map(|m| &m["retention"]).collect();
     assert_eq!(served[2], &json!({"done": {"kind": "last", "count": 10}, "failed": {"kind": "for", "age": "PT1M"}}));
     assert_eq!(served[4], &Value::Null);
+    // Every form is served in ISO-8601.
+    for short in &served[5..] {
+        assert_eq!(*short, &json!({"done": null, "failed": {"kind": "for", "age": "PT1M"}}));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_duration_has_three_forms_and_a_refusal_names_them() {
+    let app = app().await;
+    put(&app, "/actors/counter/du", r#"{"state": {}}"#).await;
+    let path = "/actors/counter/du/messages";
+    let retry = |initial: &str| {
+        format!(
+            r#""retry": {{"maxAttempts": 3, "backoff": {{"kind": "exponential", "initial": {initial}, "max": "1m"}}}}"#
+        )
+    };
+    let add = |field: &str| format!(r#"{{"type": "Add", "payload": {{"n": 1}}, {field}}}"#);
+    for form in [r#""PT2H""#, r#""2h""#, "7200000"] {
+        let reply = post(&app, path, &add(&format!(r#""delay": {form}"#))).await;
+        assert_eq!(reply.status, StatusCode::ACCEPTED, "{form}: {}", reply.text);
+    }
+    for form in [r#""PT1S""#, r#""1s""#, "1000"] {
+        let reply = post(&app, path, &add(&format!(r#""delay": "1h", {}"#, retry(form)))).await;
+        assert_eq!(reply.status, StatusCode::ACCEPTED, "{form}: {}", reply.text);
+    }
+    let page = get_json(&app, "/actors/counter/du/mailbox").await;
+    for message in &items(&page)[..3] {
+        assert_eq!(message["retry"]["backoff"]["initial"], "PT1S");
+    }
+    for bad in ["-1", "1.5", r#""1 week""#, r#""""#] {
+        for field in [retry(bad), format!(r#""delay": {bad}"#)] {
+            let reply = post(&app, path, &add(&field)).await;
+            assert_status(&reply, 400, pt::BAD_REQUEST);
+            for form in ["PT5S", "30s", "a whole number of milliseconds"] {
+                assert!(reply.text.contains(form), "{field}: {}", reply.text);
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

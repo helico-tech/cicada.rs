@@ -2426,7 +2426,7 @@
           }
         ],
         "requestBody": {
-          "description": "Body of `POST /actors/{type}/{key}/messages`.\n\nDelivery time is optional and given either as an absolute [`Self::deliver_at`] or as a relative [`Self::delay`],\nnever both. A delay is an ISO-8601 duration string (`\"PT5S\"`); a negative one is `400`. A past `deliverAt` means\n\"now\".",
+          "description": "Body of `POST /actors/{type}/{key}/messages`.\n\nDelivery time is optional and given either as an absolute [`Self::deliver_at`] or as a relative [`Self::delay`],\nnever both. A delay is an ISO-8601 duration (`\"PT5S\"`), a short form (`\"5s\"`) or a whole number of milliseconds; a\nnegative one is `400`. A past `deliverAt` means \"now\".",
           "content": {
             "application/json": {
               "schema": {
@@ -5408,7 +5408,7 @@
         ]
       },
       "SendRequest": {
-        "description": "Body of `POST /actors/{type}/{key}/messages`.\n\nDelivery time is optional and given either as an absolute [`Self::deliver_at`] or as a relative [`Self::delay`],\nnever both. A delay is an ISO-8601 duration string (`\"PT5S\"`); a negative one is `400`. A past `deliverAt` means\n\"now\".",
+        "description": "Body of `POST /actors/{type}/{key}/messages`.\n\nDelivery time is optional and given either as an absolute [`Self::deliver_at`] or as a relative [`Self::delay`],\nnever both. A delay is an ISO-8601 duration (`\"PT5S\"`), a short form (`\"5s\"`) or a whole number of milliseconds; a\nnegative one is `400`. A past `deliverAt` means \"now\".",
         "type": "object",
         "properties": {
           "id": {
@@ -5436,10 +5436,17 @@
             "format": "date-time"
           },
           "delay": {
-            "description": "Relative delivery time, as an ISO-8601 duration.",
-            "type": [
-              "string",
-              "null"
+            "description": "Relative delivery time: an ISO-8601 duration, a short form such as `5s`, or a whole number of milliseconds.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "correlationId": {
@@ -6246,10 +6253,17 @@
             "format": "date-time"
           },
           "delay": {
-            "description": "Optional relative delivery time, as an ISO-8601 duration.",
-            "type": [
-              "string",
-              "null"
+            "description": "Optional relative delivery time: an ISO-8601 duration, a short form such as `5s`, or a whole number of\nmilliseconds.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "correlationId": {

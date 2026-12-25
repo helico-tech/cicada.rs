@@ -825,7 +825,7 @@ fn the_placement_messages_and_notices_are_written_in_camel_case_and_pass_their_s
         ("Ask", json!({"holder": "run-17", "needs": [], "to": "pager/ops"})),
         ("Ask", json!({"holder": "run-17", "to": "pager/ops", "messageType": "Placed"})),
         ("Ask", json!({"needs": [], "to": "pager/ops", "messageType": "Placed"})),
-        ("Configure", json!({"silence": 60})),
+        ("Configure", json!({"silence": 60.5})),
         ("Configure", json!({"silence": "a minute"})),
         ("Configure", json!({"maxHolders": -1})),
         ("Configure", json!({"maxNodes": "5"})),
@@ -1563,7 +1563,7 @@ fn a_heartbeat_watch_state_is_written_in_camel_case_passes_its_samples_and_refus
     for invalid in [
         with(json!({"silence": "PT0S"})),
         with(json!({"silence": "P365001D"})),
-        with(json!({"silence": 90000})),
+        with(json!({"silence": 90000.5})),
         with(json!({"target": "not an address"})),
         with(json!({"alarm": {"type": "Note"}})),
         with(json!({"status": "asleep"})),
@@ -1676,7 +1676,7 @@ fn a_debouncer_state_is_written_in_camel_case_passes_its_samples_and_refuses_inv
         json!({"quiet": "PT5S", "maxWait": "PT2S"}),
         json!({"quiet": "PT1S", "maxWait": "P365001D"}),
         json!({"quiet": "PT2S"}),
-        json!({"quiet": 2, "maxWait": "PT5S"}),
+        json!({"quiet": 2.5, "maxWait": "PT5S"}),
         json!({"quiet": "PT2S", "maxWait": "PT5S", "pending": pending}),
         json!({"quiet": "PT2S", "maxWait": "PT5S", "firstAt": "2026-11-13T02:00:00Z"}),
         json!({"quiet": "PT2S", "maxWait": "PT5S", "armed": "f1"}),
@@ -1704,7 +1704,7 @@ fn a_rate_limiter_state_is_written_in_camel_case_passes_its_samples_and_refuses_
         json!({"count": 1, "period": "PT0S", "burst": 1, "maxDelay": "PT1S"}),
         json!({"count": 1, "period": "PT1S", "burst": 1, "maxDelay": "P365001D"}),
         json!({"count": 1, "period": "PT1S", "burst": 1, "maxDelay": "PT1S", "idleAt": "soon"}),
-        json!({"count": 1, "period": 1000, "burst": 1, "maxDelay": "PT1S"}),
+        json!({"count": 1, "period": 1000.5, "burst": 1, "maxDelay": "PT1S"}),
         json!({"period": "PT1S", "burst": 1, "maxDelay": "PT1S"}),
     ] {
         assert!(serde_json::from_value::<RateLimiterState>(invalid.clone()).is_err(), "{invalid}");

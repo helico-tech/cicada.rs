@@ -224,6 +224,27 @@ for none. A send body is `{"type":"Run","payload":{}}`. Sends can also carry `id
 `correlationId`, `headers`, `retry` and `retention`. Creating an existing actor leaves it untouched (200); a new create
 is 201. New sends return 202; duplicates return 200. Sending never creates an actor.
 
+This send is delivered after five minutes, and has four runs at most, with 1, 2 and 4 seconds between them:
+
+```sh
+curl -X POST http://localhost:8080/actors/job/a/messages -H 'content-type: application/json' -d '{
+  "type": "Run", "payload": {}, "delay": "5m",
+  "retry": { "maxAttempts": 4, "backoff": { "kind": "exponential", "initial": "1s", "max": "1m" } }
+}'
+```
+
+Write a duration, such as `delay`, `initial` or the `age` of a retention, in one of three forms:
+
+| Form | Example |
+| --- | --- |
+| A whole number and one unit: `ms`, `s`, `m`, `h` or `d` | `"500ms"`, `"30s"`, `"7d"` |
+| ISO-8601 | `"PT30S"`, `"PT1H30M"` |
+| A whole number of milliseconds | `30000` |
+
+Anything else, such as `-1`, `1.5` or `"1 week"`, is a `400` that names these forms. The node answers in ISO-8601. A
+duration inside a payload or a state is kept as you sent it and follows the schema of its type: where that says
+`string`, a number is a `422`.
+
 `GET /stats?prefix=counter/` returns `actors`, `pending`, `oldestDue` and `failed`: the failed outcomes
 that `GET /outcomes?status=failed&prefix=counter/` would list now, without a `since` filter. An omitted or empty prefix
 counts across all addresses. A failure stays visible as long as its message's keep policy, by default the store's
@@ -293,7 +314,7 @@ filter, as is a filter `label` without `=` or with a name given twice.
 Payload/state depth is at most 64; registered schemas at most 120. HTTP views can be up to 69 levels deep, so configure
 client JSON parsers for at least 128. Older stored data can exceed this.
 
-Times are ISO-8601 UTC; durations are ISO-8601 strings such as `PT5S`. Listings use keyset cursors (`next`) and a
+Times are ISO-8601 UTC; durations in answers are ISO-8601 strings such as `PT5S`. Listings use keyset cursors (`next`) and a
 1–1000 `limit` (default 100). Keep the filter while paging. Pages do not share a snapshot; a rescheduled message can
 appear twice in a mailbox traversal, so deduplicate by id. Bulk calls affect at most 1000 messages and report `more`.
 

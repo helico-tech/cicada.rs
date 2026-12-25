@@ -130,6 +130,12 @@ moves: a correction is a new version.
   client and `cicada get outcomes --address order/7`. A prefix also gives those of `order/71`. "The last ten outcomes of
   this actor" is one page now ([list outcomes](docs/guide/http.md#list-outcomes),
   [ADR 0117](docs/adr/0117-outcomes-of-one-actor.md)).
+- `cicada`, `cicada-axum` — A duration in a request may be `"30s"` or `30000`, next to `"PT30S"`: the `delay` of a send,
+  the backoff of a `retry` and the `age` of a `retention`. The API's schema promised it for the policies, and the node
+  answered `400`. Units are `ms`, `s`, `m`, `h` and `d`; answers and the store keep ISO-8601. `time::parse_duration` and
+  `time::serde_duration` read the short form too, so a state or message of yours that uses them does. Nodes before
+  0.41.0 refuse the new forms ([send over HTTP](docs/guide/http.md#http-api)).
+- `cicada-app` — `send --delay` takes `5s` as well as `PT5S`.
 
 ### Changed
 

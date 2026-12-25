@@ -606,6 +606,11 @@ async fn send_with_delay_deliver_at_correlation_id_and_headers() {
     );
     let gap = (later - before).num_minutes();
     assert!((59..=61).contains(&gap), "{gap}");
+    for form in [r#""2h""#, "7200000"] {
+        let body = format!(r#"{{"type": "Add", "payload": {{"n": 1}}, "delay": {form}}}"#);
+        let same = instant(&post(&app, path, &body).await.json()["deliverAt"]);
+        assert_eq!((same - later).num_minutes(), 0, "{form}");
+    }
     let at = "2999-01-01T00:00:00Z";
     let at_response = post(
         &app,
@@ -637,9 +642,6 @@ async fn send_errors() {
     for bad in [
         r#"{"type": "Add", "payload": {"n": 1}, "delay": "PT1S", "deliverAt": "2030-01-01T00:00:00Z"}"#,
         r#"{"type": "Add", "payload": {"n": 1}, "delay": "soon"}"#,
-        // A duration is an ISO-8601 string and not negative.
-        r#"{"type": "Add", "payload": {"n": 1}, "delay": "5s"}"#,
-        r#"{"type": "Add", "payload": {"n": 1}, "delay": 7200000}"#,
         r#"{"type": "Add", "payload": {"n": 1}, "delay": "-PT1S"}"#,
         r#"{"type": "Add", "payload": {"n": 1}, "deliverAt": "tomorrow"}"#,
         r#"{"type": "Add", "payload": {"n": 1}, "id": ""}"#,

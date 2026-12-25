@@ -223,7 +223,7 @@ const cause: Read<TurnFailure["cause"]> = value => {
 
 // ---- requests ----
 
-const oneDelivery = (value: { deliverAt?: string | null; delay?: string | null }): boolean =>
+const oneDelivery = (value: Pick<TurnSend, "deliverAt" | "delay">): boolean =>
   value.deliverAt == null || value.delay == null;
 
 /** A message that a turn sends. */

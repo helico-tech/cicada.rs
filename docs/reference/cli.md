@@ -1442,7 +1442,7 @@ Options:
           The message id (dedup key); a fresh one when absent
 
       --delay <DELAY>
-          Due after this ISO-8601 duration, e.g. PT5S
+          Due after this duration, e.g. 5s or PT5S
 
       --at <AT>
           Due at this ISO-8601 instant

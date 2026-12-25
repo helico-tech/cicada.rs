@@ -2,7 +2,8 @@
 //!
 //! Every instant a store hands out has microsecond precision (the precision of every backend). Delivery times are
 //! bounded by [`MAX_INSTANT`], so every backend stores them without overflow. Instants travel as ISO-8601 strings in
-//! UTC (`2026-01-01T00:00:00Z`, fractions in groups of three digits); durations as ISO-8601 durations (`PT5S`).
+//! UTC (`2026-01-01T00:00:00Z`, fractions in groups of three digits); durations are written as ISO-8601 durations (`PT5S`)
+//! and read in the forms of [`serde_duration`].
 
 use std::time::Duration;
 
@@ -128,17 +129,40 @@ pub fn format_duration(duration: Duration) -> String {
     out
 }
 
-/// Parses an ISO-8601 duration (`PT5S`, `PT1H30M`, `PT0.5S`, `P1DT2H`; a day is 24 hours). A negative duration is
-/// refused.
+/// The text forms of a duration, for an error.
+const DURATION_FORMS: &str = "ISO-8601 such as PT5S, or a whole number and one unit such as 500ms, 30s, 5m, 2h or 7d";
+
+/// Parses a duration: ISO-8601 (`PT5S`, `PT1H30M`, `PT0.5S`, `P1DT2H`; a day is 24 hours), or the short form of a whole
+/// number and one unit (`500ms`, `30s`, `5m`, `2h`, `7d`). A negative duration is refused.
 pub fn parse_duration(text: &str) -> Result<Duration, TimeError> {
-    let err = || TimeError(format!("'{text}' is not an ISO-8601 duration such as PT5S"));
     let body = text.trim();
     if body.starts_with('-') {
-        return Err(TimeError(format!("A duration must not be negative, was '{text}'")));
+        return Err(TimeError(format!("A duration must not be negative, was '{text}': expected {DURATION_FORMS}")));
     }
-    let nanos = parse_iso(body.strip_prefix(['P', 'p']).ok_or_else(err)?).filter(|n| *n >= 0).ok_or_else(err)?;
-    let secs = u64::try_from(nanos / 1_000_000_000).map_err(|_| err())?;
-    Ok(Duration::new(secs, (nanos % 1_000_000_000) as u32))
+    iso_duration(body)
+        .or_else(|| short_duration(body))
+        .ok_or_else(|| TimeError(format!("'{text}' is not a duration: expected {DURATION_FORMS}")))
+}
+
+/// Reads an ISO-8601 duration that is not negative: the one form a node writes.
+pub(crate) fn iso_duration(text: &str) -> Option<Duration> {
+    let nanos = parse_iso(text.strip_prefix(['P', 'p'])?).filter(|n| *n >= 0)?;
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    Some(Duration::new(secs, (nanos % 1_000_000_000) as u32))
+}
+
+fn short_duration(text: &str) -> Option<Duration> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let number: u64 = number.parse().ok()?;
+    let seconds = match unit {
+        "ms" => return Some(Duration::from_millis(number)),
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    number.checked_mul(seconds).map(Duration::from_secs)
 }
 
 const NANOS_PER: [(char, i128); 4] =
@@ -263,22 +287,58 @@ pub mod serde_instant {
     }
 }
 
-/// Serde for a duration as its ISO-8601 string (see [`format_duration`], [`parse_duration`]).
+/// Serde for a duration: written as its ISO-8601 string ([`format_duration`]), read from that, from the short form
+/// (`"30s"`, see [`parse_duration`]) or from a whole number of milliseconds.
 pub mod serde_duration {
     use std::time::Duration;
 
+    use serde::de::{Error, Visitor};
     use serde::{Deserialize, Deserializer, Serializer};
 
-    use super::{format_duration, parse_duration};
+    use super::{DURATION_FORMS, format_duration, parse_duration};
+
+    /// A duration in any of its forms.
+    struct AnyForm(Duration);
+
+    impl<'de> Deserialize<'de> for AnyForm {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Forms;
+            impl Visitor<'_> for Forms {
+                type Value = AnyForm;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    write!(f, "a duration: {DURATION_FORMS}, or a whole number of milliseconds")
+                }
+
+                fn visit_str<E: Error>(self, text: &str) -> Result<AnyForm, E> {
+                    parse_duration(text)
+                        .map(AnyForm)
+                        .map_err(|e| E::custom(format_args!("{e}, or a whole number of milliseconds")))
+                }
+
+                fn visit_u64<E: Error>(self, millis: u64) -> Result<AnyForm, E> {
+                    Ok(AnyForm(Duration::from_millis(millis)))
+                }
+
+                fn visit_i64<E: Error>(self, millis: i64) -> Result<AnyForm, E> {
+                    match u64::try_from(millis) {
+                        Ok(millis) => self.visit_u64(millis),
+                        Err(_) => Err(E::invalid_value(serde::de::Unexpected::Signed(millis), &self)),
+                    }
+                }
+            }
+            deserializer.deserialize_any(Forms)
+        }
+    }
 
     /// Serializes as ISO-8601.
     pub fn serialize<S: Serializer>(value: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&format_duration(*value))
     }
 
-    /// Deserializes from an ISO-8601 duration string.
+    /// Deserializes from an ISO-8601 string, a short form or a whole number of milliseconds.
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
-        parse_duration(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        AnyForm::deserialize(deserializer).map(|duration| duration.0)
     }
 
     /// Serde for an optional duration.
@@ -287,7 +347,8 @@ pub mod serde_duration {
 
         use serde::{Deserialize, Deserializer, Serializer};
 
-        use super::super::{format_duration, parse_duration};
+        use super::super::format_duration;
+        use super::AnyForm;
 
         /// Serializes as ISO-8601, or null.
         pub fn serialize<S: Serializer>(value: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -297,11 +358,9 @@ pub mod serde_duration {
             }
         }
 
-        /// Deserializes from an ISO-8601 duration string, or null.
+        /// Deserializes from an ISO-8601 string, a short form or a whole number of milliseconds, or null.
         pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
-            Option::<String>::deserialize(deserializer)?
-                .map(|text| parse_duration(&text).map_err(serde::de::Error::custom))
-                .transpose()
+            Ok(Option::<AnyForm>::deserialize(deserializer)?.map(|duration| duration.0))
         }
     }
 }
@@ -371,11 +430,68 @@ mod tests {
         for text in ["PT5S", "PT1M30S", "PT48H", "PT0.500S"] {
             assert_eq!(format_duration(s(text)), text);
         }
-        // Only ISO-8601, and never negative.
-        for bad in ["", "P", "PT", "5", "5x", "PTS", "P1H", "PT1S1M", "abc", "5s", "1h 30m", "500ms", "-PT1M", "PT-5S"]
-        {
-            assert!(parse_duration(bad).is_err(), "{bad}");
+        // The short form: one whole number and one unit.
+        assert_eq!(s("500ms"), Duration::from_millis(500));
+        assert_eq!(s("30s"), Duration::from_secs(30));
+        assert_eq!(s("5m"), Duration::from_secs(300));
+        assert_eq!(s("2h"), Duration::from_secs(7_200));
+        assert_eq!(s(" 7d "), Duration::from_secs(7 * 86_400));
+        assert_eq!(s("0s"), Duration::ZERO);
+        // Never negative, and nothing else.
+        for bad in [
+            "",
+            "P",
+            "PT",
+            "5",
+            "5x",
+            "PTS",
+            "P1H",
+            "PT1S1M",
+            "abc",
+            "1h 30m",
+            "1h30m",
+            "1.5h",
+            "5 s",
+            "+5s",
+            "5S",
+            "ms",
+            "1 week",
+            "٣s",
+            "-PT1M",
+            "PT-5S",
+            "-5s",
+            "99999999999999999999s",
+            "18446744073709551615d",
+        ] {
+            let error = parse_duration(bad).unwrap_err().to_string();
+            assert!(error.contains("PT5S") && error.contains("30s"), "{bad}: {error}");
         }
-        assert!(parse_duration("-PT1M").unwrap_err().to_string().contains("negative"));
+        for negative in ["-PT1M", "-5s"] {
+            assert!(parse_duration(negative).unwrap_err().to_string().contains("negative"));
+        }
+    }
+
+    #[test]
+    fn a_duration_in_json_has_three_forms_and_is_written_in_one() {
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        struct Wait {
+            #[serde(with = "serde_duration")]
+            time: Duration,
+            #[serde(default, with = "serde_duration::option")]
+            most: Option<Duration>,
+        }
+        let read = |time: &str| serde_json::from_str::<Wait>(&format!(r#"{{"time": {time}, "most": {time}}}"#));
+        for form in [r#""PT2S""#, r#""2s""#, r#""2000ms""#, "2000"] {
+            let wait = read(form).unwrap();
+            assert_eq!(wait, Wait { time: Duration::from_secs(2), most: Some(Duration::from_secs(2)) }, "{form}");
+            assert_eq!(serde_json::to_string(&wait).unwrap(), r#"{"time":"PT2S","most":"PT2S"}"#);
+        }
+        assert_eq!(serde_json::from_str::<Wait>(r#"{"time": 0, "most": null}"#).unwrap().most, None);
+        for bad in ["-1", "1.5", "1e30", r#""1 week""#, r#""""#, r#""1000""#, r#""-5s""#, "true", "[1]", "{}"] {
+            let error = read(bad).unwrap_err().to_string();
+            for form in ["PT5S", "30s", "a whole number of milliseconds"] {
+                assert!(error.contains(form), "{bad}: {error}");
+            }
+        }
     }
 }

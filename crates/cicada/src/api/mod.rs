@@ -2,8 +2,8 @@
 //! (`cicada-client`), so the two cannot disagree on the format.
 //!
 //! Field names and order are part of the HTTP contract; every response field is written, absent values as
-//! explicit `null`. Instants are ISO-8601 strings in UTC ([`crate::time::format_instant`]), durations ISO-8601
-//! durations ([`crate::time::format_duration`]).
+//! explicit `null`. Instants are ISO-8601 strings in UTC ([`crate::time::format_instant`]), durations are written
+//! as ISO-8601 ([`crate::time::format_duration`]) and read as [`crate::time::serde_duration`] says.
 //!
 //! Request bodies ([`CreateActorRequest`], [`SendRequest`], [`RegisterTypeRequest`]) decode strictly: an unknown key in the envelope, or inside
 //! its `retry` and `retention` policies, is an error, so a misspelling is never silently ignored. Payloads and states
@@ -156,8 +156,8 @@ fn version_one() -> u32 {
 /// Body of `POST /actors/{type}/{key}/messages`.
 ///
 /// Delivery time is optional and given either as an absolute [`Self::deliver_at`] or as a relative [`Self::delay`],
-/// never both. A delay is an ISO-8601 duration string (`"PT5S"`); a negative one is `400`. A past `deliverAt` means
-/// "now".
+/// never both. A delay is an ISO-8601 duration (`"PT5S"`), a short form (`"5s"`) or a whole number of milliseconds; a
+/// negative one is `400`. A past `deliverAt` means "now".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendRequest {
@@ -175,9 +175,9 @@ pub struct SendRequest {
     #[schemars(with = "Option<Timestamp>")]
     #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_instant::option")]
     pub deliver_at: Option<Timestamp>,
-    /// Relative delivery time, as an ISO-8601 duration.
+    /// Relative delivery time: an ISO-8601 duration, a short form such as `5s`, or a whole number of milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_duration::option")]
-    #[schemars(with = "Option<String>")]
+    #[schemars(schema_with = "crate::retry::optional_duration_schema")]
     pub delay: Option<Duration>,
     /// Opaque string passed through unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]

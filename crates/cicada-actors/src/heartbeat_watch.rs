@@ -482,7 +482,7 @@ mod tests {
             let decoded = decode(with(serde_json::json!({"silence": format_duration(silence)})));
             assert!(decoded.as_ref().is_err_and(|e| e.to_string().contains(why)), "{decoded:?} for {why}");
         }
-        assert!(decode(with(serde_json::json!({"silence": 3600}))).is_err(), "a duration is a text");
+        assert!(decode(with(serde_json::json!({"silence": 3600.5}))).is_err(), "milliseconds are a whole number");
         let fraction = decode(with(serde_json::json!({"silence": "PT1.0000005S"}))).unwrap();
         assert_eq!(fraction.silence, Duration::new(1, 500), "fractions below a microsecond are kept");
     }

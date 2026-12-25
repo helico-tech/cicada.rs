@@ -281,9 +281,15 @@ impl Backoff {
     }
 }
 
-/// The JSON Schema of a duration field: an ISO-8601 or short-form string, or whole milliseconds.
+/// The JSON Schema of a duration field: an ISO-8601 or short-form string, or whole milliseconds, as
+/// [`serde_duration`] reads it.
 pub(crate) fn duration_schema() -> serde_json::Value {
     serde_json::json!({ "anyOf": [{ "type": "string" }, { "type": "integer" }] })
+}
+
+/// [`duration_schema`] of an optional field.
+pub(crate) fn optional_duration_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "anyOf": [{ "type": "string" }, { "type": "integer" }, { "type": "null" }] })
 }
 
 impl schemars::JsonSchema for RetryPolicy {
@@ -353,10 +359,8 @@ mod tests {
         let fixed: RetryPolicy =
             serde_json::from_value(json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT5S"}})).unwrap();
         assert_eq!(fixed.backoff().delay(1), Duration::from_secs(5));
-        // Durations are ISO-8601 only, and an unknown key is refused.
+        // An unknown key is refused.
         for bad in [
-            json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "5s"}}),
-            json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": 250}}),
             json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT5S", "jitter": true}}),
             json!({"maxAttempts": 3, "backoff": {"kind": "fixed", "delay": "PT5S"}, "jitter": true}),
         ] {

@@ -3,7 +3,7 @@ export type Duration = number | `${number}${"ms" | "s" | "m" | "h" | "d"}` | `P$
 
 const MILLIS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
-/** `duration` in ISO-8601, the one form the node reads. */
+/** `duration` in ISO-8601, the one form a node of any version reads. */
 export function isoDuration(duration: Duration): string {
   let millis = duration;
   if (typeof millis === "string") {

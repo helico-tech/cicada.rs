@@ -29,11 +29,11 @@ a policy.
 
 ## Done when
 
-- [ ] A test: each form decodes to the same policy, and it is written back as ISO-8601.
-- [ ] A test over HTTP: a send whose retry has `"initial": "1s"` and one with `1000` are accepted.
-- [ ] A test: `-1`, `1.5`, `"1 week"` and `""` are refused, and the answer names what is accepted.
-- [ ] No contract hash in `docs/reference/contracts/` changes, and the fixtures pass as they are.
-- [ ] `docs/guide/http.md` names the forms where it first shows a duration.
+- [x] A test: each form decodes to the same policy, and it is written back as ISO-8601.
+- [x] A test over HTTP: a send whose retry has `"initial": "1s"` and one with `1000` are accepted.
+- [x] A test: `-1`, `1.5`, `"1 week"` and `""` are refused, and the answer names what is accepted.
+- [x] No contract hash in `docs/reference/contracts/` changes, and the fixtures pass as they are.
+- [x] `docs/guide/http.md` names the forms where it first shows a duration.
 
 ## Check
 

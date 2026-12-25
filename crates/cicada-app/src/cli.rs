@@ -389,7 +389,7 @@ pub struct SendArgs {
     /// The message id (dedup key); a fresh one when absent.
     #[arg(long, value_parser = message_id)]
     pub id: Option<MessageId>,
-    /// Due after this ISO-8601 duration, e.g. PT5S.
+    /// Due after this duration, e.g. 5s or PT5S.
     #[arg(long, value_parser = duration, conflicts_with = "at")]
     pub delay: Option<std::time::Duration>,
     /// Due at this ISO-8601 instant.
@@ -751,6 +751,14 @@ mod tests {
         assert_eq!(given, (Some(seconds(5)), Some(serde_json::json!({"total": 0}))));
         for bad in ["--wait=soon", "--create={"] {
             assert_eq!(parse(&["a/b", bad]).unwrap_err().exit_code(), 2, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_delay_takes_a_unit_or_iso_8601() {
+        for (delay, accepted) in [("5s", true), ("PT5S", true), ("5", false), ("soon", false)] {
+            let args = ["cicada", "send", "a/b", "--type", "T", "--delay", delay];
+            assert_eq!(Cli::try_parse_from(args).is_ok(), accepted, "{delay}");
         }
     }
 

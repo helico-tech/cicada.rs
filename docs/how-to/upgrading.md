@@ -300,6 +300,9 @@ unavailable. The time grows with the number of rows in `outcomes`, so:
 Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
 [bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.
 
+**Durations have [new forms](../guide/http.md#http-api)**, such as `"1s"` and `1000`: send them only when every node runs
+0.41.0, as a 0.40.2 node refuses them, also inside a payload that a new node accepted.
+
 **The door's settings move to a catalog section of their own, `door`.** This breaks every agent catalog with an `llm`
 section. Move three keys, in the change that brings the new nodes; a node of 0.41.0 that finds one of them under `llm`
 does not load the catalog, and its error says where they went:

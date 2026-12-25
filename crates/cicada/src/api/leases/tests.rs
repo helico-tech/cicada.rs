@@ -892,12 +892,21 @@ fn durations_keep_nanoseconds_truncate_below_and_fail_beyond_range() {
     })
     .unwrap();
     assert!(text.contains(r#""ttl":"PT0.000000002S""#), "{text}");
-    let send = json!({"actor": "a/b", "epoch": 1, "messageId": "m", "report": {"kind": "returned",
-        "state": {"kind": "unchanged"}, "effects": {"sends": [{"id": "s", "to": "c/d", "type": "T", "payload": {},
-        "delay": "PT0.000000002S"}]}}});
-    let request: CompleteTurnRequest = decode(send).unwrap();
-    let TurnReport::Returned { effects, .. } = TurnReport::try_from(request.report).unwrap() else { panic!() };
-    assert_eq!(effects.sends[0].delivery, Delivery::After(Duration::from_nanos(2)));
+    // A TTL is what a server writes: ISO-8601 alone.
+    assert!(renewed("30s").is_err());
+    // The delay of a send has the three forms of a request.
+    for (delay, read) in [
+        (json!("PT0.000000002S"), Duration::from_nanos(2)),
+        (json!("5s"), Duration::from_secs(5)),
+        (json!(1500), Duration::from_millis(1_500)),
+    ] {
+        let send = json!({"actor": "a/b", "epoch": 1, "messageId": "m", "report": {"kind": "returned",
+            "state": {"kind": "unchanged"}, "effects": {"sends": [{"id": "s", "to": "c/d", "type": "T", "payload": {},
+            "delay": delay}]}}});
+        let request: CompleteTurnRequest = decode(send).unwrap();
+        let TurnReport::Returned { effects, .. } = TurnReport::try_from(request.report).unwrap() else { panic!() };
+        assert_eq!(effects.sends[0].delivery, Delivery::After(read));
+    }
 }
 
 #[test]

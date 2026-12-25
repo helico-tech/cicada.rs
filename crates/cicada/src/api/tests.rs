@@ -135,9 +135,8 @@ fn send_requests_decode_strictly() {
 fn delays_and_their_errors() {
     let delay = |d: &str| decode(&format!(r#"{{"type": "Add", "delay": {d}}}"#)).map(|r| r.delay.unwrap());
     assert_eq!(delay(r#""PT5S""#).unwrap(), Duration::from_secs(5));
-    // ISO-8601 only: no short form, no milliseconds, not negative.
-    assert!(delay(r#""5s""#).is_err());
-    assert!(delay("1500").is_err());
+    assert_eq!(delay(r#""5s""#).unwrap(), Duration::from_secs(5));
+    assert_eq!(delay("1500").unwrap(), Duration::from_millis(1_500));
     assert!(delay("1.5").is_err());
     assert!(delay(r#""-PT1M""#).unwrap_err().contains("negative"));
     let soon = delay(r#""soon""#).unwrap_err();
