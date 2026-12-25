@@ -397,7 +397,7 @@ Problems seen outside the task at hand that did not become a task.
   start; the tests of `cicada` try again there, those of other crates do not.
 - 2026-12-25, T07. T07. In the TypeScript engine a duration text that is no duration, given to `step.sleep` or as a
   container's `timeout`, refuses the turn, so the run stays as it is instead of ending `failed`; the types catch
-  literals. `isoDuration(\"10m\")` writes `PT600S`, Rust writes `PT10M`; the node reads both.
+  literals. `isoDuration("10m")` writes `PT600S`, Rust writes `PT10M`; the node reads both.
 
 ## Log
 
