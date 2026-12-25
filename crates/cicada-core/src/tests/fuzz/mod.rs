@@ -3,7 +3,7 @@
 //! tests.
 //!
 //! A short run is part of `cargo test`. For a long one, set the number of cases:
-//! `PROPTEST_CASES=100000 cargo test -p cicada --lib tests::fuzz`.
+//! `PROPTEST_CASES=100000 cargo test -p cicada-core --lib tests::fuzz`.
 
 #![allow(dead_code)]
 

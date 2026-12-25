@@ -1,6 +1,6 @@
 ---
 name: cicada
-description: Build, test and operate Rust projects that use Cicada, the durable actor library on a SQL store (crates cicada, cicada-test, cicada-axum, cicada-client, cicada-app, cicada-actors, cicada-otel, cicada-containers, cicada-agents). Use it when a project depends on these crates or on the npm package @helico-tech/cicada (TypeScript), or the user asks to add Cicada, define actor types and messages, write durable flows, run containers or agents in them, call external services from actors, test with TestActors, serve the HTTP API, run workers, or deploy and upgrade nodes. It finds the exact Cicada source the project resolves and routes to that version's guides, examples and code. To work out an actor design with the user step by step before coding, or to review an existing actor design or implementation, use the actor-design skill.
+description: Build, test and operate Rust projects that use Cicada, the durable actor library on a SQL store (the crate cicada, with its parts as features, or a line for each of cicada-test, cicada-axum, cicada-client, cicada-app, cicada-actors, cicada-otel, cicada-containers, cicada-agents). Use it when a project depends on these crates or on the npm package @helico-tech/cicada (TypeScript), or the user asks to add Cicada, define actor types and messages, write durable flows, run containers or agents in them, call external services from actors, test with TestActors, serve the HTTP API, run workers, or deploy and upgrade nodes. It finds the exact Cicada source the project resolves and routes to that version's guides, examples and code. To work out an actor design with the user step by step before coding, or to review an existing actor design or implementation, use the actor-design skill.
 metadata:
   cicada-version: 0.41.0
 ---
@@ -88,13 +88,14 @@ These hold in current Cicada; check the details for the version in hand.
   0087), or calls `App::host_auth()` when its own layer authenticates; `--no-auth` runs it open, for a trusted network
   only: it refuses web pages (ADR 0112) and nothing else. While developing, start the node with `dev`, never in
   production (ADR 0114).
-- Add only the crates and features the task needs.
+- One line, `cicada`, has the other crates as modules behind features, such as `cicada::app` (ADR 0123). A project on a
+  line per crate works too: keep its form unless the user asks to move. Turn on only the features the task needs.
 
 ## 4. Routes
 
 | Task | Read in the source |
 | --- | --- |
-| Choose layers, crates and features; add Cicada | `README.md#layers`, `README.md#quick-start`, `README.md#using-a-release-in-another-project`, `docs/how-to/install.md#choose-the-crates`, `docs/how-to/install.md#authenticate-cargo`, `CHANGELOG.md` |
+| Choose layers and features; add Cicada; move to the one line | `README.md#layers`, `README.md#quick-start`, `README.md#using-a-release-in-another-project`, `docs/how-to/install.md#choose-the-features`, `docs/how-to/upgrading.md#one-line-for-every-crate`, `examples/one-line/src/main.rs`, `docs/how-to/install.md#authenticate-cargo`, `CHANGELOG.md` |
 | Understand example message paths visually | `docs/guide/patterns.md` |
 | Behaviour and guarantees | `docs/architecture.md#guarantees`, `docs/architecture.md#turn-semantics`, `docs/architecture.md#known-limitations`, `docs/guarantees.md` |
 | Actor design: boundaries, keys, state, messages | `docs/guide/design.md#from-problem-to-design`, `docs/guide/design.md#choose-actors-and-identities`, `docs/guide/design.md#design-protocols`, `docs/guide/design.md#coordinate-work-and-time`, `docs/guide/design.md#recover-from-failure`, `docs/guide/design.md#choose-a-pattern`, `docs/guide/design.md#recognize-design-mistakes`, `docs/guide/core.md#define-an-actor-type`, `docs/guide/core.md#design-an-actor`, `docs/guide/core.md#how-deep-a-value-can-be`, `examples/src/sync.rs`, `examples/src/fanout.rs`, `examples/src/registry.rs`, `examples/src/singleton.rs` |
@@ -125,13 +126,13 @@ These hold in current Cicada; check the details for the version in hand.
 
 ## 5. A new integration
 
-Recommend one published stable release for every Cicada crate, with explicit features for the chosen layer and store
-(`docs/how-to/install.md#choose-the-crates` and `README.md#using-a-release-in-another-project` of that release). A tag alone does not prove a release: a release has
-a GitHub Release. Offline, this skill's own version is a candidate, not proof that it is the latest. Keep a user's
-explicit choice of a commit, a fork or a path; do not replace it. Edit manifests and fetch dependencies only as far as
-the user's task asks. A crate added to an existing integration comes from the same source and version as the others;
-the edit changes `Cargo.lock`, so the helper reports `unavailable` until Cargo has updated the lock as part of that
-task.
+Recommend the one line `cicada` at a published stable release, with explicit features for the chosen layers and store
+(`docs/how-to/install.md#choose-the-features` and `README.md#using-a-release-in-another-project` of that release). A tag
+alone does not prove a release: a release has a GitHub Release. Offline, this skill's own version is a candidate, not
+proof that it is the latest. Keep a user's explicit choice of a commit, a fork or a path; do not replace it. Edit
+manifests and fetch dependencies only as far as the user's task asks. A crate added to an existing integration comes
+from the same source and version as the others; the edit changes `Cargo.lock`, so the helper reports `unavailable` until
+Cargo has updated the lock as part of that task.
 
 ## 6. Verify
 

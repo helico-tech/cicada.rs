@@ -1,15 +1,15 @@
 //! Example 9 — supervision and dead letters.
 //!
 //! A failed message is terminal and never blocks its mailbox. Two ready-made actors of `cicada-actors` act on it: the
-//! [`DeadLetters`](cicada_actors::DeadLetters) actor, told of every failure by a watch on `*`, keeps the failed message,
-//! and an operator redrives or discards it with a message; a [`Supervisor`](cicada_actors::Supervisor) restarts its
+//! [`DeadLetters`](cicada::actors::DeadLetters) actor, told of every failure by a watch on `*`, keeps the failed message,
+//! and an operator redrives or discards it with a message; a [`Supervisor`](cicada::actors::Supervisor) restarts its
 //! child when the child fails through a fault of its own. This mailer fails while its mail server is down: its
 //! supervisor restarts it, and once the server is back its dead letters are redriven (see `tests/supervision.rs`). A
 //! restart empties the mailbox of the child and gives it the state of its entry again. In a service:
 //!
 //! ```no_run
 //! # use cicada::{ActorRef, ActorSystem, WatchTarget};
-//! # use cicada_actors::{
+//! # use cicada::actors::{
 //! #     Child, DeadLetters, DeadLettersActor, DeadLettersState, Supervisor, SupervisorActor, SupervisorMsg,
 //! #     SupervisorState,
 //! # };

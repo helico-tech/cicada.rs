@@ -2335,8 +2335,8 @@ impl ActorSystem {
 
     /// Sends `msg` to `to`, due now; the compiler checks that `to` accepts it.
     ///
-    /// A refusal is an error whose text names the actor, and what to do where there is a cure, so `?` is enough. An actor that does not exist
-    /// is [`ActorApiError::NoSuchInstance`], unless its type has a first state
+    /// A refusal is an error whose text names the actor, and what to do where there is a cure, so `?` is enough. An actor
+    /// that does not exist is [`ActorApiError::NoSuchInstance`], unless its type has a first state
     /// ([`Actor::create_on_send`](crate::Actor::create_on_send)): then the message creates it. A type that no node has
     /// registered is [`ActorApiError::NoSuchType`], and a message that the registered type does not take is
     /// [`ActorApiError::Invalid`]. [`Self::send_message`] is the call with a variant for each refusal.

@@ -1,6 +1,6 @@
 //! Helpers shared by the example tests.
 
-use cicada_test::TestActors;
+use cicada::test::TestActors;
 
 /// The instance addresses starting with `prefix` (`GET /actors?prefix=`).
 pub async fn list(test: &TestActors, prefix: &str) -> Vec<String> {

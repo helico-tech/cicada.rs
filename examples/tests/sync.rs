@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::test::TestActors;
 use cicada_examples::sync::{Page, Reports, ReportsActor, ReportsState, Sync, SyncActor, SyncApi, SyncMsg, SyncState};
-use cicada_test::TestActors;
 
 /// A fake external API: three pages of 10, 10 and 5 items.
 #[derive(Clone, Default)]

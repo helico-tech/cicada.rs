@@ -1534,7 +1534,7 @@ Global options:
 ```text
 Start a flow run; one that exists goes on as it is, and the input is not used.
 
-This and the other commands of flow runs need a server with the flow routes: its app calls `App::routes(cicada_actors::flow_routes)`.
+This and the other commands of flow runs need a server with the flow routes: its app calls `App::routes(cicada::actors::flow_routes)`.
 
 Usage: cicada run [OPTIONS] <RUN>
 

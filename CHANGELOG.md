@@ -11,6 +11,13 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada` — One dependency line. `cicada` has every other crate as a module behind a feature:
+  `cicada = { git = "…", tag = "v0.41.0", features = ["app", "sqlite", "actors", "docker"] }` gives `cicada::app::App`,
+  `cicada::actors::Flow` and `cicada::containers::Run`. The features are `app`, `tui`, `actors`, `containers`, `docker`,
+  `objects`, `objects-aws`, `objects-azure`, `agents`, `client`, `axum`, `otel` and `test`; each turns on what it needs.
+  `cicada::serde` and `cicada::schemars` are the versions Cicada uses. A line per crate keeps working
+  ([choose the features](docs/how-to/install.md#choose-the-features),
+  [move to it](docs/how-to/upgrading.md#one-line-for-every-crate), [ADR 0123](docs/adr/0123-one-dependency-line.md)).
 - `typescript/` — A quickstart for the TypeScript package, `typescript/examples/quickstart`: one actor and one flow with a
   step, a sleep, a signal and a container, a worker and a script, which run against `cicada-server dev` in three
   commands. [The TypeScript guide](docs/guide/typescript.md) is now one page from install and a first node to tests
@@ -234,6 +241,11 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada` — The core is the crate `cicada-core`, which `cicada` re-exports. Code and dependency lines stay
+  as they are. No compiler tells you of these two: a log filter on a module of the core, such as
+  `cicada::runtime=debug`, becomes `cicada_core::runtime=debug`, while `cicada=debug`, `cicada::turns` and the targets
+  of the other crates, such as `cicada_actors::flow`, stay; and a `[patch]` of `cicada` must patch `cicada-core` too
+  ([upgrading](docs/how-to/upgrading.md#one-line-for-every-crate)).
 - **BREAKING** `cicada` — A send that is refused is an error: `system.send(&counter, msg).await?` stops when the actor
   does not exist, and says which one and what to do. It used to give `Ok(SendResult::NoSuchInstance)`, so the line looked
   finished and did nothing. `ActorSystem::send`, `send_with` and `send_to` return a `SendReceipt`, `create`,
@@ -391,6 +403,8 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `cicada-server` — A token in `CICADA_OPERATOR_TOKEN` or `CICADA_WORKER_TOKEN` that is not ASCII stops the start, with
+  an error that names the variable. The server started with it, and then answered every request that had it with a 401.
 - `typescript/` — A flow run that fails on a step that has no entry in its journal, such as a container step with an id
   that is too long, after the code caught a failed step, keeps that failed step as its `failedStep`, as the Rust engine
   does. A `retry` goes back to it.

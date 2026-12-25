@@ -311,6 +311,60 @@ another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-n
 
 ## Upgrade to 0.41.0
 
+### One line for every crate
+
+The core is now the crate `cicada-core`, and `cicada` holds it with every other crate behind a feature ([ADR
+0123](../adr/0123-one-dependency-line.md)). Your lines keep working and your code compiles as it is. **Two things
+change that no compiler tells you:**
+
+- **Log targets.** The modules of the core log as `cicada_core::…`. A filter on one of them, such as
+  `RUST_LOG=info,cicada::runtime=debug`, matches nothing any more: write `cicada_core::runtime=debug`. `cicada=debug`
+  still matches all of Cicada, and the turn log keeps its target `cicada::turns`. Only the core's targets changed: the
+  other crates keep theirs, such as `cicada_app` and `cicada_actors::flow`, also when you use the one line.
+  `cicada::actors` is a path in code and never a target, so a filter on it matches nothing.
+- **`[patch]`.** A patch of `cicada` alone, such as to your fork, no longer replaces the core: the other crates use
+  `cicada-core` directly. Patch `cicada-core` too, and every other Cicada crate you use.
+
+You can move to the one line at any time:
+
+1. Put the features of your crates on the line of `cicada`, and remove the lines of the other crates:
+
+   | Line you remove | Feature of `cicada` |
+   | --- | --- |
+   | `cicada-app` | `app`, and `tui` for its `tui`; the store features stay on `cicada` |
+   | `cicada-actors` | `actors`; its `http` comes with `app` or `axum` |
+   | `cicada-containers` | `containers`; `docker`, `objects`, `objects-aws` and `objects-azure` keep their names |
+   | `cicada-agents`, `cicada-client`, `cicada-axum`, `cicada-otel` | `agents`, `client`, `axum`, `otel` |
+   | `cicada-test`, and the feature `testing` of `cicada-containers` | `test`, on a line in dev-dependencies |
+
+2. In your code, write `cicada::app::` for `cicada_app::`, and the same for each other crate. This command does it in
+   every Rust file under the current folder. It leaves strings alone, as a log filter such as
+   `"info,cicada_actors::flow=debug"` must stay as it is:
+
+   ```sh
+   grep -rlE --null --include='*.rs' --exclude-dir=target 'cicada_(app|actors|containers|agents|client|axum|otel|test)::' . |
+     xargs -0 perl -0777 -pi -e '
+       s/(r(#*)".*?"\2|"(?:\\.|[^"\\])*"|\x27\\?"\x27)|\bcicada_(app|actors|containers|agents|client|axum|otel|test)(?=::)/$1 \/\/ "cicada::$3"/gse'
+   ```
+
+3. Build, and change by hand what the compiler still names. The command leaves a crate's name without `::` after it:
+   write `use cicada::app;` for `use cicada_app;`, `use cicada::client as api;` for `use cicada_client as api;`, and
+   remove `extern crate cicada_app;`. It also leaves a path in a string, such as `#[serde(with = "cicada_client::…")]`.
+4. Check your log filters, which no compiler checks. This lists the strings in your code that name `cicada::`:
+
+   ```sh
+   grep -rnE --include='*.rs' --exclude-dir=target '"[^"]*cicada::' .
+   ```
+
+   In a filter, only `cicada::turns` is right. Write `cicada_core::…` for a module of the core, and `cicada_actors::…`
+   for `cicada::actors::…`: the command can take a filter for code after a comment with a single `"`. Look at `RUST_LOG`
+   in your deployment files too.
+5. Remove `serde` and `schemars` if you use only the [macros](../guide/core.md#define-an-actor-type).
+
+[Choose the features](install.md#choose-the-features) has the whole table.
+
+### The other changes of 0.41.0
+
 **Migrations 15 to 18 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
 against the migrated schema. Migration 15 adds the column `outcomes.retried_by` and marks the failed and cancelled
 messages whose copy the store still holds. Migration 16 adds an index on `outcomes` for the listing of one actor's
@@ -482,7 +536,7 @@ ends). Before, every ended container stayed until `Remove`. To keep that, add on
 # Ok::<(), Box<dyn std::error::Error>>(())
 -->
 ```rust
-use cicada_containers::ContainerSettings;
+use cicada::containers::ContainerSettings;
 
 let mut settings = ContainerSettings::new("ci-")?;
 settings.remove_on_end = false;

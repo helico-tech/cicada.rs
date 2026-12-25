@@ -38,7 +38,7 @@ async fn authenticated(req: Request, next: Next) -> Response {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_without_database_access_runs_the_singleton_over_http() {
     let server = ActorSystem::builder(Store::memory()).build();
-    let app = Router::new().nest("/internal", cicada_axum::actor_api(server.clone())).layer(from_fn(authenticated));
+    let app = Router::new().nest("/internal", cicada::axum::actor_api(server.clone())).layer(from_fn(authenticated));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/internal", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

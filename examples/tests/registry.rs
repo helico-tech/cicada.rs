@@ -4,10 +4,10 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cicada::test::TestActors;
 use cicada_examples::registry::{
     Device, DeviceActor, DeviceRegistry, DeviceRegistryActor, DeviceState, RegistryMsg, RegistryState,
 };
-use cicada_test::TestActors;
 
 async fn harness() -> TestActors {
     TestActors::builder().with(|node| node.host(DeviceRegistryActor).host(DeviceActor)).build().await.unwrap()

@@ -502,27 +502,15 @@ dependencies = [
 name = "cicada"
 version = "0.41.0"
 dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "cicada",
- "cicada-macros",
- "futures",
- "libsqlite3-sys",
- "proptest",
- "schemars",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "whoami",
+ "cicada-actors",
+ "cicada-agents",
+ "cicada-app",
+ "cicada-axum",
+ "cicada-client",
+ "cicada-containers",
+ "cicada-core",
+ "cicada-otel",
+ "cicada-test",
 ]
 
 [[package]]
@@ -533,8 +521,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "cicada",
  "cicada-axum",
+ "cicada-core",
  "cicada-test",
  "futures",
  "schemars",
@@ -556,9 +544,9 @@ version = "0.41.0"
 dependencies = [
  "async-trait",
  "axum",
- "cicada",
  "cicada-actors",
  "cicada-containers",
+ "cicada-core",
  "cicada-sandbox",
  "cicada-test",
  "futures",
@@ -588,11 +576,11 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
- "cicada",
  "cicada-actors",
  "cicada-app",
  "cicada-axum",
  "cicada-client",
+ "cicada-core",
  "cicada-test",
  "clap",
  "crossterm",
@@ -625,7 +613,7 @@ dependencies = [
  "aide",
  "async-trait",
  "axum",
- "cicada",
+ "cicada-core",
  "cicada-test",
  "futures",
  "jsonschema",
@@ -644,9 +632,9 @@ version = "0.41.0"
 dependencies = [
  "async-trait",
  "axum",
- "cicada",
  "cicada-actors",
  "cicada-axum",
+ "cicada-core",
  "cicada-test",
  "futures",
  "futures-core",
@@ -669,8 +657,8 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
- "cicada",
  "cicada-app",
+ "cicada-core",
  "clap",
  "reqwest",
  "schemars",
@@ -687,10 +675,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bollard",
- "cicada",
  "cicada-actors",
  "cicada-axum",
  "cicada-containers",
+ "cicada-core",
  "cicada-test",
  "futures",
  "futures-core",
@@ -710,6 +698,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "cicada-core"
+version = "0.41.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "cicada",
+ "cicada-macros",
+ "futures",
+ "libsqlite3-sys",
+ "proptest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "whoami",
+]
+
+[[package]]
+name = "cicada-crate-per-line"
+version = "0.41.0"
+dependencies = [
+ "cicada",
+ "cicada-actors",
+ "cicada-app",
+ "cicada-containers",
+ "cicada-test",
+ "schemars",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "cicada-e2e"
 version = "0.41.0"
 dependencies = [
@@ -717,11 +746,11 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
- "cicada",
  "cicada-actors",
  "cicada-agents",
  "cicada-client",
  "cicada-containers",
+ "cicada-core",
  "cicada-examples",
  "cicada-sample-service",
  "futures",
@@ -743,14 +772,6 @@ dependencies = [
  "async-trait",
  "axum",
  "cicada",
- "cicada-actors",
- "cicada-agents",
- "cicada-app",
- "cicada-axum",
- "cicada-client",
- "cicada-containers",
- "cicada-otel",
- "cicada-test",
  "clap",
  "futures",
  "reqwest",
@@ -770,7 +791,7 @@ dependencies = [
 name = "cicada-macros"
 version = "0.41.0"
 dependencies = [
- "cicada",
+ "cicada-core",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -778,11 +799,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "cicada-otel"
+name = "cicada-one-line"
 version = "0.41.0"
 dependencies = [
  "cicada",
+ "tokio",
+]
+
+[[package]]
+name = "cicada-otel"
+version = "0.41.0"
+dependencies = [
  "cicada-actors",
+ "cicada-core",
  "cicada-test",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -799,11 +828,11 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
- "cicada",
  "cicada-actors",
  "cicada-app",
  "cicada-axum",
  "cicada-client",
+ "cicada-core",
  "cicada-examples",
  "cicada-otel",
  "cicada-test",
@@ -855,12 +884,12 @@ version = "0.41.0"
 dependencies = [
  "anyhow",
  "axum",
- "cicada",
  "cicada-actors",
  "cicada-app",
  "cicada-client",
  "cicada-conformance",
  "cicada-containers",
+ "cicada-core",
  "reqwest",
  "serde_json",
  "sha2 0.11.1",
@@ -876,7 +905,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "cicada",
+ "cicada-core",
  "futures",
  "schemars",
  "serde",

@@ -9,10 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-cicada.workspace = true
-cicada-actors = { workspace = true, features = ["http"] }
-# Example 15 runs a worker over HTTP.
-cicada-client.workspace = true
+# As a project outside this repository has it: one line, with features for the parts. The crate itself, not the core,
+# which is what `cicada` names in the workspace's own crates. Example 15 runs a worker over HTTP.
+cicada = { path = "../crates/cicada", default-features = false, features = ["actors", "client"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,25 +26,24 @@ tokio-util.workspace = true
 [dev-dependencies]
 # The code blocks of the README, the guides and the operations guide run as doctests of this crate (src/lib.rs).
 anyhow.workspace = true
-# The README, the guides and the operations guide open both stores; the README and the core guide use the macros.
-cicada = { workspace = true, features = ["macros", "sqlite", "postgres"] }
-async-trait.workspace = true
-cicada-app = { workspace = true, features = ["sqlite", "postgres"] }
-cicada-axum.workspace = true
-# The app guide's host command parses its arguments with a clap::Args type.
-clap.workspace = true
-# The guide of the container runtime builds jobs on the fake, connects to Docker and builds S3 and Azure object stores
+# They use the macros, open both stores and build jobs on the fake runtime, on Docker and with S3 and Azure stores
 # (no_run blocks).
-cicada-containers = { path = "../crates/cicada-containers", features = [
-    "testing",
+cicada = { path = "../crates/cicada", features = [
+    "agents",
+    "app",
+    "axum",
     "docker",
+    "macros",
     "objects-aws",
     "objects-azure",
+    "otel",
+    "postgres",
+    "sqlite",
+    "test",
 ] }
-# The guide of agent runs checks a spec with the catalog, hosts the runs and tests one on the fake runtime.
-cicada-agents = { path = "../crates/cicada-agents" }
-cicada-otel.workspace = true
-cicada-test.workspace = true
+async-trait.workspace = true
+# The app guide's host command parses its arguments with a clap::Args type.
+clap.workspace = true
 # tests/docs.rs writes small trees of Markdown files.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

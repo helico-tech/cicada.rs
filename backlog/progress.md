@@ -647,3 +647,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, T10. a TypeScript quickstart that runs from the packed package, a guide that works from top to bottom
   with its limits in one place, and routes to both from the skill; a flow that fails outside a step names its failed
   step as Rust does. Two review rounds; its E2E class passed (5 of 5) before landing.
+- 2026-12-25, K05. one dependency line: `cicada` with features holds every crate, the core is `cicada-core`, and old
+  lines keep working. The log targets of the core changed (`cicada_core::…`). Two review rounds; all tests passed with
+  PostgreSQL after the rebase.

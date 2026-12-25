@@ -1,0 +1,53 @@
+[package]
+name = "cicada-core"
+description = "The core of Cicada, durable actors on a shared SQL store: addressing, definition API, runtime and the SQLite and PostgreSQL stores."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["macros"]
+# The attributes `actor_ref`, `message` and `state` (ADR 0120).
+macros = ["dep:cicada-macros"]
+# No store is on by default: a host names the store it uses and builds only that driver. PostgreSQL comes with TLS:
+# rustls on aws-lc-rs, the crypto provider of the HTTP client, trusting the built-in list of public CAs.
+sqlite = ["dep:sqlx", "sqlx/sqlite", "dep:libsqlite3-sys"]
+postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-aws-lc-rs"]
+# The in-memory store, the test clocks and `TestActors`; turned on by `cicada-test`.
+testing = []
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+cicada-macros = { workspace = true, optional = true }
+futures.workspace = true
+chrono.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# Not used directly: its floor keeps the SQLite of sqlx at a version without RUSTSEC-2026-0459 (one per build).
+libsqlite3-sys = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+whoami.workspace = true
+
+[dev-dependencies]
+# The crate itself with every feature, so that its unit tests and its tests in `tests/` run on every store.
+# The tests and the doctests name the core as its users do. A package cannot depend on itself under another name.
+cicada = { path = "../cicada", features = ["sqlite", "postgres", "testing"] }
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# The recorder of the spans around a handler's events (`tests/runtime/common.rs`).
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 # Ready-made actors: choose a pattern
 
-Host these types from `cicada-actors`, create their instances, then send their public messages.
+Host these types from `cicada::actors` (feature `actors`), create their instances, then send their public messages.
 They use ordinary actor guarantees, watches and control effects from the [core](core.md).
 
 | Need | Actor / type | Complete example |
@@ -20,7 +20,7 @@ They use ordinary actor guarantees, watches and control effects from the [core](
 | Run a durable multi-step job | `FlowActor<F>` / host-chosen name | [flow_onboarding](../../examples/src/flow_onboarding.rs) |
 | List the runs of flows, failed ones too (a projection) | `FlowRuns` / `cicada.flow-runs` | [flow_runs](../../examples/src/flow_runs.rs) |
 | Start flows from a publication | `EventActor` / `cicada.event` | [flow_events](../../examples/src/flow_events.rs) |
-| Answer an agent's tool call with an actor (in `cicada-agents`) | `ToolInboxActor` / `cicada.tool-inbox` | [an actor as a tool](agents.md#an-actor-as-a-tool) |
+| Answer an agent's tool call with an actor (in `cicada::agents`) | `ToolInboxActor` / `cicada.tool-inbox` | [an actor as a tool](agents.md#an-actor-as-a-tool) |
 
 ## Shared conventions
 
@@ -143,7 +143,7 @@ what exists, so call it at every start. This is the complete setup for a handler
 -->
 ```rust,no_run
 use cicada::ActorSystem;
-use cicada_actors::{DeadLetters, DeadLettersActor};
+use cicada::actors::{DeadLetters, DeadLettersActor};
 
 let system = ActorSystem::builder(store).host(DeadLettersActor::with_capacity(1_000)?).build();
 system.start().await?;
@@ -275,7 +275,7 @@ A retry/redrive of the old tick does not repair it. Never target the schedulerâ€
 -->
 ```rust
 use cicada::time::Timestamp;
-use cicada_actors::Schedule;
+use cicada::actors::Schedule;
 
 let now: Timestamp = "2026-10-02T10:15:30Z".parse()?;
 assert_eq!(Schedule::every(3600)?.next(now), "2026-10-02T11:00:00Z".parse::<Timestamp>()?);
@@ -406,7 +406,7 @@ monitor. This host uses that setup; the example pager records at most 100 lines 
 -->
 ```rust,no_run
 use cicada::ActorSystem;
-use cicada_actors::{NodeDownMonitorActor, TopicActor};
+use cicada::actors::{NodeDownMonitorActor, TopicActor};
 use cicada_examples::node_down::{PagerActor, start};
 
 let reader = ActorSystem::builder(store.clone()).build(); // never start this reader
@@ -441,7 +441,7 @@ while kept; a newer heartbeat or a different `startedAt` alerts again once dead,
 between. A successful check forgets absent and alive rows silently, with no recovery message. Deleting and recreating
 the monitor resets this history.
 
-Receivers declare `NodeDown(cicada_actors::NodeDown)` in a `#[serde(tag = "type")]` message family. The wire payload
+Receivers declare `NodeDown(cicada::actors::NodeDown)` in a `#[serde(tag = "type")]` message family. The wire payload
 contains `node`, `startedAt`, `lastSeen`, `detectedAt` and optional `hostname`, `cicadaVersion`, `label`.
 `detectedAt` is the time of the sample that alerted, not the time of death. Topic chooses subscribers when it handles
 `Publish` and checks membership again at `Deliver`. Successful publication proves neither receiver handling nor that
@@ -506,7 +506,7 @@ pool, so the resource you guard can refuse work under an older number ([ADR 0058
 # }
 -->
 ```rust
-use cicada_actors::{PermitNotice, PermitNoticeKind, Permits, PermitsMsg};
+use cicada::actors::{PermitNotice, PermitNoticeKind, Permits, PermitsMsg};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
@@ -556,7 +556,7 @@ draws one. Give the permit back with `step.release(id)` in the code that took it
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{PermitNoticeKind, Permits, Step};
+# use cicada::actors::{PermitNoticeKind, Permits, Step};
 # async fn work(_task: String, _key: String) -> Result<(), std::io::Error> { Ok(()) }
 # async fn hold(step: &mut Step, task: String) -> HandlerResult {
 @@6
@@ -579,7 +579,7 @@ the grant crossed the cancel, and then it releases:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Cleanup, Flow, Step};
+# use cicada::actors::{Cleanup, Flow, Step};
 # struct Agent;
 # impl Flow for Agent {
 #     const TYPE: &'static str = "agent";
@@ -689,7 +689,7 @@ silence:
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_test::TestActors;
+# use cicada::test::TestActors;
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize)]
 # struct Ops;
@@ -716,7 +716,7 @@ silence:
 # }
 -->
 ```rust
-use cicada_actors::{
+use cicada::actors::{
     Placement, PlacementActor, PlacementAnswer, PlacementAnswerKind, PlacementMsg, PlacementNotice, PlacementNoticeKind,
     PlacementState,
 };
@@ -814,9 +814,9 @@ when it does not, and the node then goes silent at the pool by itself. Here Dock
 use std::sync::Arc;
 
 use cicada::runtime::NodeConfig;
-use cicada_actors::{Capacity, MemberSettings, NodeIdentity, Placement, PlacementMember};
-use cicada_app::App;
-use cicada_containers::{ContainerRuntime, DockerRuntime};
+use cicada::actors::{Capacity, MemberSettings, NodeIdentity, Placement, PlacementMember};
+use cicada::app::App;
+use cicada::containers::{ContainerRuntime, DockerRuntime};
 
 fn app() -> Result<App, Box<dyn std::error::Error>> {
     let id = NodeIdentity::load_or_create("/var/lib/factory/placement")?;
@@ -932,7 +932,7 @@ so its cleanup runs:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Placement, PlacementAnswerKind, Step};
+# use cicada::actors::{Placement, PlacementAnswerKind, Step};
 # async fn place(step: &mut Step) -> HandlerResult {
 @@4
 # let _ = node;
@@ -1073,7 +1073,7 @@ in one turn, so a run never exists without its start:
 <!-- doctest
 # use cicada::prelude::*;
 # use serde::{Deserialize, Serialize};
-# use cicada_actors::{JobGraphEnd, JobStart};
+# use cicada::actors::{JobGraphEnd, JobStart};
 # #[derive(Debug, Clone, Serialize, Deserialize)]
 # struct Builder { id: String }
 # impl ActorRef for Builder { const TYPE: &'static str = "builder"; type Message = BuilderMsg; }
@@ -1097,7 +1097,7 @@ in one turn, so a run never exists without its start:
 # }
 -->
 ```rust
-use cicada_actors::{Job, JobGraph, JobGraphMsg, JobGraphState};
+use cicada::actors::{Job, JobGraph, JobGraphMsg, JobGraphState};
 use serde_json::json;
 
 let ci = turn.self_ref().clone();
@@ -1130,7 +1130,7 @@ one graph can mix types. The worker answers the run with `JobGraphMsg::succeeded
 <!-- doctest
 # use cicada::prelude::*;
 # use serde::{Deserialize, Serialize};
-# use cicada_actors::JobStart;
+# use cicada::actors::JobStart;
 # #[derive(Debug, Clone, Serialize, Deserialize)]
 # struct Builder { id: String }
 # impl ActorRef for Builder { const TYPE: &'static str = "builder"; type Message = BuilderMsg; }
@@ -1149,7 +1149,7 @@ one graph can mix types. The worker answers the run with `JobGraphMsg::succeeded
 # }
 -->
 ```rust
-use cicada_actors::{JobGraph, JobGraphMsg};
+use cicada::actors::{JobGraph, JobGraphMsg};
 
 let result = JobGraphMsg::succeeded(&start, serde_json::json!({"artifact": "app.tar"}))?;
 turn.send(&JobGraph::named(start.run.clone()), result)?;
@@ -1269,7 +1269,7 @@ The central part of [flow_onboarding.rs](../../examples/src/flow_onboarding.rs) 
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # use std::time::Duration;
 # use cicada_examples::steps::OnboardingServices;
 # async fn run<S: OnboardingServices>(step: &mut Step, services: &S, email: &str) -> HandlerResult {
@@ -1293,7 +1293,7 @@ checked and decoded:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # use serde::{Deserialize, Serialize};
 # #[derive(Serialize, Deserialize)]
 # struct Workspace { id: String }
@@ -1327,7 +1327,7 @@ a log line with it to write the line once per run. In a real flow the line is a 
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # async fn head_of(_repo: String) -> Result<String, std::io::Error> { Ok("abc123".to_owned()) }
 # async fn run(step: &mut Step, repo: String) -> HandlerResult {
 @@7
@@ -1377,7 +1377,7 @@ API.
 A flow has `const VERSION: u32` (default 1), its type's [version](core.md#change-a-type): raise it when
 `Input` or `Output` changes, so a node with the new code takes the type over
 ([ADR 0100](../adr/0100-a-version-per-type.md)). Cicada's own part of the contract, the messages and the journal in
-the state, has its own number, `cicada_actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
+the state, has its own number, `cicada::actors::flow::FLOW_VERSION`, the type's base version. Cicada raises it when
 that part changes; a host never does. Each raise changes every flow's hash once, and its contract
 replaces the registration in a rolling upgrade, without a change of the host's `VERSION`. Record flow snapshots again
 after such an upgrade: they show `FLOW_VERSION` as `"baseVersion"`, now 3. The test flow `RaisedSignUpFlow` in
@@ -1394,7 +1394,7 @@ entry, killed turns and panics fail the turn: fix the cause and send a public Co
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, Step};
+# use cicada::actors::{Flow, Step};
 # struct Onboarding;
 # impl Flow for Onboarding {
 #     const TYPE: &'static str = "onboarding";
@@ -1410,8 +1410,8 @@ entry, killed turns and panics fail the turn: fix the cause and send a public Co
 use std::time::Duration;
 
 use cicada::ActorApiError;
-use cicada_actors::{FlowOutcome, FlowRun};
-use cicada_client::ActorClient;
+use cicada::actors::{FlowOutcome, FlowRun};
+use cicada::client::ActorClient;
 
 let client = ActorClient::new("http://localhost:8080");
 let run = FlowRun::<Onboarding>::named("user-42").start(&client, "ann@example.test".to_owned()).await?;
@@ -1467,7 +1467,7 @@ another language uses [the routes](http.md#flow-runs-over-http) themselves.
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, Step};
+# use cicada::actors::{Flow, Step};
 # struct Welcome;
 # impl Flow for Welcome {
 #     const TYPE: &'static str = "welcome";
@@ -1484,8 +1484,8 @@ another language uses [the routes](http.md#flow-runs-over-http) themselves.
 # }
 -->
 ```rust
-use cicada_actors::{FlowActor, FlowOutcome, FlowRun};
-use cicada_test::TestActors;
+use cicada::actors::{FlowActor, FlowOutcome, FlowRun};
+use cicada::test::TestActors;
 
 let test = TestActors::builder().with(|node| node.host(FlowActor::new(Welcome))).build().await?;
 let run = FlowRun::<Welcome>::named("u1").start(test.system(), "ann".to_owned()).await?;
@@ -1506,7 +1506,7 @@ flow goes on:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # async fn charge(_order: &str, _key: &str) -> Result<String, HandlerError> { Ok("receipt-1".to_owned()) }
 # async fn ship(_receipt: &str, _key: &str) -> HandlerResult { Ok(()) }
 # async fn notify(_why: &str, _key: &str) -> HandlerResult { Ok(()) }
@@ -1538,7 +1538,7 @@ of your own:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # async fn charge(_order: &str, _key: &str) -> Result<String, std::io::Error> { Ok("receipt-1".to_owned()) }
 # async fn run(step: &mut Step, order: String) -> HandlerResult {
 # let order = order.as_str();
@@ -1567,7 +1567,7 @@ own with `run_with`:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Step, StepOptions};
+# use cicada::actors::{Step, StepOptions};
 # use std::time::Duration;
 # async fn notify(_key: String) -> Result<(), std::io::Error> { Ok(()) }
 # async fn run(step: &mut Step) -> HandlerResult {
@@ -1602,7 +1602,7 @@ list. `step.both(id, first, second)` does it for two calls of different types:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # async fn fetch(_url: String, _key: String) -> Result<String, HandlerError> { Ok("page".to_owned()) }
 # async fn load_user(_id: u32, _key: String) -> Result<String, HandlerError> { Ok("Ann".to_owned()) }
 # async fn count_orders(_id: u32, _key: String) -> Result<usize, HandlerError> { Ok(2) }
@@ -1674,7 +1674,7 @@ the run and let a person look:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # use serde::{Deserialize, Serialize};
 # async fn find_note(_marker: &str) -> Result<Option<String>, HandlerError> { Ok(None) }
 # async fn create_note(_marker: &str) -> Result<String, HandlerError> { Ok("note-1".to_owned()) }
@@ -1749,7 +1749,7 @@ This sends a report using the types from [sync.rs](../../examples/src/sync.rs):
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::{Step, Target};
+# use cicada::actors::{Step, Target};
 # use cicada_examples::sync::{Reports, ReportsMsg, ReportsState};
 # async fn report(step: &mut Step) -> HandlerResult {
 @@6
@@ -1776,7 +1776,7 @@ its children there, as in the rustdoc of `Target::pinned_to`:
 <!-- doctest
 # use cicada::prelude::*;
 # use cicada::store::NodeId;
-# use cicada_actors::{Step, Target};
+# use cicada::actors::{Step, Target};
 # use serde::{Deserialize, Serialize};
 # #[derive(Clone, Serialize, Deserialize)]
 # struct Job(String);
@@ -1834,7 +1834,7 @@ deadline, from [flow_approval.rs](../../examples/src/flow_approval.rs):
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::{Step, Target, Waited};
+# use cicada::actors::{Step, Target, Waited};
 # use cicada_examples::flow_approval::{Approvals, ApprovalsMsg, ApprovalsState, DECISION_TIMEOUT, Decision, PurchaseInput};
 # async fn ask(step: &mut Step, input: PurchaseInput) -> HandlerResult {
 # let approvals = Approvals { team: input.team.clone() };
@@ -1900,7 +1900,7 @@ reply from that message's turn:
 @@33
 -->
 ```rust
-use cicada_actors::ReplyRoute;
+use cicada::actors::ReplyRoute;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
@@ -1983,23 +1983,23 @@ This purchase waits for an approval, for at most a week:
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_test::TestActors;
+# use cicada::test::TestActors;
 # async fn place_order(item: String, _key: String) -> Result<String, HandlerError> { Ok(format!("ordered {item}")) }
 @@24
 #
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let test = TestActors::builder().with(|node| node.host(cicada_actors::FlowActor::new(Purchase))).build().await?;
-# let run = cicada_actors::FlowRun::<Purchase>::named("p1").start(test.system(), "a chair".into()).await?;
+# let test = TestActors::builder().with(|node| node.host(cicada::actors::FlowActor::new(Purchase))).build().await?;
+# let run = cicada::actors::FlowRun::<Purchase>::named("p1").start(test.system(), "a chair".into()).await?;
 # test.run_until_idle().await;
 # run.signal("approval", &Approval { ok: true, by: "ann".into() }).await?;
 # test.run_until_idle().await;
 # let outcome = run.result(Duration::from_secs(1)).await?;
-# assert!(matches!(outcome, cicada_actors::FlowOutcome::FlowDone { output, .. } if output == "ordered a chair"));
+# assert!(matches!(outcome, cicada::actors::FlowOutcome::FlowDone { output, .. } if output == "ordered a chair"));
 # Ok(()) }
 -->
 ```rust
-use cicada_actors::{Flow, Step, Waited};
+use cicada::actors::{Flow, Step, Waited};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -2028,8 +2028,8 @@ impl Flow for Purchase {
 Whoever knows the run's key answers it, with a node or an `ActorClient`:
 
 <!-- doctest
-# use cicada_actors::{Flow, FlowRun, Step};
-# use cicada_client::ActorClient;
+# use cicada::actors::{Flow, FlowRun, Step};
+# use cicada::client::ActorClient;
 # struct Purchase;
 # impl Flow for Purchase {
 #     const TYPE: &'static str = "purchase";
@@ -2112,7 +2112,7 @@ The sign-off in [flow_approval.rs](../../examples/src/flow_approval.rs) asks eve
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::{Step, Target, Waited};
+# use cicada::actors::{Step, Target, Waited};
 # use cicada_examples::flow_approval::{Approvals, ApprovalsMsg, ApprovalsState, DECISION_TIMEOUT, Decision, SignOffInput};
 # async fn sign_off(step: &mut Step, input: SignOffInput) -> HandlerResult {
 # let empty = ApprovalsState::default();
@@ -2137,7 +2137,7 @@ apply. The same example's quote buys from the first supplier to offer:
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::{Request, Step};
+# use cicada::actors::{Request, Step};
 # use cicada_examples::flow_approval::{Offer, QuoteInput};
 # async fn first(step: &mut Step, input: QuoteInput, quotes: Vec<Request<Offer>>) -> HandlerResult {
 @@2
@@ -2188,7 +2188,7 @@ and record its output:
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, FlowRun, Step};
+# use cicada::actors::{Flow, FlowRun, Step};
 # use serde::{Deserialize, Serialize};
 # struct Verify;
 # impl Flow for Verify {
@@ -2292,8 +2292,8 @@ failed. This run called `reserve` and `charge`, and failed at `ship`:
 # use std::sync::atomic::{AtomicBool, Ordering};
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
-# use cicada_test::TestActors;
+# use cicada::actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step};
+# use cicada::test::TestActors;
 # static FIXED: AtomicBool = AtomicBool::new(false);
 # static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 # struct Order;
@@ -2403,8 +2403,8 @@ only. This order called `charge` and started `ship/o1`, which called `pack` and 
 # use std::sync::atomic::{AtomicBool, Ordering};
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step, Target};
-# use cicada_test::TestActors;
+# use cicada::actors::{Flow, FlowActor, FlowOutcome, FlowRun, Step, Target};
+# use cicada::test::TestActors;
 # static FIXED: AtomicBool = AtomicBool::new(false);
 # static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 # struct Ship;
@@ -2500,9 +2500,9 @@ time from the host's settings. One time holds for every end: done, cancelled or 
 @@22
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() {
-# use cicada_actors::{FlowActor, FlowRun, FlowState};
+# use cicada::actors::{FlowActor, FlowRun, FlowState};
 # let day = Duration::from_secs(86_400);
-# let test = cicada_test::TestActors::builder()
+# let test = cicada::test::TestActors::builder()
 #     .with(move |node| node.host(FlowActor::new(Report { keep: 30 * day })))
 #     .build()
 #     .await
@@ -2521,7 +2521,7 @@ time from the host's settings. One time holds for every end: done, cancelled or 
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada_actors::{Flow, Step};
+use cicada::actors::{Flow, Step};
 
 struct Report {
     keep: Duration, // from the host's settings, such as 30 days
@@ -2611,8 +2611,8 @@ without steps that only record the clock. This reads a run of [flow_resources.rs
 over HTTP:
 
 <!-- doctest
-# use cicada_actors::FlowRun;
-# use cicada_client::ActorClient;
+# use cicada::actors::FlowRun;
+# use cicada::client::ActorClient;
 # use cicada_examples::flow_resources::{Capacity, SandboxJob};
 @@3
 # async fn progress<C: Capacity>(client: &ActorClient, run: &FlowRun<SandboxJob<C>>) -> anyhow::Result<()> {
@@ -2621,7 +2621,7 @@ over HTTP:
 # Ok(()) }
 -->
 ```rust,no_run
-use cicada_actors::FlowState;
+use cicada::actors::FlowState;
 use cicada_examples::flow_resources::{Finished, JobInput};
 
 let state: FlowState<JobInput> = client.state(run).await?.ok_or_else(|| anyhow::anyhow!("no run {}", run.key))?;
@@ -2661,14 +2661,14 @@ runs of the flows the host names, so failed runs are one read away without code 
 flows, here the build flow of [flow_runs.rs](../../examples/src/flow_runs.rs) (example 23):
 
 <!-- doctest
-# use cicada_actors::{FlowActor, FlowRuns};
+# use cicada::actors::{FlowActor, FlowRuns};
 # use cicada_examples::flow_runs::{BuildFlow, Compiler};
-# fn app<C: Compiler>(compiler: C) -> cicada_app::App {
+# fn app<C: Compiler>(compiler: C) -> cicada::app::App {
 @@3
 # }
 -->
 ```rust,no_run
-cicada_app::App::new()
+cicada::app::App::new()
     .host(FlowActor::new(BuildFlow { compiler }))
     .project(FlowRuns::of::<BuildFlow<C>>())
 ```
@@ -2681,7 +2681,7 @@ A flow that runs on a worker in another language has no Rust type in your host. 
 `FlowRuns::named` for the first flow and `.flow_named` for more. Both forms mix in one list:
 
 <!-- doctest
-# use cicada_actors::{Flow, FlowRuns};
+# use cicada::actors::{Flow, FlowRuns};
 # fn list<BuildFlow: Flow>() {
 @@2
 # }
@@ -2701,7 +2701,7 @@ each name without a registered type. A node that hosts no types itself, as with 
 The host reads the failed runs, newest first:
 
 <!-- doctest
-# use cicada_actors::FlowRuns;
+# use cicada::actors::FlowRuns;
 # async fn read(system: &cicada::ActorSystem) -> anyhow::Result<()> {
 @@4
 # Ok(()) }
@@ -2752,8 +2752,8 @@ cancellation. This test cancels the sleeping flow from the
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowState, Step};
-# use cicada_test::TestActors;
+# use cicada::actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowState, Step};
+# use cicada::test::TestActors;
 # struct Nightly;
 # impl Flow for Nightly {
 #     const TYPE: &'static str = "nightly";
@@ -2823,7 +2823,7 @@ run sends that message by itself ([ADR
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::{ReplyTo, Step, Target};
+# use cicada::actors::{ReplyTo, Step, Target};
 # use serde::{Deserialize, Serialize};
 # #[derive(Clone, Serialize, Deserialize)]
 # struct Job(String);
@@ -2883,7 +2883,7 @@ alone:
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_actors::{Cleanup, FlowOutcome, Waited};
+# use cicada::actors::{Cleanup, FlowOutcome, Waited};
 # async fn clean(cleanup: &mut Cleanup) -> HandlerResult {
 @@6
 # Ok(())
@@ -2916,7 +2916,7 @@ capacity by the reservation's key, then reports. This is the body of its `on_can
 
 <!-- doctest
 # use cicada::HandlerResult;
-# use cicada_actors::{Cleanup, MainReply};
+# use cicada::actors::{Cleanup, MainReply};
 # use cicada_examples::flow_resources::{Capacity, Finished, JobInput, Notices, NoticesMsg, Sandbox, SandboxMsg};
 # async fn clean<C: Capacity>(cleanup: &mut Cleanup, capacity: &C, input: JobInput) -> HandlerResult {
 @@10

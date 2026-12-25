@@ -32,7 +32,7 @@
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::{FlowActor, FlowMsg, FlowState};
+//! # use cicada::actors::{FlowActor, FlowMsg, FlowState};
 //! # use cicada_examples::flow_approval::{ApprovalsActor, Orders, PurchaseFlow, PurchaseInput, purchase};
 //! # async fn run<O: Orders>(store: cicada::Store, orders: O) -> Result<(), Box<dyn std::error::Error>> {
 //! let system = ActorSystem::builder(store).host(ApprovalsActor).host(FlowActor::new(PurchaseFlow { orders })).build();
@@ -47,8 +47,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use cicada::actors::{Flow, FlowRun, ReplyTo, Step, Target, Waited};
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowRun, ReplyTo, Step, Target, Waited};
 use serde::{Deserialize, Serialize};
 
 use crate::steps::ServiceError;

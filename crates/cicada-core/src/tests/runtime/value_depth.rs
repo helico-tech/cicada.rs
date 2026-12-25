@@ -1,7 +1,7 @@
 //! Values deeper than the limit that were stored before it (value-depth, ADR 0029). Every write is checked from this
 //! release on, so these tests write such values through the private backend, past the checks: a node delivers and
 //! decodes them as before, a turn that writes such a state back fails, and an operator's retry of such a payload is
-//! refused. The limit itself is tested through the public API in `crates/cicada/tests/value_depth.rs`.
+//! refused. The limit itself is tested through the public API in `crates/cicada-core/tests/value_depth.rs`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};

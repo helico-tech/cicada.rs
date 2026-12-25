@@ -5,17 +5,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::SendOptions;
-use cicada::store::{MessageId, OutcomeStatus};
-use cicada_actors::{
+use cicada::actors::{
     BatcherActor, BatcherMsg, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, EventActor, EventMsg,
     EventState, FlowActor, FlowState, FlowStatus,
 };
+use cicada::store::{MessageId, OutcomeStatus};
+use cicada::test::TestActors;
 use cicada_examples::flow_events::{
     Digest, DigestFlow, FulfilFlow, PlacedOrder, ReceiptFlow, ShopServices, digest, fulfilment, order_placed,
     orders_batcher, receipt, set_up,
 };
 use cicada_examples::steps::ServiceError;
-use cicada_test::TestActors;
 
 /// Notes each call as `<service> <idempotency key>`; shipping fails while `ship_failures` is above zero.
 #[derive(Clone, Default)]

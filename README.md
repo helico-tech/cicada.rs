@@ -13,8 +13,7 @@ In a project of your own (`cargo new counter`), with
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0" }
-cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["sqlite"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["app", "sqlite"] }
 ```
 
 and this in `src/main.rs`:
@@ -53,7 +52,7 @@ impl Actor for CounterActor {
 }
 
 fn main() -> std::process::ExitCode {
-    cicada_app::App::new().host(CounterActor).run()
+    cicada::app::App::new().host(CounterActor).run()
 }
 ```
 
@@ -127,24 +126,32 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 
 ## Layers
 
+`cicada` is the one crate your project depends on. The core is at its root; a feature turns on each other part, as a
+module:
+
 | You need | Use | Read |
 | --- | --- | --- |
-| Actor types, turns, stores and tests | `cicada`, `cicada-test` | [Core](docs/guide/core.md) |
-| An HTTP API or typed client | `cicada-axum`, `cicada-client` | [HTTP](docs/guide/http.md) |
-| A binary with dev, serve, worker and operator commands | `cicada-app` | [App](docs/guide/app.md) |
-| A node without writing Rust, as a binary or an image | `cicada-server` | [The stock server](docs/guide/server.md) |
-| A client, actors or flows in TypeScript | `@helico-tech/cicada` | [TypeScript](docs/guide/typescript.md) |
-| Supervision, scheduling, flows, permit pools, job graphs and message processing | `cicada-actors` | [Ready-made actors](docs/guide/actors.md) |
-| Containers run from an application (optional) | `cicada-containers` | [Containers](docs/guide/containers.md) |
-| Agents run in containers: the spec, its check and the run (optional) | `cicada-agents` | [Agents](docs/guide/agents.md) |
-| Traces and metrics | `cicada-otel` | [Telemetry](docs/guide/core.md#opentelemetry) |
+| Actor types, turns, stores and tests | `cicada`, with `sqlite` or `postgres`; `test` in dev-dependencies | [Core](docs/guide/core.md) |
+| An HTTP API or typed client | `axum`, `client` | [HTTP](docs/guide/http.md) |
+| A binary with dev, serve, worker and operator commands | `app` | [App](docs/guide/app.md) |
+| A node without writing Rust, as a binary or an image | The binary `cicada-server` | [The stock server](docs/guide/server.md) |
+| A client, actors or flows in TypeScript | The npm package `@helico-tech/cicada` | [TypeScript](docs/guide/typescript.md) |
+| Supervision, scheduling, flows, permit pools, job graphs and message processing | `actors` | [Ready-made actors](docs/guide/actors.md) |
+| Containers run from an application (optional) | `containers`, `docker` | [Containers](docs/guide/containers.md) |
+| Agents run in containers: the spec, its check and the run (optional) | `agents` | [Agents](docs/guide/agents.md) |
+| Traces and metrics | `otel` | [Telemetry](docs/guide/core.md#opentelemetry) |
 
 ## Using a release in another project
 
-The crates are private Git dependencies, as in the [quick start](#quick-start). Use the **same tag for every Cicada
-crate**.
+Cicada is a private Git dependency, one line as in the [quick start](#quick-start). With a flow and containers on
+Docker:
 
-[Installation](docs/how-to/install.md) covers repository access, store features, workspaces and CI.
+```toml
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["app", "sqlite", "actors", "docker"] }
+```
+
+[Installation](docs/how-to/install.md) lists the features and covers repository access, workspaces and CI.
+[`examples/one-line`](examples/one-line/src/main.rs) is a whole program on this line.
 Read the [changelog](CHANGELOG.md) and [upgrade procedure](docs/how-to/upgrading.md) when changing tags.
 
 ## Building and testing

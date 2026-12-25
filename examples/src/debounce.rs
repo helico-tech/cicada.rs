@@ -2,7 +2,7 @@
 //!
 //! A [`Document`] is edited many times in a row, and its search entry needs one reindex for the burst, not one per
 //! edit. Each edit creates the document's debouncer ([`reindex_debouncer`]) and submits a `Reindex` of the new version
-//! to it in one turn; the [`DebouncerActor`](cicada_actors::DebouncerActor) keeps only the latest submission and sends
+//! to it in one turn; the [`DebouncerActor`](cicada::actors::DebouncerActor) keeps only the latest submission and sends
 //! it to the [`Indexer`] once the document was quiet for two seconds, and at the latest ten seconds after the first
 //! edit of the burst. The debouncer is the sender of what it forwards, so the reindex carries the address to reply to
 //! in its payload, and its retry policy at the indexer is chosen in the submission (see `tests/debounce.rs`). A flush
@@ -11,7 +11,7 @@
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::DebouncerActor;
+//! # use cicada::actors::DebouncerActor;
 //! # use cicada_examples::debounce::{DocumentActor, Indexer, IndexerActor, SearchIndex};
 //! # async fn run(store: cicada::Store, index: impl SearchIndex) -> Result<(), Box<dyn std::error::Error>> {
 //! let system =
@@ -24,8 +24,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use cicada::actors::{Debouncer, DebouncerMsg, DebouncerState};
 use cicada::prelude::*;
-use cicada_actors::{Debouncer, DebouncerMsg, DebouncerState};
 use serde::{Deserialize, Serialize};
 
 /// The debouncer of the reindexes of document `id`, `cicada.debouncer/reindex-<id>`.

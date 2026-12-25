@@ -1,0 +1,26 @@
+[package]
+name = "cicada-crate-per-line"
+description = "The program of cicada-one-line with one dependency line per crate, which still works."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The lines of a project from before `cicada` held the other crates; they must keep building (ADR 0123). `cicada` is the
+# crate itself, not the core, which is what `cicada` names in the workspace's own crates.
+[dependencies]
+cicada = { path = "../../crates/cicada", features = ["sqlite"] }
+cicada-actors = { path = "../../crates/cicada-actors" }
+cicada-app = { path = "../../crates/cicada-app", features = ["sqlite"] }
+cicada-containers = { path = "../../crates/cicada-containers", features = ["docker"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+cicada-test = { path = "../../crates/cicada-test" }
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

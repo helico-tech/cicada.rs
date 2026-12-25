@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 
 PACKAGES = (
     "cicada",
+    "cicada-core",
     "cicada-test",
     "cicada-axum",
     "cicada-client",

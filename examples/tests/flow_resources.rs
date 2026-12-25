@@ -7,15 +7,15 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use cicada::actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry};
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
-use cicada_actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry};
+use cicada::test::TestActors;
 use cicada_examples::flow_resources::{
     Capacity, Containers, JobInput, Notices, NoticesActor, NoticesState, Sandbox, SandboxActor, SandboxJob, SandboxMsg,
     SandboxState, job,
 };
 use cicada_examples::steps::ServiceError;
-use cicada_test::TestActors;
 use std::time::Duration;
 
 /// The fake capacity service and container runtime: what is reserved, what was released, what containers run, and

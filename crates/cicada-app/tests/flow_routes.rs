@@ -1,5 +1,5 @@
 //! Flow runs on a served node (ADR 0122): the commands `run`, `get run`, `signal run`, `cancel run` and `retry run`
-//! against the routes of `App::routes(cicada_actors::flow_routes)`, and what protects those routes and a host's own.
+//! against the routes of `App::routes(cicada::actors::flow_routes)`, and what protects those routes and a host's own.
 //! In real time, on a SQLite file and a port of the loopback address.
 
 mod common;
@@ -161,7 +161,7 @@ async fn a_server_without_the_routes_is_told_apart_from_a_run_that_is_missing() 
         &["retry", "run", "flows.onboarding/u1"],
     ] {
         let error = myapp(&base, args).await.unwrap_err();
-        assert!(error.contains("App::routes(cicada_actors::flow_routes)"), "{args:?}: {error}");
+        assert!(error.contains("App::routes(cicada::actors::flow_routes)"), "{args:?}: {error}");
     }
     node.stop().await.unwrap();
 }
@@ -302,7 +302,7 @@ async fn a_worker_token_on_a_server_without_the_routes_gets_the_hint_too() {
     let (node, base) = Running::serve(plain, &db.env(), &OPEN[..4]).await;
     let args = ["--token", WORKER_TOKEN, "get", "run", "flows.onboarding/u1"];
     let error = myapp(&base, &args).await.unwrap_err();
-    assert!(error.contains("App::routes(cicada_actors::flow_routes)"), "{error}");
+    assert!(error.contains("App::routes(cicada::actors::flow_routes)"), "{error}");
     node.stop().await.unwrap();
 }
 

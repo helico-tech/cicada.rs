@@ -1,7 +1,7 @@
 //! Example 15 — a worker outside the database network.
 //!
 //! The cleanup singleton of [`crate::singleton`], unchanged, runs in a process that cannot reach the database: a
-//! [`Worker`] leases its turns over HTTP from any server that serves the full API (`cicada_axum::actor_api`), runs
+//! [`Worker`] leases its turns over HTTP from any server that serves the full API (`cicada::axum::actor_api`), runs
 //! them here, and renews and completes them through whichever server the load balancer picks (ADR 0040). The server
 //! needs no copy of the handler, and no session sticks to one server.
 //!
@@ -12,8 +12,8 @@
 
 use std::time::Duration;
 
+use cicada::client::ActorClient;
 use cicada::runtime::{Worker, WorkerConfig};
-use cicada_client::ActorClient;
 
 use crate::singleton::{CleanupActor, TempFiles};
 

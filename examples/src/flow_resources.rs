@@ -33,7 +33,7 @@
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::{FlowActor, FlowMsg, FlowState};
+//! # use cicada::actors::{FlowActor, FlowMsg, FlowState};
 //! # use cicada_examples::flow_resources::{Capacity, Containers, JobInput, NoticesActor, SandboxActor, SandboxJob, job};
 //! # async fn run<C: Capacity, R: Containers>(store: cicada::Store, capacity: C, containers: R)
 //! # -> Result<(), Box<dyn std::error::Error>> {
@@ -54,8 +54,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use cicada::actors::{Cleanup, Flow, FlowRun, MainReply, ReplyTo, Step, Target};
 use cicada::prelude::*;
-use cicada_actors::{Cleanup, Flow, FlowRun, MainReply, ReplyTo, Step, Target};
 use serde::{Deserialize, Serialize};
 
 use crate::steps::ServiceError;

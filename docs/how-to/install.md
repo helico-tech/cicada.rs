@@ -1,41 +1,68 @@
 # Install Cicada
 
 Add Cicada as a Git dependency. The repository is private and the crates are not published to a registry.
-Choose a release from the [changelog](../../CHANGELOG.md); keep every Cicada crate on the same tag and URL.
+Choose a release from the [changelog](../../CHANGELOG.md).
 
-## Choose the crates
+## Choose the features
 
-For an app binary backed by SQLite:
+One line has everything. For an app binary backed by SQLite, with flows and containers on Docker:
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0" }
-cicada-app = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["sqlite"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
-The [macros](../guide/core.md#define-an-actor-type) for references, messages and states need no more. If you name serde
-or schemars yourself, as in a type [without the macros](../guide/core.md#without-the-macros), add them:
+The core is at the root of `cicada`. Each other part is a module behind a feature, such as `cicada::actors::Flow`:
+
+| Need | Feature | Module |
+| --- | --- | --- |
+| A store: a SQLite file or PostgreSQL | `sqlite`, `postgres` | `cicada::store` |
+| [A binary](../guide/app.md) with `dev`, `serve`, `worker` and operator commands | `app` | `cicada::app` |
+| The terminal UI of that binary | `tui` | |
+| [Ready-made actors and flows](../guide/actors.md) | `actors` | `cicada::actors` |
+| [Containers](../guide/containers.md) on Docker | `docker` | `cicada::containers` |
+| Containers on a runtime of your own | `containers` | `cicada::containers` |
+| [Container outputs shared between nodes](../guide/containers.md#share-outputs-between-nodes) | `objects`, or `objects-aws` or `objects-azure` for S3 or Azure Blob | `cicada::containers` |
+| [Agents in containers](../guide/agents.md) | `agents`, with `docker` | `cicada::agents` |
+| [A typed HTTP client](../guide/http.md) | `client` | `cicada::client` |
+| [The HTTP API in a router of your own](../guide/http.md#run-it-in-an-axum-service) | `axum` | `cicada::axum` |
+| [Traces and metrics](../guide/core.md#opentelemetry) | `otel` | `cicada::otel` |
+| [Tests on virtual time](../guide/core.md#testing-with-testactors) | `test` | `cicada::test` |
+
+- **A feature turns on what it needs.** `docker` brings `containers` and `actors`. A store feature also reaches `app`.
+- **Only the macros are on by default.** To leave them out, set `default-features = false`.
+
+### Test your actors
+
+Turn `test` on in dev-dependencies, so that your binary does not contain it. It has `TestActors`, and with containers
+the `FakeRuntime`:
+
+```toml
+[dev-dependencies]
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["test"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+```
+
+### What else you may list
+
+The [macros](../guide/core.md#define-an-actor-type) for references, messages and states need no `serde` or `schemars` of
+your own. For a derive you write yourself, add them:
 
 ```toml
 serde = { version = "1", features = ["derive"] }
-schemars = "1.2.3"
+schemars = "1"
 ```
 
-| Need | Dependency or feature |
-| --- | --- |
-| Open a store directly | Enable `sqlite` or `postgres` on `cicada` |
-| Open it through `App` | Enable the store feature on `cicada-app`; it enables the core feature too |
-| Use a typed HTTP client | Add `cicada-client` from the same tag |
-| Mount the API | Add `cicada-axum` from the same tag |
-| Use ready-made actors | Add `cicada-actors` from the same tag |
-| Run containers | Add `cicada-containers` from the same tag with `features = ["docker"]` for `DockerRuntime`; `features = ["testing"]` in dev dependencies for `FakeRuntime` ([guide](../guide/containers.md)) |
-| Share container outputs between nodes | From 0.33.2, enable `objects` on `cicada-containers` for `ObjectOutputStore`, or `objects-aws` or `objects-azure` for S3 or Azure Blob ([guide](../guide/containers.md#share-outputs-between-nodes)) |
-| Run agents in containers | From 0.36.0, add `cicada-agents` from the same tag, with `cicada-containers` for the runtime and the output store ([guide](../guide/agents.md)) |
-| Test actors | Add `cicada-test` as a dev dependency and `tokio` with `test-util` |
-| Use the terminal UI | Enable `tui` on `cicada-app` |
-| Leave out the macros | Set `default-features = false` on `cicada`; the other crates do not turn them on |
+Without these lines, use the ones of Cicada, `cicada::serde` and `cicada::schemars`, and name them in the derive:
+`#[serde(crate = "cicada::serde")]` and `#[schemars(crate = "cicada::schemars")]`.
 
-No store, terminal, Docker, object store or testing feature is enabled by default; only the macros of `cicada` are.
+Add `tokio` for an `async fn main` or your own tasks, `axum` for your own routes and `serde_json` for JSON values.
+
+### One line per crate
+
+Each part is also a crate, such as `cicada-app` for `app`. A project with a line for each crate keeps working: keep them
+all on the same tag and URL. To move, see [one line for every crate](upgrading.md#one-line-for-every-crate).
+
 An HTTP worker needs no store feature.
 In a workspace, place shared entries under `[workspace.dependencies]` and inherit them from each package.
 
@@ -75,7 +102,7 @@ npm install ./cicada-typescript-v0.41.0.tgz
 
 ## Upgrade
 
-Change all Cicada tags together, and the file of the TypeScript package with them. Then follow the
+Change the tag of every Cicada line together, and the file of the TypeScript package with them. Then follow the
 [upgrade procedure](upgrading.md).
 While the version is 0.x, breaking changes raise the minor version; other changes raise the patch.
 Public Rust APIs, HTTP formats, schema versions, contract hashes and guarantees are compatibility boundaries.

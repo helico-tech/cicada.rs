@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cicada::store::OutcomeStatus;
+use cicada::test::TestActors;
 use cicada_examples::steps::{
     Onboarding, OnboardingActor, OnboardingMsg, OnboardingServices, OnboardingState, OnboardingStep, ServiceError,
 };
-use cicada_test::TestActors;
 
 #[derive(Clone, Default)]
 struct FakeServices {

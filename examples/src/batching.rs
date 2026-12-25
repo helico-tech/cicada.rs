@@ -2,7 +2,7 @@
 //!
 //! Every change to an [`Account`] makes one audit event, and the audit store takes them best in bulk. Each change
 //! creates the audit batcher ([`audit_batcher`]) and adds its event to it in one turn; the
-//! [`BatcherActor`](cicada_actors::BatcherActor) collects the events in handling order and sends them to the
+//! [`BatcherActor`](cicada::actors::BatcherActor) collects the events in handling order and sends them to the
 //! [`AuditLog`] as one `Write { items }` once it holds 50, and at the latest five seconds after the first event of the
 //! batch. The retry policy of each write at the audit log is fixed in the batcher's settings (see
 //! `tests/batching.rs`). A flush that fails, because the audit log is not there, keeps the events: an operator sends the
@@ -10,7 +10,7 @@
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::BatcherActor;
+//! # use cicada::actors::BatcherActor;
 //! # use cicada_examples::batching::{AccountActor, AuditLog, AuditLogActor, AuditStore};
 //! # async fn run(store: cicada::Store, audit: impl AuditStore) -> Result<(), Box<dyn std::error::Error>> {
 //! let system =
@@ -23,8 +23,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use cicada::actors::{Batcher, BatcherMsg, BatcherState};
 use cicada::prelude::*;
-use cicada_actors::{Batcher, BatcherMsg, BatcherState};
 use serde::{Deserialize, Serialize};
 
 /// The batcher of the audit events, `cicada.batcher/audit`.

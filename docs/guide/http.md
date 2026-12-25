@@ -1,6 +1,6 @@
 # HTTP: serve and call actors
 
-Use `cicada-axum` to mount the API in your service and `cicada-client` to call it.
+Use `cicada::axum` (feature `axum`) to mount the API in your service and `cicada::client` (feature `client`) to call it.
 For a binary that already includes both, use [App](app.md).
 
 ## Run it in an axum service
@@ -19,7 +19,7 @@ The host owns authentication, signals and shutdown. The routers are ordinary axu
 -->
 ```rust,no_run
 use axum::Router;
-use cicada_axum::{actor_api, actor_health};
+use cicada::axum::{actor_api, actor_health};
 
 system.start().await?;
 let app = Router::new()
@@ -54,7 +54,7 @@ The client accepts the same refs and messages as a local node. This uses the rep
 # Ok(()) }
 -->
 ```rust,no_run
-use cicada_client::ActorClient;
+use cicada::client::ActorClient;
 use cicada_examples::sync::{Reports, ReportsMsg, ReportsState};
 
 let client = ActorClient::new("http://127.0.0.1:8080");
@@ -79,7 +79,7 @@ actor, through the same configured client with its authentication headers and TL
 # }
 -->
 ```rust,no_run
-use cicada_client::{ActorClient, Change};
+use cicada::client::{ActorClient, Change};
 use futures::StreamExt;
 
 let mut changes = client.changes("counter/").await?;
@@ -104,7 +104,7 @@ To choose placement at creation, use the same options as the core:
 ```rust,no_run
 use cicada::CreateOptions;
 use cicada::store::NodeId;
-use cicada_client::ActorClient;
+use cicada::client::ActorClient;
 use cicada_examples::sync::{Reports, ReportsState};
 
 async fn create_on_host(client: &ActorClient, reports: &Reports) -> anyhow::Result<()> {
@@ -128,7 +128,7 @@ To wait for any other actor, see below.
 [on a node](core.md#wait-for-an-outcome-or-a-state). This uses the [reports actor](../../examples/src/sync.rs):
 
 <!-- doctest
-# use cicada_client::ActorClient;
+# use cicada::client::ActorClient;
 # async fn example(client: &ActorClient) -> anyhow::Result<()> {
 @@15
 # let _ = (outcome, runs);
@@ -192,7 +192,7 @@ operation's security asks for it; a server without a token check ignores the hea
 problems of type `urn:cicada:problem:unauthorized` and `urn:cicada:problem:forbidden`. `Problem.type` lists the known
 types as examples, not as an enum: classify an unknown one, which a later version may add, by its HTTP status. A host
 that mounts the routers in its own server applies its own check, so the scopes there describe `serve`, not the host;
-the route table is public as `cicada_axum::WORKER_ROUTES`, `OPEN_ROUTES` and `route_scope` for a host that wants the
+the route table is public as `cicada::axum::WORKER_ROUTES`, `OPEN_ROUTES` and `route_scope` for a host that wants the
 same split. The scopes are role names on a bearer scheme, not OAuth scopes, so a generator that only understands
 OAuth scopes may ignore them. `/openapi.json` itself needs an `operator` token under `serve` with tokens.
 Use `{type}/{key}` from the canonical address, preserving its percent-encoded key.
@@ -264,38 +264,34 @@ reads a missing field from an older server as `None`.
 
 A caller in any language starts a [flow](actors.md#flows) run, waits for its result, signals it, cancels it and retries
 it, by the flow's type name and a key of its own. It needs to know nothing of how a flow keeps its state. A host adds
-the routes with one line and the feature `http` of `cicada-actors`:
-
-```toml
-cicada-actors = { git = "…", tag = "…", features = ["http"] }
-```
+the routes with one line. They come with the feature `actors` together with `app` or `axum`:
 
 <!-- doctest
 # struct Onboarding;
-# impl cicada_actors::Flow for Onboarding {
+# impl cicada::actors::Flow for Onboarding {
 #     const TYPE: &'static str = "flows.onboarding";
 #     type Input = String;
 #     type Output = String;
-#     async fn run(&self, _step: &mut cicada_actors::Step, user: String) -> Result<String, cicada::HandlerError> {
+#     async fn run(&self, _step: &mut cicada::actors::Step, user: String) -> Result<String, cicada::HandlerError> {
 #         Ok(user)
 #     }
 # }
 @@9
 -->
 ```rust,no_run
-use cicada_actors::FlowActor;
-use cicada_app::App;
+use cicada::actors::FlowActor;
+use cicada::app::App;
 
 fn main() -> std::process::ExitCode {
     App::new()
         .host(FlowActor::new(Onboarding))
-        .routes(cicada_actors::flow_routes)
+        .routes(cicada::actors::flow_routes)
         .run()
 }
 ```
 
 They serve every flow type that is registered, also one that only a worker hosts. Without `App`, merge
-`cicada_actors::flow_routes(system)` into your router, behind your own authentication: the routes start work.
+`cicada::actors::flow_routes(system)` into your router, behind your own authentication: the routes start work.
 
 ```sh
 curl -X PUT http://localhost:8080/flows/flows.onboarding/user-42 -H 'content-type: application/json' \
@@ -337,7 +333,7 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 - **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
 
 The routes have an OpenAPI document of their own, [openapi-flows.json](../openapi-flows.json), which
-`cicada_actors::flow_openapi_document()` returns. In Rust, `ActorClient` has `start_run`, `get_run`, `wait_run`,
+`cicada::actors::flow_openapi_document()` returns. In Rust, `ActorClient` has `start_run`, `get_run`, `wait_run`,
 `signal_run`, `cancel_run` and `retry_run`, by address and JSON. Code that has the flow's type uses [its
 handle](actors.md#start-a-run-and-await-its-result). In TypeScript, [`cicada.flow`](typescript.md#run-a-flow-from-a-client)
 starts, signals and awaits a run. On the command line there are
@@ -363,7 +359,7 @@ place in the list, so without `order=desc` the next page goes back to newer outc
 In Rust, `outcomes` of `ActorClient` and of `ActorSystem` takes an `OutcomesQuery`:
 
 <!-- doctest
-# async fn example(client: cicada_client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+# async fn example(client: cicada::client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
 @@10
 # let _ = ten_before;
 @@1
@@ -529,7 +525,7 @@ repeated 413 responses can exhaust the [claim limit](core.md#claim-limit). `serv
 
 `ActorClient` implements [`ActorCalls`](core.md#the-actor-api-of-start-up-code), so a function that takes a
 `&dyn ActorCalls` runs with a client as with a node: `Permits::ensure`, `FlowRun::start`, or one of yours.
-`cicada_client::HttpActorApi` ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)) is the
+`cicada::client::HttpActorApi` ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)) is the
 [actor API](core.md#the-actor-api-of-start-up-code) of a worker over HTTP, which App gives its hooks and tasks.
 `HttpActorApi::new(client, &worker)` takes the worker's id and hosted types:
 
@@ -541,7 +537,7 @@ repeated 413 responses can exhaust the [claim limit](core.md#claim-limit). `serv
 -->
 ```rust,no_run
 use cicada::ActorApi;
-use cicada_client::{ActorClient, HttpActorApi};
+use cicada::client::{ActorClient, HttpActorApi};
 
 // No redirects: a redirect can send a POST again.
 let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
@@ -686,17 +682,17 @@ GET /projections/code-findings?filter=repo=monorepo&filter=state=proposed&limit=
   (`building`, `complete` or `stopped`), `behind`, `failing` (`count` and up to 10 `actors`, each with `source`,
   `error` and `nextTry`) and `lastScanAt`.
 
-From Rust, `ActorClient::rows` reads a page, with `cicada_client::RowsQuery`; it answers `None` for
+From Rust, `ActorClient::rows` reads a page, with `cicada::client::RowsQuery`; it answers `None` for
 `no-such-projection`, and a plain `404` (a server without the routes) is an error. `ActorClient::projections` and
 `projection_schema` read the other two routes.
 
 <!-- doctest
-# async fn example(actors: cicada_client::ActorClient) -> cicada_client::ClientResult<()> {
+# async fn example(actors: cicada::client::ActorClient) -> cicada::client::ClientResult<()> {
 @@8
 # Ok(()) }
 -->
 ```rust,no_run
-use cicada_client::RowsQuery;
+use cicada::client::RowsQuery;
 
 let query = RowsQuery::new().filter("repo", "monorepo").limit(50);
 if let Some(page) = actors.rows("code-findings", &query).await? {
@@ -746,7 +742,7 @@ the framing of `GET /changes`: no `id`, no replay, a keep-alive comment after 15
   beside an older complete version. The served version loses the old life's rows without a `changed` until the next
   `resync`.
 
-From Rust, `ActorClient::projection_changes(name)` gives the same stream as `cicada_client::ProjectionChange` items,
+From Rust, `ActorClient::projection_changes(name)` gives the same stream as `cicada::client::ProjectionChange` items,
 `None` for the `404`, with the time-outs and errors of [`ActorClient::changes`](#the-client); its rustdoc shows the
 loop with a debounce.
 
@@ -768,7 +764,7 @@ changed type](../how-to/upgrading.md#roll-out-a-changed-type)). Limits are check
 duplicate is answered before schema validation. Code sends skip JSON Schema validation; serde remains authoritative at
 the turn.
 
-Test representative client data with `cicada_axum::assert_message_sample` and `assert_state_sample`.
+Test representative client data with `cicada::axum::assert_message_sample` and `assert_state_sample`.
 Test both the serializer’s output and alternate forms clients use (for example aliases).
 No `format` is asserted and no external reference is fetched. If a schema cannot compile, it is **not enforced**:
 the node warns once and sample tests fail. Correcting a schema can change the contract; follow the

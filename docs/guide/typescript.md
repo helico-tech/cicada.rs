@@ -1093,7 +1093,7 @@ run until the call has ended, and goes on with the other runs. Another worker ma
 
 A program that does not host a flow can still start a run of it, signal it, cancel it, retry it and wait for its end. The
 flow may be written in TypeScript or in Rust, and hosted by a worker of either. The node must serve the
-[routes of flow runs](http.md#flow-runs-over-http), which a host adds with `App::routes(cicada_actors::flow_routes)`.
+[routes of flow runs](http.md#flow-runs-over-http), which a host adds with `App::routes(cicada::actors::flow_routes)`.
 A node without them answers with a `NotFoundError`.
 
 `cicada.flow(flow, key)` is a handle for one run. It sends nothing until you call it:
@@ -1290,8 +1290,8 @@ What the package does not do, and where it stops, in one place:
 - **A leased turn is short work on the node's data.** All that a handler does to the state and to other actors happens
   when it returns, so it cannot read what it has just sent, and an error undoes all of it but its calls to other
   services. It may run twice. It cannot be stopped from outside: after `maxTurnMs` its `turn.signal` aborts, and a
-  handler that ignores the signal runs on. To read other actors, use the [client](#the-calls). See [What a turn can do](#what-a-turn-can-do) and
-  [Long turns, and stopping](#long-turns-and-stopping).
+  handler that ignores the signal runs on. To read other actors, use the [client](#the-calls). See
+  [What a turn can do](#what-a-turn-can-do) and [Long turns, and stopping](#long-turns-and-stopping).
 - **Each step of a flow is two HTTP calls,** the lease of its turn and the report of it, and the whole journal goes with
   the report. A flow is for steps that take seconds or more, not for a loop over a thousand items: put those in one
   step, or in [`step.all`](#the-steps), which holds up to 100 calls.

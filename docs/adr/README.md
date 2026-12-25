@@ -127,6 +127,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0120](0120-macros-for-references-messages-and-state.md) | `#[cicada::actor_ref]`, `#[cicada::message]` and `#[cicada::state]` in the crate `cicada-macros`, behind the default feature `macros`: they write the long form, with the same contract, and refuse shapes that would fail later; replaces "no proc macro" of 0003. |
 | [0121](0121-a-replaced-host-checks-like-a-node-without-the-type.md) | A node, or a worker in its turns, checks creates and sends with its own decoder and ref only while its contract hash of the type is the registered one; after a replace it checks like a node without the type, and logs that once. Amends 0026 and 0100. |
 | [0122](0122-routes-for-flow-runs.md) | Five routes under `/flows/{type}/{key}` start, read (with a wait), signal, cancel and retry a flow run by the registered contract, from `cicada-actors` behind the feature `http`; `App::routes` merges routes behind the token check; the five take a `worker` token; `FlowHandle` reads through them. Adds to 0087. |
+| [0123](0123-one-dependency-line.md) | A project depends on `cicada` alone: it has the core, now the package `cicada-core`, at its root, each other crate as a module behind a feature, and `serde` and `schemars`. A line per crate keeps working. Amends 0056 and 0120. |
 
 ## Design questions
 

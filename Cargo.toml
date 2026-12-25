@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/cicada",
+    "crates/cicada-core",
     "crates/cicada-macros",
     "crates/cicada-test",
     "crates/cicada-axum",
@@ -15,6 +16,8 @@ members = [
     "crates/cicada-sandbox",
     "crates/cicada-agents",
     "examples",
+    "examples/crate-per-line",
+    "examples/one-line",
     "sample-service",
     "e2e",
 ]
@@ -28,8 +31,9 @@ publish = false
 repository = "https://github.com/helico-tech/cicada.rs"
 
 [workspace.dependencies]
+# The crates here call the core `cicada`, as their users do; the crate of that name re-exports them all (ADR 0123).
 # Without the macros, which no crate here needs: a user who turns them off on `cicada` then builds without them.
-cicada = { path = "crates/cicada", default-features = false }
+cicada = { path = "crates/cicada-core", package = "cicada-core", default-features = false }
 cicada-macros = { path = "crates/cicada-macros" }
 cicada-test = { path = "crates/cicada-test" }
 cicada-axum = { path = "crates/cicada-axum" }

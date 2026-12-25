@@ -1,7 +1,7 @@
 //! Example 14 — flows started by an event.
 //!
 //! A placed order starts two independent jobs: a receipt mail and a fulfilment. Each is a [`Flow`] with the typed input
-//! [`PlacedOrder`], and the event [`order_placed`], an [`EventActor`](cicada_actors::EventActor), starts one run of
+//! [`PlacedOrder`], and the event [`order_placed`], an [`EventActor`](cicada::actors::EventActor), starts one run of
 //! each for every publication, in one commit: `orders.receipt/<publication id>` and `orders.fulfil/<publication id>`.
 //! A publication whose runs cannot all start (a type that is not registered, input that a hosting node cannot decode)
 //! starts none of them. The orders also go, one by one, to the batcher [`orders_batcher`], whose message type is
@@ -16,7 +16,7 @@
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::{BatcherActor, DeadLettersActor, EventActor, EventMsg, FlowActor};
+//! # use cicada::actors::{BatcherActor, DeadLettersActor, EventActor, EventMsg, FlowActor};
 //! # use cicada_examples::flow_events::{
 //! #     DigestFlow, FulfilFlow, PlacedOrder, ReceiptFlow, ShopServices, order_placed, set_up,
 //! # };
@@ -39,11 +39,11 @@
 use std::future::Future;
 use std::time::Duration;
 
-use cicada::prelude::*;
-use cicada::{ActorApiError, WatchTarget};
-use cicada_actors::{
+use cicada::actors::{
     Batcher, BatcherState, DeadLetters, DeadLettersState, Event, EventMsg, EventState, Flow, FlowRun, Step,
 };
+use cicada::prelude::*;
+use cicada::{ActorApiError, WatchTarget};
 use serde::{Deserialize, Serialize};
 
 use crate::steps::ServiceError;

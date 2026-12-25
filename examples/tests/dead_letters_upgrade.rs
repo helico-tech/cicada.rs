@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cicada::actor::contract_of;
+use cicada::actors::{DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, LetterPayload};
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::{CreateActorResult, LeaseTurnsResult, RegisterContractResult};
 use cicada::store::NodeId;
+use cicada::test::{TokioClock, default_start};
 use cicada::{Store, TypeName, WatchTarget};
-use cicada_actors::{DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, LetterPayload};
 use cicada_examples::dead_letters_upgrade::{Export, UpgradeError, check, convert, export, reset, restore};
-use cicada_test::{TokioClock, default_start};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

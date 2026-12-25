@@ -78,7 +78,7 @@ everything. That is why the port is open on `127.0.0.1` only. For anything else,
 ### Set the tokens
 
 `serve` starts only with a token, or with `CICADA_NO_AUTH=true` as in the compose file. Make two secret texts of at
-least 32 characters and turn the opt-out off:
+least 32 characters, in ASCII, and turn the opt-out off:
 
 ```sh
 export CICADA_OPERATOR_TOKEN=$(openssl rand -hex 32)   # every route: your scripts and the command line
@@ -102,9 +102,11 @@ docker run -d --name cicada -p 127.0.0.1:8080:8080 -v cicada-data:/data -e CICAD
 docker exec cicada cicada-server get actors --token "$CICADA_OPERATOR_TOKEN"
 ```
 
-Every other [command](../reference/server.md) works in place of `serve`. `docker stop` gives running turns 3 seconds: for
-longer turns set `CICADA_SHUTDOWN_GRACE_PERIOD` and the stop timeout of Docker together. [Operations](../operations.md)
-covers deploying, more than one node, and upgrades.
+Every other [command](../reference/server.md) works in place of `serve`. Start a container that runs `worker` with
+`--no-healthcheck`: the health check of the image asks the HTTP API, which a worker does not serve, so Docker would show
+the container as unhealthy. `docker stop` gives running turns 3 seconds: for longer turns set
+`CICADA_SHUTDOWN_GRACE_PERIOD` and the stop timeout of Docker together. [Operations](../operations.md) covers deploying,
+more than one node, and upgrades.
 
 ## The settings
 
@@ -134,6 +136,10 @@ $ cicada-server get rows cicada.flow-runs --filter status=failed
 A flow that you do not name works the same, but `cicada.flow-runs` does not list its runs. [List the
 runs](actors.md#list-the-runs) describes the rows, and [flow runs over HTTP](http.md#flow-runs-over-http) the routes to
 start, read, signal, cancel and retry a run.
+
+**A flow that you take out of `CICADA_FLOWS` keeps its rows.** They stay in the list as they were when you took it
+out. To be rid of them, start the server once without `CICADA_FLOWS`, run
+`cicada-server delete projection cicada.flow-runs`, and start it with the flows you want: it builds the list again.
 
 ## Run containers
 

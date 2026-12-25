@@ -4,13 +4,13 @@
 //! nothing fails, nothing happens. So each import has a heartbeat watch ([`import_watch`]) that allows 25 hours of
 //! silence: an hour of slack on a daily file. `Start` creates the watch and sends it a first `Beat` in one turn, so an
 //! import that never runs at all is noticed too; each imported file sends another `Beat`. When 25 hours pass without
-//! one, the [`HeartbeatWatchActor`](cicada_actors::HeartbeatWatchActor) sends [`OnCall`] one `ImportSilent` and waits:
+//! one, the [`HeartbeatWatchActor`](cicada::actors::HeartbeatWatchActor) sends [`OnCall`] one `ImportSilent` and waits:
 //! one silence, one alert. The next file starts a new round without telling anyone; the watch's `status` and
 //! `lastBeatAt` show the recovery (see `tests/heartbeat.rs`).
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::HeartbeatWatchActor;
+//! # use cicada::actors::HeartbeatWatchActor;
 //! # use cicada_examples::heartbeat::{Import, ImportActor, ImportMsg, ImportState, OnCall, OnCallActor, OnCallState};
 //! # async fn run(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {
 //! let system = ActorSystem::builder(store).host(HeartbeatWatchActor).host(ImportActor).host(OnCallActor).build();
@@ -24,8 +24,8 @@
 
 use std::time::Duration;
 
+use cicada::actors::{HeartbeatWatch, HeartbeatWatchMsg, HeartbeatWatchState};
 use cicada::prelude::*;
-use cicada_actors::{HeartbeatWatch, HeartbeatWatchMsg, HeartbeatWatchState};
 use serde::{Deserialize, Serialize};
 
 /// How long an import may go without a file: a day and an hour of slack.

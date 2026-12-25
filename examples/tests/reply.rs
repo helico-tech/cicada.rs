@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use cicada::message::{decode, encode};
 use cicada::store::OutcomeStatus;
+use cicada::test::{Probe, ProbeReply, TestActors};
 use cicada::{Actor, ActorRef, NoState, SendOptions};
 use cicada_examples::reply::{
     Cart, CartActor, CartLine, CartMsg, CartState, PriceList, Pricing, PricingActor, PricingMsg, PricingReply,
 };
-use cicada_test::{Probe, ProbeReply, TestActors};
 
 // The cart depends only on the pricing port, so a probe can stand in for the real pricing actor.
 fn fixed_pricing() -> Probe<Pricing> {

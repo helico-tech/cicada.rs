@@ -4,9 +4,9 @@ Run a container from a flow or from host code with one call, and get its exit co
 
 ```rust,no_run
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowActor, Step};
-use cicada_app::App;
-use cicada_containers::{ContainerActor, ContainerSettings, ContainerSteps, DockerRuntime, Run};
+use cicada::actors::{Flow, FlowActor, Step};
+use cicada::app::App;
+use cicada::containers::{ContainerActor, ContainerSettings, ContainerSteps, DockerRuntime, Run};
 
 struct Hello;
 
@@ -30,8 +30,7 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-Add `cicada-containers` from the same tag as the other crates, with `features = ["docker"]`
-([install](../how-to/install.md#choose-the-crates)).
+This needs the features `app`, `docker` and a store of `cicada` ([install](../how-to/install.md#choose-the-features)).
 
 ## Run a container in one call
 
@@ -81,13 +80,13 @@ or the time runs out. Do one of two things with it, and the compiler warns when 
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_actors::Step;
+# use cicada::actors::Step;
 # async fn lint(step: &mut Step) -> Result<Option<String>, HandlerError> {
 @@7
 # }
 -->
 ```rust
-use cicada_containers::{ContainerSteps, Run};
+use cicada::containers::{ContainerSteps, Run};
 
 let end = step.container("lint", Run::image("rust:1").cmd(["cargo", "clippy"])).await?;
 if !end.success() {
@@ -106,9 +105,9 @@ characters. The container's name is the prefix, the run's key, the step's id and
 `App` (`&*api`):
 
 <!-- doctest
-# use cicada_containers::{ContainerActor, ContainerEnd, ContainerRuntime, ContainerSettings, ContainerStatus};
-# use cicada_containers::{FakeRuntime, Label, PREFIX_LABEL};
-# use cicada_test::TestActors;
+# use cicada::containers::{ContainerActor, ContainerEnd, ContainerRuntime, ContainerSettings, ContainerStatus};
+# use cicada::containers::{FakeRuntime, Label, PREFIX_LABEL};
+# use cicada::test::TestActors;
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let fake = FakeRuntime::new();
@@ -134,7 +133,7 @@ characters. The container's name is the prefix, the run's key, the step's id and
 # }
 -->
 ```rust
-use cicada_containers::{Containers, Run};
+use cicada::containers::{Containers, Run};
 
 let containers = Containers::new(&system);
 let end: ContainerEnd = containers.run(Run::image("alpine:3").cmd(["echo", "hello"])).await?;
@@ -170,7 +169,7 @@ no longer need that, delete it, and the key runs a new container. Do it some tim
 phase is `removed`: a container that is not removed yet would stay in Docker.
 
 <!-- doctest
-# use cicada_test::TestActors;
+# use cicada::test::TestActors;
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let test = TestActors::builder().build().await?;
@@ -182,7 +181,7 @@ phase is `removed`: a container that is not removed yet would stay in Docker.
 -->
 ```rust
 use cicada::{ActorApiError, ActorCalls};
-use cicada_containers::{Container, GenericJob};
+use cicada::containers::{Container, GenericJob};
 
 /// `false` when there is no such actor.
 async fn forget(actors: &dyn ActorCalls, key: &str) -> Result<bool, ActorApiError> {
@@ -197,7 +196,7 @@ async fn forget(actors: &dyn ActorCalls, key: &str) -> Result<bool, ActorApiErro
 On a node that others can reach, name the images:
 
 <!-- doctest
-# use cicada_containers::{ContainerActor, ContainerSettings, FakeRuntime};
+# use cicada::containers::{ContainerActor, ContainerSettings, FakeRuntime};
 # let docker = FakeRuntime::new();
 # let settings = ContainerSettings::new("job-")?;
 @@1
@@ -225,12 +224,12 @@ Under the one call are two levels, for what it does not cover:
   starts, watches, stops and removes it, and reports its end once to a target you name. You write the job: what
   container a request makes.
 
-No other Cicada crate depends on `cicada-containers` ([ADR 0056](../adr/0056-shared-external-resource-crates.md)) but
-`cicada-agents`, whose [agent run](agents.md) is a container job. Its features: `docker` for `DockerRuntime`,
-`objects` for [`ObjectOutputStore`](#share-outputs-between-nodes) (`objects-aws` or `objects-azure` for S3 or Azure
-Blob), and `testing`, in dev-dependencies, for `FakeRuntime`.
+The features of `cicada` for this module: `containers` for the module alone, `docker` for `DockerRuntime`, `objects` for
+[`ObjectOutputStore`](#share-outputs-between-nodes) (`objects-aws` or `objects-azure` for S3 or Azure Blob), and `test`,
+in dev-dependencies, for `FakeRuntime`. Nothing in Cicada needs containers but this module and [agent runs](agents.md)
+([ADR 0056](../adr/0056-shared-external-resource-crates.md)).
 
-The crate's rustdoc has more examples (generate it with `cargo doc -p cicada-containers --all-features --no-deps`),
+The rustdoc has more examples (generate it with `cargo doc -p cicada-containers --all-features --no-deps`),
 and [`tests/actor.rs`](../../crates/cicada-containers/tests/actor.rs) tests the container actor end to end.
 
 ## Choose a runtime
@@ -238,7 +237,7 @@ and [`tests/actor.rs`](../../crates/cicada-containers/tests/actor.rs) tests the 
 | Runtime | Use it for |
 | --- | --- |
 | `DockerRuntime` (feature `docker`) | A Docker Engine, local or over plain TCP |
-| `FakeRuntime` (feature `testing`) | Tests on virtual time; see [Test with the fake](#test-with-the-fake) |
+| `FakeRuntime` (feature `test`) | Tests on virtual time; see [Test with the fake](#test-with-the-fake) |
 | Your own `impl ContainerRuntime` | Another engine; see [Write or wrap a runtime](#write-or-wrap-a-runtime) |
 
 The trait is an `async_trait` and works as `Arc<dyn ContainerRuntime>`. No public item names a Docker client type.
@@ -263,7 +262,7 @@ again. It needs Docker 25 or later and the host's Tokio runtime. Two other const
 # Ok::<(), Box<dyn std::error::Error>>(())
 -->
 ```rust,no_run
-use cicada_containers::DockerRuntime;
+use cicada::containers::DockerRuntime;
 
 let local = DockerRuntime::new(); // as the docker CLI finds it, at the first call
 let remote = DockerRuntime::connect_to("tcp://build-host:2375")?; // an endpoint you give
@@ -281,7 +280,7 @@ let service = DockerRuntime::new().docker_config("/srv/ci/.docker"); // the logi
 **Keep secrets out of logs.** bollard logs request bodies, secret environment included, at `debug` under the target
 `bollard`. The logging of `App::run` (`serve`, `worker`) caps that target at `info`, whatever `RUST_LOG`
 says, so `RUST_LOG=debug` is safe; the cap cannot be lifted. A host that installs its own `tracing` subscriber puts
-`cicada_app::log_filter` on each layer that writes. It takes the syntax of `RUST_LOG`:
+`cicada::app::log_filter` on each layer that writes. It takes the syntax of `RUST_LOG`:
 
 <!-- doctest
 # fn main() -> Result<(), tracing_subscriber::filter::ParseError> {
@@ -292,7 +291,7 @@ says, so `RUST_LOG=debug` is safe; the cap cannot be lifted. A host that install
 use tracing_subscriber::prelude::*;
 
 tracing_subscriber::registry()
-    .with(tracing_subscriber::fmt::layer().with_filter(cicada_app::log_filter("debug")?))
+    .with(tracing_subscriber::fmt::layer().with_filter(cicada::app::log_filter("debug")?))
     .init();
 ```
 
@@ -549,7 +548,7 @@ before it.
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 @@28
-# use cicada_containers::{ContainerSpec, FakeRuntime};
+# use cicada::containers::{ContainerSpec, FakeRuntime};
 # let fake = FakeRuntime::new();
 # fake.create(&ContainerSpec::new("ci-run-7", "rust:1")).await?;
 # fake.start("ci-run-7").await?;
@@ -563,7 +562,7 @@ before it.
 ```rust
 use std::time::Duration;
 
-use cicada_containers::{ContainerError, ContainerRuntime, ContainerStatus, LogCursor, LogLine};
+use cicada::containers::{ContainerError, ContainerRuntime, ContainerStatus, LogCursor, LogLine};
 
 /// Follows the container `name` to its end from `cursor`, `None` the first time, and returns its lines.
 async fn follow(
@@ -623,7 +622,7 @@ in each case, so call `inspect` after it:
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 @@34
-# use cicada_containers::{ContainerSpec, FakeRuntime};
+# use cicada::containers::{ContainerSpec, FakeRuntime};
 # let fake = FakeRuntime::new();
 # fake.create(&ContainerSpec::new("ci-run-7", "rust:1")).await?;
 # fake.start("ci-run-7").await?;
@@ -640,7 +639,7 @@ in each case, so call `inspect` after it:
 ```rust
 use std::time::Duration;
 
-use cicada_containers::{ContainerError, ContainerRuntime, ContainerStatus, ErrorKind, LogCursor, LogLine};
+use cicada::containers::{ContainerError, ContainerRuntime, ContainerStatus, ErrorKind, LogCursor, LogLine};
 use futures::StreamExt;
 
 /// Shows the log of the container `name` from `cursor` as it is written, until the container ended, and returns the
@@ -735,7 +734,7 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
 - `const TYPE` and `type Request` (serde and `JsonSchema`; its schema is part of the contract, so the HTTP door checks
   it).
 - `const VERSION: u32`, optional (default 1), is the type's [version](core.md#change-a-type): raise it when `Request`
-  changes, so a node with the new code takes the type over. `cicada_containers::CONTAINER_VERSION` is the base version,
+  changes, so a node with the new code takes the type over. `cicada::containers::CONTAINER_VERSION` is the base version,
   the version of Cicada's part of the contract (`ContainerMsg` and `ContainerState`): Cicada raises it, a host never
   does. The test job `RaisedJob` in
   [actor.rs](../../crates/cicada-containers/tests/actor.rs) sets it.
@@ -780,7 +779,7 @@ A job that runs a commit's tests and gives the program a writable `/out` and the
 
 ```rust
 use cicada::prelude::*;
-use cicada_containers::{ContainerJob, ContainerSpec, CopyDir, CopyFile, Inputs, Outputs};
+use cicada::containers::{ContainerJob, ContainerSpec, CopyDir, CopyFile, Inputs, Outputs};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -838,7 +837,7 @@ with `ContainerMsg::StartWithReply`; the wait returns the `ContainerEnd`. This f
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_containers::{ContainerJob, ContainerSpec};
+# use cicada::containers::{ContainerJob, ContainerSpec};
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 # struct Scan { id: String }
@@ -853,8 +852,8 @@ with `ContainerMsg::StartWithReply`; the wait returns the `ContainerEnd`. This f
 @@18
 -->
 ```rust
-use cicada_actors::{Flow, Step, Target};
-use cicada_containers::{Container, ContainerEnd, ContainerMsg, ContainerState};
+use cicada::actors::{Flow, Step, Target};
+use cicada::containers::{Container, ContainerEnd, ContainerMsg, ContainerState};
 
 struct Scanner;
 
@@ -967,7 +966,7 @@ If your images need more than an hour, set a higher limit in the job:
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_containers::{ContainerJob, ContainerSpec};
+# use cicada::containers::{ContainerJob, ContainerSpec};
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 # struct Train {}
@@ -1025,7 +1024,7 @@ To look into ended containers by hand, or when something else reads them after t
 # Ok::<(), Box<dyn std::error::Error>>(())
 -->
 ```rust
-use cicada_containers::ContainerSettings;
+use cicada::containers::ContainerSettings;
 
 let mut settings = ContainerSettings::new("ci-")?;
 settings.remove_on_end = false; // `docker logs ci-build-7` works after the end; send `Remove` when done
@@ -1050,7 +1049,7 @@ Ask for it in the `Start`; the owner's family takes the progress under its own v
 # Ok::<(), Box<dyn std::error::Error>>(())
 -->
 ```rust
-use cicada_containers::{ContainerEnded, ContainerMsg, ContainerProgress};
+use cicada::containers::{ContainerEnded, ContainerMsg, ContainerProgress};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]
@@ -1100,7 +1099,7 @@ output folder, and the owner learns with the end what was kept
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_containers::{ContainerJob, ContainerSpec};
+# use cicada::containers::{ContainerJob, ContainerSpec};
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 # struct Test {}
@@ -1116,7 +1115,7 @@ output folder, and the owner learns with the end what was kept
 ```rust
 use std::sync::Arc;
 
-use cicada_containers::{ContainerActor, ContainerSettings, FakeRuntime, MemoryOutputStore, OutputStore};
+use cicada::containers::{ContainerActor, ContainerSettings, FakeRuntime, MemoryOutputStore, OutputStore};
 
 let store: Arc<dyn OutputStore> = Arc::new(MemoryOutputStore::new()); // FolderOutputStore in production
 let runtime = Arc::new(FakeRuntime::new());
@@ -1173,7 +1172,7 @@ the same values:
 # Ok::<(), Box<dyn std::error::Error>>(())
 -->
 ```rust
-use cicada_containers::{ArchiveSettings, ContainerSettings};
+use cicada::containers::{ArchiveSettings, ContainerSettings};
 
 let mut settings = ContainerSettings::new("ci-")?;
 settings.stored_log_lines = 1_000_000;
@@ -1216,7 +1215,7 @@ time after the container's removal. The default, `None`, keeps them until you de
 
 <!-- doctest
 # use cicada::prelude::*;
-# use cicada_containers::{ContainerJob, ContainerSpec};
+# use cicada::containers::{ContainerJob, ContainerSpec};
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 # struct Test {}
@@ -1226,15 +1225,15 @@ time after the container's removal. The default, `None`, keeps them until you de
 #     type Request = Test;
 #     fn spec(&self, name: &str, _: &Test) -> Result<ContainerSpec, String> { Ok(ContainerSpec::new(name, "rust:1")) }
 # }
-# let store: std::sync::Arc<dyn cicada_containers::OutputStore> = std::sync::Arc::new(cicada_containers::MemoryOutputStore::new());
-# let runtime = std::sync::Arc::new(cicada_containers::FakeRuntime::new());
+# let store: std::sync::Arc<dyn cicada::containers::OutputStore> = std::sync::Arc::new(cicada::containers::MemoryOutputStore::new());
+# let runtime = std::sync::Arc::new(cicada::containers::FakeRuntime::new());
 @@7
 # Ok::<(), Box<dyn std::error::Error>>(())
 -->
 ```rust
 use std::time::Duration;
 
-use cicada_containers::{ContainerActor, ContainerSettings};
+use cicada::containers::{ContainerActor, ContainerSettings};
 
 let mut settings = ContainerSettings::new("ci-")?;
 settings.output_retention = Some(Duration::from_secs(7 * 24 * 3600)); // keep a week after the removal
@@ -1274,8 +1273,8 @@ days old, and gives the count. The task logs an error and goes on, as a task tha
 <!-- doctest
 # use std::num::NonZeroU32;
 # use std::time::Duration;
-# use cicada_app::App;
-# use cicada_containers::FolderOutputStore;
+# use cicada::app::App;
+# use cicada::containers::FolderOutputStore;
 # fn app(app: App) -> App {
 @@14
 # app
@@ -1393,7 +1392,7 @@ rules:
 # }
 -->
 ```rust
-use cicada_containers::{
+use cicada::containers::{
     ContainerRuntime, ContainerSpec, FakeRuntime, MemoryOutputStore, OutputErrorKind, OutputStore, check_output_store,
 };
 
@@ -1429,7 +1428,7 @@ outputs and locks. This keeps a file and finds the container's folder:
 # }
 -->
 ```rust
-use cicada_containers::{CopyFile, FolderOutputStore, OutputStore};
+use cicada::containers::{CopyFile, FolderOutputStore, OutputStore};
 
 let store = FolderOutputStore::new(root); // such as /var/lib/myapp/outputs
 store.put_file("Job", &CopyFile::new("/out/report.txt", "done")).await?;
@@ -1467,9 +1466,9 @@ case-insensitive file system. The layout is stable, as later versions keep readi
 
 ### Share outputs between nodes
 
-`ObjectOutputStore` (feature `objects` of `cicada-containers`) keeps the outputs on an object store that
+`ObjectOutputStore` (feature `objects`) keeps the outputs on an object store that
 every node reaches, so a run placed on another node keeps outputs the first can read. The host builds and configures
-the object store with the re-exported `cicada_containers::object_store` (0.14), so Cicada holds no credential and both
+the object store with the re-exported `cicada::containers::object_store` (0.14), so Cicada holds no credential and both
 use one version, and gives it with a prefix: `ObjectOutputStore::new(Arc::new(store), "outputs")` touches nothing until
 a call. Every value on the same object store and prefix, on any node, shares the outputs, and the guard of
 [one write](#one-write-for-lines-and-cursor) holds between nodes: two writers after one cursor give one `Ok` and one
@@ -1485,8 +1484,8 @@ a call. Every value on the same object store and prefix, on any node, shares the
 ```rust
 use std::sync::Arc;
 
-use cicada_containers::object_store::memory::InMemory;
-use cicada_containers::{CopyFile, ObjectOutputStore, OutputStore, check_output_store};
+use cicada::containers::object_store::memory::InMemory;
+use cicada::containers::{CopyFile, ObjectOutputStore, OutputStore, check_output_store};
 
 let store = ObjectOutputStore::new(Arc::new(InMemory::new()), "outputs");
 store.put_file("Job", &CopyFile::new("/out/report.txt", "done")).await?;
@@ -1550,7 +1549,7 @@ file under the SHA-256 of its path.
 
 ### Keep outputs on S3 or Azure Blob
 
-The features `objects-aws` and `objects-azure` of `cicada-containers` turn on object_store's S3 and Azure
+The features `objects-aws` and `objects-azure` turn on object_store's S3 and Azure
 Blob backends, on the rustls the workspace already builds (no OpenSSL), and map their HTTP failures to `Unavailable`.
 Turn on these features, not `object_store/aws` or `object_store/azure` directly: with only `objects` and
 object_store's own feature the store builds, but an HTTP timeout is `Other` instead of `Unavailable`. The host builds
@@ -1568,8 +1567,8 @@ create-only write, and so lose lines without an error. On S3:
 ```rust,no_run
 use std::sync::Arc;
 
-use cicada_containers::ObjectOutputStore;
-use cicada_containers::object_store::aws::AmazonS3Builder;
+use cicada::containers::ObjectOutputStore;
+use cicada::containers::object_store::aws::AmazonS3Builder;
 
 // AWS_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or the instance's role; AWS_CONDITIONAL_PUT stays unset.
 let s3 = AmazonS3Builder::from_env().with_bucket_name("myapp-outputs").build()?;
@@ -1589,8 +1588,8 @@ On Azure Blob:
 ```rust,no_run
 use std::sync::Arc;
 
-use cicada_containers::ObjectOutputStore;
-use cicada_containers::object_store::azure::MicrosoftAzureBuilder;
+use cicada::containers::ObjectOutputStore;
+use cicada::containers::object_store::azure::MicrosoftAzureBuilder;
 
 // AZURE_STORAGE_ACCOUNT_NAME, and a key, a secret or the managed identity (AZURE_CLIENT_ID for a user-assigned one).
 let azure = MicrosoftAzureBuilder::from_env().with_container_name("myapp-outputs").build()?;
@@ -1643,8 +1642,8 @@ keeps it in your `OutputStore`, so the log survives the container's removal and 
 ```rust,no_run
 use std::sync::Arc;
 
-use cicada_app::App;
-use cicada_containers::{ArchiveSettings, ContainerRuntime, DockerRuntime, LogArchiver, OutputStore};
+use cicada::app::App;
+use cicada::containers::{ArchiveSettings, ContainerRuntime, DockerRuntime, LogArchiver, OutputStore};
 
 fn app(store: Arc<dyn OutputStore>) -> Result<App, Box<dyn std::error::Error>> {
     let runtime: Arc<dyn ContainerRuntime> = Arc::new(DockerRuntime::new()); // also given to ContainerActor
@@ -1656,7 +1655,7 @@ fn app(store: Arc<dyn OutputStore>) -> Result<App, Box<dyn std::error::Error>> {
 }
 ```
 
-A host without `cicada-app` spawns `archiver.run(stop)` on Tokio itself. On the fake, with a stop after one second:
+A host without `App` spawns `archiver.run(stop)` on Tokio itself. On the fake, with a stop after one second:
 
 <!-- doctest
 # #[tokio::main(flavor = "current_thread", start_paused = true)]
@@ -1669,7 +1668,7 @@ A host without `cicada-app` spawns `archiver.run(stop)` on Tokio itself. On the 
 use std::sync::Arc;
 use std::time::Duration;
 
-use cicada_containers::{
+use cicada::containers::{
     ArchiveSettings, ContainerRuntime, ContainerSpec, FakeRuntime, LogArchiver, MemoryOutputStore, OutputStore,
     PREFIX_LABEL,
 };
@@ -1739,7 +1738,7 @@ and the containers `Job` and `job`, apart.
 
 ### Test a store
 
-`MemoryOutputStore` (feature `testing`) is an in-memory store; clones share their outputs. `check_output_store(&store)`
+`MemoryOutputStore` (feature `test`) is an in-memory store; clones share their outputs. `check_output_store(&store)`
 runs every rule against any store and panics naming the rule it broke, so you check your own store the way Cicada
 checks its store backends. Call it in a `#[tokio::test]`. It uses container names of its own
 (`cicada-output-check-a` and `-b`) and removes them before and after, so it can run on a store that holds other data.
@@ -1757,7 +1756,7 @@ removes a container: decide with `sweep` or by hand.
 # use std::sync::{Arc, Mutex};
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_containers::{ContainerJob, ContainerSpec};
+# use cicada::containers::{ContainerJob, ContainerSpec};
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 # struct Test {}
@@ -1774,8 +1773,8 @@ removes a container: decide with `sweep` or by hand.
 # }
 -->
 ```rust
-use cicada_containers::{ContainerRuntime, FakeRuntime, OrphanSettings, OrphanWatch, PREFIX_LABEL};
-use cicada_test::TestActors;
+use cicada::containers::{ContainerRuntime, FakeRuntime, OrphanSettings, OrphanWatch, PREFIX_LABEL};
+use cicada::test::TestActors;
 
 let runtime = FakeRuntime::new();
 let mut spec = ContainerSpec::new("ci-left", "rust:1");
@@ -1855,7 +1854,7 @@ exit on virtual time (the `Tests` job of [Define a job](#define-a-job)):
 <!-- doctest
 # use std::time::Duration;
 # use cicada::prelude::*;
-# use cicada_containers::{ContainerEnded, ContainerJob, ContainerSpec};
+# use cicada::containers::{ContainerEnded, ContainerJob, ContainerSpec};
 # use serde::{Deserialize, Serialize};
 # #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 # struct Test { commit: String }
@@ -1892,11 +1891,11 @@ exit on virtual time (the `Tests` job of [Define a job](#define-a-job)):
 ```rust
 use std::sync::Arc;
 
-use cicada_containers::{
+use cicada::containers::{
     Container, ContainerActor, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerState, ContainerStatus,
     FakeRuntime, Outcome,
 };
-use cicada_test::TestActors;
+use cicada::test::TestActors;
 
 let fake = FakeRuntime::new();
 let runtime = Arc::new(fake.clone());

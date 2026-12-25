@@ -1,6 +1,6 @@
 [package]
 name = "cicada"
-description = "Durable actors on a shared SQL store: addressing, definition API, runtime and the SQLite and PostgreSQL stores."
+description = "Durable actors on a shared SQL store: the core at the root, and the app, the ready-made actors, containers, the client and the test support behind features."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,45 +8,38 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# A feature turns on what it needs. `crate?/feature` passes one on only when the crate is on already.
 [features]
 default = ["macros"]
-# The attributes `actor_ref`, `message` and `state` (ADR 0120).
-macros = ["dep:cicada-macros"]
-# No store is on by default: a host names the store it uses and builds only that driver. PostgreSQL comes with TLS:
-# rustls on aws-lc-rs, the crypto provider of the HTTP client, trusting the built-in list of public CAs.
-sqlite = ["dep:sqlx", "sqlx/sqlite", "dep:libsqlite3-sys"]
-postgres = ["dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-aws-lc-rs"]
-# The in-memory store, the test clocks and `TestActors`; turned on by `cicada-test`.
-testing = []
+macros = ["cicada-core/macros"]
+sqlite = ["cicada-core/sqlite", "cicada-app?/sqlite"]
+postgres = ["cicada-core/postgres", "cicada-app?/postgres"]
+testing = ["cicada-core/testing"]
+# `cicada-app` builds the HTTP API anyway, so it brings the routes of flow runs along.
+app = ["dep:cicada-app", "cicada-actors?/http"]
+tui = ["app", "cicada-app/tui"]
+actors = ["dep:cicada-actors"]
+containers = ["actors", "dep:cicada-containers"]
+docker = ["containers", "cicada-containers/docker"]
+objects = ["containers", "cicada-containers/objects"]
+objects-aws = ["containers", "cicada-containers/objects-aws"]
+objects-azure = ["containers", "cicada-containers/objects-azure"]
+agents = ["containers", "dep:cicada-agents"]
+client = ["dep:cicada-client"]
+axum = ["dep:cicada-axum", "cicada-actors?/http"]
+otel = ["dep:cicada-otel"]
+test = ["testing", "dep:cicada-test", "cicada-containers?/testing"]
 
 [dependencies]
-anyhow.workspace = true
-async-trait.workspace = true
-cicada-macros = { workspace = true, optional = true }
-futures.workspace = true
-chrono.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-# Not used directly: its floor keeps the SQLite of sqlx at a version without RUSTSEC-2026-0459 (one per build).
-libsqlite3-sys = { workspace = true, optional = true }
-sqlx = { workspace = true, optional = true }
-thiserror.workspace = true
-tokio.workspace = true
-tokio-util.workspace = true
-tracing.workspace = true
-uuid.workspace = true
-whoami.workspace = true
-
-[dev-dependencies]
-# The crate itself with every feature, so that its unit tests and its tests in `tests/` run on every store.
-cicada = { path = ".", features = ["sqlite", "postgres", "testing"] }
-proptest.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-# The recorder of the spans around a handler's events (`tests/runtime/common.rs`).
-tracing-subscriber.workspace = true
+cicada-actors = { workspace = true, optional = true }
+cicada-agents = { path = "../cicada-agents", optional = true }
+cicada-app = { workspace = true, optional = true }
+cicada-axum = { workspace = true, optional = true }
+cicada-client = { workspace = true, optional = true }
+cicada-containers = { path = "../cicada-containers", optional = true }
+cicada-core = { path = "../cicada-core", default-features = false }
+cicada-otel = { workspace = true, optional = true }
+cicada-test = { workspace = true, optional = true }
 
 [lints]
 workspace = true

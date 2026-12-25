@@ -5,9 +5,9 @@ An agent run puts one agent program in a container on one task and answers once
 network of the run's own with no route out, mounts only what the host's catalog names, and runs under the run's
 limits. Three parts make a run, and a fourth a run with a door:
 
-- **The spec and its check** (`cicada-agents`): an author writes a `RunSpec` in plain JSON, and the host's
+- **The spec and its check** (`cicada::agents`): an author writes a `RunSpec` in plain JSON, and the host's
   `RunPolicy` checks it for that author and resolves its names. `Catalog` is the ready-made policy.
-- **The run** (`cicada-agents`): `AgentRun`, a [flow](actors.md#flows) under a type name of the host, runs one agent
+- **The run** (`cicada::agents`): `AgentRun`, a [flow](actors.md#flows) under a type name of the host, runs one agent
   container as its child and answers with a `RunEnd`.
 - **The runner** (`cicada-sandbox`): the program inside the container, `cicada-sandbox run`. It runs the agent program,
   writes its events and checks its result. [Build an agent image](#build-an-agent-image) with it.
@@ -24,12 +24,10 @@ door's count equalled Claude Code's own cost and the published prices to the nan
 catalog's [door section](#the-door-section) and its [LLM section](#the-llm-section); without the last it is refused
 (`llm.missing`).
 
-Add `cicada-agents` from the same tag as the other crates ([install](../how-to/install.md#choose-the-crates)), with
-`cicada-actors` to start runs and `cicada-containers` for the container runtime and the output store:
-`features = ["docker"]` for `DockerRuntime`, and `features = ["testing"]` in dev-dependencies for `FakeRuntime`.
-`cicada-agents` is the only library crate that depends on `cicada-containers`. Generate the rustdoc with
-`cargo doc -p cicada-agents --no-deps`; [`tests/run.rs`](../../crates/cicada-agents/tests/run.rs) tests each behaviour
-of the run.
+Turn on the features `agents` and `docker` of `cicada` ([install](../how-to/install.md#choose-the-features)), and `test`
+in dev-dependencies for `FakeRuntime`. They bring `cicada::actors`, to start runs, and `cicada::containers`, for the
+container runtime and the output store. Generate the rustdoc with `cargo doc -p cicada-agents --no-deps`;
+[`tests/run.rs`](../../crates/cicada-agents/tests/run.rs) tests each behaviour of the run.
 
 ## The run spec and its catalog
 
@@ -95,7 +93,7 @@ Rust or reads from any format serde reads, such as TOML. This catalog refuses a 
 # }
 -->
 ```rust
-use cicada_agents::{Author, Catalog, CatalogConfig, PolicyError, RunPolicy, RunSpec};
+use cicada::agents::{Author, Catalog, CatalogConfig, PolicyError, RunPolicy, RunSpec};
 
 let catalog = Catalog::new(toml::from_str::<CatalogConfig>(r#"
     [images.node-agent]
@@ -509,7 +507,7 @@ containers, and `runs.door()`, the runs' [doors](#the-runs-door). `with_secrets`
 runs their [secret store](#the-secret-store), here Docker's or Kubernetes' secret folder:
 
 <!-- doctest
-# fn host(store: cicada::store::Store, config: cicada_agents::CatalogConfig) -> Result<(), Box<dyn std::error::Error>> {
+# fn host(store: cicada::store::Store, config: cicada::agents::CatalogConfig) -> Result<(), Box<dyn std::error::Error>> {
 @@21
 # let _ = node;
 # Ok(())
@@ -519,8 +517,8 @@ runs their [secret store](#the-secret-store), here Docker's or Kubernetes' secre
 use std::sync::Arc;
 
 use cicada::runtime::ActorSystem;
-use cicada_agents::{AgentRuns, Catalog, FolderSecrets, Runs};
-use cicada_containers::{ContainerSettings, DockerRuntime, FolderOutputStore};
+use cicada::agents::{AgentRuns, Catalog, FolderSecrets, Runs};
+use cicada::containers::{ContainerSettings, DockerRuntime, FolderOutputStore};
 
 struct FactoryRuns;
 
@@ -552,8 +550,8 @@ goes, also runs the archiver of the agent containers' logs as an app task, as fo
 
 <!-- doctest
 # use std::sync::Arc;
-# use cicada_agents::{AgentRuns, RunPolicy, Runs};
-# use cicada_containers::{ContainerRuntime, OutputStore};
+# use cicada::agents::{AgentRuns, RunPolicy, Runs};
+# use cicada::containers::{ContainerRuntime, OutputStore};
 # struct FactoryRuns;
 # impl Runs for FactoryRuns {
 #     const TYPE: &'static str = "factory.agent-run";
@@ -563,14 +561,14 @@ goes, also runs the archiver of the agent containers' logs as an app task, as fo
 #     policy: Arc<dyn RunPolicy>,
 #     runtime: Arc<dyn ContainerRuntime>,
 #     outputs: Arc<dyn OutputStore>,
-# ) -> Result<cicada_app::App, Box<dyn std::error::Error>> {
+# ) -> Result<cicada::app::App, Box<dyn std::error::Error>> {
 @@13
 # Ok(app)
 # }
 -->
 ```rust,no_run
-use cicada_app::App;
-use cicada_containers::{ArchiveSettings, ContainerSettings};
+use cicada::app::App;
+use cicada::containers::{ArchiveSettings, ContainerSettings};
 
 let mut runs = AgentRuns::<FactoryRuns>::new(policy, runtime, ContainerSettings::new("agent-")?, outputs);
 let archiver = runs.archiver(ArchiveSettings::new())?;
@@ -993,7 +991,7 @@ behind the door: the agent sees only the tools' definitions and their answers. F
 -->
 ```rust
 use async_trait::async_trait;
-use cicada_agents::{ToolCall, ToolDef, ToolError, ToolProvider};
+use cicada::agents::{ToolCall, ToolDef, ToolError, ToolProvider};
 use serde_json::{Value, json};
 
 /// Looks up an order of the app's.
@@ -1026,8 +1024,8 @@ the door cannot sign in to it:
 # use std::sync::Arc;
 # use async_trait::async_trait;
 # use cicada::ActorSystem;
-# use cicada_agents::{AgentRuns, FolderSecrets, RunPolicy, Runs, ToolCall, ToolDef, ToolError, ToolProvider};
-# use cicada_containers::{ContainerRuntime, OutputStore};
+# use cicada::agents::{AgentRuns, FolderSecrets, RunPolicy, Runs, ToolCall, ToolDef, ToolError, ToolProvider};
+# use cicada::containers::{ContainerRuntime, OutputStore};
 # use serde_json::Value;
 # struct FactoryRuns;
 # impl Runs for FactoryRuns {
@@ -1045,14 +1043,14 @@ the door cannot sign in to it:
 #     policy: Arc<dyn RunPolicy>,
 #     runtime: Arc<dyn ContainerRuntime>,
 #     outputs: Arc<dyn OutputStore>,
-# ) -> Result<cicada_app::App, Box<dyn std::error::Error>> {
+# ) -> Result<cicada::app::App, Box<dyn std::error::Error>> {
 @@12
 # Ok(app)
 # }
 -->
 ```rust,no_run
-use cicada_app::App;
-use cicada_containers::ContainerSettings;
+use cicada::app::App;
+use cicada::containers::ContainerSettings;
 
 let runs = AgentRuns::<FactoryRuns>::new(policy, runtime, ContainerSettings::new("agent-")?, outputs)
     .with_secrets(Arc::new(FolderSecrets::new("/run/secrets")));
@@ -1095,8 +1093,8 @@ Host the inbox type on every node that runs turns, `.host(ActorTools::inbox())`:
 <!-- doctest
 # use std::sync::Arc;
 # use cicada::prelude::*;
-# use cicada_agents::{AgentRuns, FolderSecrets, RunPolicy, Runs};
-# use cicada_containers::{ContainerRuntime, OutputStore};
+# use cicada::agents::{AgentRuns, FolderSecrets, RunPolicy, Runs};
+# use cicada::containers::{ContainerRuntime, OutputStore};
 # use serde::{Deserialize, Serialize};
 # use serde_json::Value;
 # struct FactoryRuns;
@@ -1113,14 +1111,14 @@ Host the inbox type on every node that runs turns, `.host(ActorTools::inbox())`:
 # #[derive(Serialize, Deserialize, JsonSchema)]
 # #[serde(tag = "type")]
 # enum DeskMsg {
-#     Lookup { input: Value, reply: cicada_actors::ReplyRoute<cicada_agents::ToolReply> },
+#     Lookup { input: Value, reply: cicada::actors::ReplyRoute<cicada::agents::ToolReply> },
 # }
 # fn app(
 #     policy: Arc<dyn RunPolicy>,
 #     runtime: Arc<dyn ContainerRuntime>,
 #     outputs: Arc<dyn OutputStore>,
-# ) -> Result<cicada_app::App, Box<dyn std::error::Error>> {
-# let settings = cicada_containers::ContainerSettings::new("agent-")?;
+# ) -> Result<cicada::app::App, Box<dyn std::error::Error>> {
+# let settings = cicada::containers::ContainerSettings::new("agent-")?;
 # let runs = AgentRuns::<FactoryRuns>::new(policy, runtime, settings, outputs)
 #     .with_secrets(Arc::new(FolderSecrets::new("/run/secrets")));
 @@22
@@ -1130,9 +1128,9 @@ Host the inbox type on every node that runs turns, `.host(ActorTools::inbox())`:
 ```rust,no_run
 use std::time::Duration;
 
-use cicada_actors::ReplyRoute;
-use cicada_agents::{ActorTools, ToolCall, ToolDef, ToolReply};
-use cicada_app::App;
+use cicada::actors::ReplyRoute;
+use cicada::agents::{ActorTools, ToolCall, ToolDef, ToolReply};
+use cicada::app::App;
 use serde_json::json;
 
 let app = App::new()
@@ -1196,7 +1194,7 @@ survive. It is `None` for an absent run. This loop is from `a_viewer_on_the_runs
 
 <!-- doctest
 # use cicada::ActorSystem;
-# use cicada_agents::{AgentRuns, Runs};
+# use cicada::agents::{AgentRuns, Runs};
 # struct FactoryRuns;
 # impl Runs for FactoryRuns {
 #     const TYPE: &'static str = "factory.agent-run";
@@ -1267,8 +1265,8 @@ first: the router copies the readers' interval when it is built. From the rustdo
 
 <!-- doctest
 # use std::sync::Arc;
-# use cicada_agents::{AgentRuns, RunPolicy, Runs};
-# use cicada_containers::{ContainerRuntime, OutputStore};
+# use cicada::agents::{AgentRuns, RunPolicy, Runs};
+# use cicada::containers::{ContainerRuntime, OutputStore};
 # struct FactoryRuns;
 # impl Runs for FactoryRuns {
 #     const TYPE: &'static str = "factory.agent-run";
@@ -1279,7 +1277,7 @@ first: the router copies the readers' interval when it is built. From the rustdo
 #     policy: Arc<dyn RunPolicy>,
 #     runtime: Arc<dyn ContainerRuntime>,
 #     outputs: Arc<dyn OutputStore>,
-# ) -> Result<cicada_app::App, Box<dyn std::error::Error>> {
+# ) -> Result<cicada::app::App, Box<dyn std::error::Error>> {
 @@28
 # Ok(app)
 # }
@@ -1289,8 +1287,8 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use cicada_app::App;
-use cicada_containers::{ArchiveSettings, ContainerSettings};
+use cicada::app::App;
+use cicada::containers::{ArchiveSettings, ContainerSettings};
 
 /// The host's own check of a browser's session cookie.
 async fn signed_in(request: Request, next: Next) -> Result<Response, StatusCode> {
@@ -1595,7 +1593,7 @@ on virtual time. The fake plays the container: put the runner's files in its `/o
 `RunEnd`:
 
 <!-- doctest
-# use cicada_agents::{CatalogConfig, Runs};
+# use cicada::agents::{CatalogConfig, Runs};
 # struct FactoryRuns;
 # impl Runs for FactoryRuns {
 #     const TYPE: &'static str = "factory.agent-run";
@@ -1618,10 +1616,10 @@ on virtual time. The fake plays the container: put the runner's files in its `/o
 use std::sync::Arc;
 use std::time::Duration;
 
-use cicada_actors::{FlowRun, FlowState, FlowStatus};
-use cicada_agents::{AgentRun, AgentRuns, Author, Catalog, RunEnd, RunOutcome, RunRequest, RunSpec};
-use cicada_containers::{Call, ContainerSettings, ContainerStatus, CopyFile, FakeRuntime, MemoryOutputStore};
-use cicada_test::TestActors;
+use cicada::actors::{FlowRun, FlowState, FlowStatus};
+use cicada::agents::{AgentRun, AgentRuns, Author, Catalog, RunEnd, RunOutcome, RunRequest, RunSpec};
+use cicada::containers::{Call, ContainerSettings, ContainerStatus, CopyFile, FakeRuntime, MemoryOutputStore};
+use cicada::test::TestActors;
 use serde_json::json;
 
 let fake = FakeRuntime::new();

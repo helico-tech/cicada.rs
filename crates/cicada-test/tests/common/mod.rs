@@ -1,5 +1,5 @@
 //! Helpers of the runtime tests that need only the public API. The runtime tests that need the store trait, with
-//! their own helpers, are in `crates/cicada/src/tests/runtime`.
+//! their own helpers, are in `crates/cicada-core/src/tests/runtime`.
 
 #![allow(dead_code)]
 

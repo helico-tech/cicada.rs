@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
+use cicada::test::TestActors;
 use cicada::time;
 use cicada_examples::timer::{Checkout, CheckoutActor, CheckoutMsg, CheckoutState, CheckoutStatus};
-use cicada_test::TestActors;
 
 fn checkout() -> Checkout {
     Checkout { id: "c1".into() }

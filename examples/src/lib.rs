@@ -30,7 +30,7 @@
 //! Every example has the same shape: a public ref struct per actor type (its one field is the key), a
 //! message enum with `#[serde(tag = "type")]`, a state struct, and an actor struct whose fields are its dependencies
 //! (external services, faked in the tests), with one `impl Actor` whose `handle` matches on the message. A flow
-//! ([`flow_onboarding`]) is the exception: its code is a [`Flow`](cicada_actors::Flow), and its ref and state are the
+//! ([`flow_onboarding`]) is the exception: its code is a [`Flow`](cicada::actors::Flow), and its ref and state are the
 //! runner's.
 
 pub mod batching;

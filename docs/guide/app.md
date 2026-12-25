@@ -1,6 +1,6 @@
 # App: run and operate a binary
 
-Use `cicada-app` when you want actor hosting, HTTP and operator commands in one binary.
+Use `cicada::app` (feature `app`) when you want actor hosting, HTTP and operator commands in one binary.
 A team that writes no Rust runs [the stock server](server.md) instead.
 Enable `sqlite` or `postgres` for a store and `tui` for the terminal UI; none is enabled by default.
 
@@ -11,7 +11,7 @@ Host your actor and call `run()`, then start it with `dev`. This example uses th
 tutorial](core.md#define-an-actor-type).
 
 ```rust,no_run
-use cicada_app::App;
+use cicada::app::App;
 use cicada_examples::sync::ReportsActor;
 
 fn main() -> std::process::ExitCode {
@@ -63,7 +63,7 @@ If a layer of your own authenticates (`App::host_auth()`), it runs in `dev` too.
 
 ```rust,no_run
 use axum::Router;
-use cicada_app::App;
+use cicada::app::App;
 use cicada_examples::sync::ReportsActor;
 
 fn with_login(router: Router) -> Router {
@@ -116,7 +116,7 @@ such as `NoSuchType` is an error, so `?` stops the start on it. Work beyond the 
 a text after the help of `dev`, `serve` and `worker`, such as where the host's own config comes from (the last
 call wins). Use `run_async` from an async main;
 `run_with` supplies arguments, environment, output and stop handling for tests. Avoid expensive setup for operator
-commands by checking `cicada_app::node_command` before building dependencies.
+commands by checking `cicada::app::node_command` before building dependencies.
 
 **Background tasks.** Work that runs next to the node, such as a loop that takes jobs from outside, belongs in
 `App::task` ([ADR 0064](../adr/0064-background-tasks-of-an-app.md)), not in a task spawned from
@@ -129,7 +129,7 @@ worker over HTTP.
 ```rust,no_run
 use std::time::Duration;
 
-use cicada_app::App;
+use cicada::app::App;
 use cicada_examples::sync::ReportsActor;
 
 fn main() -> std::process::ExitCode {
@@ -189,7 +189,7 @@ struct LaunchArgs {
 }
 
 fn main() -> std::process::ExitCode {
-    cicada_app::App::new()
+    cicada::app::App::new()
         .command("launch", "Run a task file", |args: LaunchArgs, ctx| async move {
             let client = ctx.default_server("http://127.0.0.1:8080").client(Duration::from_secs(30))?;
             anyhow::ensure!(client.health().await?, "the node is not healthy");
@@ -203,7 +203,7 @@ fn main() -> std::process::ExitCode {
 - **Exit codes.** `Ok` exits 0; `Err` exits 1, printed as `error: …`; arguments the type refuses are a usage error, 2,
   and `run` is not called. A panic propagates.
 - **An exit code of its own.** A command that has printed its outcome and must still exit non-zero returns
-  `cicada_app::Exit(code)`, as `Err(Exit(1).into())` or `Err(Exit(1))?`: the binary exits with that code and prints
+  `cicada::app::Exit(code)`, as `Err(Exit(1).into())` or `Err(Exit(1))?`: the binary exits with that code and prints
   nothing on standard error. `run_with` gives `Err(AppError::Failed(_))` whose `exit_code()` is the code. Only an
   `Exit` returned as it is counts. Under `.context(…)`, in the `source()` chain of another error, wrapped by
   `anyhow::Error::msg` or boxed, it is an ordinary error (`error: …` with every message, exit code 1), so the host's
@@ -228,7 +228,7 @@ fn main() -> std::process::ExitCode {
   other token, so `ctx.default_token(std::fs::read_to_string(path)?)` needs no `trim()`, and a context whose token is
   blank takes it too. The token goes to whatever server resolves, and a flag, a variable or a context can name another
   host than the one it belongs to: check `ctx.server()` first, as in the example below.
-- **Not a node command.** `cicada_app::node_command` answers no for it, so `run` sets up no logging and no signal
+- **Not a node command.** `cicada::app::node_command` answers no for it, so `run` sets up no logging and no signal
   handler: Ctrl-C ends the process.
 - **Refused names and flags.** Before it reads any command line, help and version included, the binary exits 2 and
   names the command and the name, alias or flag, when:
@@ -252,14 +252,14 @@ any:
 ```rust,no_run
 use std::time::Duration;
 
-use cicada_app::Exit;
+use cicada::app::Exit;
 
 /// Counts the failed outcomes of the local node.
 #[derive(clap::Args)]
 struct FailuresArgs {}
 
 fn main() -> std::process::ExitCode {
-    cicada_app::App::new()
+    cicada::app::App::new()
         .command("failures", "Count the failed outcomes", |_: FailuresArgs, ctx| async move {
             let ctx = ctx.default_server("http://127.0.0.1:8080");
             let server = reqwest::Url::parse(&ctx.server()?)?;
@@ -320,7 +320,7 @@ printf 'worker sha256:%s\n' "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)" 
 A host that keeps the lines in a file mounted as a secret reads it and passes the text:
 
 ```rust,no_run
-use cicada_app::App;
+use cicada::app::App;
 use cicada_examples::sync::ReportsActor;
 
 fn main() -> anyhow::Result<std::process::ExitCode> {
@@ -333,7 +333,7 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
 operator commands, the host's commands, the help and the version never read the host's secret store:
 
 ```rust,no_run
-use cicada_app::App;
+use cicada::app::App;
 use cicada_examples::sync::ReportsActor;
 
 fn main() -> std::process::ExitCode {
@@ -352,7 +352,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | Scope | Routes |
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
-| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada_actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
+| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
 | `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route |
 
 - **What a worker token can do.** Workers have trusted write authority
@@ -433,7 +433,7 @@ same check with the same allowed names. `App::http_with` gives the host's functi
 @@14
 -->
 ```rust,no_run
-use cicada_app::App;
+use cicada::app::App;
 use cicada_examples::sync::ReportsActor;
 
 fn main() -> std::process::ExitCode {
@@ -496,7 +496,7 @@ does not parse, the filter is the host's `App::log_default(directives)` (the syn
 do blank directives of `App::log_default`. For no logs, set `RUST_LOG=off`. Directives of `App::log_default` that do not
 parse fail `dev`, `serve` and `worker` with exit code 2 before the store opens, whatever `RUST_LOG` says, and the error
 names `App::log_default`; other commands do not check them. The target `bollard` never logs below `info`, whatever
-`RUST_LOG` says, as its debug lines hold container secrets; `cicada_app::log_filter` is that filter for a host's own
+`RUST_LOG` says, as its debug lines hold container secrets; `cicada::app::log_filter` is that filter for a host's own
 subscriber (see [containers](containers.md)).
 
 `serve` writes `Listening on http://<address>` to stdout once it takes requests. A closed stdout does not
@@ -521,8 +521,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use cicada::runtime::NodeConfig;
-use cicada_actors::NodeIdentity;
-use cicada_app::App;
+use cicada::actors::NodeIdentity;
+use cicada::app::App;
 
 fn with_runner_identity(app: App, dir: PathBuf, identity_slot: Arc<OnceLock<NodeIdentity>>) -> App {
     app.node_config_for(move |types| {

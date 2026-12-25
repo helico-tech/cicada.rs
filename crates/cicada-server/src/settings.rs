@@ -76,6 +76,8 @@ pub(crate) fn tokens(env: &Env) -> anyhow::Result<String> {
     let set: Vec<_> = TOKENS.iter().filter_map(|(scope, name)| Some((scope, name, value(env, name)?))).collect();
     for (_, name, token) in &set {
         ensure!(token.chars().count() >= MIN_TOKEN_CHARS, "{name}: a token has at least {MIN_TOKEN_CHARS} characters");
+        let sendable = token.chars().all(|c| matches!(c, ' '..='~' | '\t'));
+        ensure!(sendable, "{name}: a token is ASCII text, as no request can send another in its header");
     }
     if let [(.., operator), (.., worker)] = set[..] {
         ensure!(operator != worker, "CICADA_OPERATOR_TOKEN and CICADA_WORKER_TOKEN must differ");
@@ -156,5 +158,13 @@ mod tests {
         assert!(tokens(&same).unwrap_err().to_string().contains("must differ"));
         let error = tokens(&env(&[("CICADA_WORKER_TOKEN", "hunter2")])).unwrap_err().to_string();
         assert!(error.starts_with("CICADA_WORKER_TOKEN: ") && !error.contains("hunter2"), "{error}");
+        // No request could carry these: the node would start and answer each with a 401.
+        for other in ["é", "\n"] {
+            let unusable = format!("{operator}{other}{operator}");
+            let error = tokens(&env(&[("CICADA_OPERATOR_TOKEN", &unusable)])).unwrap_err().to_string();
+            assert!(error.starts_with("CICADA_OPERATOR_TOKEN: ") && !error.contains(&operator), "{error}");
+        }
+        let spaced = format!("{operator} {operator}");
+        assert!(tokens(&env(&[("CICADA_OPERATOR_TOKEN", &spaced)])).is_ok(), "a header carries a space");
     }
 }

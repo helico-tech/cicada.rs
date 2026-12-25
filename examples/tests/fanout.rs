@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use cicada::ActorRef;
 use cicada::store::{DeleteResult, OutcomeStatus};
+use cicada::test::TestActors;
 use cicada_examples::fanout::{
     Batch, BatchActor, BatchItem, BatchItemActor, BatchMsg, BatchState, BatchStatus, ItemProcessor,
 };
-use cicada_test::TestActors;
 
 /// The result of an item is the length of its input.
 struct Length;

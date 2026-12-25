@@ -5,10 +5,12 @@
 #
 # - cicada-app without tui builds no terminal library; with tui it builds ratatui.
 # - Each store feature builds only its own driver, and SQLite builds no TLS library.
+# - cicada without features builds no Cicada crate but the core and the macros, and the core none but the macros: the
+#   other parts are paid for by who turns them on (ADR 0123). No other library crate has cicada itself in its tree.
 # - The whole workspace, on every target and with its dev-dependencies, builds rustls with one crypto provider: with
 #   both ring and aws-lc-rs, every caller that leaves the choice to rustls panics.
 # - No other library crate has cicada-containers in its tree, with every feature and its dev-dependencies (ADR 0056),
-#   but cicada-agents, whose run is a container job (ADR 0097).
+#   but cicada-agents, whose run is a container job (ADR 0097), and cicada, behind its feature.
 # - cicada-sandbox has no other Cicada crate in its tree: its binary runs inside the agent's container (ADR 0097).
 #   Its door builds reqwest; without features it builds no HTTP library. cicada-agents, which turns its default
 #   features off, builds no reqwest, and no axum or hyper through cicada-sandbox (it has axum itself, for the
@@ -43,8 +45,14 @@ if awk '/^rustls v/ && /[[,]ring[],]/ && /[[,]aws_lc_rs[],]/ { two = 1 } END { e
     echo "the workspace builds rustls with two crypto providers, ring and aws-lc-rs"; exit 1
 fi
 
-for crate in cicada cicada-macros cicada-test cicada-axum cicada-client cicada-otel cicada-actors cicada-app cicada-containers cicada-sandbox cicada-agents; do
+if grep -oE 'cicada(-[a-z]+)* v' "$trees/none.txt" | sort -u | grep -vE '^cicada(-core|-macros)? v'; then
+    echo "cicada without features builds a part that nobody turned on"; exit 1
+fi
+
+for crate in cicada-core cicada-macros cicada-test cicada-axum cicada-client cicada-otel cicada-actors cicada-app cicada-containers cicada-sandbox cicada-agents; do
     cargo tree -p "$crate" --all-features --target all --prefix none > "$trees/lib-$crate.txt"
+    cargo tree -p "$crate" -e normal --all-features --target all --prefix none > "$trees/normal-$crate.txt"
+    if grep -q "^cicada v" "$trees/normal-$crate.txt"; then echo "$crate builds cicada, which holds it"; exit 1; fi
     grep -q "^$crate v" "$trees/lib-$crate.txt" || { echo "the tree of $crate does not hold $crate"; exit 1; }
     if [[ $crate != cicada-containers && $crate != cicada-agents ]] && grep -q "^cicada-containers v" "$trees/lib-$crate.txt"; then
         echo "$crate builds cicada-containers"

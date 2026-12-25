@@ -1,6 +1,6 @@
 # Core: build an actor
 
-Use `cicada` to define actors and embed a node; use `cicada-test` to test them on virtual time.
+Use `cicada` to define actors and embed a node, and its feature `test` to test them on virtual time.
 If you just need a runnable binary, combine the actor below with [App](app.md).
 
 ## Define an actor type
@@ -9,7 +9,7 @@ An actor definition has four parts: a ref (its address), a message enum, state, 
 The first message to a counter creates it, because the type says so with `create_on_send`. Its state and buffered
 effects commit together after each successful handler.
 
-With the [SQLite app dependencies](../how-to/install.md#choose-the-crates), put this in `src/main.rs`:
+With the [dependency line of an app on SQLite](../how-to/install.md#choose-the-features), put this in `src/main.rs`:
 
 ```rust,no_run
 use cicada::prelude::*;
@@ -50,7 +50,7 @@ impl Actor for CounterActor {
 }
 
 fn main() -> std::process::ExitCode {
-    cicada_app::App::new().host(CounterActor).run()
+    cicada::app::App::new().host(CounterActor).run()
 }
 ```
 
@@ -355,7 +355,7 @@ keeps no watch. So a pool that gives a run a place and watches it frees the plac
 pool's turn; a plain watch would land on nothing and never tell. It takes one actor: a type prefix or `*` is refused
 at the call, and the turn goes on. An actor created in the same turn is not there yet and gives a `Stopped`, so use
 `watch` for it. The watcher cannot tell "gone before the watch" from a delete by an outside caller, and a later
-create of that address is not watched. See [the public API tests](../../crates/cicada/tests/watch_existing.rs).
+create of that address is not watched. See [the public API tests](../../crates/cicada-core/tests/watch_existing.rs).
 Notifications commit with their event. Retried or cancelled messages do not notify, and a notification that fails
 notifies nobody. Inspect its outcome directly. `Failed.cause` distinguishes handler, node, refused, timeout, message,
 state, commit and claim-limit failures; see the [cause table](../architecture.md#turn-semantics).
@@ -447,7 +447,7 @@ match and a repeated id apart.
 use cicada::store::MessageId;
 use cicada::{ActorApi, SendOptions};
 use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
-use cicada_test::TestActors;
+use cicada::test::TestActors;
 
 let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
 let api: &dyn ActorApi = test.system();
@@ -602,7 +602,7 @@ at the create with `CreateOptions::label`, once per label, on any `_with` create
 ```rust
 use cicada::{ActorRef, CreateOptions};
 use cicada_examples::sync::{Reports, ReportsActor, ReportsState};
-use cicada_test::TestActors;
+use cicada::test::TestActors;
 
 let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
 let reports = Reports { tenant: "acme".into() };
@@ -680,7 +680,7 @@ and `reports/globex` without labels:
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 # use cicada::CreateOptions;
 # use cicada_examples::sync::{Reports, ReportsActor, ReportsState};
-# let test = cicada_test::TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
+# let test = cicada::test::TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
 # let system = test.system();
 # let labelled = CreateOptions::new().label("repo", "monorepo");
 # system.create_with(&Reports { tenant: "acme".into() }, &ReportsState::default(), labelled).await?;
@@ -1159,8 +1159,8 @@ that sets one wins, so build one span with all the fields you want. Only the han
 of its effects and the commit do not, and the span ends when the handler returns or times out. A span the log filter
 disables takes its fields off every line inside it, warnings included: an `info_span!` under `RUST_LOG=warn` gives
 warnings without `work_id`. Make the span at the level of the lowest line that needs its fields, or use `error_span!`.
-Spans from `turn_started` have no parent, so two observers' spans do not nest. `cicada-otel` builds its spans with the
-OpenTelemetry SDK, not `tracing`, and is not affected.
+Spans from `turn_started` have no parent, so two observers' spans do not nest. The feature `otel` builds its spans
+with the OpenTelemetry SDK, not `tracing`, and is not affected.
 
 **A log line per turn.** `TurnLog` (`cicada::observer::TurnLog`) logs the turns under the target `cicada::turns`.
 An [`App`](app.md#the-turn-log) has it by default. A node or a worker you build yourself adds it with
@@ -1183,7 +1183,7 @@ lists every line and field.
 
 ### OpenTelemetry
 
-Add `.observe(cicada_otel::ActorTelemetry::global())` and install the host’s SDK providers/exporters.
+Add `.observe(cicada::otel::ActorTelemetry::global())` and install the host’s SDK providers/exporters.
 Use `current_trace_headers()` on sends from outside actors. Turns produce spans and the duration/lag metrics described
 in [operations](../operations.md#telemetry).
 
@@ -1204,7 +1204,7 @@ from [sync.rs](../../examples/src/sync.rs):
 -->
 ```rust
 use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
-use cicada_test::TestActors;
+use cicada::test::TestActors;
 
 let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await.unwrap();
 let reports = Reports { tenant: "acme".into() };
@@ -1219,7 +1219,7 @@ assert!(test.failures().await.is_empty());
 inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too. More than 10,000 turns
 at one due time panic, as an actor is then most likely sending to itself without a delay.
 
-Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
+Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada-core/src/tests/).
 
 To create, send to or watch actors of a type that another node hosts, register its contract without hosting it:
 `TestActors::builder().register::<OrderActor>()`. No turn of that type runs on the test node, so its
@@ -1243,7 +1243,7 @@ use std::time::Duration;
 
 use cicada::store::OutcomeStatus;
 use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
-use cicada_test::TestActors;
+use cicada::test::TestActors;
 
 let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
 let reports = Reports { tenant: "acme".into() };
@@ -1270,7 +1270,7 @@ rows. Then the rows hold the state the turns left. Here `RunsList` makes one row
 # use cicada::HandlerError;
 # use cicada::projection::{Projection, Rows, SourceActor};
 # use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
-# use cicada_test::TestActors;
+# use cicada::test::TestActors;
 # struct RunsList;
 # impl Projection for RunsList {
 #     const NAME: &'static str = "sync-runs";
@@ -1300,11 +1300,11 @@ assert_eq!(page.items.iter().map(|item| item.row).collect::<Vec<_>>(), [5]);
 An actor whose `rows` fails waits out its back-off on virtual time: `run_until_idle` returns with it failing (see
 `projections()`), and `advance_time_by(Duration::from_secs(1))` after the fix writes its rows. See
 `a_failing_actor_waits_out_its_back_off_on_virtual_time` in
-[`crates/cicada/tests/projections.rs`](../../crates/cicada/tests/projections.rs).
+[`crates/cicada-core/tests/projections.rs`](../../crates/cicada-core/tests/projections.rs).
 
 ### Probes
 
-To test one actor without its real neighbours, host a `cicada_test::Probe` of the neighbour's ref in its place. It
+To test one actor without its real neighbours, host a `cicada::test::Probe` of the neighbour's ref in its place. It
 records each message it receives and can answer with a reply chosen by a closure. This test, from
 [reply.rs](../../examples/tests/reply.rs), prices the cart's lines with a pricing probe:
 
@@ -1319,7 +1319,7 @@ records each message it receives and can answer with a reply chosen by a closure
 ```rust
 use cicada::{ActorRef, NoState};
 use cicada_examples::reply::{Cart, CartActor, CartMsg, CartState, Pricing, PricingMsg, PricingReply};
-use cicada_test::{Probe, ProbeReply, TestActors};
+use cicada::test::{Probe, ProbeReply, TestActors};
 
 let pricing = Probe::<Pricing>::replying(|r| {
     let PricingMsg::QuoteRequest { sku, quantity } = &r.message;
@@ -1365,7 +1365,7 @@ family ends `failed` before any handler runs, and is not in `received()`.
 
 ### Contract snapshots
 
-`cicada_test::assert_contracts_match("tests/contracts", &[contract_of::<A>()?])` checks for contract drift.
+`cicada::test::assert_contracts_match("tests/contracts", &[contract_of::<A>()?])` checks for contract drift.
 Missing snapshots are written; commit them. A changed contract must come with a raised
 [version](#change-a-type):
 
@@ -1380,7 +1380,7 @@ A changed description, the doc comment of a type or a field, is no change of the
 
 Each failure lists what changed: the state schema, and the messages added, removed or changed. Review it before you
 record the snapshot. An older snapshot without a version reads as version 1 and base version 0, so it needs no change.
-`cicada_test::version_problem(old, new)` gives the same sentence for your own checks. A snapshot is the record of the
+`cicada::test::version_problem(old, new)` gives the same sentence for your own checks. A snapshot is the record of the
 registered contract: never edit its `version` by hand. A changed hash also needs a
 [contract deployment plan](../operations.md#changing-a-contract).
 

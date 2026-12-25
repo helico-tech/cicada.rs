@@ -149,14 +149,14 @@ fn with_derives(item: &DeriveInput, derives: &[&str], options: &TokenStream) -> 
         match *name {
             "Debug" => quote!(::core::fmt::#ident),
             "Clone" => quote!(::core::clone::#ident),
-            "JsonSchema" => quote!(::cicada::__private::schemars::#ident),
-            _ => quote!(::cicada::__private::serde::#ident),
+            "JsonSchema" => quote!(::cicada::schemars::#ident),
+            _ => quote!(::cicada::serde::#ident),
         }
     });
-    let schema = derives.contains(&"JsonSchema").then(|| quote!(#[schemars(crate = "::cicada::__private::schemars")]));
+    let schema = derives.contains(&"JsonSchema").then(|| quote!(#[schemars(crate = "::cicada::schemars")]));
     quote! {
         #[derive(#(#paths),*)]
-        #[serde(#options crate = "::cicada::__private::serde")]
+        #[serde(#options crate = "::cicada::serde")]
         #schema
         #item
     }

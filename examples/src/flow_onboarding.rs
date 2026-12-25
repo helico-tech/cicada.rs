@@ -2,7 +2,7 @@
 //!
 //! The onboarding of [`steps`](crate::steps), against the same [`OnboardingServices`], written as ordinary async code:
 //! a [`Flow`] whose steps create the account and send the welcome mail, then sleep a minute, durably, before they
-//! provision a workspace. The [`FlowActor`](cicada_actors::FlowActor) runs each run as one actor,
+//! provision a workspace. The [`FlowActor`](cicada::actors::FlowActor) runs each run as one actor,
 //! `flows.onboarding/<user>`: every execution replays the results its journal holds and executes one new step, whose
 //! result commits with the next `Continue`. So a committed step never runs again, and a failed step is retried by the
 //! flow's policy (three attempts, five seconds apart), but for the welcome mail, whose own policy tries for about an
@@ -19,7 +19,7 @@
 //! ```no_run
 //! # use cicada::ActorSystem;
 //! # use std::time::Duration;
-//! # use cicada_actors::FlowActor;
+//! # use cicada::actors::FlowActor;
 //! # use cicada_examples::flow_onboarding::{OnboardingFlow, OnboardingInput, onboarding};
 //! # use cicada_examples::steps::OnboardingServices;
 //! # async fn run<S: OnboardingServices>(store: cicada::Store, services: S) -> Result<(), Box<dyn std::error::Error>> {
@@ -35,17 +35,17 @@
 //! In a binary of the app layer it is one more type, as in the sample service:
 //!
 //! ```no_run
-//! # use cicada_actors::FlowActor;
+//! # use cicada::actors::FlowActor;
 //! # use cicada_examples::flow_onboarding::OnboardingFlow;
-//! # fn app(services: impl cicada_examples::steps::OnboardingServices) -> cicada_app::App {
-//! cicada_app::App::new().host(FlowActor::new(OnboardingFlow { services }))
+//! # fn app(services: impl cicada_examples::steps::OnboardingServices) -> cicada::app::App {
+//! cicada::app::App::new().host(FlowActor::new(OnboardingFlow { services }))
 //! # }
 //! ```
 
 use std::time::Duration;
 
+use cicada::actors::{Flow, FlowRun, Step, StepOptions};
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowRun, Step, StepOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::steps::OnboardingServices;

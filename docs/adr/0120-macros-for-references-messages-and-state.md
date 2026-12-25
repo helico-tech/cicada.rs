@@ -6,6 +6,7 @@ Date: 2026-12-25
 
 Accepted (2026-12-25, task K04). Replaces the decision "no proc macro" of
 [ADR 0003](0003-actor-definition-api.md). No guarantee, wire format or contract changes.
+Amended by [ADR 0123](0123-one-dependency-line.md): serde and schemars are public, at the root of the core.
 
 ## Context
 

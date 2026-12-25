@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::store::OutcomeStatus;
+use cicada::test::TestActors;
 use cicada::time::{self, Timestamp};
 use cicada::{ActorRef, NoState};
 use cicada_examples::singleton::{Cleanup, CleanupActor, CleanupMsg, TempFiles};
-use cicada_test::TestActors;
 
 /// Records every call and reports three purged files.
 #[derive(Clone, Default)]

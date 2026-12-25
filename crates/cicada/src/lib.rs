@@ -1,73 +1,73 @@
-//! Cicada: durable actors on a shared transactional SQL store.
+//! Cicada: durable actors on a shared transactional SQL store. This is the one crate a project depends on (ADR 0123).
 //!
-//! An actor is a row of state plus a mailbox in a shared store (PostgreSQL or SQLite); it occupies memory only while
-//! one of its messages is being handled. Every service that runs an [`ActorSystem`] is a *node*. Nodes are peers that
-//! coordinate only through the store: there is no coordinator and no cluster protocol.
+//! The root is the core: how to define an actor type ([`Actor`]), the node that runs it ([`ActorSystem`]) and the
+//! stores. The other parts are modules, each behind a feature:
 //!
-//! - **Durable turns.** Claim → load → handle → commit. New state, outgoing messages, creates and the message's outcome
-//!   are written in one transaction; a node that dies mid-turn loses its lease and the turn is re-run elsewhere.
-//! - **One turn at a time per actor**, messages in delivery-time order, delayed messages never early, exactly one
-//!   outcome per message (`done`, `failed`, `cancelled`, `purged`).
-//! - **Typed and checked.** Actor addresses are typed refs: a type name and a key (`sync/acme`). The
-//!   compiler checks that a ref accepts a message, and that a handler covers every message of its family.
+//! | Feature | Module | What |
+//! | --- | --- | --- |
+//! | `macros`, on by default | the root | The attributes `actor_ref`, `message` and `state` |
+//! | `sqlite`, `postgres` | [`store`] | The stores, also for `app` |
+//! | `app`, `tui` | `app` | `App`: a set of actors as a binary; its terminal UI |
+//! | `actors` | `actors` | The ready-made actors and durable flows |
+//! | `containers`, `docker`, `objects`, `objects-aws`, `objects-azure` | `containers` | Containers, on Docker; an object store for their outputs |
+//! | `agents` | `agents` | Agents that run in containers |
+//! | `client` | `client` | The typed HTTP client |
+//! | `axum` | `axum` | The HTTP API as routers: the crate `cicada-axum`, not `axum` itself |
+//! | `otel` | `otel` | The OpenTelemetry observer |
+//! | `test` | `test` | `TestActors`, a fake actor and contract snapshots; `FakeRuntime` in `containers` |
 //!
-//! See [`actor::Actor`] for defining an actor type and [`ActorSystem`] for running a node.
+//! A feature turns on what it needs: `docker` alone gives containers and flows. [`serde`] and [`schemars`] are the
+//! versions Cicada uses, so a type made with the macros needs no line of its own for them.
 
-pub mod actor;
-pub mod address;
-pub mod api;
-pub mod change;
-pub mod contract;
-pub mod message;
-pub mod observer;
-pub mod projection;
-pub mod retention;
-pub mod retry;
-pub mod runtime;
-pub mod schema;
-pub mod store;
-mod task;
-#[cfg(feature = "testing")]
-pub mod testing;
-#[cfg(test)]
-mod tests;
-pub mod time;
-pub mod turn;
-pub mod watch;
+#[doc(inline)]
+pub use cicada_core::*;
 
-pub use actor::{Actor, ActorType};
-pub use address::{ActorAddress, ActorRef, TypeName};
-pub use change::{ActorChange, ActorChanges};
-pub use message::NoState;
-pub use runtime::{
-    ActorApi, ActorApiError, ActorCalls, ActorSystem, CreateActorResult, OpError, SendResult, SourceError, SourceTypes,
-    StartError, StartProblem, TurnSource, Worker, WorkerBuilder, WorkerConfig, WorkerError,
-};
-pub use store::{ActorFilter, OutcomesQuery, Store};
-pub use turn::{CreateOptions, HandlerError, HandlerResult, SendOptions, Turn};
-pub use watch::{Failed, FailureCause, StopCause, Stopped, WatchTarget};
+// Modules, not `pub use cicada_actors as actors`: the compiler would then name `cicada::cicada_actors::Flow`.
 
-// At the root alone: in the prelude, `message` and `state` would be in the way of a user's own names.
-#[cfg(feature = "macros")]
-pub use cicada_macros::{actor_ref, message, state};
-
-/// What the macros' expansion names, so that a user's crate needs no line for them. Not for use by hand.
-#[cfg(feature = "macros")]
-#[doc(hidden)]
-pub mod __private {
-    pub use {schemars, serde};
+/// Ready-made actors and durable [flows](cicada_actors::Flow): the crate [`cicada_actors`].
+#[cfg(feature = "actors")]
+pub mod actors {
+    pub use cicada_actors::*;
 }
 
-/// Everything needed to define actor types.
-pub mod prelude {
-    pub use schemars::JsonSchema;
+/// Agents that run in containers: the crate [`cicada_agents`].
+#[cfg(feature = "agents")]
+pub mod agents {
+    pub use cicada_agents::*;
+}
 
-    pub use crate::actor::{Actor, ActorType};
-    pub use crate::address::{ActorAddress, ActorRef};
-    pub use crate::message::NoState;
-    pub use crate::retention::{Keep, Retention};
-    pub use crate::retry::{Backoff, RetryPolicy};
-    pub use crate::runtime::ActorSystem;
-    pub use crate::store::MessageId;
-    pub use crate::turn::{CreateOptions, HandlerError, HandlerResult, SendOptions, Turn};
+/// A set of actors as a binary, with [`App`](cicada_app::App): the crate [`cicada_app`].
+#[cfg(feature = "app")]
+pub mod app {
+    pub use cicada_app::*;
+}
+
+/// The HTTP API as axum routers: the crate [`cicada_axum`], not `axum` itself.
+#[cfg(feature = "axum")]
+pub mod axum {
+    pub use cicada_axum::*;
+}
+
+/// The typed HTTP client: the crate [`cicada_client`].
+#[cfg(feature = "client")]
+pub mod client {
+    pub use cicada_client::*;
+}
+
+/// Containers, their runtimes and the container actor: the crate [`cicada_containers`].
+#[cfg(feature = "containers")]
+pub mod containers {
+    pub use cicada_containers::*;
+}
+
+/// The OpenTelemetry observer: the crate [`cicada_otel`].
+#[cfg(feature = "otel")]
+pub mod otel {
+    pub use cicada_otel::*;
+}
+
+/// Tests on virtual time, with [`TestActors`](cicada_test::TestActors): the crate [`cicada_test`].
+#[cfg(feature = "test")]
+pub mod test {
+    pub use cicada_test::*;
 }

@@ -1,7 +1,7 @@
 //! Example 22 — telling on-call that a node stopped heartbeating.
 //!
 //! The node table marks a node dead after two minutes without a heartbeat, but nobody looks at it at night. The
-//! [`NodeDownMonitorActor`](cicada_actors::NodeDownMonitorActor) reads the table every ten seconds and publishes one
+//! [`NodeDownMonitorActor`](cicada::actors::NodeDownMonitorActor) reads the table every ten seconds and publishes one
 //! [`NodeDown`] to a topic for each node row it sees silent for two minutes or more, twice in a row. [`start`] sets it
 //! up once per store: it creates the topic [`alerts`] with the [`Pager`] subscribed, has the pager watch the monitor,
 //! creates the monitor unpinned and sends it `Rearm`. The host reads the table through an [`ActorSystem`] that it
@@ -14,7 +14,7 @@
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::{NodeDownMonitorActor, TopicActor};
+//! # use cicada::actors::{NodeDownMonitorActor, TopicActor};
 //! # use cicada_examples::node_down::{PagerActor, start};
 //! # async fn run(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {
 //! let reader = ActorSystem::builder(store.clone()).build(); // never started: no row, no heartbeat
@@ -28,11 +28,11 @@
 //! # Ok(()) }
 //! ```
 
-use cicada::prelude::*;
-use cicada::{ActorApiError, Failed, Stopped, WatchTarget};
-use cicada_actors::{
+use cicada::actors::{
     NodeDown, NodeDownMonitor, NodeDownMonitorMsg, NodeDownMonitorState, NodeReadProblem, Topic, TopicMsg, TopicState,
 };
+use cicada::prelude::*;
+use cicada::{ActorApiError, Failed, Stopped, WatchTarget};
 use serde::{Deserialize, Serialize};
 
 /// The most lines the pager keeps; older ones are dropped first.

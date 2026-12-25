@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::NoState;
-use cicada_actors::{BatcherActor, BatcherMsg, BatcherState};
+use cicada::actors::{BatcherActor, BatcherMsg, BatcherState};
+use cicada::test::TestActors;
 use cicada_examples::batching::{
     Account, AccountActor, AccountMsg, AccountState, AuditError, AuditEvent, AuditLog, AuditLogActor, AuditStore,
     audit_batcher,
 };
-use cicada_test::TestActors;
 
 const SECOND: Duration = Duration::from_secs(1);
 

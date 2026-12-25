@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::NoState;
-use cicada_actors::{RateLimiterActor, RateLimiterState};
+use cicada::actors::{RateLimiterActor, RateLimiterState};
+use cicada::test::TestActors;
 use cicada_examples::rate_limit::{
     Gateway, GatewayError, Signup, SignupActor, SignupMsg, SignupState, Sms, SmsActor, sms_limiter,
 };
-use cicada_test::TestActors;
 
 /// A gateway that keeps the phone numbers it texted, and fails the first send to `flaky`.
 #[derive(Clone, Default)]

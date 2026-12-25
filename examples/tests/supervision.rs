@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cicada::{ActorRef, WatchTarget};
-use cicada_actors::{
+use cicada::actors::{
     Child, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, Supervisor, SupervisorActor, SupervisorMsg,
     SupervisorState,
 };
+use cicada::test::TestActors;
+use cicada::{ActorRef, WatchTarget};
 use cicada_examples::supervision::{Mailer, MailerActor, MailerMsg, MailerState, Smtp, SmtpError};
-use cicada_test::TestActors;
 
 /// A mail server that is down until `up` is set.
 #[derive(Clone, Default)]

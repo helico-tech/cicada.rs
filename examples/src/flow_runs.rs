@@ -1,7 +1,7 @@
 //! Example 23 — the list of flow runs.
 //!
 //! A run that fails for good tells no watcher and leaves no dead letter: only its own state says it. The ready-made
-//! projection [`FlowRuns`](cicada_actors::FlowRuns), `cicada.flow-runs`, lists the runs of the flows a host names, one
+//! projection [`FlowRuns`](cicada::actors::FlowRuns), `cicada.flow-runs`, lists the runs of the flows a host names, one
 //! row per run with its type, status, failure, start, end, open wait, parent and labels, so failed builds are one read
 //! away and the host writes no code for it. Here a build flow, `ci.build`, compiles a commit; a commit that does not
 //! compile fails the run for good. The host reads the failed runs, newest first, with
@@ -11,10 +11,10 @@
 //! A binary of the app layer hosts the flow and declares the list of its runs:
 //!
 //! ```no_run
-//! # use cicada_actors::{FlowActor, FlowRuns};
+//! # use cicada::actors::{FlowActor, FlowRuns};
 //! # use cicada_examples::flow_runs::{BuildFlow, Compiler};
-//! # fn app<C: Compiler>(compiler: C) -> cicada_app::App {
-//! cicada_app::App::new()
+//! # fn app<C: Compiler>(compiler: C) -> cicada::app::App {
+//! cicada::app::App::new()
 //!     .host(FlowActor::new(BuildFlow { compiler }))
 //!     .project(FlowRuns::of::<BuildFlow<C>>())
 //! # }
@@ -22,8 +22,8 @@
 
 use std::future::Future;
 
+use cicada::actors::{Flow, FlowRun, Step};
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowRun, Step};
 use serde::{Deserialize, Serialize};
 
 /// The compiler the build calls.

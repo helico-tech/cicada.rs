@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
+use cicada::test::TestActors;
 use cicada::turn::TurnError;
 use cicada::{ActorApiError, ActorChange};
 use cicada_examples::websocket_session::bridge::{
@@ -15,7 +16,6 @@ use cicada_examples::websocket_session::{
     Answer, Frame, MAX_BODY_BYTES, MAX_FRAMES, MAX_SEQ, Pending, Producer, ProducerActor, ProducerMsg, ProducerState,
     Refusal, Session, SessionActor, SessionMsg, SessionState, adapter, emit_and_wait,
 };
-use cicada_test::TestActors;
 use futures::channel::mpsc;
 use futures::stream::BoxStream;
 use futures::{SinkExt, StreamExt};

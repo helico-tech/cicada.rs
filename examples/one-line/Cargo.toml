@@ -1,0 +1,21 @@
+[package]
+name = "cicada-one-line"
+description = "A program with an actor, a flow and a container job whose one dependency is cicada."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A crate sees only the dependencies it lists, so this program compiles only while `cicada` alone is enough: add no
+# line here (ADR 0123). In a project of your own, `path = …` is `git = …, tag = …`: docs/how-to/install.md.
+[dependencies]
+cicada = { path = "../../crates/cicada", features = ["app", "sqlite", "actors", "docker"] }
+
+[dev-dependencies]
+cicada = { path = "../../crates/cicada", features = ["test"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

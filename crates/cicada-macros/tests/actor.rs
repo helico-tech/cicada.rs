@@ -48,7 +48,7 @@ impl Actor for CounterActor {
 
 #[test]
 fn an_actor_needs_no_dependency_but_cicada() {
-    let _hosted = ActorSystem::builder; // what a host calls; the turn itself runs in crates/cicada/tests/macros.rs
+    let _hosted = ActorSystem::builder; // what a host calls; the turn itself runs in crates/cicada-core/tests/macros.rs
     let contract = contract_of::<CounterActor>().unwrap();
     assert!(contract.accepts("Add") && contract.accepts("Import"));
     assert_eq!(Counter { id: "a".into() }.address().unwrap().as_str(), "counter/a");

@@ -17,9 +17,9 @@ use std::error::Error;
 use std::future::Future;
 use std::time::Duration;
 
+use cicada::actors::Schedule;
 use cicada::prelude::*;
 use cicada::time::Timestamp;
-use cicada_actors::Schedule;
 use serde::{Deserialize, Serialize};
 
 /// A named recurring job.

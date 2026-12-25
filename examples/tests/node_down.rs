@@ -3,16 +3,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cicada::runtime::{NodeHealth, NodeInfo};
-use cicada::store::NodeId;
-use cicada::time::Timestamp;
-use cicada_actors::{
+use cicada::actors::{
     NodeDownMonitorActor, NodeReadError, NodeReadProblem, NodeSnapshot, NodeSnapshotSource, TopicActor,
 };
+use cicada::runtime::{NodeHealth, NodeInfo};
+use cicada::store::NodeId;
+use cicada::test::TestActors;
+use cicada::time::Timestamp;
 use cicada_examples::node_down::{
     MAX_LINES, Pager, PagerActor, PagerMsg, PagerState, alerts, read_problem, repair, start,
 };
-use cicada_test::TestActors;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -123,7 +123,7 @@ async fn the_pager_keeps_the_latest_lines() {
     for i in 0..MAX_LINES + 5 {
         let mut down = web("2026-03-01T00:00:00Z");
         down.id = NodeId::new(format!("n{i}")).unwrap();
-        let alert = cicada_actors::NodeDown {
+        let alert = cicada::actors::NodeDown {
             node: down.id,
             started_at: down.started_at,
             last_seen: down.last_seen,

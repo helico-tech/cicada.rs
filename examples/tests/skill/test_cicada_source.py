@@ -233,6 +233,16 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(report["status"], "ok")
         self.assertEqual([p["name"] for p in report["packages"]], ["cicada"])
 
+    def test_the_core_below_a_single_crate_is_its_source_too(self):
+        tree = self.dir / "cicada.rs"
+        make_tree(tree, version="0.41.0", names=("cicada", "cicada-core", "cicada-client"))
+        names = ("cicada-core", "cicada-client")  # a project without a line for `cicada` has only these
+        packages = [package(n, "0.41.0", tree / "crates" / n / "Cargo.toml") for n in names]
+        report = self.resolve(metadata(packages, self.app))
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["groups"][0]["packages"], ["cicada-client", "cicada-core"])
+        self.assertEqual(report["groups"][0]["root"], str(tree))
+
     def test_the_containers_crate_alone_resolves_to_its_source(self):
         tree = self.dir / "cicada.rs"
         make_tree(tree, names=("cicada", "cicada-containers"))
@@ -530,6 +540,43 @@ cicada-actors = {{ path = "{upstream}/crates/cicada-actors" }}
         self.assertTrue(group["root"].startswith(str(self.dir / "cargo-home")), group["root"])
         self.assertEqual(group["packages"], ["cicada", "cicada-test"])
         self.assertEqual(snapshot(app), before)
+
+    def test_the_one_line_and_a_line_per_crate_resolve_to_the_same_checkout(self):
+        """Both layouts of a project on a release whose `cicada` holds the other crates (ADR 0123). The test above has
+        the lines of a release before it, whose `cicada` is the core."""
+        upstream = self.dir / "upstream"
+        make_tree(upstream, version="0.41.0", names=("cicada", "cicada-core", "cicada-app"))
+        core = 'cicada-core = { path = "../cicada-core" }\n'
+        with (upstream / "crates/cicada-app/Cargo.toml").open("a", encoding="utf-8") as app:
+            app.write(f"\n[dependencies]\n{core}")
+        with (upstream / "crates/cicada/Cargo.toml").open("a", encoding="utf-8") as cicada:
+            cicada.write(f'\n[features]\napp = ["dep:cicada-app"]\n\n[dependencies]\n{core}'
+                         'cicada-app = { path = "../cicada-app", optional = true }\n')
+        git(upstream, "init", "-q")
+        git(upstream, "add", "-A")
+        git(upstream, "commit", "-q", "-m", "tree")
+        git(upstream, "tag", "v0.41.0")
+        head, at = git(upstream, "rev-parse", "HEAD"), f'git = "{upstream.as_uri()}", tag = "v0.41.0"'
+        layouts = {
+            "one-line": f'cicada = {{ {at}, features = ["app"] }}\n',
+            "crate-per-line": f"cicada = {{ {at} }}\ncicada-app = {{ {at} }}\n",
+        }
+        for name, lines in layouts.items():
+            with self.subTest(name):
+                app = self.dir / name
+                (app / "src").mkdir(parents=True)
+                (app / "src" / "lib.rs").write_text("", encoding="utf-8")
+                (app / "Cargo.toml").write_text(
+                    f'[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n{lines}',
+                    encoding="utf-8",
+                )
+                self.cargo("generate-lockfile", cwd=app)  # a local file URL: no network
+                self.cargo("fetch", "--locked", cwd=app)
+                report = run(self.script, cwd=app, env=self.env)
+                self.assertEqual(report["status"], "ok", report)
+                [group] = report["groups"]
+                self.assertEqual(group["packages"], ["cicada", "cicada-app", "cicada-core"])
+                self.assertEqual((group["version"], group["commit"], group["docs_available"]), ("0.41.0", head, True))
 
     def test_a_project_without_a_lockfile_gets_none_written(self):
         app = self.dir / "app"

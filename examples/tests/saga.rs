@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::store::{MessageId, OutcomeRecord, OutcomeStatus};
+use cicada::test::TestActors;
 use cicada::{NoState, SendOptions};
 use cicada_examples::saga::{
     ChargeResult, GatewayUnavailable, Inventory, InventoryActor, InventoryState, Order, OrderActor, OrderMsg,
     OrderState, OrderStatus, PAYMENT_ATTEMPTS, PaymentGateway, Payments, PaymentsActor, PaymentsMsg, charge_retry,
 };
-use cicada_test::TestActors;
 
 /// A gateway that declines above a limit and is unavailable for the first `outages` calls.
 #[derive(Clone)]

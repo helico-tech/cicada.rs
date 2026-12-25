@@ -179,8 +179,9 @@ async fn explained<T>(client: &ActorClient, run: &ActorAddress, answer: ClientRe
     let missing = routes_missing(client, &error).await;
     let error = anyhow::Error::from(error);
     if missing {
-        Err(error
-            .context("the server has no flow routes; its app adds them with `App::routes(cicada_actors::flow_routes)`"))
+        Err(error.context(
+            "the server has no flow routes; its app adds them with `App::routes(cicada::actors::flow_routes)`",
+        ))
     } else {
         Err(error)
     }

@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
+use cicada::actors::{HeartbeatStatus, HeartbeatWatchActor, HeartbeatWatchState};
+use cicada::test::TestActors;
 use cicada::time::Timestamp;
-use cicada_actors::{HeartbeatStatus, HeartbeatWatchActor, HeartbeatWatchState};
 use cicada_examples::heartbeat::{
     ALLOWED_SILENCE, Import, ImportActor, ImportMsg, ImportState, OnCall, OnCallActor, OnCallState, import_watch,
 };
-use cicada_test::TestActors;
 
 const HOUR: Duration = Duration::from_secs(3600);
 

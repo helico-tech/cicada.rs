@@ -5,7 +5,8 @@ Date: 2026-11-24
 ## Status
 
 Accepted for container-runtime. Supersedes in part [ADR 0011](0011-library-only.md): its rule that container handles
-live with the application that needs them. Its removal of the console and of `cicada-docker` stands.
+live with the application that needs them. Its removal of the console and of `cicada-docker` stands. Amended by
+[ADR 0123](0123-one-dependency-line.md): `cicada` re-exports the crate behind a feature.
 
 ## Context
 

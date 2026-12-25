@@ -135,8 +135,8 @@ earlier run may have got part-way.
 The backends are PostgreSQL and SQLite, each a cargo feature of `cicada` (`postgres`, `sqlite`), and the in-memory
 store of the tests (feature `testing`). A host opens one as the public type `Store` (`Store::postgres`,
 `Store::sqlite`, `Store::memory`) and reads what it holds through `ActorSystem`; the backend trait is private to
-`cicada`, so a store is not an extension point (ADR 0018). Every backend passes the conformance suite, test code of
-`cicada` (`crates/cicada/src/tests/conformance`).
+the core, so a store is not an extension point (ADR 0018). Every backend passes the conformance suite, test code of
+the core (`crates/cicada-core/src/tests/conformance`).
 
 | # | Guarantee |
 | --- | --- |
@@ -281,8 +281,9 @@ nothing. The new instance has no parent, no pin and no labels. Transactions that
 one creates it, the others find it. A message refused for its id, type name, payload or delivery time creates nothing,
 and a notification never creates: one for a watcher that is gone is dropped. Because the message may create the actor, a
 node that hosts such a type with the registered contract refuses an address its ref cannot read, for a send from outside
-(`OpError::Invalid`) and for `turn.send_raw` and `send_to` (`TurnError::Invalid`); one whose contract was replaced does
-not check it (ADR 0121). The first state is always that of the registered contract.
+(`ActorApiError::Invalid` of a typed call, `OpError::Invalid` of a raw one) and for `turn.send_raw` and `send_to`
+(`TurnError::Invalid`); one whose contract was replaced does not check it (ADR 0121). The first state is always that of
+the registered contract.
 
 A turn controls other actors with the calls an operator has from outside (ADR 0024): `turn.pause`, `resume`, `purge`
 and `delete`, with a typed ref, and `pause_at`, `resume_at`, `purge_at` and `delete_at`, with an address. Each means
@@ -583,9 +584,10 @@ A linked crate has a section with its details below the table.
 
 | Crate | Contents |
 | --- | --- |
-| [`cicada`](#cicada) | The core: addressing, definition API, runtime, watches, store, contracts, policies, projections and the HTTP wire model |
-| `cicada-macros` | The attributes `actor_ref`, `message` and `state` (ADR 0120), which `cicada` re-exports |
-| `cicada-test` | Exports the test support of `cicada` (`TestActors`, clocks, `claim_and_abandon`) and `Probe`, a fake actor that records and answers; contract snapshots and state samples |
+| [`cicada`](#cicada) | What a project depends on (ADR 0123): the core at its root and the other library crates as modules behind features |
+| [`cicada-core`](#cicada-core) | The core: addressing, definition API, runtime, watches, store, contracts, policies, projections and the HTTP wire model |
+| `cicada-macros` | The attributes `actor_ref`, `message` and `state` (ADR 0120), which `cicada-core` re-exports |
+| `cicada-test` | Exports the test support of `cicada-core` (`TestActors`, clocks, `claim_and_abandon`) and `Probe`, a fake actor that records and answers; contract snapshots and state samples |
 | [`cicada-axum`](#cicada-axum) | The HTTP API as axum routers |
 | [`cicada-client`](#cicada-client) | Typed HTTP client (reqwest) |
 | [`cicada-app`](#cicada-app) | Layer 2 (ADR 0018, ADR 0027): `App` turns a set of actor types into a binary |
@@ -602,6 +604,20 @@ A linked crate has a section with its details below the table.
 
 ### `cicada`
 
+It has no code of its own (ADR 0123). Its root is the core; `app`, `actors`, `containers`, `agents`, `client`, `axum`,
+`otel` and `test` are modules, each the crate `cicada-<name>` behind the feature of that name.
+
+- `sqlite` and `postgres` reach `cicada-app` too. `tui`, `docker`, `objects`, `objects-aws` and `objects-azure` are
+  those of the app and the containers, and turn these on. `containers` turns on `actors`, and `agents` turns on
+  `containers`.
+- The routes of flow runs (`actors::flow_routes`) are there when `actors` and one of `app` and `axum` are on.
+- `test` also turns on the core's `testing` and, with `containers`, `FakeRuntime`.
+
+No library crate depends on it, as it holds them all. They depend on `cicada-core`, which they call `cicada`, and so do
+the names `cicada::…` in this document.
+
+### `cicada-core`
+
 - Addressing and the definition API.
 - The runtime and dispatch loop, with turn observers and the claim limit.
 - Watches.
@@ -614,7 +630,8 @@ A linked crate has a section with its details below the table.
 Behind features:
 
 - `macros`, on by default: the attributes of `cicada-macros` at the root, `cicada::actor_ref`, `cicada::message` and
-  `cicada::state` (ADR 0120). The other crates do not turn it on.
+  `cicada::state` (ADR 0120). The other crates do not turn it on. They name serde and schemars through the root,
+  `cicada::serde` and `cicada::schemars`.
 - `sqlite`: the SQLite store (sqlx, one file, WAL, one writer).
 - `postgres`: the PostgreSQL store (sqlx, `FOR UPDATE SKIP LOCKED` claims, `LISTEN/NOTIFY` wake-ups).
 - `testing`: the test support (the in-memory store, clocks, `TestActors`, `claim_and_abandon`).
@@ -976,7 +993,8 @@ status and ordered by creation. It has Cicada's `VERSION`, its row pinned in `te
 
 ### `cicada-containers`
 
-No library crate depends on it but `cicada-agents`, whose run is a container job (ADR 0097), which the gate checks.
+No library crate depends on it but `cicada-agents`, whose run is a container job (ADR 0097), and `cicada`, behind its
+feature `containers`. The gate checks this.
 
 #### Container runtime
 
@@ -1266,7 +1284,8 @@ axum `Router` that the host nests into its own router and wraps in its own authe
 types of `cicada::api`, used by both `cicada-axum` and `cicada-client`; request envelopes decode strictly (an unknown
 key is `400`). The limits of an envelope and of a value come first, on every send and create, also one from code: a
 field beyond its limit, a NUL character, or a payload or a state nested deeper than 64 levels is `400`
-(`OpError::Invalid` from code), before the repeated id and the schema check (ADR 0029). A payload and the state of a
+(`ActorApiError::Invalid` from code, `OpError::Invalid` from a raw call), before the repeated id and the schema check
+(ADR 0029). A payload and the state of a
 create are checked against the registered JSON Schema of their message type or state on every node, whether or not it
 hosts the type, and refused with `422 invalid-payload` or `422 invalid-state`; a node that hosts the type then decodes
 them with serde, with the same answer, and the detail says which check refused (ADR 0026). A hosting node here is one

@@ -277,7 +277,7 @@ by several nodes is not supported ([keep outputs in a folder](guide/containers.m
 An image pull and the stop grace run inside one turn, which may take one hour: the default of `ContainerJob::MAX_TURN`.
 The node's `--max-turn` does not change it, unless the job sets `None`. Keep the log target
 `bollard` at `info` or above, as it logs request bodies with secret environment at `debug`. The logging of
-`App` caps it there, whatever `RUST_LOG` says; an embedded host with its own subscriber puts `cicada_app::log_filter`
+`App` caps it there, whatever `RUST_LOG` says; an embedded host with its own subscriber puts `cicada::app::log_filter`
 on each layer that writes ([containers](guide/containers.md)).
 
 A container actor that ends `runtimeErrors` met `max_errors` runtime errors in a row: check that Docker answers on that
@@ -521,7 +521,7 @@ A proxy’s timeouts/body limit must accommodate those requests and whole comple
 ### Logs
 
 Install a `tracing` subscriber in embedded hosts. App does this and accepts `RUST_LOG`. In an embedded host's
-subscriber, use `cicada_app::log_filter(directives)` as the filter of each layer that writes: it accepts the syntax of
+subscriber, use `cicada::app::log_filter(directives)` as the filter of each layer that writes: it accepts the syntax of
 `RUST_LOG` and keeps `bollard` at `info` or above.
 
 App logs each failed turn on one line under the target `cicada::turns`: the actor, the message type (`msg`), the message

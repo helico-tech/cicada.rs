@@ -1,7 +1,7 @@
 //! The depth of a payload and a state (value-depth, ADR 0029), on virtual time with `TestActors`: a value deeper than
 //! the limit is refused from outside a turn, at the call in a turn, and as the new state of a turn; a handler keeps
 //! untrusted JSON through `storable_value`. Public API only; the retry of an operator and the values stored before are
-//! tested in `crates/cicada/src/tests/runtime/value_depth.rs`.
+//! tested in `crates/cicada-core/src/tests/runtime/value_depth.rs`.
 
 use cicada::prelude::*;
 use cicada::runtime::limits::{MAX_DEPTH, NotStorable, storable_value};

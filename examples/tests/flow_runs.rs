@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
+use cicada::actors::{FlowActor, FlowRunStatus, FlowRuns};
 use cicada::runtime::ActorApi;
-use cicada_actors::{FlowActor, FlowRunStatus, FlowRuns};
+use cicada::test::TestActors;
 use cicada_examples::flow_runs::{BuildFlow, BuildInput, Compiler, build};
-use cicada_test::TestActors;
 
 /// Compiles every commit but `broken`.
 struct FakeCompiler;

@@ -249,7 +249,10 @@ pub(crate) fn check_built_in(store: &StoreSpec, built: &[Backend]) -> Result<(),
     if built.contains(&store.backend()) {
         Ok(())
     } else {
-        Err(format!("this binary was built without {name}: build it with the feature `{feature}` of cicada-app"))
+        Err(format!(
+            "this binary was built without {name}: turn on the feature `{feature}` of `cicada`, or \
+             of `cicada-app` when you have a line for that crate"
+        ))
     }
 }
 

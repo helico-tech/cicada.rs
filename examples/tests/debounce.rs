@@ -4,12 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::NoState;
-use cicada_actors::{DebouncerActor, DebouncerMsg, DebouncerState};
+use cicada::actors::{DebouncerActor, DebouncerMsg, DebouncerState};
+use cicada::test::TestActors;
 use cicada_examples::debounce::{
     Document, DocumentActor, DocumentMsg, DocumentState, IndexError, Indexer, IndexerActor, SearchIndex,
     reindex_debouncer,
 };
-use cicada_test::TestActors;
 
 const SECOND: Duration = Duration::from_secs(1);
 

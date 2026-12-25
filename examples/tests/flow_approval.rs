@@ -6,16 +6,16 @@
 
 use std::sync::{Arc, Mutex};
 
+use cicada::actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, WaitOutcome};
 use cicada::prelude::*;
 use cicada::store::OutcomeStatus;
-use cicada_actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, WaitOutcome};
+use cicada::test::TestActors;
 use cicada_examples::flow_approval::{
     Approvals, ApprovalsActor, ApprovalsMsg, ApprovalsState, DECISION_TIMEOUT, Decision, Orders, PurchaseFlow,
     PurchaseInput, QuoteFlow, QuoteInput, SignOffFlow, SignOffInput, Supplier, SupplierActor, SupplierMsg,
     SupplierState, purchase, quote, sign_off,
 };
 use cicada_examples::steps::ServiceError;
-use cicada_test::TestActors;
 
 /// Notes each call as `<what> <idempotency key>`.
 #[derive(Clone, Default)]

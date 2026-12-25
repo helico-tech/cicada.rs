@@ -2,14 +2,14 @@
 //!
 //! Many signups share one text-message gateway that takes one message a second. Each [`Signup`] creates the limiter
 //! [`sms_limiter`] and submits its text to it in one turn; the
-//! [`RateLimiterActor`](cicada_actors::RateLimiterActor) sends each text to the [`Sms`] sender at the next free slot,
+//! [`RateLimiterActor`](cicada::actors::RateLimiterActor) sends each text to the [`Sms`] sender at the next free slot,
 //! five at once after idle time, and refuses one that would wait more than a minute. The limiter is the sender of what
 //! it forwards, so the text carries the address to reply to in its payload, and its retry policy at the sender is
 //! chosen in the submission (see `tests/rate_limit.rs`). In a service the host creates the limiter at startup:
 //!
 //! ```no_run
 //! # use cicada::ActorSystem;
-//! # use cicada_actors::RateLimiterActor;
+//! # use cicada::actors::RateLimiterActor;
 //! # use cicada_examples::rate_limit::{Gateway, SignupActor, Sms, SmsActor, sms_limiter, sms_rate};
 //! # async fn run(store: cicada::Store, gateway: impl Gateway) -> Result<(), Box<dyn std::error::Error>> {
 //! let system = ActorSystem::builder(store).host(RateLimiterActor).host(SignupActor).host(SmsActor { gateway }).build();
@@ -22,8 +22,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use cicada::actors::{RateLimiter, RateLimiterMsg, RateLimiterState};
 use cicada::prelude::*;
-use cicada_actors::{RateLimiter, RateLimiterMsg, RateLimiterState};
 use serde::{Deserialize, Serialize};
 
 /// The limiter of the gateway, `cicada.rate-limiter/sms`.

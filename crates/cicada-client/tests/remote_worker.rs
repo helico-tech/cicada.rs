@@ -11,7 +11,7 @@
 mod common;
 // Only `retrying`: these tests open no plain connection.
 #[allow(dead_code)]
-#[path = "../../cicada/src/tests/postgres/connect.rs"]
+#[path = "../../cicada-core/src/tests/postgres/connect.rs"]
 mod pg;
 
 use std::collections::BTreeMap;

@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cicada::actor::contract_of;
+use cicada::actors::JournalEntry;
+use cicada::actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::{CreateActorResult, RegisterContractResult};
+use cicada::test::{TestActors, TokioClock, default_start};
 use cicada::{Store, time};
-use cicada_actors::JournalEntry;
-use cicada_actors::{FlowActor, FlowMsg, FlowRun, FlowState, FlowStatus};
 use cicada_examples::flow_onboarding::{COOL_OFF, OnboardingFlow, OnboardingInput, onboarding};
 use cicada_examples::steps::{OnboardingServices, ServiceError};
-use cicada_test::{TestActors, TokioClock, default_start};
 use serde_json::json;
 
 /// Notes each call as `<service> <idempotency key>`; the workspace service fails while it is down.
@@ -210,7 +210,7 @@ fn contract_of_0_40() -> Contract {
 /// still has it claims no more turns of the type.
 async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_json::Value, called: &[&str]) {
     assert_eq!((old.version(), old.base_version()), (1, base), "a registration before base versions went up");
-    assert!(base < cicada_actors::flow::FLOW_VERSION);
+    assert!(base < cicada::actors::flow::FLOW_VERSION);
     let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
     let manage = ActorSystem::builder(store.clone()).build();
     assert!(matches!(manage.register_contract(&old).await.unwrap(), RegisterContractResult::Registered(_)));
@@ -225,7 +225,7 @@ async fn an_upgraded_binary_takes_over(old: Contract, base: u32, saved: serde_js
         ActorSystem::builder(store.clone()).host(FlowActor::new(OnboardingFlow { services: services.clone() })).build();
     node.initialize().await.unwrap();
     let new = contract_of::<FlowActor<OnboardingFlow<FakeServices>>>().unwrap();
-    assert_eq!((new.version(), new.base_version()), (1, cicada_actors::flow::FLOW_VERSION));
+    assert_eq!((new.version(), new.base_version()), (1, cicada::actors::flow::FLOW_VERSION));
     let types = manage.types().await.unwrap();
     let registered = types.iter().find(|t| t.name().as_str() == "flows.onboarding").unwrap();
     assert_eq!(registered.contract.hash(), new.hash(), "the registration is replaced");

@@ -15,12 +15,12 @@ use cicada::runtime::{
 };
 use cicada::store::DeleteResult;
 use cicada::store::{NodeId, OutcomeStatus};
+use cicada::test::TestActors;
 use cicada::{SourceError, SourceTypes, TurnSource, TypeName, Worker};
 use cicada_examples::pinned_process::{
     ChildProcess, Delivered, Desired, IO_TIMEOUT, MAX_SLOTS, ObservationSink, Observed, ProcessBackend, ProcessHost,
     Refusal, Run, RunActor, RunMsg, RunState, create_run, observation_id, pump, reconcile, run_host,
 };
-use cicada_test::TestActors;
 use futures::future::BoxFuture;
 use tokio::sync::watch;
 use tokio::time::sleep;

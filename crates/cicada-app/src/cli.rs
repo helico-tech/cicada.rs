@@ -54,7 +54,7 @@ pub enum Command {
     /// Start a flow run; one that exists goes on as it is, and the input is not used.
     ///
     /// This and the other commands of flow runs need a server with the flow routes: its app calls
-    /// `App::routes(cicada_actors::flow_routes)`.
+    /// `App::routes(cicada::actors::flow_routes)`.
     Run {
         /// The run, `type/key`: the flow's type name and a key of your choice.
         #[arg(value_parser = address)]

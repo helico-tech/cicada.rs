@@ -24,12 +24,12 @@
 use std::collections::BTreeSet;
 
 use cicada::actor::contract_of;
+use cicada::actors::{DeadLetters, DeadLettersActor, DeadLettersState};
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_DEPTH;
 use cicada::runtime::{OpError, RegisterContractResult};
 use cicada::store::RemoveTypeResult;
 use cicada::{ActorApiError, ActorCalls, TypeName, WatchTarget};
-use cicada_actors::{DeadLetters, DeadLettersActor, DeadLettersState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
