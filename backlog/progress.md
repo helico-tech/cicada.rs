@@ -147,6 +147,11 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   permit behind a dropped wait is neither lost nor taken twice, and only waits are skipped on the way back.
 - F09 starts beside K03, by the owner's rule for two tasks in `cicada`: F09 changes only `tests/fixtures.rs` there, which
   K03 leaves alone. In the tests of `cicada-actors` K03 adds one field to a few literals.
+- F09 design: go. One file `fixtures/flows.json` with about 90 cases, each one turn of a flow, run in Rust through the real
+  worker; the whole new state is compared, so T06 has to write the same JSON. Pools stay out until T07. No ADR of its
+  own: ADR 0108 is corrected where it named a folder.
+- K03, after its first review: a message without a policy now follows its target's type, so a place that turned "no
+  policy" into a policy of one attempt has to stop doing that; `Scheduler::ensure` was one.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
