@@ -176,6 +176,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   same trap as `send`, so they go along.
 - K05 (2026-12-25): its design is written while T07 is built, as it changes no code. Its code starts when T07 and T10 have
   landed and nothing else is in work.
+- K05 design: go, given to its builder once T07 and T10 have landed (`task/K05` at `4fb989de`). The core moves to the
+  package `cicada-core`; `cicada` becomes a thin crate that re-exports it and the other crates behind features. The extra
+  features `otel`, `tui` and `objects…`, the public `cicada::serde` and `cicada::schemars`, the two test projects as
+  workspace members and ADR 0123 are all fine. The old lines keep working; log targets of the core become `cicada_core::…`.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
