@@ -501,3 +501,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   whatever the clock says (migration 18).
 - 2026-12-25, gate with E2E on `faeb56f1`: green in 21 minutes, beside two builders: all full checks, and E2E 110 passed,
   0 failed. It covers K02, K04, K06, L01 and L02.
+- 2026-12-25, A40. Small leftovers of the app and HTTP: a timed-out `send --wait -o json` names the last attempt's
+  error, the terminal UI says when a list stops at 1,000 rows, and the client refuses an answer that is not UTF-8.

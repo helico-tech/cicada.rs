@@ -32,6 +32,10 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # The checks client-tests and typescript run the tests of the JavaScript and TypeScript code with it.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
       # The advisories check of the full policy; the version the gate's prerequisites name.
       - run: cargo install cargo-deny --locked --version 0.20.2
       # The same commands as the local full gate, from scripts/gate-policy.json and scripts/ci/.

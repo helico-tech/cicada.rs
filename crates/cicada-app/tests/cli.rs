@@ -16,8 +16,10 @@ use axum::response::{IntoResponse, Response};
 use cicada::prelude::*;
 use cicada::projection::{Projection, Rows, SourceActor};
 use cicada::runtime::{ActorSystemBuilder, NodeConfig};
+use cicada::store::MessageId;
 use cicada_app::{App, AppError, Env, Exit};
 use cicada_axum::actor_api;
+use cicada_client::ActorClient;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -376,6 +378,23 @@ async fn a_send_that_waits_for_a_message_nobody_handles_times_out_or_tells_how_i
         cicada(&s, &["cancel", "message", "m2"]).await;
     });
     assert_eq!(waiting.1, "message m2 was cancelled");
+}
+
+/// The JSON of a `send --wait` whose time runs out after a failed attempt has the error of that attempt, as the line has.
+#[tokio::test]
+async fn a_send_that_times_out_after_a_failed_attempt_gives_its_error_in_the_json_too() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/acme:7", "--state", "{}"]).await;
+    let retried = SendOptions::new().id(MessageId::new("m1").unwrap());
+    let retried = retried.retry(RetryPolicy::fixed(3, Duration::from_secs(3600)));
+    let account = Account { name: "acme:7".into() };
+    ActorClient::new(&s).send_with(&account, AccountMsg::Explode, retried).await.unwrap();
+    // The same id again: the send finds the message, and waits for it.
+    let args = ["send", "account/acme:7", "--type", "Explode", "--id", "m1", "--wait=1s", "-o", "json"];
+    let (output, error) = cicada_fails_after(&s, &args).await;
+    let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!((&output["status"], &output["error"]), (&"pending".into(), &"boom".into()), "{output}");
+    assert_eq!(error, "timed out after 1s: message m1 is still pending; its last attempt failed: boom");
 }
 
 #[tokio::test]

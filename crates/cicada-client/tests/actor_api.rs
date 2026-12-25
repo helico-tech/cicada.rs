@@ -40,11 +40,6 @@ async fn served() -> (TestActors, HttpActorApi) {
     (test, api_of(client(&base)))
 }
 
-/// A port of the loopback address that nothing listens on.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn with_id(id: &str) -> SendOptions {
     SendOptions { id: Some(cicada::store::MessageId::new(id).unwrap()), ..SendOptions::default() }
 }
@@ -190,7 +185,7 @@ async fn statuses_of_a_fake_server_have_their_kinds() {
             assert!(e.to_string().contains("Creating account/acme:7"), "the detail names the call: {e}");
         }
     }
-    let closed = api_of(client(&format!("http://127.0.0.1:{}", free_port())));
+    let closed = api_of(client("http://127.0.0.1:1"));
     let api: &dyn ActorApi = &closed;
     assert_eq!(kind(&api.create(&acme, &AccountState::default()).await), "unavailable", "a closed port");
     assert_eq!(kind(&api.send(&acme, AccountMsg::Deposit { amount: 1 }).await), "unavailable");

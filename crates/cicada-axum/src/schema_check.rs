@@ -9,6 +9,7 @@
 //! samples, name the first place. Every value is checked on a thread of its own with a large stack, as the validator
 //! recurses per level of a type that refers to itself (decision 11).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
@@ -72,10 +73,39 @@ fn matches(schema: &Value, value: &Value) -> Result<bool, String> {
 /// The check of the door: true when `value` matches `schema`. It names no place (decision 8). A schema that cannot be
 /// used lets `value` through; the first time, a warning names it with `what` ("message type 'Add' of counter").
 pub(crate) fn check(schema: &Value, value: &Value, what: &str) -> bool {
-    matches(schema, value).unwrap_or_else(|why| {
+    matches(schema, &below_i64(value)).unwrap_or_else(|why| {
         warn_once(schema, what, &why);
         true
     })
+}
+
+/// `value` for the validator, with each float of -2^63 one step lower. `serde_json` reads an integer below the range of
+/// `i64` as a float, and up to 1,024 below it that float is -2^63: a schema with that `minimum` would take it, rounded.
+/// -2^63 itself is read as an integer. The steps of floats are 2,048 apart there, so a schema of floats takes both.
+fn below_i64(value: &Value) -> Cow<'_, Value> {
+    const LOWEST: f64 = i64::MIN as f64;
+    fn has(value: &Value) -> bool {
+        match value {
+            Value::Number(n) => n.is_f64() && n.as_f64() == Some(LOWEST),
+            Value::Array(items) => items.iter().any(has),
+            Value::Object(fields) => fields.values().any(has),
+            _ => false,
+        }
+    }
+    fn lower(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(lower),
+            Value::Object(fields) => fields.values_mut().for_each(lower),
+            number if has(number) => *number = Value::from(LOWEST.next_down()),
+            _ => {}
+        }
+    }
+    if !has(value) {
+        return Cow::Borrowed(value);
+    }
+    let mut value = value.clone();
+    lower(&mut value);
+    Cow::Owned(value)
 }
 
 /// Logs that the schema of `what` cannot be used, once for each schema text in the life of the process; true when it
@@ -280,6 +310,24 @@ mod tests {
         let accepted = listener.accept();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(accepted, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock), "a connection came in");
+    }
+
+    /// `serde_json` reads -2^63 - 1 to -2^63 - 1,024 as the float -2^63, at any depth of the value.
+    #[test]
+    fn an_integer_just_below_the_range_of_i64_is_refused_and_not_rounded() {
+        let int64 = json!({"type": "integer", "minimum": i64::MIN, "maximum": i64::MAX});
+        let schema = object(json!({"n": int64, "list": {"type": "array", "items": int64}, "x": {"type": "number"}}));
+        let passes = |text: &str| check(&schema, &serde_json::from_str(text).unwrap(), "message type 'Put' of longs");
+        for below in ["-9223372036854775809", "-9223372036854776000", "-9223372036854776832", "-9223372036854777856"] {
+            assert!(!passes(&format!(r#"{{"n": {below}}}"#)), "{below}");
+            assert!(!passes(&format!(r#"{{"list": [0, {below}]}}"#)), "{below} in a list");
+            assert!(
+                passes(&format!(r#"{{"n": 1, "x": {below}}}"#)),
+                "{below} is a float that a schema of floats takes"
+            );
+        }
+        assert!(passes(r#"{"n": -9223372036854775808, "list": [9223372036854775807]}"#), "the bounds themselves");
+        assert!(!passes(r#"{"n": 9223372036854775808}"#), "above the range");
     }
 
     /// Scenario: A schema with a pattern the validator does not know.

@@ -459,7 +459,7 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 | `--store-pool-size` | `CICADA_STORE_POOL_SIZE` | the larger of 20 and the concurrency plus 4 | the connections of this node, on PostgreSQL; a smaller value is used as given, and the node then warns at start |
 | `--retention` | `CICADA_RETENTION` | 7 days | how long outcomes are kept, also the window in which a message id is known (S10); set one value on every node |
 | `--listen` | `CICADA_LISTEN` | `127.0.0.1:8080` | the address `serve` listens on |
-| `--max-body` | `CICADA_MAX_BODY` | `1048576` (1 MiB) | the most bytes of a request body that `serve` takes, else `413`; a worker over HTTP reports its whole turn in one body, so raise it for large states |
+| `--max-body` | `CICADA_MAX_BODY` | `1048576` (1 MiB) | the most bytes of a request body on the routes of the API, else `413`; it does not cover a route you add with `App::http`; a worker over HTTP reports its whole turn in one body, so raise it for large states |
 | `--allowed-hosts` | `CICADA_ALLOWED_HOSTS` | none | more names, with commas, by which a node [without auth](#web-pages-and-a-node-without-auth) is called; no scheme, port or `*` |
 | `--turn-log` | `CICADA_TURN_LOG` | `on` | `on` or `off`: the [log line of each failed turn](#the-turn-log); wins over the host's `App::quiet_turns()` |
 | `--types` | `CICADA_TYPES` | `all` | the types of the node: `all`, type names with commas, or (`serve` only) `none`; `all` and `none` are keywords only as the whole value |
@@ -659,7 +659,8 @@ message 0b6f… done
   status that fails: `error: message ID is sent, but its outcome could not be read: …`. The message is not lost: look
   it up with `get message ID`.
 - **`-o json`** prints one object at the end, also when the message failed: `id`, `deliverAt` and `duplicate`, with
-  `created` for `--create`, and `status` and `error` for `--wait`.
+  `created` for `--create`, and `status` and `error` for `--wait`. When the time runs out, `error` is that of the last
+  failed attempt, or `null`.
 
 Write the value after an `=`: `--wait 5s` reads `5s` as an argument of its own.
 
@@ -818,8 +819,9 @@ comments, preserve symlinks and set Unix permissions to 0600.
 | `ctrl-r`, `?` | Refresh now; help |
 
 Actions apply to the selected row, or the displayed item, after confirmation (default No).
-A listing shows at most 1,000 rows. Outcomes are the newest 1,000, the newest on top, and a `+` after the count, as in
-`outcomes[1000+]`, says that there are more. A server of before 0.41.0 answers the oldest first, here and for
+A listing shows at most 1,000 rows, and a `+` after the count, as in `actors(all)[1000+]`, says that there are more. Go
+to a narrower listing, such as `:actors order/`, or use [`get actors --all`](#command-line-and-terminal-ui). Outcomes
+are the newest 1,000, the newest on top. A server of before 0.41.0 answers the oldest first, here and for
 `get outcomes --desc`; upgrade it to see the newest.
 The display refreshes every 2 s and the header every 10 s. Sending and bulk actions are CLI only.
 
@@ -833,11 +835,11 @@ cargo run -p cicada-sample-service -- dev
 
 The default binary, `cicada-sample-service`, creates required singletons and the dead-letters watch for hosted types.
 `GET /` and `/ready` are public. `dev` needs no setting. `serve` needs one of three variables: `API_TOKEN` (one bearer
-token on the API, through `App::host_auth()`), `SAMPLE_TOKENS` (scoped tokens, the lines of `App::tokens`) or
-`CICADA_NO_AUTH=true`. `API_TOKEN` with `SAMPLE_TOKENS` is refused. The image does not start open: set one of them in
-`docker run` or compose. Set `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry; the protocol must be unset or `http/protobuf`.
-The image defaults to `0.0.0.0:8080`, `/data/actors.db`, and a 3 s shutdown grace period. Legacy unprefixed variables
-are rejected; see the [upgrade procedure](../how-to/upgrading.md).
+token on the API, through `App::host_auth()`; `dev` leaves it out), `SAMPLE_TOKENS` (scoped tokens, the lines of
+`App::tokens`) or `CICADA_NO_AUTH=true`. `API_TOKEN` with `SAMPLE_TOKENS` is refused. The image does not start open: set
+one of them in `docker run` or compose. Set `OTEL_EXPORTER_OTLP_ENDPOINT` for telemetry; the protocol must be unset or
+`http/protobuf`. The image defaults to `0.0.0.0:8080`, `/data/actors.db`, and a 3 s shutdown grace period. Legacy
+unprefixed variables are rejected; see the [upgrade procedure](../how-to/upgrading.md).
 
 Use the second binary, `cicada-sample-executor`, to run sample types through an existing API:
 

@@ -304,7 +304,7 @@ export interface paths {
         };
         /** One registered type with its JSON Schemas. */
         get: operations["getType"];
-        /** Registers a contract without hosting its type, so that creates and sends are accepted before a worker runs it. The server computes the hash; the first registration wins: an equal hash answers the stored type with its first descriptions, a different one 409. Schemas are checked for shape (422), not compiled. */
+        /** Registers a contract without hosting its type, so that creates and sends are accepted before a worker runs it. The server computes the hash. An equal hash answers the stored type with its first descriptions. A different one replaces the registration when its version or base version is higher and none is lower, or, for a type that the node does not host, on a node that runs as `dev`; else it is a 409. Schemas are checked for shape (422), not compiled. */
         put: operations["registerType"];
         post?: never;
         /** Removes a type's registration. Refused while actors of the type exist (409). A node that hosts the type registers it again at its next start. */

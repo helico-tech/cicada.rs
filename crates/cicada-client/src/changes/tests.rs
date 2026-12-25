@@ -110,6 +110,24 @@ async fn changed_requires_a_valid_address_and_keeps_newlines_between_data_lines(
     }
 }
 
+/// Wherever the text is, also where no hint is read from it. A character that two chunks share is whole in its line.
+#[tokio::test(start_paused = true)]
+async fn text_that_is_not_utf_8_ends_the_stream() {
+    let frames: [&[u8]; 3] = [
+        b"event: changed\ndata: {\"address\": \"counter/a\", \"note\": \"caf\xe9\"}\n\n",
+        b"event: changed\ndata: {\"address\": \"counter/caf\xe9\"}\n\n",
+        b": caf\xe9\n",
+    ];
+    for broken in frames {
+        let chunks: [&[u8]; 3] = [b": caf\xc3", b"\xa9\nevent: resync\ndata: {}\n\n", broken];
+        let mut events = read_chunks(stream::iter(chunks.map(Ok)));
+        assert!(matches!(ready(events.next()).await, Some(Ok(Change::Resync))));
+        let end = ready(events.next()).await;
+        assert!(matches!(end, Some(Err(ChangeStreamError::Malformed("line is not UTF-8")))), "{end:?}");
+        assert!(ready(events.next()).await.is_none());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_stream_is_idle_at_45_seconds() {
     let source = TestChunks(Box::pin(stream::pending::<Result<&[u8], _>>()));

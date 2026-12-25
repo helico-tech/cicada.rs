@@ -131,7 +131,7 @@ impl HttpContext {
     /// changes nothing.
     ///
     /// It is no auth: every program that reaches the port passes it, so routes that other machines can reach need a
-    /// login. Like every layer it covers the routes that `router` has when it is called.
+    /// login. Like every layer it covers the routes that `router` has when it is called, and the fallback it has.
     ///
     /// ```
     /// # use axum::Router;
@@ -144,7 +144,9 @@ impl HttpContext {
     /// });
     /// ```
     pub fn refuse_web_pages(&self, router: Router) -> Router {
-        web_check::guard(router, self.allowed_hosts.clone())
+        // The merge gives a router without a fallback of its own the plain 404 of axum back. The layer covers that 404
+        // too, and a merge into the node's router would make the checked one the answer to every path without a route.
+        web_check::guard(router, self.allowed_hosts.clone()).merge(Router::new())
     }
 }
 
@@ -784,9 +786,9 @@ fn build(
     }
 }
 
-/// The API of `config`, behind the token check when there are `tokens`, with the host's functions applied in order over
-/// it with `context`, all of it behind the check for web pages when the node is `open`, without auth, and behind `/ready`, which `App` answers outside the host's router: no layer of the host covers it,
-/// and a route `/ready` of the host is never reached.
+/// The routes of `serve`, from the inside out: the API of `config`; the token check, when there are `tokens`; the host's
+/// functions, in order, with `context`; the check for web pages, when the node is `open`, without auth. `App` answers
+/// `/ready` outside all of it: no layer of the host covers it, and a route `/ready` of the host is never reached.
 fn routes(
     http: Vec<HttpFn>,
     system: &ActorSystem,
@@ -801,7 +803,7 @@ fn routes(
         None => api,
     };
     let api = http.into_iter().fold(api, |router, f| f(router, system, context));
-    let api = if open { context.refuse_web_pages(api) } else { api };
+    let api = if open { web_check::guard(api, context.allowed_hosts.clone()) } else { api };
     actor_health(system.clone(), "/ready").fallback_service(api)
 }
 

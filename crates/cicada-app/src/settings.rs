@@ -60,8 +60,9 @@ pub(crate) struct ServeArgs {
     /// page could have sent it [env: CICADA_ALLOWED_HOSTS]
     #[arg(long, value_name = "HOSTS", value_parser = AllowedHosts::parse)]
     pub allowed_hosts: Option<AllowedHosts>,
-    /// The most bytes of a request body, else 413. A worker over HTTP reports a whole turn in one body: its state and
-    /// every message it sends [env: CICADA_MAX_BODY] [default: 1048576]
+    /// The most bytes of a request body on the routes of the API, else 413; it does not cover a route that the host
+    /// adds. A worker over HTTP reports a whole turn in one body: its state and every message it sends
+    /// [env: CICADA_MAX_BODY] [default: 1048576]
     #[arg(long, value_name = "BYTES", value_parser = body_bytes)]
     pub max_body: Option<usize>,
     /// The settings of the node.

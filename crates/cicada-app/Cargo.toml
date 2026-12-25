@@ -54,6 +54,8 @@ cicada-actors.workspace = true
 cicada-test.workspace = true
 log.workspace = true
 schemars.workspace = true
+# For `retrying`, which opens a PostgreSQL store in a test.
+sqlx = { workspace = true, features = ["postgres"] }
 tokio = { workspace = true, features = ["test-util"] }
 tracing-log.workspace = true
 

@@ -98,7 +98,7 @@ pub enum ChangeStreamError {
     /// Reading the response body failed. The source has no URL and can distinguish read timeouts from other failures.
     #[error("could not read the change stream body: {0}")]
     Transport(#[source] reqwest::Error),
-    /// A line or an event's combined data exceeded 64 KiB, or a `changed` event had invalid data.
+    /// A line was not UTF-8, a line or an event's combined data exceeded 64 KiB, or a `changed` event had invalid data.
     #[error("malformed change stream: {0}")]
     Malformed(&'static str),
 }
@@ -115,8 +115,9 @@ impl ActorClient {
     /// A non-200 response returns [`ClientError::Api`]. No headers within 10 seconds or a `200` without
     /// `text/event-stream` returns [`ClientError::Body`]. Once open, any byte, including a keep-alive, resets a
     /// 45-second idle deadline. The stream reads ahead with a bounded buffer while the caller handles a hint. The
-    /// stream stops reading after 24 hours. Open a new subscription yourself after an error or EOF. Hints carry no
-    /// state and have no replay.
+    /// stream stops reading after 24 hours. Text that is not UTF-8, in any line, ends it with
+    /// [`ChangeStreamError::Malformed`]. Open a new subscription yourself after an error or EOF. Hints carry no state
+    /// and have no replay.
     ///
     /// ```no_run
     /// use cicada_client::{ActorClient, Change};
@@ -355,6 +356,10 @@ impl<H: Hint> Parser<H> {
             *bytes = rest;
             self.after_cr = ending == b'\r';
             self.seen_line = true;
+            // A line ends at an ASCII byte, so a character that two chunks share is whole here.
+            if std::str::from_utf8(line).is_err() {
+                return Err(ChangeStreamError::Malformed("line is not UTF-8"));
+            }
 
             let change = if line.is_empty() {
                 self.dispatch()?
@@ -395,9 +400,8 @@ impl<H: Hint> Parser<H> {
         let event = std::mem::take(&mut self.event);
         let change = match (event, self.data.strip_suffix(b"\n")) {
             (Event::Changed, Some(data)) => {
-                let data = String::from_utf8_lossy(data);
                 let mut changed: serde_json::Map<String, serde_json::Value> =
-                    serde_json::from_str(&data).map_err(|_| ChangeStreamError::Malformed(H::INVALID))?;
+                    serde_json::from_slice(data).map_err(|_| ChangeStreamError::Malformed(H::INVALID))?;
                 let address = changed
                     .remove(H::KEY)
                     .and_then(|address| serde_json::from_value::<ActorAddress>(address).ok())

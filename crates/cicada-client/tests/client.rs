@@ -293,10 +293,7 @@ async fn send_and_wait_ends_at_its_deadline_when_the_send_gets_no_answer_and_nam
 
 #[tokio::test]
 async fn send_and_wait_on_a_closed_port_is_unavailable_and_wait_outcome_waits_for_the_node() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let actors = ActorClient::new(base).retry_delay(Duration::from_millis(10));
+    let actors = ActorClient::new("http://127.0.0.1:1").retry_delay(Duration::from_millis(10));
     let error = actors.send_and_wait(&acme(), AccountMsg::Explode, LONG).await.unwrap_err();
     let ActorApiError::Unavailable(why) = &error else { panic!("{error:?}") };
     let error = actors.wait_outcome(&named_id(why), Duration::from_millis(200)).await.unwrap_err();
@@ -1139,6 +1136,24 @@ async fn the_clients_own_configuration_authenticates_and_non_api_errors_are_erro
     // A 404 that is not the API's own (wrong base URL) is not mistaken for "absent".
     let wrong_base = ActorClient::with_client(format!("{base}/wrong"), authed);
     assert_eq!(wrong_base.get(&acme()).await.unwrap_err().status(), Some(404));
+}
+
+/// A successful answer that is not UTF-8 is an error: with U+FFFD in it, the state read would not be the one stored. The
+/// text of a failure is only shown, so its status and what can be read of it are kept.
+#[tokio::test]
+async fn a_successful_answer_that_is_not_utf_8_is_refused() {
+    let answer =
+        |status: StatusCode| Router::new().fallback(async move || (status, b"{\"note\": \"caf\xe9\"}".to_vec()));
+    let actors = ActorClient::new(serve(answer(StatusCode::OK)).await);
+    let error = actors.get(&acme()).await.unwrap_err();
+    assert!(matches!(&error, ClientError::Body(why) if why.contains("not UTF-8")), "{error:?}");
+    let address = acme().address().unwrap();
+    let error = cicada::ActorCalls::read_state(&actors, &address).await.unwrap_err();
+    assert!(matches!(&error, ActorApiError::Fatal(why) if why.contains("not UTF-8")), "{error:?}");
+
+    let actors = ActorClient::new(serve(answer(StatusCode::INTERNAL_SERVER_ERROR)).await);
+    let error = actors.get(&acme()).await.unwrap_err();
+    assert!(error.status() == Some(500) && error.to_string().contains("caf\u{fffd}"), "{error:?}");
 }
 
 #[test]

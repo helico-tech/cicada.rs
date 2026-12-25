@@ -47,7 +47,7 @@ pub type Definition = fn(&[OsString], &Env) -> Result<Sample, ConfigError>;
 
 impl Sample {
     /// The sample node for the arguments `args` of the process and its variables `env`. For a node command
-    /// (`serve`, `worker`) a variable the sample read before 0.13.0 is refused ([`refuse_old_variables`]).
+    /// (`dev`, `serve`, `worker`) a variable the sample read before 0.13.0 is refused ([`refuse_old_variables`]).
     ///
     /// Its actors record the claim owner of each turn, so `App` alone picks the node id: `--node-id`, else
     /// `CICADA_NODE_ID`, else a random one.
@@ -69,6 +69,7 @@ impl Sample {
 /// What both definitions share: the old variables refused for a node command, every type of the catalog, the routes
 /// with the API token, and the auth of `serve`: `App::host_auth` with `API_TOKEN`, `App::tokens` with `SAMPLE_TOKENS`,
 /// and with neither nothing, so `serve` refuses to start unless the operator sets `CICADA_NO_AUTH=true` (ADR 0090).
+/// `dev` checks neither: it runs no `App::tokens`, and the check of `API_TOKEN` is left out there.
 fn define(args: &[OsString], env: &Env, version: &'static str) -> Result<(App, Catalog), ConfigError> {
     if node_command(args) {
         refuse_old_variables(env)?;
@@ -87,7 +88,8 @@ fn define(args: &[OsString], env: &Env, version: &'static str) -> Result<(App, C
         app = app.tokens(lines);
     }
     let token = config.api_token;
-    Ok((app.http(move |api, system| routes(api, system, effects, token)), catalog))
+    let app = app.http_with(move |api, system, ctx| routes(api, system, effects, token.filter(|_| !ctx.dev)));
+    Ok((app, catalog))
 }
 
 /// The `main` of both binaries: builds the sample with `definition` from the process's arguments and variables, adds

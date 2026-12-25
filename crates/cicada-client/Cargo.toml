@@ -27,6 +27,8 @@ cicada-axum.workspace = true
 cicada-test.workspace = true
 futures.workspace = true
 schemars.workspace = true
+# For `retrying`, which opens a PostgreSQL store in a test.
+sqlx = { workspace = true, features = ["postgres"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

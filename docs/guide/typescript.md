@@ -403,8 +403,7 @@ const tea: Line = { sku: "tea", count: 2 };
   `items: 0: count: expected …`.
 - The order of the fields, values and variants does not matter: moving lines does not change the
   [contract](#change-the-state-or-the-messages).
-- Over HTTP a node refuses an integer out of range, with one exception: for `t.int64()` it takes one that is at most
-  1,024 below -2^63, and rounds it to -2^63.
+- Over HTTP a node refuses an integer out of range.
 - A reference from `ref` has the type `number | bigint` for an integer of 64 bits, because the client reads a small one
   as a `number`; see [Large integers](#large-integers).
 

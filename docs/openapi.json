@@ -1638,7 +1638,7 @@
         ]
       },
       "put": {
-        "summary": "Registers a contract without hosting its type, so that creates and sends are accepted before a worker runs it. The server computes the hash; the first registration wins: an equal hash answers the stored type with its first descriptions, a different one 409. Schemas are checked for shape (422), not compiled.",
+        "summary": "Registers a contract without hosting its type, so that creates and sends are accepted before a worker runs it. The server computes the hash. An equal hash answers the stored type with its first descriptions. A different one replaces the registration when its version or base version is higher and none is lower, or, for a type that the node does not host, on a node that runs as `dev`; else it is a 409. Schemas are checked for shape (422), not compiled.",
         "operationId": "registerType",
         "parameters": [
           {

@@ -556,6 +556,11 @@ timeout, so code with a short interval still compiles and then gives up early: c
 | `Err(Elapsed)` of your own `timeout` | `Err(ActorApiError::TimedOut(why))` |
 | `Err(ClientError)` | `Err(ActorApiError)` |
 
+**A `TurnSource` of your own returns `SourceTypes`.** Few hosts have one: it is the trait a
+[worker](../guide/core.md#run-actors-in-a-worker) leases from. In its `list_types`, write
+`Ok(SourceTypes { types, replaces_contracts: false })` for `Ok(types)`. A source that wraps another one returns what
+that one gives.
+
 ## Upgrade to 0.40.1
 
 Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The

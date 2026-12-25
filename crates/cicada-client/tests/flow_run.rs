@@ -4,10 +4,14 @@ mod common;
 
 use std::time::Duration;
 
+use axum::extract::{MatchedPath, Request};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::IntoResponse;
 use cicada::ActorApiError;
 use cicada::prelude::*;
 use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowStatus, Permits, PermitsActor, PermitsState, Step};
-use cicada_axum::actor_api;
+use cicada_axum::{Scope, actor_api, route_scope};
 use cicada_client::ActorClient;
 use common::*;
 
@@ -74,6 +78,30 @@ async fn a_client_alone_signals_a_run() {
     assert!(matches!(run.result(WAIT).await.unwrap(), FlowOutcome::FlowDone { output: 4, .. }));
     let refused = run.signal("the text", "abcd").await.unwrap_err();
     assert!(matches!(refused, ActorApiError::Invalid(_)), "{refused}");
+}
+
+/// With a token of the scope `worker` a run starts, takes a signal and is cancelled, but the reads of its state are
+/// refused at once.
+#[tokio::test]
+async fn a_worker_token_starts_and_cancels_a_run_and_does_not_read_it() {
+    let system = node_with(|node| node.host(FlowActor::new(Count))).await;
+    // The answer of `serve` to a worker token, by the same table of routes.
+    let worker = middleware::from_fn(async |request: Request, next: Next| {
+        let template = request.extensions().get::<MatchedPath>().map_or("", |path| path.as_str());
+        if route_scope(request.method(), template) == Some(Scope::Operator) {
+            return (StatusCode::FORBIDDEN, "the token has not the scope operator").into_response();
+        }
+        next.run(request).await
+    });
+    let client = ActorClient::new(serve(actor_api(system.clone()).layer(worker)).await);
+    let run = FlowRun::<Count>::named("c1").start(&client, "ask".to_owned()).await.unwrap();
+    for refused in [run.status().await.unwrap_err(), run.result(WAIT).await.unwrap_err()] {
+        assert!(matches!(&refused, ActorApiError::Fatal(why) if why.contains("403")), "{refused:?}");
+    }
+    run.signal("other", "abcd").await.unwrap();
+    run.cancel().await.unwrap();
+    let ended = FlowRun::<Count>::named("c1").handle(&system).result(WAIT).await.unwrap();
+    assert!(matches!(ended, FlowOutcome::FlowCancelled { .. }), "{ended:?}");
 }
 
 #[tokio::test]

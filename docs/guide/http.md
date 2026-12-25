@@ -94,9 +94,10 @@ while let Some(change) = changes.next().await {
 
 The call returns `ClientError::Api` for a non-200 status, and `ClientError::Body` when the headers take more than 10
 seconds or a `200` has another media type. The stream ends cleanly when the store closes, and yields a last
-`ChangeStreamError` on a failed read, invalid data, a line or event over 64 KiB, 45 seconds without body bytes, or its
-24-hour lifetime. Reconnecting is yours: a new call is a fresh subscription that starts with a resync, so reread the
-prefix. The [coverage and reconciliation rules](#follow-changes-over-http) are those of a browser client.
+`ChangeStreamError` on a failed read, invalid data, text that is not UTF-8, a line or event over 64 KiB, 45 seconds
+without body bytes, or its 24-hour lifetime. Reconnecting is yours: a new call is a fresh subscription that starts with
+a resync, so reread the prefix. The [coverage and reconciliation rules](#follow-changes-over-http) are those of a
+browser client.
 
 To choose placement at creation, use the same options as the core:
 
@@ -152,15 +153,17 @@ let runs = client.wait_state(&reports, patience, seen).await?;
 ```
 
 An outcome is an `OutcomeView`, with a `status` and, for a failed message, its `error`. What a timeout, a missing record
-and a missing actor mean is in the [core guide](core.md#wait-for-an-outcome-or-a-state). Over HTTP there is more to know:
+and a missing actor mean is in the [core guide](core.md#wait-for-an-outcome-or-a-state). Over HTTP there is more to
+know:
 
 - **Errors.** The three return `cicada::ActorApiError`, not `ClientError`.
 - **The send of `send_and_wait`** is not repeated until the time runs out. After a transport error or a `503` it is
   [tried three times](#retries-of-a-send) by default, and after a `408`, `429`, `502` or `504` not again. Then you get
   `Unavailable`, often long before your timeout. The message may have been accepted, and calling `send_and_wait` again
   sends a second one. The text names the message's id: `wait_outcome` with it says how the message ended, or `None` when
-  the node has no record of it. To be able to repeat a send, use `send_with` with an id of your own, and the same id
-  each time.
+  the node has no record of it. `None` does not prove that the send was lost: after a timeout the request may still be
+  on its way, and the message can arrive later. To be able to repeat a send, use `send_with` with an id of your own, and
+  the same id each time.
 - **The reads** of all three are asked again until the time runs out after a transport error, such as a refused
   connection or a body that breaks off, and after `408`, `429`, `502`, `503` or `504`. Any other error ends the wait:
   another status, `500` included, and a state that does not decode as the closure's type are `Fatal`, and an invalid
@@ -314,9 +317,10 @@ filter, as is a filter `label` without `=` or with a name given twice.
 Payload/state depth is at most 64; registered schemas at most 120. HTTP views can be up to 69 levels deep, so configure
 client JSON parsers for at least 128. Older stored data can exceed this.
 
-Times are ISO-8601 UTC; durations in answers are ISO-8601 strings such as `PT5S`. Listings use keyset cursors (`next`) and a
-1–1000 `limit` (default 100). Keep the filter while paging. Pages do not share a snapshot; a rescheduled message can
-appear twice in a mailbox traversal, so deduplicate by id. Bulk calls affect at most 1000 messages and report `more`.
+Times are ISO-8601 UTC; durations in answers are ISO-8601 strings such as `PT5S`. Listings use keyset cursors (`next`)
+and a 1–1000 `limit` (default 100). Keep the filter while paging. Pages do not share a snapshot; a rescheduled message
+can appear twice in a mailbox traversal, so deduplicate by id. Bulk calls affect at most 1000 messages and report
+`more`.
 
 Cancelling a pending message is distinct from cancelling a running turn. Running cancellation takes up to a heartbeat,
 only wins before the handler ends, and produces no effects. A retry of a failed/cancelled message is a **new id**;
@@ -485,9 +489,10 @@ To run the [referee](../how-to/test-a-worker.md) against a worker, implement `co
 `app.start` as start-up code; `cicada-conformance-app` is a reference worker that passes every rule.
 
 JSON inputs and bodies are strings inside the files. Parse those strings with a parser that distinguishes integers
-from floats. Match canonical text and hashes byte for byte using the [canonical rules](../architecture.md#http-contract).
-Compare lease bodies by meaning: Rust's member order and numeric spelling are examples. Successful decoding does
-not establish that a server admits a lease or applies a report's effects.
+from floats. Match canonical text and hashes byte for byte using the
+[canonical rules](../architecture.md#http-contract). Compare lease bodies by meaning: Rust's member order and numeric
+spelling are examples. Successful decoding does not establish that a server admits a lease or applies a report's
+effects.
 
 The registration exceptions include `422 invalid-contract` and `409 contract-conflict` with one `GET /types/{name}`;
 a `404 no-such-type` on that follow-up is Unavailable. Case names are stable; format 1 can gain cases, while changed
@@ -537,10 +542,10 @@ The first event is `resync`. Reconnect with a new full read; there are no event 
 A keep-alive comment after 15 s of silence is not a readiness signal. Subscribe before listing, process queued hints
 after the read, and replace your view on every resync. The [core guide](core.md#follow-changes) explains coverage.
 
-Disable proxy buffering/compression for this route and allow timeouts longer than 15 s. Browser `EventSource` cannot
-set an Authorization header: use the host’s session cookies and appropriate credentialed CORS.
-From Rust, read it with [`ActorClient::changes`](#the-client). A node stop leaves streams open; store close ends them. A request after store close
-is the special case of an empty 200 response.
+Disable proxy buffering/compression for this route and allow timeouts longer than 15 s. Browser `EventSource` cannot set
+an Authorization header: use the host’s session cookies and appropriate credentialed CORS. From Rust, read it with
+[`ActorClient::changes`](#the-client). A node stop leaves streams open; store close ends them. A request after store
+close is the special case of an empty 200 response.
 
 ### Read projections over HTTP
 

@@ -275,7 +275,9 @@ async fn send_command(
     if let Some(wait) = args.wait {
         let last = last_status(client, &id, wait).await?;
         result["status"] = json!(last.as_ref().map(|m| m.status));
-        result["error"] = json!(last.as_ref().and_then(|m| m.error.as_ref()));
+        // Of a message that has not ended, the error of its last attempt.
+        let error = |m: &MessageStatusView| if m.status.is_finished() { m.error.clone() } else { m.last_error.clone() };
+        result["error"] = json!(last.as_ref().and_then(error));
         ended = outcome(&id, last.as_ref(), wait);
         if ended.is_ok() && lines {
             say(out, &format!("message {id} done"))?;

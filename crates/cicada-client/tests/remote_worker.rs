@@ -9,6 +9,10 @@
 //! time, with no timing assertion.
 
 mod common;
+// Only `retrying`: these tests open no plain connection.
+#[allow(dead_code)]
+#[path = "../../cicada/src/tests/postgres/connect.rs"]
+mod pg;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -546,7 +550,7 @@ async fn on_postgres_a_turn_leased_on_one_server_completes_through_another() {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let schema = format!("peers_{:012x}", nanos & 0xffff_ffff_ffff);
     let options = || cicada::store::PostgresOptions::for_schema(&schema);
-    let first = Store::postgres(&url, options()).await.unwrap();
-    let second = Store::postgres(&url, options()).await.unwrap();
+    let first = pg::retrying(|| Store::postgres(&url, options())).await.unwrap();
+    let second = pg::retrying(|| Store::postgres(&url, options())).await.unwrap();
     completed_through_the_second_after_the_first_stopped(first, second).await;
 }

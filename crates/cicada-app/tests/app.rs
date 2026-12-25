@@ -22,6 +22,11 @@ use cicada_app::{App, AppError, Env, HttpContext, node_command};
 use cicada_client::ActorClient;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+// Only `retrying`: these tests open no plain connection.
+#[allow(dead_code)]
+#[path = "../../cicada/src/tests/postgres/connect.rs"]
+mod pg;
+
 use crate::common::{
     Counter, CounterActor, CounterMsg, CounterState, OtherCounterActor, Registry, RegistryActor, Running, TempDb, args,
     env_of, eventually, no_config, run,
@@ -135,17 +140,37 @@ async fn registered(db: &TempDb) -> usize {
     types
 }
 
-/// Whether something answers HTTP on `port` within half a second.
-async fn answers(port: u16) -> bool {
+/// The header of every answer of a [`tagged`] app, with its tag.
+const TAG: &str = "x-test-app";
+
+/// `app` with a header of its own on every answer of its routes, and its tag for [`answers`].
+fn tagged(app: App) -> (App, String) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let tag = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
+    let value = tag.clone();
+    let app = app.http(move |api, _| {
+        api.layer(middleware::from_fn(move |request: Request, next: Next| {
+            let value = value.clone();
+            async move { ([(TAG, value)], next.run(request).await).into_response() }
+        }))
+    });
+    (app, tag)
+}
+
+/// Whether the [`tagged`] app of `tag` answers HTTP on `port` within half a second. Once its node ended, the node of
+/// another test may have the port.
+async fn answers(port: u16, tag: &str) -> bool {
     let http = reqwest::Client::builder().timeout(Duration::from_millis(500)).build().unwrap();
-    http.get(format!("http://127.0.0.1:{port}/ready")).send().await.is_ok()
+    let answer = http.get(format!("http://127.0.0.1:{port}/health")).send().await;
+    answer.is_ok_and(|a| a.headers().get(TAG).is_some_and(|value| value == tag))
 }
 
 /// Scenario: Serve, create and send. Scenario: The address it listens on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_creates_and_sends_over_http_and_answers_ready() {
     let db = TempDb::new();
-    let (node, base) = Running::serve(counter_app(), &db.env(), &LOOPBACK_ANY).await;
+    let (app, tag) = tagged(counter_app());
+    let (node, base) = Running::serve(app, &db.env(), &LOOPBACK_ANY).await;
     let port: u16 = base.strip_prefix("http://127.0.0.1:").expect("the loopback address").parse().unwrap();
     assert_ne!(port, 0);
     assert_eq!(node.out.text(), format!("Listening on {base}\n"), "one line");
@@ -157,8 +182,9 @@ async fn serve_creates_and_sends_over_http_and_answers_ready() {
     eventually("done", || async { status(&client, &sent.id).await == Some(MessageState::Done) }).await;
     assert_eq!(client.state::<_, CounterState>(&counter).await.unwrap().unwrap().count, 5);
     assert_eq!(reqwest::get(format!("{base}/ready")).await.unwrap().status(), StatusCode::OK);
+    assert!(answers(port, &tag).await, "the API answers");
     node.stop().await.expect("stopped in good order");
-    assert!(!answers(port).await, "the port is closed");
+    assert!(!answers(port, &tag).await, "the port is closed");
 }
 
 /// `--max-body` and `CICADA_MAX_BODY` size the bodies the API takes; without them it is 1 MiB.
@@ -264,10 +290,11 @@ async fn a_node_that_cannot_start_fails_with_the_problem_and_nothing_listens() {
     ActorSystem::builder(store.clone()).host(OtherCounterActor).build().initialize().await.unwrap();
     store.close().await;
     let (app, seen) = recording_app();
+    let (app, tag) = tagged(app);
     let error = run(app, &db.env(), &LOOPBACK_ANY).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert!(error.to_string().contains("the node cannot start") && error.to_string().contains("contract"), "{error}");
-    assert!(!answers(bound_port(&seen)).await, "nothing listens");
+    assert!(!answers(bound_port(&seen), &tag).await, "nothing listens");
 }
 
 /// Scenario: Label precedence: an invalid label of the host fails the start (exit code 1), an invalid flag is a usage
@@ -335,6 +362,7 @@ async fn a_stop_while_on_start_runs_drops_it_and_no_request_is_taken() {
     let (began, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (b, d) = (began.clone(), dropped.clone());
     let (app, seen) = recording_app();
+    let (app, tag) = tagged(app);
     let app = app.on_start(move |_| async move {
         let _guard = Dropped(d);
         b.store(true, Ordering::SeqCst);
@@ -342,7 +370,7 @@ async fn a_stop_while_on_start_runs_drops_it_and_no_request_is_taken() {
     });
     let mut node = Running::spawn(app, &db.env(), &LOOPBACK_ANY);
     eventually("on_start began", || async { began.load(Ordering::SeqCst) }).await;
-    assert!(!answers(bound_port(&seen)).await, "no request is taken while on_start runs");
+    assert!(!answers(bound_port(&seen), &tag).await, "no request is taken while on_start runs");
     node.signal();
     let out = node.out.clone();
     node.ended().await.expect("exit code 0");
@@ -521,11 +549,12 @@ async fn on_start_runs_once_in_a_worker_after_the_node_started() {
 async fn a_failing_on_start_stops_the_node_and_fails_the_command() {
     let db = TempDb::new();
     let (app, seen) = recording_app();
+    let (app, tag) = tagged(app);
     let app = app.on_start(|_| async { anyhow::bail!("the dead letters cannot be created") });
     let error = run(app, &db.env(), &LOOPBACK_ANY).await.unwrap_err();
     assert_eq!(error.exit_code(), 1);
     assert_eq!(error.to_string(), "the dead letters cannot be created");
-    assert!(!answers(bound_port(&seen)).await, "nothing listens");
+    assert!(!answers(bound_port(&seen), &tag).await, "nothing listens");
     let store = Store::sqlite(&db.path, SqliteOptions::default()).await.unwrap();
     let nodes = ActorSystem::builder(store.clone()).build().nodes().await.unwrap();
     assert!(nodes.is_empty(), "the node stopped and removed its row: {nodes:?}");
@@ -759,7 +788,8 @@ async fn a_worker_handles_a_message_on_postgres() {
     eventually("the worker started", || async { started.load(Ordering::SeqCst) || worker.is_finished() }).await;
     assert!(!worker.is_finished(), "the worker runs");
 
-    let store = Store::postgres(&url, cicada::store::PostgresOptions::for_schema(&schema)).await.unwrap();
+    let options = || cicada::store::PostgresOptions::for_schema(&schema);
+    let store = pg::retrying(|| Store::postgres(&url, options())).await.unwrap();
     let sender = ActorSystem::builder(store.clone()).build();
     let counter = Counter { name: "pg".into() };
     sender.create(&counter, &CounterState::default()).await.unwrap();
@@ -1102,11 +1132,34 @@ async fn with_auth_only_the_routes_the_host_names_refuse_web_pages() {
         assert_eq!(as_browser(&base, "GET", "/checked", &[header]).await.0, StatusCode::FORBIDDEN, "{header:?}");
         assert_eq!(as_browser(&base, "GET", "/open", &[header]).await.0, StatusCode::OK, "{header:?}");
         assert_eq!(as_browser(&base, "GET", "/actors", &[header]).await.0, StatusCode::OK, "{header:?}");
+        assert_eq!(as_browser(&base, "GET", "/no/such/route", &[header]).await.0, StatusCode::NOT_FOUND, "{header:?}");
     }
     let allowed = [("host", "node.example.com")];
     assert_eq!(as_browser(&base, "GET", "/checked", &allowed).await.0, StatusCode::OK);
     assert_eq!(as_browser(&base, "GET", "/checked", &[]).await.0, StatusCode::OK);
     node.stop().await.unwrap();
+}
+
+/// With tokens too a path without a route is a 404 when the node is called by a public name, and names no
+/// `--allowed-hosts`. The fallback of the checked routes themselves is covered.
+#[tokio::test]
+async fn a_path_without_a_route_is_not_checked_and_a_fallback_of_the_host_is() {
+    let page = || Router::new().route("/checked", get(|| async { "page" }));
+    let guarded =
+        Guarded::start(counter_app().http_with(move |api, _, ctx| api.merge(ctx.refuse_web_pages(page())))).await;
+    for (path, status) in [("/checked", StatusCode::FORBIDDEN), ("/no/such/route", StatusCode::NOT_FOUND)] {
+        assert_eq!(as_browser(&guarded.base, "GET", path, &[EVIL_HOST]).await.0, status, "{path}");
+    }
+    guarded.node.stop().await.unwrap();
+
+    let app = counter_app()
+        .http_with(move |api, _, ctx| api.merge(ctx.refuse_web_pages(page().fallback(|| async { "any page" }))));
+    let guarded = Guarded::start(app).await;
+    for path in ["/checked", "/any/other"] {
+        assert_eq!(as_browser(&guarded.base, "GET", path, &[EVIL_HOST]).await.0, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(as_browser(&guarded.base, "GET", path, &[]).await.0, StatusCode::OK, "{path}");
+    }
+    guarded.node.stop().await.unwrap();
 }
 
 /// Scenario: The token check.

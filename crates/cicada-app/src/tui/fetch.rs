@@ -32,25 +32,29 @@ pub fn rows<T: Columns>(items: &[T], finished: bool, item: impl Fn(&T) -> Item) 
     }
 }
 
+/// [`rows`] of the first page of a listing, which says when the API holds more than the page.
+fn page_rows<T: Columns>(page: &PageView<T>, finished: bool, item: impl Fn(&T) -> Item) -> Rows {
+    Rows { more: page.next.is_some(), ..rows(&page.items, finished, item) }
+}
+
 /// The data of the screen `target`.
 pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<ScreenData> {
     let limit = Some(LIMIT);
     Ok(match target {
         Target::List { kind, prefix, status } => ScreenData::Grid(match kind {
             Kind::Actors => {
-                rows(&client.list_actors(prefix, None, limit).await?.items, false, |a| Item::Actor(a.clone()))
+                page_rows(&client.list_actors(prefix, None, limit).await?, false, |a| Item::Actor(a.clone()))
             }
             Kind::Messages => {
-                rows(&client.list_pending(prefix, None, limit).await?.items, false, |m| Item::Message(m.id.clone()))
+                page_rows(&client.list_pending(prefix, None, limit).await?, false, |m| Item::Message(m.id.clone()))
             }
             Kind::Outcomes => {
                 let mut query = OutcomesQuery::new().prefix(prefix).newest_first().limit(LIMIT);
                 query.status = *status;
-                let page = client.outcomes(&query).await?;
-                Rows { more: page.next.is_some(), ..rows(&page.items, true, |o| Item::Message(o.id.clone())) }
+                page_rows(&client.outcomes(&query).await?, true, |o| Item::Message(o.id.clone()))
             }
             Kind::Turns => {
-                rows(&client.turns(None, prefix, None, limit).await?.items, false, |t| Item::Turn(t.actor.clone()))
+                page_rows(&client.turns(None, prefix, None, limit).await?, false, |t| Item::Turn(t.actor.clone()))
             }
             Kind::Nodes => {
                 let nodes: Vec<_> =
@@ -66,7 +70,7 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
         }),
         Target::Mailbox(actor) => {
             let page = client.mailbox(actor, None, limit).await?.ok_or_else(|| anyhow!("actor {actor} not found"))?;
-            ScreenData::Grid(rows(&page.items, false, |m| Item::Message(m.message.id.clone())))
+            ScreenData::Grid(page_rows(&page, false, |m| Item::Message(m.message.id.clone())))
         }
         Target::Actor(actor) => actor_overview(client, actor).await?,
         Target::Message(id) => {
@@ -82,8 +86,8 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
                 actor: Some(m.to.clone()),
                 parent: None,
             };
-            let caused = caused.map(|p| p.items).unwrap_or_default();
-            ScreenData::Overview(overview, vec![rows(&caused, false, |s| Item::Message(s.id.clone()))])
+            let caused = caused.unwrap_or_else(empty);
+            ScreenData::Overview(overview, vec![page_rows(&caused, false, |s| Item::Message(s.id.clone()))])
         }
         Target::Node(id) => {
             let detail = client.node(id).await?.ok_or_else(|| anyhow!("node {id} not found"))?;
@@ -145,6 +149,11 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
         }
         Target::Describe(item) => ScreenData::Describe(describe(client, item).await?),
     })
+}
+
+/// The page of a listing whose actor or message went away after the screen's first read.
+fn empty<T>() -> PageView<T> {
+    PageView { items: Vec::new(), next: None }
 }
 
 /// The facts of a message on its screen, from its status as the API serves it. The lost claims, like the failures, are
@@ -210,24 +219,18 @@ async fn actor_overview(client: &ActorClient, actor: &cicada::ActorAddress) -> a
         client.children(actor, None, limit),
     )?;
     let view = view.ok_or_else(|| anyhow!("actor {actor} not found"))?;
-    let mailbox = mailbox.map(|p| p.items).unwrap_or_default();
-    let more_children = children.as_ref().is_some_and(|p| p.next.is_some());
-    let children = children.map(|p| p.items).unwrap_or_default();
-    let more_outcomes = outcomes.next.is_some();
-    Ok(actor_screen(&view, turn.as_ref(), &mailbox, &outcomes.items, more_outcomes, &children, more_children))
+    let (mailbox, children) = (mailbox.unwrap_or_else(empty), children.unwrap_or_else(empty));
+    Ok(actor_screen(&view, turn.as_ref(), &mailbox, &outcomes, &children))
 }
 
 /// The screen of an actor: its facts (the parent among them) and state, and the tabs `mailbox`, `outcomes` and
-/// `children`, from what the API answered. `more_outcomes` and `more_children` say that the actor has more of them than
-/// `outcomes` and `children`.
+/// `children`, from the first page of each.
 pub fn actor_screen(
     view: &ActorView,
     turn: Option<&RunningTurnView>,
-    mailbox: &[MailboxMessageView],
-    outcomes: &[OutcomeView],
-    more_outcomes: bool,
-    children: &[ActorAddress],
-    more_children: bool,
+    mailbox: &PageView<MailboxMessageView>,
+    outcomes: &PageView<OutcomeView>,
+    children: &PageView<ActorAddress>,
 ) -> ScreenData {
     let turn_fact = match turn {
         Some(t) if t.cancel_requested => {
@@ -241,7 +244,7 @@ pub fn actor_screen(
         None => Fact { label: "Turn", value: "idle".to_owned(), tone: Tone::Dim },
     };
     let (mailbox_state, tone) = if view.paused { ("● paused", Tone::Warn) } else { ("● active", Tone::Good) };
-    let pending = if mailbox.len() == LIMIT { format!("{LIMIT}+") } else { mailbox.len().to_string() };
+    let pending = format!("{}{}", mailbox.items.len(), if mailbox.next.is_some() { "+" } else { "" });
     let parent_fact = match &view.parent {
         Some(parent) => fact("Parent", parent.to_string()),
         None => Fact { label: "Parent", value: "none".to_owned(), tone: Tone::Dim },
@@ -268,9 +271,9 @@ pub fn actor_screen(
         parent: view.parent.clone(),
     };
     let tabs = vec![
-        rows(mailbox, false, |m| Item::Message(m.message.id.clone())),
-        Rows { more: more_outcomes, ..rows(outcomes, true, |o| Item::Message(o.id.clone())) },
-        Rows { more: more_children, ..rows(children, false, |a| Item::Actor(a.clone())) },
+        page_rows(mailbox, false, |m| Item::Message(m.message.id.clone())),
+        page_rows(outcomes, true, |o| Item::Message(o.id.clone())),
+        page_rows(children, false, |a| Item::Actor(a.clone())),
     ];
     ScreenData::Overview(overview, tabs)
 }
@@ -438,6 +441,47 @@ mod tests {
         let ScreenData::Grid(list) = screen(&client, &all).await.unwrap() else { panic!("a list") };
         assert_eq!((list.rows.len(), list.more), (LIMIT, true));
         assert_eq!(list.rows[0].item, newest);
+    }
+
+    /// The lists of actors, messages and the mailbox stop at the limit like that of the outcomes, and say so.
+    #[tokio::test]
+    async fn a_listing_that_stops_at_the_limit_says_that_there_are_more() {
+        let (system, client, _) = node().await;
+        let busy = order(&system, "0").await;
+        for i in 1..LIMIT {
+            order(&system, &i.to_string()).await;
+        }
+        for _ in 0..LIMIT {
+            send(&system, &busy).await;
+        }
+        let list = |kind| Target::List { kind, prefix: String::new(), status: None };
+        let targets = [list(Kind::Actors), list(Kind::Messages), Target::Mailbox(busy.clone())];
+        for (more, target) in [false, true].into_iter().flat_map(|more| targets.iter().map(move |t| (more, t))) {
+            if more && *target == targets[0] {
+                order(&system, "one-more").await;
+                send(&system, &busy).await;
+            }
+            let ScreenData::Grid(shown) = screen(&client, target).await.unwrap() else { panic!("a list") };
+            assert_eq!((shown.rows.len(), shown.more), (LIMIT, more), "{target:?}");
+            let ScreenData::Overview(actor, tabs) = screen(&client, &Target::Actor(busy.clone())).await.unwrap() else {
+                panic!("an overview")
+            };
+            let pending = if more { "1000+ pending" } else { "1000 pending" };
+            assert!(actor.facts.iter().any(|fact| fact.value.ends_with(pending)), "{:?}", actor.facts);
+            assert_eq!(tabs[0].more, more, "the mailbox tab");
+        }
+    }
+
+    /// The first page of `GET /turns` names a next one: what it holds is not all.
+    #[tokio::test]
+    async fn a_page_of_turns_with_a_next_one_says_that_there_are_more() {
+        let router = axum::Router::new().fallback(async || axum::Json(json!({"items": [], "next": "after"})));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ActorClient::new(format!("http://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let turns = Target::List { kind: Kind::Turns, prefix: String::new(), status: None };
+        let ScreenData::Grid(shown) = screen(&client, &turns).await.unwrap() else { panic!("a list") };
+        assert!(shown.more);
     }
 
     /// `order/71` starts with `order/7`, and has more outcomes than a page, all newer.

@@ -46,13 +46,19 @@ point was written: search for the text.
 77. Found by A12, from reading. On a node with tokens whose host merges `refuse_web_pages(dashboard())`, a path
     without a route may answer 403 with the hint on `--allowed-hosts` when it is called by a public name; axum merges
     the two default fallbacks. Try it; give it a 404 if it is so.
+78. Found by A40. `sample-service/tests/sample_service.rs`, `on_shutdown_the_node_stops_and_the_port_is_closed`: the
+    port race of point 42.
+79. Found by A40. `crates/cicada-client/tests/client.rs`, `send_and_wait_on_a_closed_port_…`, binds a port, frees it and
+    expects it closed: use `127.0.0.1:1`, as in `actor_api.rs`.
+80. Found by A40. `crates/cicada-client/src/changes.rs:398`: the change stream replaces invalid UTF-8 without a word.
+    Refuse it as in 47, with a test, and say in the docs of the stream what the caller sees.
 
 Leave the files of `cicada` and `cicada-macros` alone: A39 has them at the same time.
 
 ## Done when
 
-- [ ] Each point is done, or the report says why not.
-- [ ] A test for each point that changes behaviour: 45, 47, 75, 76 and 77.
+- [x] Each point is done, or the report says why not.
+- [x] A test for each point that changes behaviour: 45, 47, 75, 76, 77 and 80.
 
 ## Check
 

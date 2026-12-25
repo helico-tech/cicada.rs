@@ -14,8 +14,9 @@ fn sigterm_to_the_referee_kills_each_workers_group() {
     let dir = std::env::temp_dir().join(format!("cicada-conformance-interrupt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let pid_file = dir.join("pgid");
-    // Not exec'd: the shell stays the group leader, and its child ignores SIGTERM.
-    let command = format!("echo $$ > '{}'; sh -c 'trap \"\" TERM; sleep 300'", pid_file.display());
+    // The `wait` keeps the shell the parent and the group leader: some shells run the last command in place of
+    // themselves. Its child ignores SIGTERM.
+    let command = format!("echo $$ > '{}'; sh -c 'trap \"\" TERM; sleep 300' & wait", pid_file.display());
     let mut referee = Command::new(env!("CARGO_BIN_EXE_cicada-conformance"))
         .args(["--command", &command, "--only", "renew"])
         .stdout(Stdio::null())

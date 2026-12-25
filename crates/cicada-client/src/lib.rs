@@ -933,7 +933,15 @@ impl ActorClient {
             .headers()
             .get(cicada::api::LABEL_FILTER_HEADER)
             .is_some_and(|v| v.as_bytes() == cicada::api::LABEL_FILTER_APPLIED.as_bytes());
-        let text = response.text().await?;
+        let body = response.bytes().await?;
+        // Not `response.text()`: it puts U+FFFD for what is not UTF-8, and the state read would not be the one stored.
+        let text = match std::str::from_utf8(&body) {
+            Ok(text) => text.to_owned(),
+            Err(e) if status.is_success() => {
+                return Err(ClientError::Body(format!("the answer is not UTF-8: {e}")));
+            }
+            Err(_) => String::from_utf8_lossy(&body).into_owned(),
+        };
         Ok(Answer { status, text, label_filter_applied })
     }
 }

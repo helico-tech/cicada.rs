@@ -108,7 +108,6 @@ moves: a correction is a new version.
   ([connect to Docker](docs/guide/containers.md#connect-to-docker)).
 - `cicada-containers` — `ContainerRuntime::has_label(name, &label)` says whether a container carries a label, or `None`
   when it is missing. The default asks `list` and `inspect`.
-
 - `cicada-app` — `myapp dev` starts a node for one developer, without a setting: on `127.0.0.1:8080`, with its store in
   `./.cicada/dev.db` and without tokens. A state or message type that changed no longer needs a higher `VERSION` there:
   the new contract replaces the stored one, with a warning. `dev --reset` starts on an empty store. `serve` is as strict
@@ -251,6 +250,17 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `cicada-axum` — A node refuses an integer up to 1,024 below -2^63 where the schema has a `minimum` of -2^63, as
+  `t.int64()` of the TypeScript package has. It used to take it and round it to -2^63.
+- `cicada-client` — A successful answer that is not UTF-8 is a `ClientError::Body`, as in the TypeScript client. Its
+  broken bytes used to become U+FFFD, so a state you read could differ from the stored one. A change stream ends with
+  `ChangeStreamError::Malformed` at any line that is not UTF-8.
+- `cicada-app` — `send --wait -o json` that times out after a failed attempt gives the error of that attempt in `error`,
+  as its `error:` line does. It used to give `null`.
+- `cicada-app` — The terminal UI says with a `+` after the count, as in `actors(all)[1000+]`, that the list of actors,
+  messages or turns, a mailbox or the messages that a message caused has more rows than it shows.
+- `cicada-app` — With `ctx.refuse_web_pages` on some routes of a host, a path without a route is a `404` again. A node
+  with tokens answered it with a `403` that named `--allowed-hosts`.
 - `cicada`, `cicada-axum` — During a rolling upgrade, an old node no longer refuses what only the new version of a type
   takes. Once a newer contract replaced its own, it checks creates and sends of the type like a node without it: by the
   registered contract, not with its old decoder. A new message or field sent to it is stored, and a new node runs it. It

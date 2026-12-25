@@ -89,7 +89,11 @@ impl Node {
             line.push("--no-auth");
         }
         line.extend(flags);
-        let line = args(&line);
+        Self::run(definition, args(&line), env).await
+    }
+
+    /// The node of the command `line`, once it listens.
+    async fn run(definition: Definition, line: Vec<OsString>, env: &Env) -> Self {
         let Sample { app } = definition(&line, env).expect("the sample's variables");
         let out = Out::default();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -383,6 +387,21 @@ async fn with_api_token_the_api_requires_the_bearer_token() {
     .await;
 }
 
+/// A variable of a shell that is set up for `serve` puts no login on a developer's node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dev_leaves_the_check_of_the_api_token_out() {
+    let line = args(&["cicada-sample-service", "dev", "--listen", "127.0.0.1:0"]);
+    let env = vars(&[("API_TOKEN", "s3cret")]);
+    // `dev` keeps its store in the current folder; no other test of this process looks at it.
+    let folder = tempfile::tempdir().unwrap();
+    std::env::set_current_dir(folder.path()).unwrap();
+    let node = Node::run(Sample::new, line, &env).await;
+    assert_eq!(node.get("/actors").await.status(), StatusCode::OK);
+    assert_eq!(node.get("/e2e/effects").await.status(), StatusCode::OK);
+    node.stop().await;
+    std::env::set_current_dir(std::env::temp_dir()).unwrap();
+}
+
 /// sample-execution, Scenario: Scoped tokens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_sample_tokens_serve_checks_scoped_tokens() {
@@ -439,11 +458,18 @@ async fn a_send_only_node_accepts_sends_for_types_other_nodes_registered() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn on_shutdown_the_node_stops_and_the_port_is_closed() {
     let db = temp_db();
-    let node = Node::start(&env(&db.path), &[]).await;
+    let node_id = format!("shutdown-{}", std::process::id());
+    let node = Node::start(&env(&db.path), &["--node-id", &node_id]).await;
     let base = node.base.clone();
-    assert_eq!(reqwest::get(format!("{base}/ready")).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(node.get("/ready").await.status(), StatusCode::OK);
+    // `GET /` names the node: once this one ended, the node of another test may have the port.
+    let answers = async || match reqwest::get(&base).await {
+        Ok(answer) => answer.text().await.is_ok_and(|info| info.contains(&node_id)),
+        Err(_) => false,
+    };
+    assert!(answers().await);
     node.stop().await;
-    assert!(reqwest::get(format!("{base}/ready")).await.is_err(), "the port is closed");
+    assert!(!answers().await, "the port is closed");
 }
 
 /// sample-execution, Scenario: A flag overrides the environment locally. `--node-id` wins over `CICADA_NODE_ID`
@@ -520,41 +546,51 @@ fn the_binary_with_a_closed_stdout_serves_and_stops_on_sigterm_with_exit_code_0(
     use std::process::{Command, Stdio};
 
     let db = temp_db();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let address = format!("127.0.0.1:{port}");
     // The reader is gone before the spawn, so the first write always fails; dropping it later would race the write.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     // A file, so the subscriber's own error lines cannot fill a pipe and block the child.
     let stderr = tempfile::NamedTempFile::new().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cicada-sample-service"))
-        .args(["serve", "--listen", &address, "--no-auth"])
-        .env_clear()
-        .env("CICADA_STORE", &db.path)
-        .env("RUST_LOG", "info")
-        .stdout(writer)
-        .stderr(Stdio::from(stderr.reopen().unwrap()))
-        .spawn()
-        .expect("the binary starts");
     let log = || std::fs::read_to_string(stderr.path()).unwrap();
-    let ready = || -> Option<String> {
-        let mut socket = std::net::TcpStream::connect(&address).ok()?;
-        socket.write_all(b"GET /ready HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n").ok()?;
-        let mut answer = String::new();
-        std::io::Read::read_to_string(&mut socket, &mut answer).ok()?;
-        Some(answer)
-    };
+    let node_id = format!("closed-stdout-{}", std::process::id());
     let started = Instant::now();
-    loop {
-        if ready().is_some_and(|answer| answer.starts_with("HTTP/1.1 200")) {
-            break;
+    // Port 0 would be told on stdout alone, which is closed. So a free port, and another one when something took it in
+    // between: the node says so and ends. `GET /` names the node, so that no other node on the port passes for it.
+    let mut child = 'node: loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let address = format!("127.0.0.1:{port}");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cicada-sample-service"))
+            .args(["serve", "--listen", &address, "--no-auth", "--node-id", &node_id])
+            .env_clear()
+            .env("CICADA_STORE", &db.path)
+            .env("RUST_LOG", "info")
+            .stdout(writer.try_clone().unwrap())
+            .stderr(Stdio::from(stderr.reopen().unwrap()))
+            .spawn()
+            .expect("the binary starts");
+        let get = |path: &str| -> Option<String> {
+            let mut socket = std::net::TcpStream::connect(&address).ok()?;
+            socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+            write!(socket, "GET {path} HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n").ok()?;
+            let mut answer = String::new();
+            std::io::Read::read_to_string(&mut socket, &mut answer).ok()?;
+            Some(answer)
+        };
+        loop {
+            if get("/").is_some_and(|answer| answer.contains(&node_id))
+                && get("/ready").is_some_and(|answer| answer.starts_with("HTTP/1.1 200"))
+            {
+                break 'node child;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                let taken = log().contains(&format!("cannot listen on {address}"));
+                assert!(taken, "the binary ended before it was ready: {status}: {}", log());
+                continue 'node;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "GET /ready did not answer 200: {}", log());
+            std::thread::sleep(Duration::from_millis(50));
         }
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("the binary ended before it was ready: {status}: {}", log());
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "GET /ready did not answer 200: {}", log());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    };
     let killed = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
     assert!(killed.success());
     let stopped = Instant::now();
