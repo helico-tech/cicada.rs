@@ -119,41 +119,61 @@ explains stable ids, waiting work and moving an actor. The same options carry [l
 `CreateOptions::new().label("repo", "monorepo")`, and an existing actor keeps its labels too.
 
 To start a flow run and await its result, use [its handle](actors.md#start-a-run-and-await-its-result) with the client.
-For any other actor, `ActorClient::wait_state(&r, every, until)` polls the state until `until` returns `Some`: it reads
-at once, then every `every`, and returns what `until` gave. This waits until the
-[reports actor](../../examples/src/sync.rs) has seen a run of its sync:
+To wait for any other actor, see below.
+
+### Wait over HTTP
+
+`send_and_wait`, `wait_outcome` and `wait_state` wait for how a message ended or for a state, as they do
+[on a node](core.md#wait-for-an-outcome-or-a-state). This uses the [reports actor](../../examples/src/sync.rs):
 
 <!-- doctest
 # use cicada_client::ActorClient;
 # async fn example(client: &ActorClient) -> anyhow::Result<()> {
-@@10
-# let _ = runs;
+@@15
+# let _ = (outcome, runs);
 # Ok(()) }
 -->
 ```rust,no_run
 use std::time::Duration;
 
-use cicada_examples::sync::{Reports, ReportsState};
+use cicada::api::MessageState;
+use cicada_examples::sync::{Reports, ReportsMsg, ReportsState};
 
 let reports = Reports { tenant: "acme".into() };
-let seen = |s: ReportsState| (!s.runs.is_empty()).then_some(s.runs);
-let wait = client.wait_state(&reports, Duration::from_secs(1), seen);
-// Err(Elapsed): time ran out; Err(ClientError): the wait failed.
-let runs = tokio::time::timeout(Duration::from_secs(600), wait).await??;
-let Some(runs) = runs else { anyhow::bail!("the reports actor does not exist") };
+let patience = Duration::from_secs(30);
+let outcome = client.send_and_wait(&reports, ReportsMsg::SyncFinished { imported: 5 }, patience).await?;
+anyhow::ensure!(outcome.status == MessageState::Done, "it ended {:?}: {:?}", outcome.status, outcome.error);
+
+let sent = client.send(&reports, ReportsMsg::SyncFinished { imported: 7 }).await?;
+let outcome = client.wait_outcome(&sent.id, patience).await?; // None: there is no record
+
+let seen = |s: ReportsState| (s.runs.len() >= 2).then_some(s.runs);
+let runs = client.wait_state(&reports, patience, seen).await?;
 ```
 
-- **Wait for every end.** A closure that waits for success only keeps waiting after a failure, until the timeout.
-- **`None`.** The actor does not exist at a read, the first or a later one, for example because someone deleted it.
-  The wait does not wait for an actor to appear; say what `None` means for your program.
-- **Errors.** A transport error, such as a refused connection or a body that breaks off, and `408`, `429`, `502`,
-  `503` or `504`, is asked again after `every`, without limit, and dropped. Any other error ends the wait: another status, `500` included, a state that does not decode as the
-  closure's type (`ClientError::Body`), an invalid ref or a base URL that is not http or https. An `every` of zero is
-  `ClientError::Invalid`, before any request.
-- **No deadline.** Bound the wait with `tokio::time::timeout`; it only reads, so dropping it leaves nothing behind. A
-  wrong host or port looks like a node that restarts, so such a wait ends only at the timeout, which says only that
-  time ran out. A caller that must say why polls `client.state(&r)` in its own loop.
-- **Load.** Each read is a `GET /actors/{path}`: pick `every` with the server's load in mind.
+An outcome is an `OutcomeView`, with a `status` and, for a failed message, its `error`. What a timeout, a missing record
+and a missing actor mean is in the [core guide](core.md#wait-for-an-outcome-or-a-state). Over HTTP there is more to know:
+
+- **Errors.** The three return `cicada::ActorApiError`, not `ClientError`.
+- **The send of `send_and_wait`** is not repeated until the time runs out. After a transport error or a `503` it is
+  [tried three times](#retries-of-a-send) by default, and after a `408`, `429`, `502` or `504` not again. Then you get
+  `Unavailable`, often long before your timeout. The message may have been accepted, and calling `send_and_wait` again
+  sends a second one. The text names the message's id: `wait_outcome` with it says how the message ended, or `None` when
+  the node has no record of it. To be able to repeat a send, use `send_with` with an id of your own, and the same id
+  each time.
+- **The reads** of all three are asked again until the time runs out after a transport error, such as a refused
+  connection or a body that breaks off, and after `408`, `429`, `502`, `503` or `504`. Any other error ends the wait:
+  another status, `500` included, and a state that does not decode as the closure's type are `Fatal`, and an invalid
+  ref, id or base URL is `Invalid`.
+- **A wrong host or port** looks like a node that restarts. `wait_outcome` and `wait_state` end only at the timeout, and
+  the text of `TimedOut` holds the last error. `send_and_wait` ends with `Unavailable` after its send attempts, unless
+  the timeout comes first.
+- **Tokens.** The reads need an [`operator` token](app.md#authentication). With a `worker` token `wait_outcome` and
+  `wait_state` are `Fatal` with the server's `403`, and so is `send_and_wait`, after it sent the message.
+- **Load.** Each read is a `GET /messages/{id}`, or for `wait_state` a `GET /actors/{path}`, at most one a second after
+  the first few.
+
+### Retries of a send
 
 Sends retry I/O failures and 503 responses with the **same id** (3 attempts by default). This is distinct from
 [handler retry](core.md#retry). Lease operations have their own rules below.

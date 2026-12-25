@@ -153,6 +153,18 @@ async fn a_handle_reaches_a_run_somebody_else_started() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_result_is_awaited_in_a_spawned_task() {
+    let test = node().await;
+    let system = test.system().clone();
+    let task = tokio::spawn(async move {
+        work("w1").start(&system, Job::default()).await?;
+        work("w1").handle(&system).result(HOUR).await
+    });
+    test.advance_time_by(5 * SECOND).await;
+    assert_eq!(task.await.unwrap().unwrap(), done("w1"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_missing_run_is_no_such_instance_at_once() {
     let test = node().await;
     let run = work("nobody").handle(test.system());

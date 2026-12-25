@@ -1,22 +1,16 @@
 //! [`FlowHandle`]: a run as the code that started it sees it, on a node or over HTTP.
 
 use std::fmt;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
+use cicada::runtime::wait::{self, Wait};
 use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::MessageId;
 use cicada::{ActorAddress, ActorRef};
 use serde::Serialize;
-use tokio::time::Instant;
 
 use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome};
-
-/// The first pause between two reads of [`FlowHandle::result`].
-const FIRST_PAUSE: Duration = Duration::from_millis(50);
-/// The longest pause between two reads of [`FlowHandle::result`].
-const LONGEST_PAUSE: Duration = Duration::from_secs(1);
-/// How long after its deadline [`FlowHandle::result`] waits for the answer of a read.
-const GRACE: Duration = Duration::from_secs(1);
 
 /// A run of the flow `F` in reach of `api`: [`FlowRun::start`] gives one, and [`FlowRun::handle`] makes one for a run
 /// that somebody else started. It awaits the run's result, reads its status, sends it signals and cancels it, the same
@@ -100,31 +94,18 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// run that sleeps, before this.
     pub async fn result(&self, timeout: Duration) -> Result<FlowOutcome<F::Output>, ActorApiError> {
         let run = self.address()?;
-        let started = Instant::now();
-        let left = |until: Duration| until.saturating_sub(started.elapsed());
-        let mut last = "no answer yet".to_owned();
-        let mut pause = FIRST_PAUSE;
-        loop {
-            let at_deadline = left(timeout).is_zero();
-            match tokio::time::timeout(left(timeout.saturating_add(GRACE)), self.state(&run)).await {
-                Ok(Ok(state)) => {
-                    last = format!("it is {}", state.status.name());
-                    let failure = state.failure.as_deref();
-                    if let Some(outcome) = outcome(state.status, &run, state.output, failure) {
-                        return Ok(outcome);
-                    }
-                }
-                Ok(Err(e @ ActorApiError::Unavailable(_))) => last = format!("the last read failed: {e}"),
-                Ok(Err(e)) => return Err(e),
-                Err(_) => break, // no answer in the grace
-            }
-            if at_deadline {
-                break;
-            }
-            tokio::time::sleep(pause.min(left(timeout))).await;
-            pause = (pause * 2).min(LONGEST_PAUSE);
-        }
-        Err(ActorApiError::TimedOut(format!("{run} had not ended after {timeout:?}: {last}")))
+        let awaited = format!("{run} had not ended");
+        Wait::new(timeout)
+            .poll(
+                awaited,
+                || self.state(&run),
+                |state| {
+                    let saw = format!("it is {}", state.status.name());
+                    let outcome = outcome(state.status, &run, state.output, state.failure.as_deref());
+                    outcome.map_or(ControlFlow::Continue(saw), ControlFlow::Break)
+                },
+            )
+            .await
     }
 
     /// Asks the run to stop: sends it [`FlowMsg::Cancel`] and returns once that is queued. The run stops at its next
@@ -157,10 +138,7 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     }
 
     async fn state(&self, address: &ActorAddress) -> Result<FlowState<F::Input, F::Output>, ActorApiError> {
-        let state = self.api.read_state(address).await?;
-        let state = state.ok_or_else(|| ActorApiError::NoSuchInstance(format!("{address} does not exist")))?;
-        serde_json::from_value(state)
-            .map_err(|e| ActorApiError::Fatal(format!("The state of {address} cannot be read: {e}")))
+        wait::read_state(self.api, address).await
     }
 }
 

@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify, OnceCell};
 use tokio::task::JoinHandle;
@@ -12,6 +14,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::actor_api::ActorApiError;
 use super::completion::{self, CompleteTurnResult, Refusal, TurnCompletion, TurnFailure, TurnReport};
 use super::executor::{
     Holder, HostedType, LeaseSettings, LeaseTiming, TurnExecutor, at_claim_limit, claim_limit_commit,
@@ -23,6 +26,7 @@ use super::results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
     OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult, WorkerInfo,
 };
+use super::wait::{self, Wait};
 use crate::actor::{Actor, ActorType, HostedActor};
 use crate::address::{ActorAddress, ActorRef, TypeName};
 use crate::change::ActorChanges;
@@ -2316,6 +2320,118 @@ impl ActorSystem {
     ) -> Result<SendResult, OpError> {
         let encoded = message::encode(msg).map_err(|e| OpError::Invalid(e.to_string()))?;
         self.send_message(to, &encoded.message_type, encoded.payload, options).await
+    }
+
+    // ---- waits ----
+
+    /// Sends `msg` to `to`, due now, and waits until it has ended: [`Self::send`], then [`Self::wait_outcome`]. A
+    /// failed message is an `Ok` too, with its reason in [`OutcomeRecord::error`].
+    ///
+    /// `timeout` covers the send and the wait. When it passes, this is [`ActorApiError::TimedOut`]: the message may still
+    /// be accepted and may still run, so calling this again would send a second one. The text names the message's id. To
+    /// wait on, or to repeat a send without a second message, use [`Self::send_with`] with an id of your own
+    /// ([`SendOptions::id`]) and then [`Self::wait_outcome`].
+    ///
+    /// A send that is refused is an error, such as [`ActorApiError::NoSuchInstance`]. A send that finds the
+    /// store unavailable is not tried again: it is [`ActorApiError::Unavailable`], the message may have been accepted, and
+    /// the text names its id.
+    ///
+    /// Something has to run the turns: a started node, or in a test `advance_time_by` of `TestActors` beside this
+    /// call.
+    ///
+    /// ```
+    /// # use cicada::prelude::*;
+    /// # use cicada::testing::TestActors;
+    /// use std::time::Duration;
+    /// use cicada::store::OutcomeStatus;
+    /// # #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)] struct Counter { id: String }
+    /// # impl ActorRef for Counter { const TYPE: &'static str = "counter"; type Message = CounterMsg; }
+    /// # #[derive(Debug, serde::Serialize, serde::Deserialize, JsonSchema)] #[serde(tag = "type")]
+    /// # enum CounterMsg { Add { amount: i64 } }
+    /// # #[derive(Default, serde::Serialize, serde::Deserialize, JsonSchema)] struct CounterState { total: i64 }
+    /// # struct CounterActor;
+    /// # impl Actor for CounterActor {
+    /// #     type Ref = Counter; type State = CounterState;
+    /// #     async fn handle(&self, turn: &mut Turn<Self>, msg: CounterMsg) -> HandlerResult {
+    /// #         let CounterMsg::Add { amount } = msg;
+    /// #         turn.state_mut().total += amount;
+    /// #         Ok(())
+    /// #     }
+    /// # }
+    /// # #[tokio::main(flavor = "current_thread", start_paused = true)]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let test = TestActors::builder().with(|node| node.host(CounterActor)).build().await?;
+    /// # let system = test.system();
+    /// let counter = Counter { id: "a".into() };
+    /// system.create(&counter, &CounterState::default()).await?;
+    /// # let example = async {
+    /// let outcome = system.send_and_wait(&counter, CounterMsg::Add { amount: 5 }, Duration::from_secs(5)).await?;
+    /// assert_eq!(outcome.status, OutcomeStatus::Done);
+    /// let fits = |s: CounterState| (s.total >= 5).then_some(s.total);
+    /// let total = system.wait_state(&counter, Duration::from_secs(5), fits).await?;
+    /// assert_eq!(total, 5);
+    /// # Ok::<_, cicada::ActorApiError>(()) };
+    /// # tokio::join!(example, test.advance_time_by(Duration::from_secs(1))).0?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn send_and_wait<R: ActorRef>(
+        &self,
+        to: &R,
+        msg: impl Into<R::Message>,
+        timeout: Duration,
+    ) -> Result<OutcomeRecord, ActorApiError> {
+        let wait = Wait::new(timeout);
+        let id = wait.send(self, to, msg).await?;
+        self.outcome_within(wait, &id).await?.ok_or_else(|| wait::no_record(&id))
+    }
+
+    /// Waits until the message `id` has ended and returns how: done, failed with its reason, cancelled or purged. At
+    /// once when it has ended already. A failed attempt that will be tried again is no end.
+    ///
+    /// `None` says that there is no record, so waiting on has no use: the message ended and its record was removed, as
+    /// with [`Retention::REMOVE_ON_DONE`](crate::retention::Retention::REMOVE_ON_DONE), or the id is unknown.
+    ///
+    /// [`ActorApiError::TimedOut`] when `timeout` passes first; the text says where the message is. The wait only reads,
+    /// so nothing changes and a later call waits again. It reads at once, then after 50 ms, doubles the pause up to 1 s,
+    /// and reads once more when the time runs out; that read may take a second longer. While the store is unavailable it
+    /// tries again; every other error ends the wait.
+    pub async fn wait_outcome(
+        &self,
+        id: &MessageId,
+        timeout: Duration,
+    ) -> Result<Option<OutcomeRecord>, ActorApiError> {
+        self.outcome_within(Wait::new(timeout), id).await
+    }
+
+    async fn outcome_within(&self, wait: Wait, id: &MessageId) -> Result<Option<OutcomeRecord>, ActorApiError> {
+        let awaited = format!("message {id} had not ended");
+        let read = || async move { Ok(self.status(id).await?) };
+        wait.poll(awaited, read, |status| match status {
+            None => ControlFlow::Break(None),
+            Some(MessageStatus::Finished(outcome)) => ControlFlow::Break(Some(outcome)),
+            Some(open) => {
+                let running = matches!(open, MessageStatus::Running { .. });
+                ControlFlow::Continue(wait::unfinished(running, open.envelope().last_error.as_deref()))
+            }
+        })
+        .await
+    }
+
+    /// Reads the state of `r` until `until` gives a value, and returns that value. At once when the state fits already.
+    ///
+    /// An actor that does not exist, at the first read or a later one, is [`ActorApiError::NoSuchInstance`]: this does
+    /// not wait for one to appear. A state that does not decode as `S` is [`ActorApiError::Fatal`].
+    ///
+    /// [`ActorApiError::TimedOut`] when `timeout` passes first. The reads and the timeout are those of
+    /// [`Self::wait_outcome`]; a state that came and went between two reads is not seen.
+    pub async fn wait_state<R: ActorRef, S: DeserializeOwned, T>(
+        &self,
+        r: &R,
+        timeout: Duration,
+        until: impl FnMut(S) -> Option<T>,
+    ) -> Result<T, ActorApiError> {
+        let address = r.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        wait::wait_state(self, &address, timeout, until).await
     }
 }
 

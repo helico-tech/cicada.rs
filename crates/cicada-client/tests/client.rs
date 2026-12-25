@@ -19,7 +19,7 @@ use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::store::{Delivery, MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
 use cicada::time::parse_instant;
-use cicada::{ActorAddress, ActorFilter, ActorSystem, CreateOptions, OutcomesQuery, WatchTarget};
+use cicada::{ActorAddress, ActorApiError, ActorFilter, ActorSystem, CreateOptions, OutcomesQuery, WatchTarget};
 use cicada_axum::actor_api;
 use cicada_client::{ActorClient, CancelOutcome, ClientError};
 use common::*;
@@ -229,8 +229,121 @@ async fn a_503_on_send_is_retried() {
     assert_eq!(e.status(), Some(503));
 }
 
-/// The interval of the `wait_state` tests.
-const EVERY: Duration = Duration::from_millis(5);
+/// Longer than any wait of these tests that gets its answer.
+const LONG: Duration = Duration::from_secs(30);
+
+#[tokio::test]
+async fn send_and_wait_gives_the_outcome_done_or_failed_with_its_reason() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let done = actors.send_and_wait(&acme(), AccountMsg::Deposit { amount: 5 }, LONG).await.unwrap();
+    assert_eq!((done.status, done.error), (MessageState::Done, None));
+    assert_eq!((done.actor, done.message.message_type.as_str()), (acme().address().unwrap(), "Deposit"));
+    assert_eq!(balance(&actors, &acme()).await, Some(5));
+
+    let failed = actors.send_and_wait(&acme(), AccountMsg::Explode, LONG).await.unwrap();
+    assert_eq!((failed.status, failed.error.as_deref()), (MessageState::Failed, Some("boom")));
+
+    let error = actors.send_and_wait(&account("acme", 8), AccountMsg::Explode, LONG).await.unwrap_err();
+    assert!(matches!(error, ActorApiError::NoSuchInstance(_)), "{error:?}");
+}
+
+/// Host code waits in tasks of its own.
+#[tokio::test]
+async fn the_waits_run_in_a_spawned_task() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let task = tokio::spawn(async move {
+        let done = actors.send_and_wait(&acme(), AccountMsg::Deposit { amount: 5 }, LONG).await?;
+        assert!(actors.wait_outcome(&done.id, LONG).await?.is_some());
+        actors.wait_state(&acme(), LONG, |s: AccountState| (s.balance >= 5).then_some(s.balance)).await
+    });
+    assert_eq!(task.await.unwrap().unwrap(), 5);
+}
+
+/// The id in a text of `send_and_wait` that says "message ID may have been accepted".
+fn named_id(why: &str) -> MessageId {
+    let id = why.split_once("message ").and_then(|(_, rest)| rest.strip_suffix(" may have been accepted"));
+    MessageId::new(id.unwrap_or_else(|| panic!("no id in: {why}"))).unwrap()
+}
+
+/// The server takes the message and never answers the send.
+#[tokio::test]
+async fn send_and_wait_ends_at_its_deadline_when_the_send_gets_no_answer_and_names_the_message() {
+    let (actors, _, _) = client_test(|router| {
+        router.layer(middleware::from_fn(async |req: Request, next: Next| {
+            let send = req.method() == Method::POST;
+            let response = next.run(req).await;
+            if send {
+                std::future::pending::<()>().await;
+            }
+            response
+        }))
+    })
+    .await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let r = acme();
+    let wait = actors.send_and_wait(&r, AccountMsg::Deposit { amount: 1 }, Duration::from_millis(500));
+    let error = tokio::time::timeout(LONG, wait).await.expect("the call ends").unwrap_err();
+    let ActorApiError::TimedOut(why) = &error else { panic!("{error:?}") };
+    assert!(why.starts_with("the send had no answer after 500ms; message "), "{why}");
+    let outcome = actors.wait_outcome(&named_id(why), LONG).await.unwrap().expect("it was accepted");
+    assert_eq!(outcome.status, MessageState::Done);
+}
+
+#[tokio::test]
+async fn send_and_wait_on_a_closed_port_is_unavailable_and_wait_outcome_waits_for_the_node() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let actors = ActorClient::new(base).retry_delay(Duration::from_millis(10));
+    let error = actors.send_and_wait(&acme(), AccountMsg::Explode, LONG).await.unwrap_err();
+    let ActorApiError::Unavailable(why) = &error else { panic!("{error:?}") };
+    let error = actors.wait_outcome(&named_id(why), Duration::from_millis(200)).await.unwrap_err();
+    assert!(matches!(&error, ActorApiError::TimedOut(why) if why.contains("the last read failed")), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_delete_during_the_wait_purges_the_message() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let sent = actors.send_with(&acme(), AccountMsg::Explode, hour()).await.unwrap();
+    let delete = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        actors.delete(&acme()).await.unwrap()
+    };
+    let (outcome, _) = tokio::join!(actors.wait_outcome(&sent.id, LONG), delete);
+    assert_eq!(outcome.unwrap().expect("a record").status, MessageState::Purged);
+}
+
+#[tokio::test]
+async fn wait_outcome_times_out_and_leaves_the_message_alone() {
+    let (actors, base, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let id = MessageId::new("m1").unwrap();
+    actors.send_with(&acme(), AccountMsg::Deposit { amount: 1 }, hour().id(id.clone())).await.unwrap();
+    let error = actors.wait_outcome(&id, Duration::from_millis(200)).await.unwrap_err();
+    assert_eq!(error, ActorApiError::TimedOut("message m1 had not ended after 200ms: it is pending".into()));
+    assert_eq!(actors.status(&id).await.unwrap().unwrap().status, MessageState::Pending);
+
+    actors.deliver_now(&id).await.unwrap();
+    let outcome = actors.wait_outcome(&id, LONG).await.unwrap().expect("a record");
+    assert_eq!((outcome.id, outcome.status), (id.clone(), MessageState::Done), "a later wait gets the end");
+
+    let wrong = ActorClient::new(format!("{base}/nowhere")).wait_outcome(&id, LONG).await.unwrap_err();
+    assert!(matches!(wrong, ActorApiError::Fatal(_)), "a wrong base URL is no missing record: {wrong:?}");
+}
+
+#[tokio::test]
+async fn wait_outcome_is_none_for_a_message_whose_record_was_removed_at_its_end() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let options = SendOptions::new().retention(Retention::REMOVE_ON_DONE);
+    let sent = actors.send_with(&acme(), AccountMsg::Deposit { amount: 1 }, options).await.unwrap();
+    assert_eq!(actors.wait_outcome(&sent.id, LONG).await.unwrap(), None);
+    assert_eq!(balance(&actors, &acme()).await, Some(1), "it ended");
+    assert_eq!(actors.wait_outcome(&MessageId::random(), LONG).await.unwrap(), None, "an unknown id");
+}
 
 #[tokio::test]
 async fn wait_state_returns_what_its_closure_gives_once_the_state_gets_there() {
@@ -238,7 +351,7 @@ async fn wait_state_returns_what_its_closure_gives_once_the_state_gets_there() {
     actors.create(&acme(), &owned_by("Ada")).await.unwrap();
     let seen = Mutex::new(Vec::new());
     let r = acme();
-    let wait = actors.wait_state(&r, EVERY, |s: AccountState| {
+    let wait = actors.wait_state(&r, LONG, |s: AccountState| {
         seen.lock().unwrap().push(s.balance);
         (s.balance == 2).then_some(s.owner)
     });
@@ -249,21 +362,32 @@ async fn wait_state_returns_what_its_closure_gives_once_the_state_gets_there() {
         }
     };
     let (got, ()) = tokio::join!(wait, sends);
-    assert_eq!(got.unwrap().as_deref(), Some("Ada"));
+    assert_eq!(got.unwrap(), "Ada");
     let seen = seen.into_inner().unwrap();
     assert_eq!((seen.first(), seen.last()), (Some(&0), Some(&2)), "read at once, then until it holds: {seen:?}");
 }
 
 #[tokio::test]
-async fn wait_state_is_none_for_an_actor_that_does_not_exist_or_is_deleted_while_it_waits() {
+async fn wait_state_times_out_on_a_state_that_never_fits() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let never = |_: AccountState| None::<()>;
+    let error = actors.wait_state(&acme(), Duration::from_millis(200), never).await.unwrap_err();
+    let why = "account/acme:7 had not reached the awaited state after 200ms: the last state read did not fit";
+    assert_eq!(error, ActorApiError::TimedOut(why.into()));
+}
+
+#[tokio::test]
+async fn wait_state_ends_for_an_actor_that_does_not_exist_or_is_deleted_while_it_waits() {
     let (actors, _, _) = client_test(|r| r).await;
     let never = |_: AccountState| None::<()>;
-    assert_eq!(actors.wait_state(&acme(), EVERY, never).await.unwrap(), None);
+    let missing = ActorApiError::NoSuchInstance("account/acme:7 does not exist".into());
+    assert_eq!(actors.wait_state(&acme(), LONG, never).await.unwrap_err(), missing);
 
     actors.create(&acme(), &AccountState::default()).await.unwrap();
     let reads = AtomicUsize::new(0);
     let r = acme();
-    let wait = actors.wait_state(&r, EVERY, |_: AccountState| {
+    let wait = actors.wait_state(&r, LONG, |_: AccountState| {
         reads.fetch_add(1, Ordering::SeqCst);
         None::<()>
     });
@@ -272,7 +396,7 @@ async fn wait_state_is_none_for_an_actor_that_does_not_exist_or_is_deleted_while
         assert!(actors.delete(&acme()).await.unwrap());
     };
     let (got, ()) = tokio::join!(wait, delete);
-    assert_eq!(got.unwrap(), None);
+    assert_eq!(got.unwrap_err(), missing);
 }
 
 /// A scripted answer to a read of an actor.
@@ -310,24 +434,20 @@ fn scripted(script: Arc<Mutex<VecDeque<Reply>>>, reads: Arc<AtomicUsize>) -> imp
 }
 
 #[tokio::test]
-async fn wait_state_ends_on_a_state_it_cannot_decode_and_refuses_a_zero_interval() {
+async fn wait_state_ends_on_a_state_it_cannot_decode() {
     let reads = Arc::new(AtomicUsize::new(0));
     let (actors, _, _) = client_test(scripted(Arc::default(), reads.clone())).await;
     actors.create(&acme(), &AccountState::default()).await.unwrap();
     let mut calls = 0;
     let e = actors
-        .wait_state(&acme(), EVERY, |_: String| {
+        .wait_state(&acme(), LONG, |_: String| {
             calls += 1;
             Some(())
         })
         .await
         .unwrap_err();
-    assert!(matches!(e, ClientError::Body(_)), "{e:?}");
+    assert!(matches!(&e, ActorApiError::Fatal(why) if why.contains("account/acme:7 cannot be read")), "{e:?}");
     assert_eq!((calls, reads.load(Ordering::SeqCst)), (0, 1));
-
-    let e = actors.wait_state(&acme(), Duration::ZERO, |_: AccountState| Some(())).await.unwrap_err();
-    assert!(matches!(e, ClientError::Invalid(_)), "{e:?}");
-    assert_eq!(reads.load(Ordering::SeqCst), 1, "no request");
 }
 
 #[tokio::test]
@@ -337,18 +457,18 @@ async fn wait_state_asks_again_while_the_node_is_unavailable_and_stops_at_any_ot
     let reads = Arc::new(AtomicUsize::new(0));
     let (actors, base, _) = client_test(scripted(script.clone(), reads.clone())).await;
     actors.create(&acme(), &owned_by("Ada")).await.unwrap();
-    let got = actors.wait_state(&acme(), EVERY, |s: AccountState| Some(s.owner)).await.unwrap();
-    assert_eq!(got.as_deref(), Some("Ada"));
+    let got = actors.wait_state(&acme(), LONG, |s: AccountState| Some(s.owner)).await.unwrap();
+    assert_eq!(got, "Ada");
     assert_eq!(reads.load(Ordering::SeqCst), 7, "five statuses and a broken body asked again");
 
     script.lock().unwrap().push_back(Reply::Status(500));
-    let e = actors.wait_state(&acme(), EVERY, |s: AccountState| Some(s.owner)).await.unwrap_err();
-    assert_eq!(e.status(), Some(500), "{e:?}");
+    let e = actors.wait_state(&acme(), LONG, |s: AccountState| Some(s.owner)).await.unwrap_err();
+    assert!(matches!(&e, ActorApiError::Fatal(why) if why.contains("500")), "{e:?}");
     assert_eq!(reads.load(Ordering::SeqCst), 8, "read once");
 
     let not_http = ActorClient::new(base.replace("http://", "ftp://"));
-    let e = not_http.wait_state(&acme(), EVERY, |s: AccountState| Some(s.owner)).await.unwrap_err();
-    assert!(matches!(&e, ClientError::Http(e) if e.is_builder()), "{e:?}");
+    let e = not_http.wait_state(&acme(), LONG, |s: AccountState| Some(s.owner)).await.unwrap_err();
+    assert!(matches!(e, ActorApiError::Invalid(_)), "{e:?}");
     assert_eq!(reads.load(Ordering::SeqCst), 8, "no request");
 }
 

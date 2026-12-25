@@ -33,5 +33,6 @@ mod type_versions;
 mod typed_effects;
 mod unhandled;
 mod value_depth;
+mod waits;
 mod worker_parity;
 mod workers;

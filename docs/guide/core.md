@@ -333,11 +333,76 @@ A refusal is an error, `cicada::ActorApiError`, named by what failed:
 | `Invalid` | The call was malformed or refused by a check (payload, schema, limits, an id used for another target or message type, a watcher type without `Failed` and `Stopped`): change it |
 | `Unavailable` | Temporary: a retry can fix it, and a mutation may have applied |
 | `Fatal` | A retry cannot fix it and it is not the caller's input, such as corrupt stored data or a node that cannot start |
-| `TimedOut` | The time given to a wait ran out, such as [a flow run's result](actors.md#start-a-run-and-await-its-result); nothing changed. No call of the two traits gives it |
+| `TimedOut` | The time given to a wait ran out, such as [a wait for an outcome](#wait-for-an-outcome-or-a-state) or [a flow run's result](actors.md#start-a-run-and-await-its-result). No call of the two traits gives it |
 
 On the store, `StoreError::Unavailable` is `Unavailable`, and `StoreError::Corrupt` and `OpError::Start` are `Fatal`;
 `impl From<OpError> for ActorApiError` gives that mapping to a host's own `ActorApi`. The store side does not check
 the schema of a type the node does not host. Work beyond these calls takes the node with `store_node()`.
+
+### Wait for an outcome or a state
+
+A send returns once the message is queued. A script, a test or a request handler that must know what happened can wait
+for it, for at most the time you give:
+
+<!-- doctest
+# async fn example(system: &cicada::ActorSystem) -> anyhow::Result<()> {
+@@21
+# let _ = runs;
+# Ok(()) }
+-->
+```rust,no_run
+use std::time::Duration;
+
+use cicada::store::OutcomeStatus;
+use cicada::{ActorApiError, ActorCalls};
+use cicada_examples::sync::{Reports, ReportsMsg, ReportsState};
+
+let reports = Reports { tenant: "acme".into() };
+let patience = Duration::from_secs(5);
+match system.send_and_wait(&reports, ReportsMsg::SyncFinished { imported: 5 }, patience).await {
+    Ok(outcome) if outcome.status == OutcomeStatus::Done => println!("handled"),
+    Ok(outcome) => println!("{:?}: {:?}", outcome.status, outcome.error), // such as Failed, with the reason
+    Err(ActorApiError::TimedOut(why)) => println!("{why}"),              // it may still run
+    Err(e) => return Err(e.into()),
+}
+
+// In two steps, which keeps the id.
+let calls: &dyn ActorCalls = system;
+let sent = calls.send(&reports, ReportsMsg::SyncFinished { imported: 7 }).await?;
+let outcome = system.wait_outcome(&sent.id, patience).await?; // None: there is no record
+let seen = |s: ReportsState| (s.runs.len() >= 2).then_some(s.runs);
+let runs = system.wait_state(&reports, patience, seen).await?;
+```
+
+| Call | Gives |
+| --- | --- |
+| `send_and_wait(&actor, message, timeout)` | Sends, and gives how the message ended, an `OutcomeRecord`. A failed message is an `Ok`, with its reason in `error` |
+| `wait_outcome(&id, timeout)` | The same for a message that is sent already, as `Some`, or `None` when there is no record |
+| `wait_state(&actor, timeout, until)` | What `until` gives, once it returns `Some` for the actor's state |
+
+- **When the time runs out** you get `ActorApiError::TimedOut`, whose text says what the last read saw, such as `it is
+  pending; its last attempt failed: …`, or that the send had no answer. `wait_outcome` and
+  `wait_state` only read, so nothing has changed and you can call them again.
+- **Do not repeat `send_and_wait`.** Its time covers the send and the wait. After `TimedOut` or `Unavailable` the message
+  may have been accepted and may still run, and another call sends a second one. The text names the message's id. To be
+  able to go on, send in two steps with an id of your own (`SendOptions::id`): the store takes one message per id, so you
+  can repeat that send and then call `wait_outcome`.
+- **No record.** `wait_outcome` returns `None` at once for an id it cannot find. That is an unknown id, or a message that
+  ended and whose record is gone, as with [`Retention::REMOVE_ON_DONE`](#message-persistence).
+- **An actor that is missing.** `send_and_wait` and `wait_state` give `NoSuchInstance`; neither waits for an actor to
+  appear. When the actor is deleted during the wait, `wait_state` gives `NoSuchInstance` too, but a message that had
+  not ended has an end now: `send_and_wait` and `wait_outcome` give an outcome with the status `Purged`.
+- **What `wait_state` sees.** A closure that waits only for success goes on after a failure, until the time runs out, so
+  let it return `Some` for every end. A state that came and went between two reads is not seen.
+- **How they read.** At once, for `send_and_wait` after its send, then after 50 ms and at most once a second, and once
+  more when the time runs out. A read without an answer by then has one more second. A read that finds the store
+  unavailable is tried again. The send of `send_and_wait` is not, on a node.
+- **Something must run the turns.** On a `TestActors` node, call `test.run_until_idle()` before `wait_outcome` or
+  `wait_state`. Beside any of the three you can run [`test.advance_time_by(…)`](#wait-in-a-test).
+
+An `ActorClient` has [the same three calls](http.md#wait-over-http). For a flow run, use
+[its handle](actors.md#start-a-run-and-await-its-result). Inside a handler, do not wait like this: an actor asks another
+one with a message and gets the reply as a message.
 
 ### Pin an actor to an executor
 
@@ -954,7 +1019,47 @@ assert!(test.failures().await.is_empty());
 inspect results. Nothing runs in the background. Dependencies should use `tokio::time` too. More than 10,000 turns
 at one due time panic, as an actor is then most likely sending to itself without a delay.
 
-**Projections.** Declare a [projection](#projections-lists-for-a-screen) on the test node as on any node.
+Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
+
+To create, send to or watch actors of a type that another node hosts, register its contract without hosting it:
+`TestActors::builder().register::<OrderActor>()`. No turn of that type runs on the test node, so its
+messages stay pending; to run its turns, host it, or a [probe](#probes) of its ref, instead. The type is registered
+after the hosted types, and a conflicting contract of the same name fails `build` with a `StartError` that names it.
+
+### Wait in a test
+
+Code under test may [wait for an outcome](#wait-for-an-outcome-or-a-state) itself. Move the time beside it, so that the
+turns run:
+
+<!-- doctest
+# #[tokio::main(flavor = "current_thread", start_paused = true)]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@16
+# Ok(())
+# }
+-->
+```rust
+use std::time::Duration;
+
+use cicada::store::OutcomeStatus;
+use cicada_examples::sync::{Reports, ReportsActor, ReportsMsg, ReportsState};
+use cicada_test::TestActors;
+
+let test = TestActors::builder().with(|node| node.host(ReportsActor)).build().await?;
+let reports = Reports { tenant: "acme".into() };
+test.create(&reports, &ReportsState::default()).await;
+
+let message = ReportsMsg::SyncFinished { imported: 5 };
+let (outcome, _) = tokio::join!(
+    test.system().send_and_wait(&reports, message, Duration::from_secs(5)),
+    test.advance_time_by(Duration::from_secs(1)),
+);
+assert_eq!(outcome?.status, OutcomeStatus::Done);
+```
+
+### Projections in a test
+
+Declare a [projection](#projections-lists-for-a-screen) on the test node as on any node.
 `run_until_idle`, and so `advance_time_by`, runs a scan of each declared projection once the turns are idle, in the
 test's task and without hints, until a scan writes no rows and completes nothing. Its count of turns does not count
 rows. Then the rows hold the state the turns left. Here `RunsList` makes one row per sync run of the reports actor:
@@ -996,12 +1101,6 @@ An actor whose `rows` fails waits out its back-off on virtual time: `run_until_i
 `projections()`), and `advance_time_by(Duration::from_secs(1))` after the fix writes its rows. See
 `a_failing_actor_waits_out_its_back_off_on_virtual_time` in
 [`crates/cicada/tests/projections.rs`](../../crates/cicada/tests/projections.rs).
-Use `claim_and_abandon` to simulate a node crash; see the [runtime tests](../../crates/cicada/src/tests/).
-
-To create, send to or watch actors of a type that another node hosts, register its contract without hosting it:
-`TestActors::builder().register::<OrderActor>()`. No turn of that type runs on the test node, so its
-messages stay pending; to run its turns, host it, or a [probe](#probes) of its ref, instead. The type is registered
-after the hosted types, and a conflicting contract of the same name fails `build` with a `StartError` that names it.
 
 ### Probes
 

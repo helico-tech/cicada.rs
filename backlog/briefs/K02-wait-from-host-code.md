@@ -30,12 +30,12 @@ if that is simple, and read once more at the deadline: an end just before it mus
 
 ## Done when
 
-- [ ] Tests with `TestActors` on virtual time: an outcome that is done, one that failed with its reason, and a
+- [x] Tests with `TestActors` on virtual time: an outcome that is done, one that failed with its reason, and a
       timeout.
-- [ ] A test: `wait_state` returns when the state fits, and the timeout error when it never does.
-- [ ] A test: `wait_outcome` for a message sent with `Retention::REMOVE_ON_DONE` returns and does not hang.
-- [ ] The same three through `ActorClient` against a served node.
-- [ ] `docs/guide/core.md` and `docs/guide/http.md` show the calls.
+- [x] A test: `wait_state` returns when the state fits, and the timeout error when it never does.
+- [x] A test: `wait_outcome` for a message sent with `Retention::REMOVE_ON_DONE` returns and does not hang.
+- [x] The same three through `ActorClient` against a served node.
+- [x] `docs/guide/core.md` and `docs/guide/http.md` show the calls.
 
 ## Check
 

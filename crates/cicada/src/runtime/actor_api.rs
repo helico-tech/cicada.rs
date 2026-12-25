@@ -48,7 +48,8 @@ pub enum ActorApiError {
     /// a node that cannot start.
     #[error("fatal: {0}")]
     Fatal(String),
-    /// The time a wait was given ran out before what it waits for happened; nothing changed. Only waits, such as the
+    /// The time a wait was given ran out before what it waits for happened. The wait itself changed nothing, but
+    /// the message of an [`ActorSystem::send_and_wait`] may have been accepted. Only waits, such as that one and the
     /// result of a flow run, give it: a single call that takes too long is `Unavailable`.
     #[error("timed out: {0}")]
     TimedOut(String),
@@ -330,6 +331,6 @@ fn no_such_type(address: &ActorAddress) -> ActorApiError {
     ActorApiError::NoSuchType(format!("No registered type matches {address}"))
 }
 
-fn no_such_instance(address: &ActorAddress) -> ActorApiError {
+pub(super) fn no_such_instance(address: &ActorAddress) -> ActorApiError {
     ActorApiError::NoSuchInstance(format!("{address} does not exist"))
 }

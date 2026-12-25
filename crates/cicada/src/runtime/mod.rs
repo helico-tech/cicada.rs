@@ -9,6 +9,8 @@ pub(crate) mod resolver;
 mod results;
 mod source;
 mod system;
+#[doc(hidden)]
+pub mod wait;
 mod worker;
 
 pub use actor_api::{ActorApi, ActorApiError, ActorCalls, SendReceipt};

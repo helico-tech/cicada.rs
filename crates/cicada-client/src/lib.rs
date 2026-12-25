@@ -44,16 +44,19 @@ mod projections;
 pub mod turns;
 
 use std::fmt;
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use cicada::address::{TypeName, percent};
 use cicada::api::{
-    ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, MailboxMessageView,
+    ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, MailboxMessageView, MessageState,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, Problem,
     PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView,
     WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
+use cicada::runtime::ActorApiError;
+use cicada::runtime::wait::{self, Wait};
 use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::{Timestamp, format_instant};
 use cicada::{ActorAddress, ActorFilter, ActorRef, CreateOptions, OutcomesQuery, SendOptions, WatchTarget, message};
@@ -82,8 +85,8 @@ pub enum ClientError {
     /// `200` without `Cicada-Label-Filter: applied`: the server ignored the filter.
     #[error("Unexpected response body: {0}")]
     Body(String),
-    /// The request cannot be made: a ref, message or state that cannot be encoded, an address this client cannot
-    /// put into a URL, or an interval of zero for [`ActorClient::wait_state`].
+    /// The request cannot be made: a ref, message or state that cannot be encoded, or an address this
+    /// client cannot put into a URL.
     #[error("{0}")]
     Invalid(String),
 }
@@ -323,45 +326,23 @@ impl ActorClient {
         self.get(r).await?.map(decode_state).transpose()
     }
 
-    /// Reads the state of `r` until `until` answers: at once, then every `every`, returning `Some` of the first value
-    /// `until` gives. `T` may be a `Result` when the check itself can fail.
+    /// Reads the state of `r` until `until` gives a value, and returns that value, as `ActorSystem::wait_state` does on a
+    /// node. At once when the state fits already.
     ///
-    /// `None` when the instance does not exist at a read, the first or a later one: the caller says what that means.
-    /// A read that fails with a transport error (but not one of a request this client cannot build) or with `408`,
-    /// `429`, `502`, `503` or `504` is asked again after `every`, any number of times, and the error is dropped. Every
-    /// other error ends the wait and is returned: another status, `500` included, a state that does not decode as `S`
-    /// ([`ClientError::Body`]), a ref or URL this client cannot use.
+    /// An actor that does not exist, at the first read or a later one, is [`ActorApiError::NoSuchInstance`]: this does
+    /// not wait for one to appear. A state that does not decode as `S` is [`ActorApiError::Fatal`], and so is a refused
+    /// token.
     ///
-    /// There is no deadline: wrap the call in [`tokio::time::timeout`]. The wait only reads, so dropping it leaves
-    /// nothing behind. A wrong host or port is asked again like a node that restarts, so such a wait ends only at that
-    /// timeout; a caller that must say why polls [`Self::state`] in its own loop. An `every` of zero is
-    /// [`ClientError::Invalid`], before any request.
+    /// [`ActorApiError::TimedOut`] when `timeout` passes first. The reads and the timeout are those of
+    /// [`Self::wait_outcome`]; a state that came and went between two reads is not seen.
     pub async fn wait_state<R: ActorRef, S: DeserializeOwned, T>(
         &self,
         r: &R,
-        every: Duration,
-        mut until: impl FnMut(S) -> Option<T>,
-    ) -> ClientResult<Option<T>> {
-        if every.is_zero() {
-            return Err(ClientError::Invalid("The interval of wait_state must be positive".to_owned()));
-        }
-        let url = self.url(&http_path(&address_of(r)?)?, &[])?;
-        loop {
-            match self.call(Method::GET, url.clone(), None).await {
-                Err(ClientError::Http(e)) if unavailable_transport(&e) => {}
-                Err(e) => return Err(e),
-                Ok(answer) if unavailable_status(answer.status.as_u16()) => {}
-                Ok(answer) => match actor_view(&answer)? {
-                    None => return Ok(None),
-                    Some(view) => {
-                        if let Some(t) = until(decode_state(view)?) {
-                            return Ok(Some(t));
-                        }
-                    }
-                },
-            }
-            tokio::time::sleep(every).await;
-        }
+        timeout: Duration,
+        until: impl FnMut(S) -> Option<T>,
+    ) -> Result<T, ActorApiError> {
+        let address = r.address().map_err(|e| ActorApiError::Invalid(e.to_string()))?;
+        wait::wait_state(self, &address, timeout, until).await
     }
 
     /// Admin delete (`DELETE /actors/{path}`): removes the instance and every descendant and purges their mailboxes.
@@ -576,6 +557,71 @@ impl ActorClient {
             StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_MESSAGE),
             _ => Err(answer.failure()),
         }
+    }
+
+    /// Sends `msg` to `to`, due now, and waits until it has ended: [`Self::send`], then [`Self::wait_outcome`]. A
+    /// failed message is an `Ok` too, with its reason in [`OutcomeView::error`].
+    ///
+    /// `timeout` covers the send and the wait. When it passes, this is [`ActorApiError::TimedOut`]: the message may still
+    /// be accepted and may still run, so calling this again would send a second one. The text names the message's id. To
+    /// wait on, or to repeat a send without a second message, use [`Self::send_with`] with an id of your own
+    /// ([`SendOptions::id`]) and then [`Self::wait_outcome`].
+    ///
+    /// A send that is refused is an error, such as [`ActorApiError::NoSuchInstance`]. The send is tried
+    /// [`Self::send_attempts`] times with the same id after a transport error or a `503`. When it still fails, and at once
+    /// for a `408`, `429`, `502` or `504`, this is [`ActorApiError::Unavailable`], also long before the time is up: the
+    /// message may have been accepted, and the text names its id.
+    pub async fn send_and_wait<R: ActorRef>(
+        &self,
+        to: &R,
+        msg: impl Into<R::Message>,
+        timeout: Duration,
+    ) -> Result<OutcomeView, ActorApiError> {
+        let wait = Wait::new(timeout);
+        let id = wait.send(self, to, msg).await?;
+        self.outcome_within(wait, &id).await?.ok_or_else(|| wait::no_record(&id))
+    }
+
+    /// Waits until the message `id` has ended and returns how, as `ActorSystem::wait_outcome` does on a node: done,
+    /// failed with its reason, cancelled or purged. At once when it has ended already. A failed attempt that will be
+    /// tried again is no end.
+    ///
+    /// `None` says that there is no record, so waiting on has no use: the message ended and its record was removed, as
+    /// with [`Retention::REMOVE_ON_DONE`](cicada::retention::Retention::REMOVE_ON_DONE), or the id is unknown.
+    ///
+    /// [`ActorApiError::TimedOut`] when `timeout` passes first; the text says where the message is. The wait only reads
+    /// (`GET /messages/{id}`), so nothing changes and a later call waits again. It reads at once, then after 50 ms,
+    /// doubles the pause up to 1 s, and reads once more when the time runs out; that read may take a second longer. A
+    /// node that is unavailable or cannot be reached is asked again, also at a wrong host or port, and the text of the
+    /// timeout then holds that error; every other error ends the wait.
+    pub async fn wait_outcome(&self, id: &MessageId, timeout: Duration) -> Result<Option<OutcomeView>, ActorApiError> {
+        self.outcome_within(Wait::new(timeout), id).await
+    }
+
+    async fn outcome_within(&self, wait: Wait, id: &MessageId) -> Result<Option<OutcomeView>, ActorApiError> {
+        let awaited = format!("message {id} had not ended");
+        wait.poll(
+            awaited,
+            || self.read_status(id),
+            |view| {
+                let Some(view) = view else { return ControlFlow::Break(None) };
+                match view.finished_at {
+                    Some(finished_at) if view.status.is_finished() => ControlFlow::Break(Some(OutcomeView {
+                        id: view.id,
+                        actor: view.message.to.clone(),
+                        status: view.status,
+                        error: view.error,
+                        finished_at,
+                        message: view.message,
+                    })),
+                    _ => {
+                        let running = view.status == MessageState::Running;
+                        ControlFlow::Continue(wait::unfinished(running, view.last_error.as_deref()))
+                    }
+                }
+            },
+        )
+        .await
     }
 
     /// The messages sent by the turn that handled `id`, one level down (`GET /messages/{id}/caused`): pending ones and

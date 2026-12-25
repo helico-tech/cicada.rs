@@ -594,7 +594,10 @@ and a node simulation under injected faults.
 
 ### `cicada-client`
 
-`ActorClient::wait_state` polls an actor's state until a closure answers, asking again while the node is unavailable.
+`send_and_wait`, `wait_outcome` and `wait_state` of `ActorClient` poll a message's status or an actor's state until it
+ended, a closure answers or the time runs out, asking again while the node is unavailable. `ActorSystem` has the same
+three on the store, with the same polling (`cicada::runtime::wait`). The waits only read; `send_and_wait` first makes an
+ordinary send, with an id of its own, under the same deadline. They add no guarantee.
 The client implements `ActorCalls` (create, send, watch, read, delete), as `ActorSystem` does, so `ensure` and
 `FlowRun::start` run with either.
 

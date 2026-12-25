@@ -5,16 +5,17 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use cicada::address::TypeName;
-use cicada::api::{CreateActorRequest, CreateActorResponse, WatchRequest, WatchView, problem_types};
+use cicada::api::{CreateActorRequest, CreateActorResponse, MessageStatusView, WatchRequest, WatchView, problem_types};
 use cicada::runtime::{ActorApi, ActorApiError, ActorCalls, SendReceipt, Worker};
-use cicada::store::NodeId;
+use cicada::store::{MessageId, NodeId};
 use cicada::{ActorAddress, CreateOptions, SendOptions, WatchTarget};
 use reqwest::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::{
-    ActorClient, Answer, ClientError, actor_view, encode, http_path, receipt, unavailable_status, unavailable_transport,
+    ActorClient, Answer, ClientError, actor_view, encode, http_path, message_path, receipt, unavailable_status,
+    unavailable_transport,
 };
 
 /// The actor API over HTTP: an [`ActorClient`] with the id and the hosted types of the [`Worker`] it serves, so that
@@ -108,6 +109,20 @@ fn client_error(what: &str, e: ClientError) -> ActorApiError {
 /// The body of a success, which must decode.
 fn decoded<T: DeserializeOwned>(what: &str, answer: &Answer) -> Result<T, ActorApiError> {
     answer.decode().map_err(|e| ActorApiError::Fatal(format!("{what}: {e}")))
+}
+
+impl ActorClient {
+    /// [`ActorClient::status`] with the errors of [`ActorCalls`], for the waits.
+    pub(crate) async fn read_status(&self, id: &MessageId) -> Result<Option<MessageStatusView>, ActorApiError> {
+        let what = format!("Reading message {id}");
+        let url = message_path(id).and_then(|p| self.url(&p, &[])).map_err(|e| client_error(&what, e))?;
+        let answer = self.call(Method::GET, url, None).await.map_err(|e| client_error(&what, e))?;
+        match answer.status {
+            StatusCode::OK => decoded(&what, &answer).map(Some),
+            StatusCode::NOT_FOUND if answer.problem().problem_type == problem_types::NO_SUCH_MESSAGE => Ok(None),
+            _ => Err(unexpected(&what, &answer)),
+        }
+    }
 }
 
 /// Each call is one request on a route of the API: [`create_actor_with`](ActorCalls::create_actor_with) is `PUT

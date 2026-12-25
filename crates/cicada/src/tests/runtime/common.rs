@@ -603,6 +603,10 @@ pub trait Faults: Send + Sync + 'static {
         inner.commit(commit).await
     }
 
+    async fn enqueue(&self, inner: &dyn Backend, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
+        inner.enqueue(message).await
+    }
+
     async fn status(&self, inner: &dyn Backend, id: &MessageId) -> StoreResult<Option<MessageStatus>> {
         inner.status(id).await
     }
@@ -781,7 +785,7 @@ impl<F: Faults> Backend for Faulty<F> {
     }
 
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
-        self.inner.enqueue(message).await
+        self.faults.enqueue(&self.inner, message).await
     }
 
     async fn enqueue_retry(

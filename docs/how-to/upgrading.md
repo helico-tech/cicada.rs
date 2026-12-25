@@ -505,6 +505,18 @@ oldest first, 100 a page.
 
 If you passed an actor's address as the prefix, pass it to `.address(&address)`: a prefix also matches longer addresses.
 
+**`ActorClient::wait_state` takes the longest time to wait**
+([wait over HTTP](../guide/http.md#wait-over-http)). The second argument was the time between two reads and is now the
+timeout, so code with a short interval still compiles and then gives up early: check every call.
+
+| Before | Now |
+| --- | --- |
+| `timeout(limit, client.wait_state(&r, every, until)).await??` | `client.wait_state(&r, limit, until).await?` |
+| `Ok(Some(value))` | `Ok(value)` |
+| `Ok(None)`, the actor does not exist | `Err(ActorApiError::NoSuchInstance(_))` |
+| `Err(Elapsed)` of your own `timeout` | `Err(ActorApiError::TimedOut(why))` |
+| `Err(ClientError)` | `Err(ActorApiError)` |
+
 ## Upgrade to 0.40.1
 
 Version 0.40.1 breaks no API, and the store schema, the HTTP API, the guarantees and the contracts do not change. The

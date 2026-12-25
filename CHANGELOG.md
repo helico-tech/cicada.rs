@@ -83,6 +83,12 @@ moves: a correction is a new version.
   `ActorClient` and `HttpActorApi`. The `ensure` of the dead letters, scheduler, permits and placement takes it, so a
   set-up script needs only an `ActorClient` ([the actor API](docs/guide/core.md#the-actor-api-of-start-up-code)).
 - `cicada` — `ActorApiError::TimedOut`: the time given to a wait, such as the result of a flow run, ran out.
+- `cicada`, `cicada-client` — Wait for what happened, on `ActorSystem` and on `ActorClient`:
+  `send_and_wait(&counter, CounterMsg::Add { amount: 1 }, timeout)` sends and gives how the message ended,
+  `wait_outcome(&id, timeout)` does it for a message that is sent already, and `wait_state(&counter, timeout, until)`
+  waits for a state. Time that runs out is `ActorApiError::TimedOut`. After that error a `send_and_wait` may still have
+  sent its message; the text names its id
+  ([wait for an outcome or a state](docs/guide/core.md#wait-for-an-outcome-or-a-state)).
 - `cicada-actors` — `FlowRuns::named("flows.onboarding")` and `.flow_named(…)` list the runs of flows by type name, for
   flows your host has no Rust type of, such as those of a worker in another language. They mix with `of` and `flow`
   ([list the runs](docs/guide/actors.md#list-the-runs)).
@@ -130,6 +136,11 @@ moves: a correction is a new version.
   place of the status, prefix, since, cursor and limit. Write
   `outcomes(&OutcomesQuery::new().prefix("order/").status(OutcomeStatus::Failed))` for
   `outcomes(Some(OutcomeStatus::Failed), "order/", None, None, None)`
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
+- **BREAKING** `cicada-client` — `ActorClient::wait_state(&r, timeout, until)` takes the longest time to wait in place of
+  the time between two reads. A call with a short interval still compiles and then gives up early: pass the time you
+  gave to your own `tokio::time::timeout`, and remove that. It returns the value itself, not an `Option`, and an
+  `ActorApiError` in place of a `ClientError`: an actor that does not exist is `NoSuchInstance`
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - `cicada-containers` — The compiler warns when a `ContainerEnd` is not used (`#[must_use]`), as a failed container is an
   end too: ask `success()` or call `into_success()?`.

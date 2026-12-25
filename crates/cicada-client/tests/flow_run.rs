@@ -83,6 +83,5 @@ async fn a_client_alone_sets_up_a_pool_with_ensure() {
     assert!(builds.ensure(&client, PermitsState::new(2, 10).unwrap()).await.unwrap(), "created");
     assert!(!builds.ensure(&client, PermitsState::new(4, 10).unwrap()).await.unwrap(), "existed: resized");
     let resized = |s: PermitsState| (s.capacity == 4).then_some(());
-    let waited = tokio::time::timeout(WAIT, client.wait_state(&builds, Duration::from_millis(20), resized)).await;
-    assert_eq!(waited.unwrap().unwrap(), Some(()));
+    client.wait_state(&builds, WAIT, resized).await.unwrap();
 }
