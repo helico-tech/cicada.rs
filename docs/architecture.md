@@ -153,7 +153,7 @@ checks creates and sends of the type like a node without it, and logs that once 
 with `ActorSystemBuilder::replace_contracts` replaced a contract that the version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 17. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 18. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -216,7 +216,15 @@ when they are at most 10,000; with more it goes by time. With a status the actor
 of the failed ones always reads the index by status. The migration is additive. Migration 17 replaces the index
 `outcomes_visible_until` by `outcomes_to_strip`, on the `visible_until` of the outcomes that have one and are not
 stripped yet, so a sweep does not read again what it stripped before. It is additive: the sweep of a running schema-14
-node uses the new index too.
+node uses the new index too. Migration 18 adds `actors.life` and `projection_sources.source_life`
+([ADR 0102](adr/0102-projections-rows-an-app-shapes.md)). The store gives every life of an actor a number that no other
+life gets: at the create, and at a restart in one commit. Claims, commits and a create that finds the actor leave it as
+it is. On PostgreSQL it is the default of the column, from `epoch_seq`, the sequence of the epochs, so that no user of
+the database needs a new grant; on SQLite a create takes it from the row `life` of `sequences`. No API shows it. On
+PostgreSQL the migration runs in a transaction after that of the earlier ones, so that it never waits for a commit while
+it locks `outcomes`. Existing actors and what was handled of them have 0, so no projection is built again. It is
+additive. An older node that still runs creates an actor of SQLite with 0 and keeps the number when it restarts one of
+PostgreSQL in its row, so the store compares the creation time next to the number.
 The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
 another program, and opening it fails and leaves it as it was (ADR 0017).
 
@@ -1351,12 +1359,13 @@ carries no state, version or kind of change, because a version starts again at 0
 
 A projection ([ADR 0102](adr/0102-projections-rows-an-app-shapes.md)) is a named, versioned function from one actor of
 its source types to rows; it never takes part in a turn. Each node with a store that declares it runs one runner per
-projection: scans (`projection_lag` pages of 100, then `get`, `rows`, `replace_rows` per actor) at start, after every
-`Resync` of the change feed, every 60 s and when a retry fixed the last failing actor, and the change hints between
-pages and while idle, one actor at a time. `rows` runs in a task of its own for at most 60 s; an actor that fails keeps
-its old rows and is tried again after 1 s, doubling to 5 min. The store writes only a result of the actor's current life
-not older than the last written, and none below a complete version, so any node may write and there is no lease. A scan
-that went through all its pages with no actor failing completes the version, which removes the older ones; a node whose
+projection: scans (`projection_lag` pages of 100, then `projection_source`, `rows`, `replace_rows` per actor) at start,
+after every `Resync` of the change feed, every 60 s and when a retry fixed the last failing actor, and the change hints
+between pages and while idle, one actor at a time. `rows` runs in a task of its own for at most 60 s; an actor that
+fails keeps its old rows and is tried again after 1 s, doubling to 5 min. The store writes only a result of the actor's
+current life (by its number, so also when a clock that stands still or steps back gives two lives one creation time) not
+older than the last written, and none below a complete version, so any node may write and there is no lease. A scan that
+went through all its pages with no actor failing completes the version, which removes the older ones; a node whose
 version is below a complete one stops. Reads pick the highest complete version, or the declared one while none is
 complete. A node's runner also sends hints of the rows it changed in the version reads serve
 (`DeclaredProjection::changes`): no table and no `NOTIFY`, so a node's hints come from what its own runner writes and

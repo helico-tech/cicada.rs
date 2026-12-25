@@ -16,6 +16,7 @@ use crate::store::Backend;
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
 use crate::tests::postgres::common::TestDb;
+use crate::time::Timestamp;
 use async_trait::async_trait;
 
 struct Postgres;
@@ -78,6 +79,12 @@ impl StoreFixture for PostgresFixture {
     async fn remove_row(&self, address: &ActorAddress) {
         // A canonical address holds no quote: every other character than `A-Z a-z 0-9 . _ ~ - : /` is encoded.
         self.db.sql(&format!("DELETE FROM \"{}\".actors WHERE address = '{address}'", self.db.schema)).await;
+    }
+
+    async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
+        let schema = &self.db.schema;
+        let at = at.to_rfc3339();
+        self.db.sql(&format!("UPDATE \"{schema}\".actors SET created_at = '{at}' WHERE address = '{address}'")).await;
     }
 
     fn normalizes_negative_zero(&self) -> bool {

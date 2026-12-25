@@ -11,7 +11,8 @@ use crate::change::{ChangeBatch, ChangeCollector, ChangeHub, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
+    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -798,10 +799,13 @@ impl SqliteStore {
         if !Self::type_registered(c, address.type_name()).await? {
             return Ok(CreateResult::NoSuchType);
         }
+        // A create that finds the actor leaves its number unused.
+        let life = next_value(c, "life").await?;
         let inserted = execute(
             c,
             sqlx::query(
-                "INSERT INTO actors (address, type, state, parent, pinned_to, labels, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO actors (address, type, state, parent, pinned_to, labels, created_at, life)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (address) DO NOTHING",
             )
             .bind(address.as_str())
@@ -810,7 +814,8 @@ impl SqliteStore {
             .bind(parent.map(ActorAddress::as_str))
             .bind(pinned_to.map(NodeId::as_str))
             .bind(rows::labels_json(labels))
-            .bind(micros(now)),
+            .bind(micros(now))
+            .bind(life),
         )
         .await?;
         if inserted == 1 {
@@ -2378,12 +2383,24 @@ impl Backend for SqliteStore {
         tx.end(result).await
     }
 
+    async fn projection_source(&self, address: &ActorAddress) -> StoreResult<Option<(ActorRecord, Life)>> {
+        let mut tx = self.read().await?;
+        let result = fetch_optional(
+            tx.conn(),
+            sqlx::query(concat!("SELECT ", actor_columns!(), ", life FROM actors WHERE address = ?"))
+                .bind(address.as_str()),
+        )
+        .await
+        .and_then(|row| row.map(|row| Ok((rows::actor_record(&row)?, rows::life(&row)?))).transpose());
+        tx.end(result).await
+    }
+
     async fn replace_rows(
         &self,
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
@@ -2396,14 +2413,13 @@ impl Backend for SqliteStore {
             }
             let actor = fetch_optional(
                 c,
-                sqlx::query("SELECT created_at, version FROM actors WHERE address = ?").bind(source.as_str()),
+                sqlx::query("SELECT life, created_at, version FROM actors WHERE address = ?").bind(source.as_str()),
             )
             .await?;
             let Some(actor) = actor else {
                 return Ok(ReplaceResult::Gone);
             };
-            let (at, current): (i64, i64) = (col(&actor, "created_at")?, col(&actor, "version")?);
-            if at != micros(created_at) || version_of_source > current {
+            if rows::life(&actor)? != life || version_of_source > col::<i64>(&actor, "version")? {
                 return Ok(ReplaceResult::Stale);
             }
             // An older snapshot of this life than the last one written is stale; an older one than the actor's is not.
@@ -2411,12 +2427,13 @@ impl Backend for SqliteStore {
                 c,
                 sqlx::query(
                     "SELECT source_version FROM projection_sources
-                     WHERE name = ? AND version = ? AND source = ? AND source_created_at = ?",
+                     WHERE name = ? AND version = ? AND source = ? AND source_life = ? AND source_created_at = ?",
                 )
                 .bind(name)
                 .bind(i64::from(version))
                 .bind(source.as_str())
-                .bind(at),
+                .bind(life.id)
+                .bind(micros(life.created_at)),
             )
             .await?;
             if let Some(written) = written
@@ -2438,16 +2455,19 @@ impl Backend for SqliteStore {
             execute(
                 c,
                 sqlx::query(
-                    "INSERT INTO projection_sources (name, version, source, source_created_at, source_version)
-                     VALUES (?, ?, ?, ?, ?)
+                    "INSERT INTO projection_sources
+                         (name, version, source, source_life, source_created_at, source_version)
+                     VALUES (?, ?, ?, ?, ?, ?)
                      ON CONFLICT (name, version, source)
-                     DO UPDATE SET source_created_at = excluded.source_created_at,
+                     DO UPDATE SET source_life = excluded.source_life,
+                         source_created_at = excluded.source_created_at,
                          source_version = excluded.source_version",
                 )
                 .bind(name)
                 .bind(i64::from(version))
                 .bind(source.as_str())
-                .bind(at)
+                .bind(life.id)
+                .bind(micros(life.created_at))
                 .bind(version_of_source),
             )
             .await?;
@@ -2495,10 +2515,11 @@ impl Backend for SqliteStore {
             return Ok(Page::new(Vec::new(), None));
         }
         let sql = format!(
-            "SELECT a.address, a.created_at, a.version FROM actors a
+            "SELECT a.address, a.version FROM actors a
              LEFT JOIN projection_sources s ON s.name = ? AND s.version = ? AND s.source = a.address
              WHERE a.type IN {} AND a.address > ?
-                 AND (s.source IS NULL OR s.source_created_at <> a.created_at OR s.source_version <> a.version)
+                 AND (s.source IS NULL OR s.source_life <> a.life OR s.source_created_at <> a.created_at
+                     OR s.source_version <> a.version)
              ORDER BY a.address LIMIT ?",
             placeholders(types.len())
         );
@@ -2509,11 +2530,7 @@ impl Backend for SqliteStore {
         let query = query.bind(cursor.map_or("", |c| c.0.as_str())).bind(limit as i64 + 1);
         let mut tx = self.read().await?;
         let result = fetch_all(tx.conn(), query, |row| {
-            Ok(Behind {
-                address: rows::address(&col::<String>(row, "address")?)?,
-                created_at: instant(col(row, "created_at")?),
-                version: col(row, "version")?,
-            })
+            Ok(Behind { address: rows::address(&col::<String>(row, "address")?)?, version: col(row, "version")? })
         })
         .await
         .map(|items| support::page_of(items, limit, |b| PageCursor(b.address.to_string())));

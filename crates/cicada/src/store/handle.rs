@@ -18,7 +18,7 @@ use super::PostgresOptions;
 #[cfg(feature = "sqlite")]
 use super::SqliteOptions;
 use super::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
 };
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
@@ -408,6 +408,10 @@ impl Backend for Store {
         self.backend.commit(commit).await
     }
 
+    async fn projection_source(&self, address: &ActorAddress) -> StoreResult<Option<(ActorRecord, Life)>> {
+        self.backend.projection_source(address).await
+    }
+
     // The bounds of projections are checked here, before any backend (ADR 0102).
 
     async fn replace_rows(
@@ -415,14 +419,14 @@ impl Backend for Store {
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
         projection::check_name(name)?;
         projection::check_version(version)?;
         projection::check_rows(&rows)?;
-        self.backend.replace_rows(name, version, source, created_at, version_of_source, rows).await
+        self.backend.replace_rows(name, version, source, life, version_of_source, rows).await
     }
 
     async fn projection_lag(

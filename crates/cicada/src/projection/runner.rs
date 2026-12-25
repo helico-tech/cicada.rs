@@ -198,8 +198,8 @@ impl Work {
 
     /// Does `address`: reads it, calls `rows` and replaces its rows. True when rows were written.
     async fn actor(&self, address: &ActorAddress, cancel: &CancellationToken) -> Result<bool, Halt> {
-        let record = match self.store.get(address).await {
-            Ok(Some(record)) => record,
+        let (record, life) = match self.store.projection_source(address).await {
+            Ok(Some(source)) => source,
             Ok(None) => {
                 // Its delete took its rows from every version, the one reads serve too.
                 self.clear(address);
@@ -212,7 +212,7 @@ impl Work {
             }
             Err(e) => return Err(Halt::Store(e)),
         };
-        let (created_at, version) = (record.created_at, record.version);
+        let version = record.version;
         let rows = match self.call(SourceActor::from(record), cancel).await? {
             Ok(rows) => rows,
             Err(error) => {
@@ -220,7 +220,7 @@ impl Work {
                 return Ok(false);
             }
         };
-        match self.store.replace_rows(self.name(), self.version(), address, created_at, version, rows).await {
+        match self.store.replace_rows(self.name(), self.version(), address, life, version, rows).await {
             Ok(ReplaceResult::Replaced) => {
                 self.clear(address);
                 if self.serving() {

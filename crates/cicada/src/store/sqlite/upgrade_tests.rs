@@ -857,7 +857,8 @@ async fn a_database_of_schema_version_13_is_opened_and_its_actors_get_projection
     use crate::store::projection::{ProjectionRow, ReadRows, ReplaceResult};
     let a = address("notes/a");
     let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({"n": 1}) };
-    let replaced = store.replace_rows("notes.list", 1, &a, time::from_micros(7), 2, vec![row]).await.unwrap();
+    let (_, life) = store.projection_source(&a).await.unwrap().expect("made before");
+    let replaced = store.replace_rows("notes.list", 1, &a, life, 2, vec![row]).await.unwrap();
     assert_eq!(replaced, ReplaceResult::Replaced);
     let read = store.read_rows("notes.list", 1, &Default::default(), false, None, 10).await.unwrap();
     assert!(matches!(&read, ReadRows::Rows(page) if page.items.len() == 1), "{read:?}");
@@ -1278,4 +1279,63 @@ async fn a_database_of_schema_version_14_is_opened_and_a_sweep_skips_what_it_str
     assert!(plans[1][0].ends_with("(message_id=?)"), "a part is changed by its ids: {plans:?}");
     let old = "SELECT name FROM sqlite_master WHERE name = 'outcomes_visible_until'";
     assert!(Db::texts(&db.file, old).await.is_empty(), "the old index is gone");
+}
+
+/// Migration 18 adds the life of an actor (ADR 0102): a database of schema version 17 opens at 18 with nothing to
+/// project again, and the statements of a node of version 17 that still runs keep working. What it inserts has the
+/// number 0, so two lives it makes differ by their creation time, and what it projected is made once more.
+#[tokio::test]
+async fn a_database_of_schema_version_17_is_opened_and_its_actors_keep_their_projection_rows() {
+    use crate::store::projection::{Life, ProjectionRow, ReplaceResult};
+    const HANDLED: &str = "INSERT INTO projection_sources (name, version, source, source_created_at, source_version)
+        VALUES ('notes.list', 1, ?, 7, 2)";
+    let db = Db::at_version(17).await;
+    for sql in [
+        "INSERT INTO actor_types (name, contract, contract_hash) VALUES ('notes', '{}', 'h')",
+        "INSERT INTO actors (address, type, state, version, created_at) VALUES ('notes/a', 'notes', '{}', 2, 7)",
+        "INSERT INTO projections (name, version, complete, created_at) VALUES ('notes.list', 1, 1, 7)",
+    ] {
+        db.exec(sql, &[]).await.unwrap();
+    }
+    db.exec(HANDLED, &["notes/a"]).await.unwrap();
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
+    let behind = async || -> Vec<String> {
+        let page = store.projection_lag("notes.list", 1, &types, None, 10).await.unwrap();
+        page.items.iter().map(|b| b.address.to_string()).collect()
+    };
+    let life = async |actor: &str| store.projection_source(&address(actor)).await.unwrap().expect("exists").1;
+    let write = async |actor: &str, life: Life| {
+        let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) };
+        store.replace_rows("notes.list", 1, &address(actor), life, 0, vec![row]).await.unwrap()
+    };
+    assert_eq!(behind().await, [""; 0], "an upgrade makes no row again");
+    let before = life("notes/a").await;
+    assert_eq!(before.id, 0);
+
+    // The same actor deleted and created again by a new node, at the same creation time.
+    store.delete(&address("notes/a"), &crate::store::MessageId::new("delete").unwrap()).await.unwrap();
+    store.create(&address("notes/a"), json!({}), None).await.unwrap();
+    db.exec("UPDATE actors SET created_at = 7", &[]).await.unwrap();
+    assert!(life("notes/a").await.id > 0);
+    assert_eq!(write("notes/a", before).await, ReplaceResult::Stale);
+    assert_eq!(write("notes/a", life("notes/a").await).await, ReplaceResult::Replaced);
+
+    // An old node projects that new life: a new node makes its rows once more.
+    db.exec("DELETE FROM projection_sources", &[]).await.unwrap();
+    db.exec(&HANDLED.replace("7, 2)", "7, 0)"), &["notes/a"]).await.unwrap();
+    assert_eq!(behind().await, ["notes/a"]);
+    assert_eq!(write("notes/a", life("notes/a").await).await, ReplaceResult::Replaced);
+
+    // An old node creates an actor, deletes it and creates it again.
+    let insert = "INSERT INTO actors (address, type, state, created_at) VALUES ('notes/b', 'notes', '{}', ";
+    db.exec(&format!("{insert} 8)"), &[]).await.unwrap();
+    let old = life("notes/b").await;
+    db.exec("DELETE FROM actors WHERE address = 'notes/b'", &[]).await.unwrap();
+    db.exec(&format!("{insert} 9)"), &[]).await.unwrap();
+    assert_eq!((old.id, life("notes/b").await.id), (0, 0));
+    assert_eq!(write("notes/b", old).await, ReplaceResult::Stale);
+    assert_eq!(behind().await, ["notes/b"]);
+    store.close().await;
 }

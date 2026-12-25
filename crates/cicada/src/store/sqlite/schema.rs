@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 17: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 18: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -36,8 +36,10 @@
 //! additive: it adds the mark of a retried outcome; an operator's retry through a node of version 14 that keeps running
 //! sets no mark, so a later retry by filter sends that message again. Migration 16 is additive: it adds an index on the
 //! outcomes of an actor, which a node of version 15 never uses. Migration 17 is additive: it replaces the index of the
-//! hidden outcomes by one without the stripped ones, which the sweep of a node of version 16 uses as well. Start the
-//! new nodes before stopping the old ones.
+//! hidden outcomes by one without the stripped ones, which the sweep of a node of version 16 uses as well.
+//! Migration 18 is additive: it adds the number of an actor's life (ADR 0102); a node of version 17 that keeps running
+//! inserts actors with the number 0 and tells two lives apart by the creation time only when it writes projection rows.
+//! Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -298,6 +300,14 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     &[
         "DROP INDEX outcomes_visible_until",
         "CREATE INDEX outcomes_to_strip ON outcomes (visible_until) WHERE stripped = 0 AND visible_until IS NOT NULL",
+    ],
+    // 18: the life of an actor (ADR 0102). `actors.life` is a number of the sequence `life` that no other life gets;
+    // `projection_sources.source_life` is the life a version handled. Every existing actor has 0, and so has what was
+    // handled of it, so nothing is made again. Additive (see the module docs).
+    &[
+        "INSERT INTO sequences (name, value) VALUES ('life', 0)",
+        "ALTER TABLE actors ADD COLUMN life INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE projection_sources ADD COLUMN source_life INTEGER NOT NULL DEFAULT 0",
     ],
 ];
 

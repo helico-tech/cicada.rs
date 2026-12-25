@@ -57,12 +57,25 @@ pub(crate) struct StoredRow {
     pub row: Value,
 }
 
+/// One life of an actor, as a projection result names it: compared for equality, never shown. The store gives each life
+/// a number no other life of its database gets, at the create and at a restart in one commit; no claim or commit of the
+/// actor changes it. The creation time counts too: a node from before the numbers that still runs restarts an actor of
+/// PostgreSQL in place without a new one, and creates an actor of SQLite with the number 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Life {
+    /// The number: from 1, or 0 for an actor made before schema version 18.
+    pub id: i64,
+    /// The creation time.
+    pub created_at: Timestamp,
+}
+
 /// The answer of a replace of an actor's rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReplaceResult {
     /// The actor's rows are the given ones.
     Replaced,
-    /// The actor was created at another time or is at another version: the rows were made from another snapshot.
+    /// The rows were made from another life of the actor, from a version it does not have, or from a snapshot older
+    /// than the last one written.
     Stale,
     /// The actor does not exist.
     Gone,
@@ -100,13 +113,11 @@ pub(crate) struct ProjectionVersion {
     pub complete: bool,
 }
 
-/// An actor a projection version is behind on: never handled, or handled at another creation time or version.
+/// An actor a projection version is behind on: never handled, or handled in another life or at another version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Behind {
     /// The actor.
     pub address: ActorAddress,
-    /// Its creation time now.
-    pub created_at: Timestamp,
     /// Its version now.
     pub version: i64,
 }

@@ -742,9 +742,9 @@ async fn a_database_of_schema_version_13_is_opened_and_its_actors_get_projection
 
         use crate::store::projection::{ProjectionRow, ReadRows, ReplaceResult};
         let a = address("notes/a");
-        let created_at = store.get(&a).await.unwrap().expect("made before").created_at;
+        let (_, life) = store.projection_source(&a).await.unwrap().expect("made before");
         let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({"n": 1}) };
-        let replaced = store.replace_rows("notes.list", 1, &a, created_at, 2, vec![row]).await.unwrap();
+        let replaced = store.replace_rows("notes.list", 1, &a, life, 2, vec![row]).await.unwrap();
         let read = store.read_rows("notes.list", 1, &Default::default(), false, None, 10).await.unwrap();
         store.delete(&a, &crate::store::MessageId::new("delete").unwrap()).await.unwrap();
         let left = db.texts("SELECT count(*) FROM {s}.projection_rows").await;
@@ -967,6 +967,113 @@ async fn a_database_of_schema_version_14_is_opened_and_a_sweep_skips_what_it_str
         assert!(plan.iter().any(|step| step.contains("Index Scan using outcomes_to_strip")), "{plan:#?}");
         let old = "SELECT indexname FROM pg_indexes WHERE indexname = 'outcomes_visible_until' AND schemaname = ";
         assert!(db.texts(&format!("{old}'{}'", db.name)).await.is_empty(), "the old index is gone");
+    })
+    .await;
+}
+
+/// Migration 18 adds the life of an actor (ADR 0102): a database of schema version 17 opens at 18 with nothing to
+/// project again, and the statements of a node of version 17 that still runs keep working. What it inserts has a life of
+/// its own, a restart in place there is another life by its creation time, and what it projected is made once more.
+#[tokio::test]
+async fn a_database_of_schema_version_17_is_opened_and_its_actors_keep_their_projection_rows() {
+    use crate::store::projection::{Life, ProjectionRow, ReplaceResult};
+    Old::run(17, async |db| {
+        db.exec(
+            "INSERT INTO {s}.actor_types (name, contract, contract_hash) VALUES ('notes', '{}', 'h');
+             INSERT INTO {s}.actors (address, type, state, version, created_at)
+                VALUES ('notes/a', 'notes', '{}', 2, '2026-01-01T00:00:00Z');
+             INSERT INTO {s}.projections (name, version, complete, created_at) VALUES ('notes.list', 1, true, now());
+             INSERT INTO {s}.projection_sources (name, version, source, source_created_at, source_version)
+                VALUES ('notes.list', 1, 'notes/a', '2026-01-01T00:00:00Z', 2)",
+        )
+        .await
+        .unwrap();
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
+        let behind = async || -> Vec<String> {
+            let page = store.projection_lag("notes.list", 1, &types, None, 10).await.unwrap();
+            page.items.iter().map(|b| b.address.to_string()).collect()
+        };
+        let life = async |actor: &str| store.projection_source(&address(actor)).await.unwrap().expect("exists").1;
+        let write = async |actor: &str, life: Life, version: i64| {
+            let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) };
+            store.replace_rows("notes.list", 1, &address(actor), life, version, vec![row]).await.unwrap()
+        };
+        assert_eq!(behind().await, [""; 0], "an upgrade makes no row again");
+        let before = life("notes/a").await;
+        assert_eq!(before.id, 0);
+
+        // The same actor deleted and created again by a new node, at the same creation time.
+        store.delete(&address("notes/a"), &crate::store::MessageId::new("delete").unwrap()).await.unwrap();
+        store.create(&address("notes/a"), json!({}), None).await.unwrap();
+        db.exec("UPDATE {s}.actors SET created_at = '2026-01-01T00:00:00Z'").await.unwrap();
+        assert_eq!(write("notes/a", before, 0).await, ReplaceResult::Stale);
+        assert_eq!(write("notes/a", life("notes/a").await, 0).await, ReplaceResult::Replaced);
+
+        // An old node inserts several actors in one statement and projects one of them.
+        db.exec(
+            "INSERT INTO {s}.actors (address, type, state, created_at)
+                SELECT 'notes/' || k, 'notes', '{}', '2026-01-01T00:00:00Z' FROM unnest(ARRAY['b', 'c', 'd']) AS k;
+             INSERT INTO {s}.projection_sources (name, version, source, source_created_at, source_version)
+                VALUES ('notes.list', 1, 'notes/b', '2026-01-01T00:00:00Z', 0)",
+        )
+        .await
+        .unwrap();
+        let lives =
+            [life("notes/a").await.id, life("notes/b").await.id, life("notes/c").await.id, life("notes/d").await.id];
+        assert_eq!(std::collections::BTreeSet::from(lives).len(), 4, "{lives:?}");
+        assert!(!lives.contains(&0), "{lives:?}");
+        assert_eq!(behind().await, ["notes/b", "notes/c", "notes/d"], "a new node makes the rows of b once more");
+        for actor in ["notes/b", "notes/c", "notes/d"] {
+            assert_eq!(write(actor, life(actor).await, 0).await, ReplaceResult::Replaced);
+        }
+        assert_eq!(behind().await, [""; 0]);
+
+        // An old node restarts an actor in its row, without the number.
+        let old = life("notes/c").await;
+        db.exec(
+            "UPDATE {s}.actors SET version = 0, created_at = '2026-01-02T00:00:00Z' WHERE address = 'notes/c';
+             DELETE FROM {s}.projection_sources WHERE source = 'notes/c'",
+        )
+        .await
+        .unwrap();
+        assert_eq!(life("notes/c").await.id, old.id);
+        assert_eq!(write("notes/c", old, 0).await, ReplaceResult::Stale);
+        assert_eq!(behind().await, ["notes/c"]);
+        store.close().await;
+    })
+    .await;
+}
+
+/// An upgrade from schema version 14 (0.40.2) while a node of it commits a turn: the commit holds `actors` and then
+/// reads `outcomes`. Migrations 15 to 17 lock `outcomes` and migration 18 locks `actors`, so they run in two
+/// transactions: in one, the upgrade and the commit would wait for each other.
+#[tokio::test]
+async fn an_upgrade_from_schema_version_14_does_not_deadlock_with_a_commit_under_way() {
+    Old::run(14, async |db| {
+        db.exec("INSERT INTO {s}.actors (address, type, state, created_at) VALUES ('notes/a', 'notes', '{}', now())")
+            .await
+            .unwrap();
+        let mut commit = Old::connect(&db.url).await;
+        let run = |sql: &str| AssertSqlSafe(sql.replace("{s}", &quote(&db.name)));
+        sqlx::raw_sql(run("BEGIN; SELECT 1 FROM {s}.actors FOR UPDATE")).execute(&mut commit).await.unwrap();
+        let waiting = format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = '{}.actors'::regclass",
+            quote(&db.name)
+        );
+        let under_way = async {
+            while db.texts(&waiting).await == ["0"] {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let read = sqlx::raw_sql(run("SELECT count(*) FROM {s}.outcomes; COMMIT")).execute(&mut commit).await;
+            read.map(drop).map_err(|e| e.to_string())
+        };
+        let (opened, committed) = tokio::join!(db.try_open(), under_way);
+        commit.close().await.unwrap();
+        assert_eq!(committed, Ok(()));
+        opened.expect("the upgrade waits for the commit").close().await;
+        assert_eq!(db.version().await, schema::VERSION);
     })
     .await;
 }

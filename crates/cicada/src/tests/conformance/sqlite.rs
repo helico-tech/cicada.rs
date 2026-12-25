@@ -31,6 +31,17 @@ async fn remove_row(file: &PathBuf, address: &ActorAddress) {
     c.close().await.expect("closed");
 }
 
+/// Sets the creation time of `address` in the database file on a connection of its own, past the store.
+async fn set_created_at(file: &PathBuf, address: &ActorAddress, at: Timestamp) {
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(file);
+    let mut c = sqlx::SqliteConnection::connect_with(&options).await.expect("a raw connection");
+    let update = sqlx::query("UPDATE actors SET created_at = ? WHERE address = ?").bind(time::to_micros(at));
+    let updated = update.bind(address.as_str()).execute(&mut c).await.expect("updated");
+    assert_eq!(updated.rows_affected(), 1, "the actor exists");
+    c.close().await.expect("closed");
+}
+
 async fn open(file: &PathBuf, clock: Arc<dyn Clock>, retention: Duration) -> Arc<SqliteStore> {
     let options = SqliteOptions { clock, retention, ..SqliteOptions::default() };
     Arc::new(SqliteStore::open(file, options).await.expect("the store opens"))
@@ -118,6 +129,10 @@ mod virtual_time {
             remove_row(&self.file, address).await;
         }
 
+        async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
+            set_created_at(&self.file, address, at).await;
+        }
+
         fn supports_clock_step_back(&self) -> bool {
             true
         }
@@ -188,6 +203,10 @@ mod real_time {
 
         async fn remove_row(&self, address: &ActorAddress) {
             remove_row(&self.file, address).await;
+        }
+
+        async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
+            set_created_at(&self.file, address, at).await;
         }
 
         async fn close(&mut self) {

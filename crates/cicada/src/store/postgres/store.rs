@@ -11,7 +11,8 @@ use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
+    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -110,7 +111,8 @@ macro_rules! transaction {
 /// is deliberately not used: a transaction that waited for a row lock would act on a time from before the wait.
 ///
 /// **Sequences.** `seq` and epochs come from the store-wide sequences `message_seq` and `epoch_seq`, which are durable
-/// and never reused, so epochs stay monotonic across delete/re-create and restarts (S1, S4).
+/// and never reused, so epochs stay monotonic across delete/re-create and restarts (S1, S4). `epoch_seq` also numbers the
+/// lives of the actors, by the default of `actors.life`: an epoch only has to go up, so gaps in it do no harm.
 ///
 /// **Dedup (S7).** Message ids are the primary key of `messages`; an id with a retained outcome is a duplicate too.
 /// The outcome check runs after inserting the message, so a concurrent commit that moves the same id from `messages`
@@ -902,6 +904,11 @@ fn actor_record(row: &PgRow) -> Result<ActorRecord, TxError> {
         labels: labels(row.try_get("labels")?)?,
         last_turn_at: row.try_get("last_turn_at")?,
     })
+}
+
+/// The life of an actor's row, whose columns are `life` and `created_at`.
+fn life_of(row: &PgRow) -> Result<Life, TxError> {
+    Ok(Life { id: row.try_get("life")?, created_at: row.try_get("created_at")? })
 }
 
 /// The stored labels of an actor (ADR 0098), an object of name to value.
@@ -2382,12 +2389,22 @@ impl Backend for PostgresStore {
 
     // ---- nodes and running turns ----
 
+    async fn projection_source(&self, address: &ActorAddress) -> StoreResult<Option<(ActorRecord, Life)>> {
+        transaction!(self, true, |tx| -> Option<(ActorRecord, Life)> {
+            let row = sqlx::query(concat!("SELECT ", actor_columns!(), ", life FROM actors WHERE address = $1"))
+                .bind(address.as_str())
+                .fetch_optional(&mut *tx.c)
+                .await?;
+            commit(row.map(|row| Ok::<_, TxError>((actor_record(&row)?, life_of(&row)?))).transpose()?)
+        })
+    }
+
     async fn replace_rows(
         &self,
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
@@ -2400,27 +2417,27 @@ impl Backend for PostgresStore {
             if projection_superseded(tx, name, version).await? {
                 return commit(ReplaceResult::Superseded);
             }
-            let actor: Option<(Timestamp, i64)> =
-                sqlx::query_as("SELECT created_at, version FROM actors WHERE address = $1")
-                    .bind(source.as_str())
-                    .fetch_optional(&mut *tx.c)
-                    .await?;
-            let Some((at, current)) = actor else {
+            let actor = sqlx::query("SELECT life, created_at, version FROM actors WHERE address = $1")
+                .bind(source.as_str())
+                .fetch_optional(&mut *tx.c)
+                .await?;
+            let Some(actor) = actor else {
                 return commit(ReplaceResult::Gone);
             };
-            if at != created_at || version_of_source > current {
+            if life_of(&actor)? != life || version_of_source > actor.try_get::<i64, _>("version")? {
                 return commit(ReplaceResult::Stale);
             }
             let v = i64::from(version);
             // An older snapshot of this life than the last one written is stale; an older one than the actor's is not.
             let written: Option<i64> = sqlx::query_scalar(
                 "SELECT source_version FROM projection_sources
-                 WHERE name = $1 AND version = $2 AND source = $3 AND source_created_at = $4",
+                 WHERE name = $1 AND version = $2 AND source = $3 AND source_life = $4 AND source_created_at = $5",
             )
             .bind(name)
             .bind(v)
             .bind(source.as_str())
-            .bind(at)
+            .bind(life.id)
+            .bind(life.created_at)
             .fetch_optional(&mut *tx.c)
             .await?;
             if written.is_some_and(|written| version_of_source < written) {
@@ -2437,16 +2454,19 @@ impl Backend for PostgresStore {
             .execute(&mut *tx.c)
             .await?;
             sqlx::query(
-                "INSERT INTO projection_sources (name, version, source, source_created_at, source_version)
-                 VALUES ($1, $2, $3, $4, $5)
+                "INSERT INTO projection_sources
+                     (name, version, source, source_life, source_created_at, source_version)
+                 VALUES ($1, $2, $3, $4, $5, $6)
                  ON CONFLICT (name, version, source)
-                 DO UPDATE SET source_created_at = excluded.source_created_at,
+                 DO UPDATE SET source_life = excluded.source_life,
+                     source_created_at = excluded.source_created_at,
                      source_version = excluded.source_version",
             )
             .bind(name)
             .bind(v)
             .bind(source.as_str())
-            .bind(at)
+            .bind(life.id)
+            .bind(life.created_at)
             .bind(version_of_source)
             .execute(&mut *tx.c)
             .await?;
@@ -2492,11 +2512,12 @@ impl Backend for PostgresStore {
         let after = cursor.map_or("", |c| c.0.as_str());
         let types = &types;
         transaction!(self, true, |tx| -> Page<Behind> {
-            let rows: Vec<(String, Timestamp, i64)> = sqlx::query_as(
-                "SELECT a.address, a.created_at, a.version FROM actors a
+            let rows: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT a.address, a.version FROM actors a
                  LEFT JOIN projection_sources s ON s.name = $1 AND s.version = $2 AND s.source = a.address
                  WHERE a.type = ANY ($3) AND a.address > $4
-                     AND (s.source IS NULL OR s.source_created_at <> a.created_at OR s.source_version <> a.version)
+                     AND (s.source IS NULL OR s.source_life <> a.life OR s.source_created_at <> a.created_at
+                         OR s.source_version <> a.version)
                  ORDER BY a.address LIMIT $5",
             )
             .bind(name)
@@ -2508,7 +2529,7 @@ impl Backend for PostgresStore {
             .await?;
             let items = rows
                 .into_iter()
-                .map(|(a, created_at, version)| Ok(Behind { address: address(a)?, created_at, version }))
+                .map(|(a, version)| Ok(Behind { address: address(a)?, version }))
                 .collect::<Result<Vec<_>, TxError>>()?;
             commit(support::page_of(items, limit, |b| PageCursor(b.address.to_string())))
         })
@@ -3095,7 +3116,7 @@ impl Backend for PostgresStore {
                 sqlx::query(
                     "UPDATE actors SET state = $2, version = 0, epoch = 0, lease_owner = NULL, lease_until = NULL,
                          lease_message = NULL, cancel_epoch = NULL, paused = false, next_due_at = NULL, parent = $3,
-                         created_at = $4, pinned_to = $5, labels = $6, last_turn_at = NULL
+                         created_at = $4, pinned_to = $5, labels = $6, last_turn_at = NULL, life = DEFAULT
                      WHERE address = $1",
                 )
                 .bind(at)

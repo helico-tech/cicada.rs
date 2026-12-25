@@ -11,7 +11,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use crate::prelude::*;
 use crate::runtime::{ActorSystemBuilder, NodeConfig, SendResult};
-use crate::store::projection::{Behind, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
+use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
 use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
@@ -623,8 +623,12 @@ pub trait Faults: Send + Sync + 'static {
         inner.wake_ups(types)
     }
 
-    async fn get(&self, inner: &dyn Backend, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {
-        inner.get(address).await
+    async fn projection_source(
+        &self,
+        inner: &dyn Backend,
+        address: &ActorAddress,
+    ) -> StoreResult<Option<(crate::store::ActorRecord, Life)>> {
+        inner.projection_source(address).await
     }
 
     async fn replace_rows(
@@ -633,11 +637,11 @@ pub trait Faults: Send + Sync + 'static {
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
-        inner.replace_rows(name, version, source, created_at, version_of_source, rows).await
+        inner.replace_rows(name, version, source, life, version_of_source, rows).await
     }
 
     async fn projection_lag(
@@ -732,7 +736,14 @@ impl<F: Faults> Backend for Faulty<F> {
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {
-        self.faults.get(&self.inner, address).await
+        self.inner.get(address).await
+    }
+
+    async fn projection_source(
+        &self,
+        address: &ActorAddress,
+    ) -> StoreResult<Option<(crate::store::ActorRecord, Life)>> {
+        self.faults.projection_source(&self.inner, address).await
     }
 
     async fn list(
@@ -930,11 +941,11 @@ impl<F: Faults> Backend for Faulty<F> {
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
-        self.faults.replace_rows(&self.inner, name, version, source, created_at, version_of_source, rows).await
+        self.faults.replace_rows(&self.inner, name, version, source, life, version_of_source, rows).await
     }
 
     async fn projection_lag(

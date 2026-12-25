@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use crate::address::ActorAddress;
 use crate::store::projection::{
-    Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
+    Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
 };
 use crate::store::{
-    ActorCreate, Backend, CommitRequest, Control, ControlEffect, MessageId, Page, StateChange, Store, StoreError,
+    ActorCreate, Backend, CommitRequest, Control, ControlEffect, CreateResult, MessageId, Page, StateChange, Store,
+    StoreError,
 };
 use crate::time::Timestamp;
 use serde_json::{Map, Value, json};
@@ -27,16 +28,16 @@ fn row(key: &str, ord: i64, state: &str) -> ProjectionRow {
     ProjectionRow { key: key.into(), ord, filters, row: json!({"key": key, "state": state}) }
 }
 
-/// The snapshot of `actor` a runner would have read: its creation time and version.
-async fn snapshot(store: &dyn Backend, actor: &ActorAddress) -> (Timestamp, i64) {
-    let record = store.get(actor).await.unwrap().expect("the actor exists");
-    (record.created_at, record.version)
+/// The snapshot of `actor` a runner would have read: its life and version.
+async fn snapshot(store: &dyn Backend, actor: &ActorAddress) -> (Life, i64) {
+    let (record, life) = store.projection_source(actor).await.unwrap().expect("the actor exists");
+    (life, record.version)
 }
 
 /// Writes `rows` for `actor` in `version` of [`NAME`], made from its current snapshot.
 async fn write(store: &dyn Backend, version: u32, actor: &ActorAddress, rows: Vec<ProjectionRow>) -> ReplaceResult {
-    let (created_at, at) = snapshot(store, actor).await;
-    store.replace_rows(NAME, version, actor, created_at, at, rows).await.unwrap()
+    let (life, at) = snapshot(store, actor).await;
+    store.replace_rows(NAME, version, actor, life, at, rows).await.unwrap()
 }
 
 /// Commits a turn of `actor` that writes a new state, so its version goes up by 1.
@@ -106,34 +107,34 @@ pub async fn projections_an_older_result_another_life_or_a_gone_actor_writes_not
     store_test(backend, async |t| {
         let store = t.store();
         let a = t.new_actor_named(&TYPE, "a", json!({})).await;
-        let (created_at, _) = snapshot(&*store, &a).await;
-        let ahead = store.replace_rows(NAME, 1, &a, created_at, 1, vec![row("ahead", 1, "open")]).await.unwrap();
+        let (life, _) = snapshot(&*store, &a).await;
+        let ahead = store.replace_rows(NAME, 1, &a, life, 1, vec![row("ahead", 1, "open")]).await.unwrap();
         assert_eq!(ahead, ReplaceResult::Stale, "a version above the actor's");
         assert_eq!(all_rows(&*store, 1).await, None, "nothing written, not even the version");
         for _ in 0..4 {
             bump(t, &a).await;
         }
         assert_eq!(write(&*store, 1, &a, vec![row("v4", 1, "open")]).await, ReplaceResult::Replaced);
-        let older = store.replace_rows(NAME, 1, &a, created_at, 3, vec![row("v3", 1, "open")]).await.unwrap();
+        let older = store.replace_rows(NAME, 1, &a, life, 3, vec![row("v3", 1, "open")]).await.unwrap();
         assert_eq!(older, ReplaceResult::Stale, "older than the rows written");
         assert_eq!(keys_of(&*store, 1, &a).await, ["v4"]);
         assert_eq!(write(&*store, 2, &a, vec![]).await, ReplaceResult::Replaced, "another projection version");
-        let other_version = store.replace_rows(NAME, 2, &a, created_at, 3, vec![row("v3", 1, "open")]).await.unwrap();
+        let other_version = store.replace_rows(NAME, 2, &a, life, 3, vec![row("v3", 1, "open")]).await.unwrap();
         assert_eq!(other_version, ReplaceResult::Stale, "each version keeps what it wrote");
 
         // Another life: rows of the old one arrive after a delete and a create, a tick later.
         t.advance_ticks(1).await;
         store.delete(&a, &MessageId::new("delete-a").unwrap()).await.unwrap();
         t.new_actor_named(&TYPE, "a", json!({})).await;
-        assert_ne!(snapshot(&*store, &a).await.0, created_at, "a new creation time");
-        let old_life = store.replace_rows(NAME, 1, &a, created_at, 0, vec![row("old", 1, "open")]).await.unwrap();
+        assert_ne!(snapshot(&*store, &a).await.0, life, "another life");
+        let old_life = store.replace_rows(NAME, 1, &a, life, 0, vec![row("old", 1, "open")]).await.unwrap();
         assert_eq!(old_life, ReplaceResult::Stale, "another life");
         assert!(keys_of(&*store, 1, &a).await.is_empty());
 
         let b = t.new_actor(&TYPE, json!({})).await;
-        let (created_at, version) = snapshot(&*store, &b).await;
+        let (life, version) = snapshot(&*store, &b).await;
         store.delete(&b, &MessageId::new("delete-b").unwrap()).await.unwrap();
-        let gone = store.replace_rows(NAME, 1, &b, created_at, version, vec![row("k", 1, "open")]).await.unwrap();
+        let gone = store.replace_rows(NAME, 1, &b, life, version, vec![row("k", 1, "open")]).await.unwrap();
         assert_eq!(gone, ReplaceResult::Gone);
         assert!(keys_of(&*store, 1, &b).await.is_empty());
     })
@@ -146,7 +147,7 @@ pub async fn projections_a_busy_actor_gets_rows_of_an_older_snapshot<B: FixtureF
     store_test(backend, async |t| {
         let store = t.store();
         let a = t.new_actor(&TYPE, json!({})).await;
-        let (created_at, _) = snapshot(&*store, &a).await;
+        let (life, _) = snapshot(&*store, &a).await;
         bump(t, &a).await;
         bump(t, &a).await;
         assert_eq!(write(&*store, 1, &a, vec![row("v2", 1, "open")]).await, ReplaceResult::Replaced);
@@ -154,11 +155,11 @@ pub async fn projections_a_busy_actor_gets_rows_of_an_older_snapshot<B: FixtureF
             bump(t, &a).await;
         }
         assert_eq!(snapshot(&*store, &a).await.1, 5);
-        let busy = store.replace_rows(NAME, 1, &a, created_at, 4, vec![row("v4", 1, "open")]).await.unwrap();
+        let busy = store.replace_rows(NAME, 1, &a, life, 4, vec![row("v4", 1, "open")]).await.unwrap();
         assert_eq!(busy, ReplaceResult::Replaced);
         assert_eq!(keys_of(&*store, 1, &a).await, ["v4"]);
         assert_eq!(behind(&*store, 1).await, std::slice::from_ref(&a), "still behind");
-        let again = store.replace_rows(NAME, 1, &a, created_at, 4, vec![row("v4", 1, "open")]).await.unwrap();
+        let again = store.replace_rows(NAME, 1, &a, life, 4, vec![row("v4", 1, "open")]).await.unwrap();
         assert_eq!(again, ReplaceResult::Replaced, "the same snapshot again");
         assert_eq!(write(&*store, 1, &a, vec![row("v5", 1, "open")]).await, ReplaceResult::Replaced);
         assert!(behind(&*store, 1).await.is_empty(), "caught up");
@@ -171,7 +172,7 @@ pub async fn projections_two_writers_of_one_snapshot_leave_one_set<B: FixtureFac
     store_test(backend, async |t| {
         let a = t.new_actor(&TYPE, json!({})).await;
         bump(t, &a).await;
-        let (created_at, version) = snapshot(&*t.store(), &a).await;
+        let (life, version) = snapshot(&*t.store(), &a).await;
         for _ in 0..5 {
             let target = a.clone();
             let results = t
@@ -179,7 +180,7 @@ pub async fn projections_two_writers_of_one_snapshot_leave_one_set<B: FixtureFac
                     let a = target.clone();
                     async move {
                         let rows = (0..50).map(|i| row(&format!("k{i:02}"), i, "open")).collect();
-                        peer.replace_rows(NAME, 1, &a, created_at, version, rows).await.unwrap()
+                        peer.replace_rows(NAME, 1, &a, life, version, rows).await.unwrap()
                     }
                 })
                 .await;
@@ -221,8 +222,8 @@ pub async fn projections_the_lag_names_new_and_changed_actors<B: FixtureFactory>
         assert_eq!(behind(&*store, 1).await, [new.clone(), changed.clone()]);
         let types = BTreeSet::from([TYPE.clone()]);
         let first = store.projection_lag(NAME, 1, &types, None, 1).await.unwrap();
-        let (created_at, version) = snapshot(&*store, &new).await;
-        assert_eq!(first.items, [Behind { address: new.clone(), created_at, version }]);
+        let (_, version) = snapshot(&*store, &new).await;
+        assert_eq!(first.items, [Behind { address: new.clone(), version }]);
         let second = store.projection_lag(NAME, 1, &types, first.next.as_ref(), 1).await.unwrap();
         assert_eq!(second.items.iter().map(|b| &b.address).collect::<Vec<_>>(), [&changed]);
         assert_eq!(second.items[0].version, 1);
@@ -241,9 +242,179 @@ pub async fn projections_deleted_and_created_in_one_commit<B: FixtureFactory>(ba
         let p = t.new_actor_named(&TYPE, "p", json!({})).await;
         let x = t.new_actor_named(&TYPE, "x", json!({})).await;
         assert_eq!(write(&*store, 1, &x, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        restart(t, &p, &x).await;
+        assert!(keys_of(&*store, 1, &x).await.is_empty(), "its old rows are gone");
+        assert_eq!(behind(&*store, 1).await, [p, x], "and so is its handled snapshot");
+    })
+    .await
+}
+
+/// Deletes `x` and creates it again in one commit of a turn of `p`, which has no other message.
+async fn restart<F: StoreFixture>(t: &Env<F>, p: &ActorAddress, x: &ActorAddress) {
+    t.send(p).await;
+    let c = t.claim_one().await;
+    assert_eq!(&c.actor, p);
+    let create =
+        ActorCreate { address: x.clone(), state: json!({}), child: false, pinned_to: None, labels: Default::default() };
+    let restart = CommitRequest {
+        controls: vec![Control { effect: ControlEffect::Delete, actor: x.clone() }],
+        creates: vec![create],
+        ..done(&c)
+    };
+    t.commit_ok(restart).await;
+}
+
+/// Asserts that a result of the life that ended, at `old`, writes nothing for the new life of `x`, which was created
+/// at `created_at`: neither before the new life has rows nor after.
+async fn a_late_result_writes_nothing<F: StoreFixture>(
+    t: &Env<F>,
+    x: &ActorAddress,
+    old: (Life, i64),
+    created_at: Timestamp,
+) {
+    t.fixture.set_created_at(x, created_at).await;
+    let store = t.store();
+    assert_eq!(store.get(x).await.unwrap().unwrap().created_at, created_at);
+    let late = || async { store.replace_rows(NAME, 1, x, old.0, old.1, vec![row("old", 1, "open")]).await.unwrap() };
+    assert_eq!(late().await, ReplaceResult::Stale, "before the new life has rows");
+    assert_eq!(all_rows(&*store, 1).await.unwrap_or_default(), [], "nothing written");
+    assert!(behind(&*store, 1).await.contains(x), "a scan finds the new life");
+    assert_eq!(write(&*store, 1, x, vec![row("new", 1, "open")]).await, ReplaceResult::Replaced);
+    assert_eq!(late().await, ReplaceResult::Stale, "after the new life has rows");
+    assert_eq!(keys_of(&*store, 1, x).await, ["new"]);
+    assert!(!behind(&*store, 1).await.contains(x), "the new life is handled");
+}
+
+/// projections - a late result of a deleted actor writes nothing for the one created again at the same creation time
+pub async fn projections_a_late_result_of_another_life_at_the_same_time_writes_nothing<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        let old = snapshot(&*t.store(), &x).await;
+        let created_at = t.store().get(&x).await.unwrap().unwrap().created_at;
+        t.store().delete(&x, &MessageId::new("delete-x").unwrap()).await.unwrap();
+        t.new_actor_named(&TYPE, "x", json!({})).await;
+        a_late_result_writes_nothing(t, &x, old, created_at).await;
+    })
+    .await
+}
+
+/// projections - the same when the clock stepped back between the two lives. A store that keeps its time monotonic gives
+/// the next life the same creation time. One that reads the clock (PostgreSQL) gives it an earlier one, and a life after
+/// that, once the clock has caught up, can get the creation time of the first: that is the case only the number tells.
+pub async fn projections_a_late_result_of_another_life_after_a_step_back_writes_nothing<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        t.advance_ticks(1).await;
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        let old = snapshot(&*t.store(), &x).await;
+        let created_at = t.store().get(&x).await.unwrap().unwrap().created_at;
+        t.store().delete(&x, &MessageId::new("delete-x").unwrap()).await.unwrap();
+        if t.fixture.supports_clock_step_back() {
+            t.fixture.step_back(t.ticks(1)).await;
+        }
+        t.new_actor_named(&TYPE, "x", json!({})).await;
+        let again = t.store().get(&x).await.unwrap().unwrap().created_at;
+        if t.fixture.supports_clock_step_back() {
+            assert_eq!(again, created_at, "the store holds its time still until the clock has caught up");
+            a_late_result_writes_nothing(t, &x, old, again).await;
+        } else {
+            a_late_result_writes_nothing(t, &x, old, minus(created_at, t.ticks(1))).await;
+        }
+        t.store().delete(&x, &MessageId::new("delete-x-again").unwrap()).await.unwrap();
+        t.new_actor_named(&TYPE, "x", json!({})).await;
+        a_late_result_writes_nothing(t, &x, old, created_at).await;
+    })
+    .await
+}
+
+/// projections - the same when one commit deletes the actor and creates it again, which PostgreSQL does in its row
+pub async fn projections_a_late_result_of_an_actor_restarted_in_one_commit_writes_nothing<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let p = t.new_actor_named(&TYPE, "p", json!({})).await;
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        let created_at = t.store().get(&x).await.unwrap().unwrap().created_at;
+        // Twice: the first restart follows a create, the second one another restart.
+        for _ in 0..2 {
+            let old = snapshot(&*t.store(), &x).await;
+            restart(t, &p, &x).await;
+            a_late_result_writes_nothing(t, &x, old, created_at).await;
+        }
+    })
+    .await
+}
+
+/// projections - the lag names an actor of another life than the handled one, also at the same creation time and
+/// version
+pub async fn projections_the_lag_names_another_life_at_the_same_time<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        if !assume(t.fixture.supports_removing_rows(), "needs a removal past the store") {
+            return;
+        }
+        let store = t.store();
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        let created_at = store.get(&x).await.unwrap().unwrap().created_at;
+        assert_eq!(write(&*store, 1, &x, vec![row("old", 1, "open")]).await, ReplaceResult::Replaced);
+        // The row alone goes, as a delete by hand does: the handled snapshot of the old life stays.
+        t.fixture.remove_row(&x).await;
+        t.new_actor_named(&TYPE, "x", json!({})).await;
+        t.fixture.set_created_at(&x, created_at).await;
+        assert_eq!(behind(&*store, 1).await, std::slice::from_ref(&x));
+        assert_eq!(write(&*store, 1, &x, vec![row("new", 1, "open")]).await, ReplaceResult::Replaced);
+        assert!(behind(&*store, 1).await.is_empty());
+        assert_eq!(keys_of(&*store, 1, &x).await, ["new"]);
+    })
+    .await
+}
+
+/// projections - every create gives its actor a life of its own: from outside, several of one commit, and a restart
+pub async fn projections_every_create_starts_a_life_of_its_own<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let p = t.new_actor_named(&TYPE, "p", json!({})).await;
+        let q = t.new_actor_named(&TYPE, "q", json!({})).await;
+        let mut lives = vec![snapshot(&*store, &p).await.0, snapshot(&*store, &q).await.0];
         t.send(&p).await;
         let c = t.claim_one().await;
-        assert_eq!(c.actor, p);
+        let made: Vec<ActorAddress> = (0..4).map(|i| ActorAddress::of(&TYPE, &format!("made-{i}")).unwrap()).collect();
+        let creates = made.iter().chain([&q]).enumerate().map(|(i, address)| ActorCreate {
+            address: address.clone(),
+            state: json!({}),
+            child: i % 2 == 0,
+            pinned_to: None,
+            labels: Default::default(),
+        });
+        let commit = CommitRequest {
+            controls: vec![Control { effect: ControlEffect::Delete, actor: q.clone() }],
+            creates: creates.collect(),
+            ..done(&c)
+        };
+        t.commit_ok(commit).await;
+        for actor in made.iter().chain([&q]) {
+            lives.push(snapshot(&*store, actor).await.0);
+        }
+        let mut ids: Vec<i64> = lives.iter().map(|life| life.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 7, "{lives:?}");
+        assert!(ids[0] > 0, "0 is the life of an actor from before the numbers: {lives:?}");
+    })
+    .await
+}
+
+/// projections - a life goes on over claims, commits, creates that find the actor and a restart of the store: a
+/// result read before them is of the same life
+pub async fn projections_a_life_goes_on_over_claims_repeated_creates_and_a_reopen<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let p = t.new_actor_named(&OTHER, "p", json!({})).await;
+        let x = t.new_actor_named(&TYPE, "x", json!({})).await;
+        let old = snapshot(&*t.store(), &x).await;
+        bump(t, &x).await;
+        assert!(matches!(t.store().create(&x, json!({}), None).await.unwrap(), CreateResult::Exists(_)));
+        t.send(&p).await;
+        let c = t.claim_one_types(&[&OTHER]).await;
         let create = ActorCreate {
             address: x.clone(),
             state: json!({}),
@@ -251,14 +422,17 @@ pub async fn projections_deleted_and_created_in_one_commit<B: FixtureFactory>(ba
             pinned_to: None,
             labels: Default::default(),
         };
-        let restart = CommitRequest {
-            controls: vec![Control { effect: ControlEffect::Delete, actor: x.clone() }],
-            creates: vec![create],
-            ..done(&c)
-        };
-        t.commit_ok(restart).await;
-        assert!(keys_of(&*store, 1, &x).await.is_empty(), "its old rows are gone");
-        assert_eq!(behind(&*store, 1).await, [p, x], "and so is its handled snapshot");
+        t.commit_ok(CommitRequest { creates: vec![create], ..done(&c) }).await;
+        if t.fixture.supports_reopen() {
+            t.reopen().await;
+        }
+        let store = t.store();
+        assert_eq!(snapshot(&*store, &x).await, (old.0, 1), "the same life, one version on");
+        let older = store.replace_rows(NAME, 1, &x, old.0, old.1, vec![row("v0", 1, "open")]).await.unwrap();
+        assert_eq!(older, ReplaceResult::Replaced, "an older snapshot of the life");
+        assert_eq!(behind(&*store, 1).await, std::slice::from_ref(&x));
+        assert_eq!(write(&*store, 1, &x, vec![row("v1", 1, "open")]).await, ReplaceResult::Replaced);
+        assert!(behind(&*store, 1).await.is_empty());
     })
     .await
 }
@@ -297,7 +471,7 @@ pub async fn projections_a_write_against_a_delete_leaves_no_row<B: FixtureFactor
     store_test(backend, async |t| {
         for round in 0..5 {
             let a = t.new_actor_named(&TYPE, &format!("race-{round}"), json!({})).await;
-            let (created_at, version) = snapshot(&*t.store(), &a).await;
+            let (life, version) = snapshot(&*t.store(), &a).await;
             let target = a.clone();
             let results = t
                 .concurrently(2, move |i, peer| {
@@ -308,7 +482,7 @@ pub async fn projections_a_write_against_a_delete_leaves_no_row<B: FixtureFactor
                             None
                         } else {
                             let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
-                            Some(peer.replace_rows(NAME, 1, &a, created_at, version, rows).await.unwrap())
+                            Some(peer.replace_rows(NAME, 1, &a, life, version, rows).await.unwrap())
                         }
                     }
                 })
@@ -327,7 +501,7 @@ pub async fn projections_a_write_against_a_delete_leaves_no_row<B: FixtureFactor
 pub async fn projections_a_write_against_a_completion_leaves_no_lower_row<B: FixtureFactory>(backend: &B) {
     store_test(backend, async |t| {
         let a = t.new_actor(&TYPE, json!({})).await;
-        let (created_at, version) = snapshot(&*t.store(), &a).await;
+        let (life, version) = snapshot(&*t.store(), &a).await;
         for round in 1..=5u32 {
             let target = a.clone();
             let results = t
@@ -342,7 +516,7 @@ pub async fn projections_a_write_against_a_completion_leaves_no_lower_row<B: Fix
                             None
                         } else {
                             let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
-                            Some(peer.replace_rows(NAME, round, &a, created_at, version, rows).await.unwrap())
+                            Some(peer.replace_rows(NAME, round, &a, life, version, rows).await.unwrap())
                         }
                     }
                 })
@@ -456,7 +630,7 @@ pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(b
     store_test(backend, async |t| {
         let store = Store::from_backend(t.store());
         let a = t.new_actor(&TYPE, json!({})).await;
-        let (created_at, version) = snapshot(&store, &a).await;
+        let (life, version) = snapshot(&store, &a).await;
         let mut not_string = row("k", 1, "open");
         not_string.filters.insert("count".into(), json!(1));
         let big = json!("x".repeat(60 * 1024));
@@ -470,12 +644,12 @@ pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(b
             ("the key 'k'", vec![row("k", 1, "open"), row("k", 2, "done")]),
         ];
         for (reason, rows) in cases {
-            let result = store.replace_rows(NAME, 1, &a, created_at, version, rows).await;
+            let result = store.replace_rows(NAME, 1, &a, life, version, rows).await;
             assert!(matches!(&result, Err(StoreError::Invalid(text)) if text.contains(reason)), "{reason}: {result:?}");
         }
         assert!(store.projection_versions(NAME).await.unwrap().is_empty(), "nothing written");
         for name in ["Not A Name", "..", "-x", "9a"] {
-            let result = store.replace_rows(name, 1, &a, created_at, version, vec![]).await;
+            let result = store.replace_rows(name, 1, &a, life, version, vec![]).await;
             assert!(matches!(result, Err(StoreError::Invalid(_))), "{name}: {result:?}");
         }
         let result = store.complete_projection(NAME, 0).await;
@@ -510,9 +684,9 @@ pub async fn projections_a_removal_takes_every_version<B: FixtureFactory>(backen
         }
         assert_eq!(store.complete_projection(NAME, 1).await.unwrap(), CompleteResult::Completed);
         assert_eq!(write(&*store, 2, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
-        let (created_at, version) = snapshot(&*store, &a).await;
+        let (life, version) = snapshot(&*store, &a).await;
         let other = "conformance.other";
-        let kept = store.replace_rows(other, 1, &a, created_at, version, vec![row("k", 1, "open")]).await.unwrap();
+        let kept = store.replace_rows(other, 1, &a, life, version, vec![row("k", 1, "open")]).await.unwrap();
         assert_eq!(kept, ReplaceResult::Replaced);
 
         assert_eq!(store.remove_projection(NAME).await.unwrap(), RemoveResult::Removed { versions: 2 });
@@ -589,7 +763,7 @@ pub async fn projections_a_write_against_a_removal_records_only_its_rows<B: Fixt
     store_test(backend, async |t| {
         let a = t.new_actor_named(&TYPE, "a", json!({})).await;
         let b = t.new_actor_named(&TYPE, "b", json!({})).await;
-        let (created_at, version) = snapshot(&*t.store(), &a).await;
+        let (life, version) = snapshot(&*t.store(), &a).await;
         for round in 0..5 {
             assert_eq!(write(&*t.store(), 1, &b, vec![row("b", 1, "open")]).await, ReplaceResult::Replaced);
             let target = a.clone();
@@ -601,7 +775,7 @@ pub async fn projections_a_write_against_a_removal_records_only_its_rows<B: Fixt
                             Err(peer.remove_projection(NAME).await.unwrap())
                         } else {
                             let rows = (0..20).map(|i| row(&format!("k{i}"), i, "open")).collect();
-                            Ok(peer.replace_rows(NAME, 1, &a, created_at, version, rows).await.unwrap())
+                            Ok(peer.replace_rows(NAME, 1, &a, life, version, rows).await.unwrap())
                         }
                     }
                 })

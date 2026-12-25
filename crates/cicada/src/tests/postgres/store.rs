@@ -440,9 +440,9 @@ async fn a_delete_of_a_tree_of_40000_actors_takes_a_bounded_number_of_locks() {
     ))
     .await;
     let child = addr("pg/c7");
-    let created_at = store.get(&child).await.unwrap().expect("inserted").created_at;
+    let (_, life) = store.projection_source(&child).await.unwrap().expect("inserted");
     let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) };
-    let replaced = store.replace_rows("pg.list", 1, &child, created_at, 0, vec![row]).await.unwrap();
+    let replaced = store.replace_rows("pg.list", 1, &child, life, 0, vec![row]).await.unwrap();
     assert_eq!(replaced, ReplaceResult::Replaced);
 
     // A probe holds the lock of the child's row, so the delete waits on it after it took its stripes, and counts the
@@ -661,9 +661,9 @@ async fn removal_waiting_on_a_probe(
     let a = addr("pg/a");
     for actor in [&a, &addr("pg/b")] {
         store.create(actor, json!({}), None).await.unwrap();
-        let created_at = store.get(actor).await.unwrap().expect("created").created_at;
+        let (_, life) = store.projection_source(actor).await.unwrap().expect("created");
         let row = ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) };
-        let replaced = store.replace_rows("pg.list", 1, actor, created_at, 0, vec![row]).await.unwrap();
+        let replaced = store.replace_rows("pg.list", 1, actor, life, 0, vec![row]).await.unwrap();
         assert_eq!(replaced, ReplaceResult::Replaced);
     }
     let mut probe = db.connect().await;
@@ -691,11 +691,11 @@ async fn a_write_that_waited_on_a_removal_records_the_version_again_with_its_row
         tokio::spawn(async move { store.remove_projection("pg.list").await })
     };
     let removal = wait_blocked(&mut probe, probe_pid, &mut removing).await;
-    let created_at = store.get(&a).await.unwrap().expect("created").created_at;
+    let (_, life) = store.projection_source(&a).await.unwrap().expect("created");
     let mut writing = {
         let (store, a) = (store.clone(), a.clone());
         let row = ProjectionRow { key: "new".into(), ord: 1, filters: Default::default(), row: json!({}) };
-        tokio::spawn(async move { store.replace_rows("pg.list", 1, &a, created_at, 0, vec![row]).await })
+        tokio::spawn(async move { store.replace_rows("pg.list", 1, &a, life, 0, vec![row]).await })
     };
     wait_blocked(&mut probe, removal, &mut writing).await;
     sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();

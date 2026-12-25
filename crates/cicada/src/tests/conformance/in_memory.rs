@@ -71,6 +71,10 @@ impl StoreFixture for InMemoryFixture {
         self.store.remove_row_by_hand(address);
     }
 
+    async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
+        self.store.set_created_at_by_hand(address, at);
+    }
+
     async fn close(&mut self) {
         self.store.close().await;
     }

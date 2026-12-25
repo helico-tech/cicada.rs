@@ -16,12 +16,11 @@ use crate::ActorSystem;
 use crate::address::{ActorAddress, TypeName};
 use crate::projection::{ProjectionState, ProjectionStatus, RowsError};
 use crate::runtime::NodeState;
-use crate::store::projection::{Behind, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
+use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
 use crate::store::{
     Backend, MessageId, MessageStatus, OutcomeStatus, Page, PageCursor, Store, StoreError, StoreResult,
 };
 use crate::tests::projection_fixture::{Control, Totals, totals};
-use crate::time::Timestamp;
 
 /// Store faults for projections: failed writes and scans, corrupt actors, superseded reads; and the scans seen.
 #[derive(Default)]
@@ -50,11 +49,15 @@ impl Switch {
 
 #[async_trait]
 impl Faults for Switch {
-    async fn get(&self, inner: &dyn Backend, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {
+    async fn projection_source(
+        &self,
+        inner: &dyn Backend,
+        address: &ActorAddress,
+    ) -> StoreResult<Option<(crate::store::ActorRecord, Life)>> {
         if self.0.corrupt.lock().unwrap().contains(address) {
             return Err(StoreError::Corrupt(format!("the state of {address} is not JSON")));
         }
-        inner.get(address).await
+        inner.projection_source(address).await
     }
 
     async fn replace_rows(
@@ -63,14 +66,14 @@ impl Faults for Switch {
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
         if take_one(&self.0.fail_replace) {
             return Err(StoreError::unavailable("the connection was lost"));
         }
-        inner.replace_rows(name, version, source, created_at, version_of_source, rows).await
+        inner.replace_rows(name, version, source, life, version_of_source, rows).await
     }
 
     async fn projection_lag(
@@ -338,6 +341,35 @@ async fn an_actor_deleted_during_its_call_has_no_rows_and_is_not_failing() {
     wait_complete(&system).await;
     assert_eq!(totals(&system).await, BTreeMap::from([("c2".to_owned(), (2, 1))]));
     assert_eq!(status(&system).await.failing, 0);
+    system.stop().await;
+}
+
+/// Scenario: An actor deleted and created again during the call, while the store's clock stands still. Both lives have the
+/// same creation time and version, and the rows of the first are not stored for the second.
+#[tokio::test(start_paused = true)]
+async fn an_actor_created_again_during_its_call_never_has_the_rows_of_its_earlier_life() {
+    let clock = Arc::new(crate::testing::VirtualClock::default());
+    let store = crate::store::Store::memory_with(clock, crate::time::DEFAULT_RETENTION);
+    let turns = node(store.clone(), "turns").host(CounterActor).build();
+    create(&turns, "c1", 1).await;
+    let c1 = counter("c1").address();
+    let first = turns.get_actor(&c1).await.unwrap().unwrap();
+    let control = Control::default();
+    control.with(|b| b.default_delay = Duration::from_secs(5));
+    let system = node(store, "a").project(Totals::<1>(control.clone())).build();
+    system.start().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(control.with(|b| b.running), 1, "the call for the first life runs");
+    turns.delete_actor(&c1).await.unwrap();
+    create(&turns, "c1", 2).await;
+    let second = turns.get_actor(&c1).await.unwrap().unwrap();
+    assert_eq!((second.created_at, second.version), (first.created_at, first.version));
+    // The first call ends after 5 s; the next one, for the second life, 5 s later.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(control.calls_of("c1"), [0, 0], "the second life's call runs");
+    assert_eq!(total(&system, "c1").await, None, "nothing of the first life");
+    wait_total(&system, "c1", 2).await;
+    wait_complete(&system).await;
     system.stop().await;
 }
 

@@ -9,6 +9,7 @@ use crate::address::ActorAddress;
 use crate::store::{Backend, SystemClock};
 use crate::testing::InMemoryStore;
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
+use crate::time::Timestamp;
 use async_trait::async_trait;
 
 pub(super) struct InMemoryRealTime;
@@ -50,6 +51,10 @@ impl StoreFixture for RealTimeFixture {
 
     async fn remove_row(&self, address: &ActorAddress) {
         self.store.remove_row_by_hand(address);
+    }
+
+    async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
+        self.store.set_created_at_by_hand(address, at);
     }
 
     async fn close(&mut self) {

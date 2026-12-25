@@ -7,6 +7,11 @@ Date: 2026-12-12
 Proposed (`projection-store`, with `app-projections`). Adds tables to the store (migration 14). Every guarantee stays
 as it is: a projection never takes part in a turn.
 
+Amended 2026-12-25 (task `L02`): the store tells two lives of an actor apart by a number that it gives each life
+(migration 18), next to the creation time. The creation time alone is the same for two lives when the clock stands still
+or steps back; then a late result of a deleted actor was stored for the one created after it, and no scan found it.
+Where the text below names the creation time, read the life.
+
 ## Context
 
 An app with a screen needs lists that no single actor holds in the right shape: one actor that becomes many rows,

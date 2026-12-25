@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 17 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 18 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -311,19 +311,23 @@ another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-n
 
 ## Upgrade to 0.41.0
 
-**Migrations 15, 16 and 17 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
+**Migrations 15 to 18 are additive**: start new nodes first, then stop old ones, and do not restart 0.40.2 nodes
 against the migrated schema. Migration 15 adds the column `outcomes.retried_by` and marks the failed and cancelled
 messages whose copy the store still holds. Migration 16 adds an index on `outcomes` for the listing of one actor's
-outcomes, and migration 17 replaces the index that a sweep uses.
+outcomes, and migration 17 replaces the index that a sweep uses. Migration 18 gives each life of an actor a number, so
+that a projection never stores the rows of a deleted actor for one created again at the same address. A 0.40.2 node can
+still store such rows until it stops. No projection is built again.
 
-On PostgreSQL the migrations lock the table `outcomes` until they are done. Sends, turn commits and reads of a message's
-status on the running nodes wait for them, and one that waits longer than the socket timeout (30 s by default) fails as
-unavailable. The time grows with the number of rows in `outcomes`, so:
+On PostgreSQL migrations 15 to 17 lock the table `outcomes` until they are done. Sends, turn commits and reads of a
+message's status on the running nodes wait for them, and one that waits longer than the socket timeout (30 s by default)
+fails as unavailable. The time grows with the number of rows in `outcomes`, so:
 
 - Start the first new node at a quiet moment.
 - With a large table, do not roll: stop every old node, start one new node, wait until it is ready, then start the
   rest. To see how large the table is, run `SELECT count(*) FROM outcomes`; with `PostgresOptions::schema` set, put the
   schema in front, as in `FROM orders.outcomes`.
+
+Migration 18 follows in a transaction of its own and locks `actors` for a moment, whatever its size.
 
 Run operator retries only through new nodes: a retry through a 0.40.2 node sets no mark, so a later
 [bulk retry with a filter](../operations.md#retry-after-an-incident) sends that message again.

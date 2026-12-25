@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::store::projection::Life;
 use crate::store::support;
 use crate::store::{
     ActorRecord, Message, MessageId, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, RunningTurn, StoreError,
@@ -85,6 +86,11 @@ pub(crate) fn actor_record(row: &SqliteRow) -> StoreResult<ActorRecord> {
         labels: labels(&col::<String>(row, "labels")?)?,
         last_turn_at: col::<Option<i64>>(row, "last_turn_at")?.map(instant),
     })
+}
+
+/// The life of an actor's row, whose columns are `life` and `created_at`.
+pub(crate) fn life(row: &SqliteRow) -> StoreResult<Life> {
+    Ok(Life { id: col(row, "life")?, created_at: instant(col(row, "created_at")?) })
 }
 
 pub(crate) fn node_id(id: String) -> StoreResult<NodeId> {

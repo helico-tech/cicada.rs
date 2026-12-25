@@ -357,6 +357,11 @@ moves: a correction is a new version.
 - `cicada-app` — The terminal UI shows the newest outcomes of an actor, and in `:outcomes`. With more than 1,000 it showed
   the oldest 1,000, without a word. A `+` after the count, as in `outcomes[1000+]`, says that there are more.
 - `cicada` — On PostgreSQL the first page of one actor's outcomes reads a page of rows, not all of that actor's.
+- `cicada` — A projection no longer stores the rows of a deleted actor for one created again at the same address. That
+  could happen when `rows` was still running and both were created at the same time by the store's clock, as when it
+  stood still or stepped back, and the wrong rows stayed until the new actor changed. Schema migration 18 gives each
+  life of an actor a number to tell them apart; it is additive, but a 0.40.2 node cannot open the migrated database. See
+  [upgrading](docs/how-to/upgrading.md#upgrade-to-0410).
 
 ## 0.40.2 — 2026-12-14
 

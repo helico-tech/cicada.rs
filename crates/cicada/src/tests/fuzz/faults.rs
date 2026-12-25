@@ -877,16 +877,23 @@ impl Backend for FaultStore {
 
     // Projections pass through: the fuzzed nodes declare none.
 
+    async fn projection_source(
+        &self,
+        address: &ActorAddress,
+    ) -> StoreResult<Option<(ActorRecord, crate::store::projection::Life)>> {
+        self.inner.projection_source(address).await
+    }
+
     async fn replace_rows(
         &self,
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: crate::time::Timestamp,
+        life: crate::store::projection::Life,
         version_of_source: i64,
         rows: Vec<crate::store::projection::ProjectionRow>,
     ) -> StoreResult<crate::store::projection::ReplaceResult> {
-        self.inner.replace_rows(name, version, source, created_at, version_of_source, rows).await
+        self.inner.replace_rows(name, version, source, life, version_of_source, rows).await
     }
 
     async fn projection_lag(

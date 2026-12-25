@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::address::ActorAddress;
 use crate::store::Backend;
+use crate::time::Timestamp;
 use async_trait::async_trait;
 
 /// One fresh, empty store under test, created per case by [`FixtureFactory::create`].
@@ -53,6 +54,10 @@ pub trait StoreFixture: Send + Sync + 'static {
     async fn remove_row(&self, _address: &ActorAddress) {
         panic!("remove_row is not supported")
     }
+
+    /// Sets the creation time of the instance `address` by hand, past the store. A new life can then have the creation
+    /// time of an earlier one on every backend, also where the clock cannot be held (PostgreSQL).
+    async fn set_created_at(&self, address: &ActorAddress, at: Timestamp);
 
     /// True when the backend stores a negative zero as a zero (PostgreSQL JSONB keeps numbers as `numeric`, which has no
     /// negative zero). Every other number of a state or a payload is read back as it was written.

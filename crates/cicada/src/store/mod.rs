@@ -41,7 +41,9 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
-use projection::{Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult};
+use projection::{
+    Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+};
 
 /// A failed store operation.
 #[derive(Debug, thiserror::Error)]
@@ -441,12 +443,15 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     // ---- projections (ADR 0102): the runner of `crate::projection` writes them, `RowsQuery` reads them ----
 
+    /// Snapshot of an instance with the life it belongs to, in one read, for the rows made from it; `None` when absent.
+    async fn projection_source(&self, address: &ActorAddress) -> StoreResult<Option<(ActorRecord, Life)>>;
+
     /// Replaces the rows of `source` in version `version` of projection `name` with `rows`, in one transaction, when
     /// they were made from a snapshot of the actor's current life not older than the last one written:
     /// [`ReplaceResult::Superseded`] when a higher version of `name` is complete, [`ReplaceResult::Gone`] when the
-    /// actor is absent, [`ReplaceResult::Stale`] when its creation time is not `created_at`, when `version_of_source`
-    /// is above its version, or below the version handled for that life; nothing is written then. Otherwise records the
-    /// version (incomplete) when it is new, records `created_at` and `version_of_source` as handled for the actor, and
+    /// actor is absent, [`ReplaceResult::Stale`] when its life is not `life`, when `version_of_source` is
+    /// above its version, or below the version handled for that life; nothing is written then. Otherwise records the
+    /// version (incomplete) when it is new, records `life` and `version_of_source` as handled for the actor, and
     /// puts `rows` in place of its earlier ones. A result of an older snapshot of the current life is written, so a
     /// busy actor's rows lag by one call, and [`Self::projection_lag`] lists it until a write catches up. On PostgreSQL
     /// the transaction first takes the name's shared advisory lock, then the exclusive one of the source's stripe (one
@@ -457,13 +462,13 @@ pub(crate) trait Backend: Send + Sync + 'static {
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult>;
 
     /// The actors of `types` that version `version` of projection `name` is behind on (no handled snapshot, or one of
-    /// another creation time or version), with their creation time and version now, in ascending address order, at
+    /// another life or version), with their version now, in ascending address order, at
     /// most `limit` per page. One read.
     async fn projection_lag(
         &self,

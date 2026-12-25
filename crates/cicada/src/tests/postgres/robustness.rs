@@ -121,17 +121,24 @@ async fn s2_a_commit_failing_half_way_applies_nothing() {
     db.cleanup().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_can_start_as_a_user_without_create_privileges_once_the_schema_is_current() {
-    let db = test_db!("r");
-    db.open().await;
-    db.close_stores().await;
+/// A user with rights on the rows and sequences the schema has now, and no others; returns its name, which is its
+/// password too.
+async fn dml_role(db: &super::common::TestDb) -> String {
     let s = &db.schema;
     let role = format!("dml_{s}");
     db.sql(&format!("CREATE ROLE \"{role}\" LOGIN PASSWORD 'dml'")).await;
     db.sql(&format!("GRANT USAGE ON SCHEMA \"{s}\" TO \"{role}\"")).await;
     db.sql(&format!("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
     db.sql(&format!("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA \"{s}\" TO \"{role}\"")).await;
+    role
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_can_start_as_a_user_without_create_privileges_once_the_schema_is_current() {
+    let db = test_db!("r");
+    db.open().await;
+    db.close_stores().await;
+    let role = dml_role(&db).await;
     let result = async {
         let url = url_as(&db.url, &role, "dml");
         let store = open_store(&url, db.config()).await?;
@@ -149,6 +156,66 @@ async fn a_node_can_start_as_a_user_without_create_privileges_once_the_schema_is
     let (enqueued, committed) = result.expect("a DML-only user can run the store");
     assert!(matches!(enqueued, EnqueueResult::Enqueued(_)));
     assert!(matches!(committed, CommitResult::Committed { .. }));
+    db.cleanup().await;
+}
+
+/// Migration 18 needs no new grant: it adds columns and no table or sequence, so a user whose rights were given at schema
+/// version 17 goes on, on a node of that version that still runs and on a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_granted_at_schema_version_17_creates_restarts_and_projects_at_18() {
+    use crate::store::projection::{ProjectionRow, ReplaceResult};
+    use crate::store::{Control, ControlEffect, CreateResult, postgres::schema};
+
+    let db = test_db!("r");
+    let s = &db.schema;
+    schema::migrate_to(&mut db.connect().await, s, 17).await.unwrap();
+    let role = dml_role(&db).await;
+    schema::migrate(&mut db.connect().await, s).await.unwrap();
+    let old = ActorAddress::parse("pgr/old").unwrap();
+    let result = async {
+        let url = url_as(&db.url, &role, "dml");
+        let store = open_store(&url, db.config()).await?;
+        store.register(crate::tests::conformance::type_def(a().type_name(), "test")).await?;
+        // The statement of a node of version 17, which does not name the new column.
+        let insert = format!(
+            "INSERT INTO \"{s}\".actors (address, type, state, created_at)
+             VALUES ('{old}', 'pgr', '{{}}', clock_timestamp())"
+        );
+        let mut c = connect(&url).await.expect("the user can connect");
+        sqlx::raw_sql(AssertSqlSafe(insert))
+            .execute(&mut c)
+            .await
+            .map_err(|e| StoreError::unavailable(e.to_string()))?;
+        let created = store.create(&a(), json!({}), None).await?;
+
+        store.enqueue(OutgoingMessage::new(a(), "T", json!(1))).await?;
+        let claim = store.claim_due(&types(), &node(), TTL, 1).await?.remove(0);
+        let before = store.projection_source(&old).await?.expect("inserted").1;
+        let mut restart = CommitRequest::new(a(), claim.epoch, claim.message.id, TurnOutcome::Done);
+        restart.controls = vec![Control { effect: ControlEffect::Delete, actor: old.clone() }];
+        restart.creates = vec![ActorCreate {
+            address: old.clone(),
+            state: json!({}),
+            child: false,
+            pinned_to: None,
+            labels: Default::default(),
+        }];
+        let committed = store.commit(restart).await?;
+        let after = store.projection_source(&old).await?.expect("restarted").1;
+        let row = || vec![ProjectionRow { key: "k".into(), ord: 1, filters: Default::default(), row: json!({}) }];
+        let late = store.replace_rows("pg.list", 1, &old, before, 0, row()).await?;
+        let current = store.replace_rows("pg.list", 1, &old, after, 0, row()).await?;
+        store.close().await;
+        Ok::<_, StoreError>((created, before.id, after.id, committed, late, current))
+    }
+    .await;
+    db.sql(&format!("DROP OWNED BY \"{role}\"")).await;
+    db.sql(&format!("DROP ROLE \"{role}\"")).await;
+    let (created, before, after, committed, late, current) = result.expect("the old grants are enough");
+    assert_eq!(created, CreateResult::Created);
+    assert!(0 < before && before < after, "{before}, {after}");
+    assert!(matches!(committed, CommitResult::Committed { .. }));
+    assert_eq!((late, current), (ReplaceResult::Stale, ReplaceResult::Replaced));
     db.cleanup().await;
 }
 

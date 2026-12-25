@@ -8,7 +8,8 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
 use crate::store::projection::{
-    self, Behind, CompleteResult, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
+    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -28,6 +29,8 @@ struct ActorRow {
     state: Value,
     version: i64,
     created_at: Timestamp,
+    /// The number of its life, which no other life gets.
+    life: i64,
     epoch: i64,
     lease_owner: Option<NodeId>,
     lease_until: Option<Timestamp>,
@@ -56,6 +59,11 @@ impl ActorRow {
         self.lease_owner = None;
         self.lease_until = None;
         self.lease_message = None;
+    }
+
+    /// Its life, for what a projection made of it.
+    fn life(&self) -> Life {
+        Life { id: self.life, created_at: self.created_at }
     }
 
     fn snapshot(&self) -> ActorRecord {
@@ -111,14 +119,14 @@ struct State {
     watches: BTreeSet<(String, ActorAddress)>,
     last_seq: i64,
     last_epoch: i64,
+    last_life: i64,
     last_now: Option<Timestamp>,
     /// The change hints of the operation running under the lock, published after it.
     changes: ChangeCollector,
     /// The recorded versions of each projection, by `(name, version)`: whether complete (ADR 0102).
     projections: BTreeMap<(String, u32), bool>,
-    /// The snapshot each projection version handled of each source, `(created_at, version)`, by `(name, version,
-    /// source)`.
-    projection_sources: BTreeMap<(String, u32, String), (Timestamp, i64)>,
+    /// The snapshot each projection version handled of each source, `(life, version)`, by `(name, version, source)`.
+    projection_sources: BTreeMap<(String, u32, String), (Life, i64)>,
     /// The rows, by `(name, version, source, key)`.
     projection_rows: BTreeMap<(String, u32, String, String), ProjectionRow>,
 }
@@ -183,6 +191,13 @@ impl InMemoryStore {
     #[cfg(test)]
     pub(crate) fn remove_row_by_hand(&self, address: &ActorAddress) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).actors.remove(address.as_str());
+    }
+
+    /// Sets the creation time of `address`, past the rules of the store, as SQL could in a database.
+    #[cfg(test)]
+    pub(crate) fn set_created_at_by_hand(&self, address: &ActorAddress, at: Timestamp) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.actors.get_mut(address.as_str()).expect("the actor exists").created_at = at;
     }
 
     /// The instances whose URIs start with `prefix`, in URI order, after `cursor` when it is given.
@@ -530,6 +545,7 @@ impl InMemoryStore {
         if let Some(row) = s.actors.get(address.as_str()) {
             return CreateResult::Exists(row.snapshot());
         }
+        s.last_life += 1;
         s.actors.insert(
             address.as_str().to_owned(),
             ActorRow {
@@ -537,6 +553,7 @@ impl InMemoryStore {
                 state,
                 version: 0,
                 created_at: now,
+                life: s.last_life,
                 epoch: 0,
                 lease_owner: None,
                 lease_until: None,
@@ -1237,12 +1254,16 @@ impl Backend for InMemoryStore {
         })
     }
 
+    async fn projection_source(&self, address: &ActorAddress) -> StoreResult<Option<(ActorRecord, Life)>> {
+        self.locked(|s, _| Ok(s.actors.get(address.as_str()).map(|r| (r.snapshot(), r.life()))))
+    }
+
     async fn replace_rows(
         &self,
         name: &str,
         version: u32,
         source: &ActorAddress,
-        created_at: Timestamp,
+        life: Life,
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
@@ -1254,15 +1275,15 @@ impl Backend for InMemoryStore {
                 return Ok(ReplaceResult::Gone);
             };
             let at = (name.to_owned(), version, source.to_string());
-            let written = s.projection_sources.get(&at).filter(|(life, _)| *life == created_at).map(|(_, v)| *v);
-            if actor.created_at != created_at
+            let written = s.projection_sources.get(&at).filter(|(written, _)| *written == life).map(|(_, v)| *v);
+            if actor.life() != life
                 || version_of_source > actor.version
                 || written.is_some_and(|v| version_of_source < v)
             {
                 return Ok(ReplaceResult::Stale);
             }
             s.projections.entry((name.to_owned(), version)).or_insert(false);
-            s.projection_sources.insert(at.clone(), (created_at, version_of_source));
+            s.projection_sources.insert(at.clone(), (life, version_of_source));
             s.projection_rows.retain(|(n, v, src, _), _| (n, *v, src) != (&at.0, at.1, &at.2));
             for row in rows {
                 s.projection_rows.insert((at.0.clone(), at.1, at.2.clone(), row.key.clone()), row);
@@ -1288,10 +1309,10 @@ impl Backend for InMemoryStore {
                 .filter(|r| r.address.as_str() > after && types.contains(r.address.type_name()))
                 .filter(|r| {
                     let at = (name.to_owned(), version, r.address.to_string());
-                    s.projection_sources.get(&at) != Some(&(r.created_at, r.version))
+                    s.projection_sources.get(&at) != Some(&(r.life(), r.version))
                 })
                 .take(limit + 1)
-                .map(|r| Behind { address: r.address.clone(), created_at: r.created_at, version: r.version })
+                .map(|r| Behind { address: r.address.clone(), version: r.version })
                 .collect();
             Ok(support::page_of(items, limit, |b| PageCursor(b.address.to_string())))
         })

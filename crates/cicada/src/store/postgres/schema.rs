@@ -1,9 +1,10 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 17.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 18.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
-//! sequences for the store-wide `seq` and epoch counters. JSON values are `jsonb`, instants `timestamptz` (microsecond
-//! precision, the store's precision). Keys and addresses use the `"C"` collation, so ordering and keyset paging are by
-//! code point, as in every other backend, and prefix ranges can use the B-tree indexes.
+//! sequences: `message_seq` for the store-wide `seq` of a message, and `epoch_seq` for the epoch of a claim and the number
+//! of an actor's life. JSON values are `jsonb`, instants `timestamptz` (microsecond precision, the store's precision).
+//! Keys and addresses use the `"C"` collation, so ordering and keyset paging are by code point, as in every other
+//! backend, and prefix ranges can use the B-tree indexes.
 //!
 //! Migrations are applied by [`migrate`] on store start: idempotent, serialised between concurrently starting nodes
 //! by a transaction-scoped advisory lock, and recorded in `cicada_schema_version`. A database written by a newer version
@@ -48,15 +49,20 @@
 //! after its socket timeout. The upgrade guide says what to do with a large table. Migration 16 is additive: it adds
 //! an index on the outcomes of an actor, which a node of version 15 never uses, and holds writes to `outcomes` while it
 //! builds. Migration 17 is additive: it replaces the index of the hidden outcomes by one without the stripped ones,
-//! which the sweep of a node of version 16 uses as well, and locks `outcomes` like migration 15. Start the new nodes
-//! before stopping the old ones.
+//! which the sweep of a node of version 16 uses as well, and locks `outcomes` like migration 15. Migration 18 is
+//! additive: it adds the number of an actor's life (ADR 0102) in a transaction of its own, and locks `actors` and
+//! `projection_sources` for a moment, as it rewrites neither. A node of version 17 that keeps running inserts actors
+//! with a number of their own, by the default of the column, but its restart of an actor in one commit keeps the number
+//! of the old life, and it tells two lives apart by the creation time only when it writes projection rows. It adds no
+//! table and no sequence, so a user without `CREATE` needs no new grant. Start the new nodes before stopping the old
+//! ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
 //! PostgreSQL's message: trying again cannot help. Every other error keeps its mapping: a lost connection, a deadlock
 //! and a missing privilege (`42501`) stay [`StoreError::Unavailable`], so a node without `CREATE` privileges that
 //! starts before the one that migrates gets through once the schema is migrated. Either way the transaction is rolled
-//! back and the schema stays at its version.
+//! back: the schema stays at its version, or at 17 when a later migration fails, and the next start goes on from there.
 
 use crate::store::StoreError;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -291,21 +297,35 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
         "CREATE INDEX outcomes_to_strip ON {s}.outcomes (visible_until)
             WHERE NOT stripped AND visible_until IS NOT NULL",
     ],
+    // 18: the life of an actor (ADR 0102). `actors.life` is a number that no other life gets, by the default of the
+    // column, so also for an actor that a node of version 17 inserts. It comes from `epoch_seq`, whose numbers only have
+    // to go up: a new sequence would need a grant that a user of rows alone does not have. `source_life` in
+    // `projection_sources` is the life a version handled. Every existing actor has 0, and so has what was handled of it,
+    // so nothing is made again. The default is set after the column was added: with it, the table would be rewritten.
+    // Additive (see the module docs).
+    &[
+        "ALTER TABLE {s}.actors ADD COLUMN life bigint NOT NULL DEFAULT 0",
+        "ALTER TABLE {s}.actors ALTER COLUMN life SET DEFAULT nextval('{s}.epoch_seq')",
+        "ALTER TABLE {s}.projection_sources ADD COLUMN source_life bigint NOT NULL DEFAULT 0",
+    ],
 ];
 
 /// The schema version this code writes.
 pub const VERSION: i32 = MIGRATIONS.len() as i32;
 
-/// Creates `schema` if needed and applies every missing migration, in one transaction on `c`. Fails with
+/// Creates `schema` if needed and applies every missing migration on `c`, those up to version 17 in one
+/// transaction and the later ones in another: 15 to 17 lock `outcomes` and 18 locks `actors`, so in one transaction they
+/// and a commit of a running node, which goes from `actors` to `outcomes`, would wait for each other. Fails with
 /// [`StoreError::Invalid`] when the database was migrated by a newer version.
 pub(crate) async fn migrate(c: &mut PgConnection, schema: &str) -> Result<(), StoreError> {
     if current_version(c, schema).await? == Some(VERSION) {
         return Ok(());
     }
+    migrate_up_to(c, schema, 17).await?;
     migrate_up_to(c, schema, VERSION).await
 }
 
-/// Applies the migrations up to `target`; [`migrate`] with every migration.
+/// Applies the missing migrations up to `target`, in one transaction.
 async fn migrate_up_to(c: &mut PgConnection, schema: &str, target: i32) -> Result<(), StoreError> {
     let s = quote(schema);
     let mut tx = c.begin().await.map_err(map_error)?;
@@ -426,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_17() {
-        assert_eq!(VERSION, 17);
+    fn the_schema_is_at_version_18() {
+        assert_eq!(VERSION, 18);
     }
 }
