@@ -168,6 +168,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   without a token or `CICADA_NO_AUTH=true`; the Docker socket is in a compose file of its own.
 - T08 is the first task that Sonnet builds, by the owner's rule of 2026-12-25. Agents that break code on purpose left ten
   `node` processes behind in their scratch copies; the loop stopped them. A mutation that hangs needs a time limit.
+- Order (2026-12-25): K05 touches everything, so `backlog.py` holds what comes after it in the file until it is done, and
+  it cannot start itself while K07 is in work. T09, T07 and T10 are taken by hand before it: they touch only TypeScript,
+  `e2e` and `examples`, and run beside K07 instead of after K05. K05 comes when nothing is in work, then X01.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
