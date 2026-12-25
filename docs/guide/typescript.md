@@ -895,6 +895,131 @@ const ship = defineFlow({
 - With `onCancel: { type: "Stop" }` in the options of a request, the actor gets that message when the run is cancelled,
   or fails, before the answer came.
 
+### Run a container
+
+`step.container` runs a container on the node and gives its end. TypeScript never talks to Docker: the ready-made job
+`cicada.container` does, so the node must host it, such as [the stock server](server.md) with its Docker socket.
+
+```ts
+import { succeeded } from "@helico-tech/cicada/flow";
+
+const scan = defineFlow({
+  type: "flows.scan",
+  input: t.object({ repo: t.string() }),
+  output: t.string(),
+  async run(step, { repo }) {
+    const end = await step.container("scan", { image: "ghcr.io/acme/scan:1", cmd: ["scan", repo], timeout: "10m" });
+    if (!succeeded(end)) throw new PermanentFailure(`the scan failed: ${end.reason}`);
+    return end.logs;
+  },
+});
+```
+
+- **Every end is a result,** also a program that exits with 1, an image that the node does not allow, and a timeout.
+  The end has `outcome` (`exited`, `failed`, `timedOut` or `stopped`), the exit `code` (`null` when there is none), a
+  `reason`, the tail of the output in `logs`, and for a failure its `kind`. `succeeded(end)` is true for an exit with 0.
+- **The run is `ContainerRun`:** `image`, and as you need them `cmd`, `entrypoint`, `env`, `workdir`, `user`,
+  `cpuMillis`, `memoryBytes` and `timeout`. It is saved in the store and shown to whoever may read actors, so **put no
+  secret in it**. A container that needs secrets, mounts or networks is a job of your own in Rust.
+- **It runs once,** also when the worker stops meanwhile: the next turn goes on watching the same container.
+- **A cancel stops it.** When the run is cancelled, or fails, while the container works, the container is stopped and
+  removed before your `onCancel` starts. You write nothing for it. A run that is deleted runs no cleanup, and leaves its
+  container to the node's orphan watch.
+- **The id is at most 93 characters.** A longer one is a permanent `StepError` of your code, as in Rust: catch it, or the
+  run fails and its cleanup runs. Nothing is saved or sent for it. The step saves the request `scan`, which makes the container's actor
+  `cicada.container/<run key>-scan-<random>` as a child of the run, and the wait `scan:wait`. The container's name is
+  the node's prefix and that key.
+
+### Take a permit or a place
+
+A run can wait its turn at a pool: `takePermit` asks a `cicada.permits` pool for one permit, and `takePlace` asks a
+`cicada.placement` pool for a place on a node with every one of your needs. The pool must exist. Each is one call that
+waits, without a deadline, for the pool's one answer:
+
+```ts
+const deploy = defineFlow({
+  type: "flows.deploy",
+  input: t.object({ app: t.string() }),
+  output: t.string(),
+  async run(step, { app }) {
+    const permit = await step.takePermit("permit", "deploys");
+    if (permit.kind !== "granted") throw new PermanentFailure(`no permit: ${permit.kind}`);
+    const place = await step.takePlace("place", "runners", ["docker", "gpu"]);
+    if (place.kind !== "granted") throw new PermanentFailure(`no place: ${place.kind}`);
+    const done = await step.run("deploy", key => call("deploys", key, { app, node: place.node }));
+    await step.release("place");
+    await step.release("permit");
+    return done.id;
+  },
+  async onCancel(cleanup) {
+    await cleanup.giveBack("place");
+    await cleanup.giveBack("permit");
+  },
+});
+```
+
+- **The answer is data.** A permit is `granted` with its `grant` number, `refused` when the queue is full, or
+  `cancelled`. A place is `granted` with the `node` to pin your work to, `refused` with a `reason`, `cancelled`, or
+  `gone` when its node was declared gone. It is never `queued`: the run waits.
+- **`release(id)` gives it back,** with the id of the take. It sends the `Release` when the answer was `granted`, and
+  nothing otherwise, so you may call it on every path.
+- **`giveBack(id)` is for `onCancel`.** It looks at the main journal alone. It does nothing when the run did not reach
+  the take or released it. It releases a grant. For a request that has no answer yet it withdraws it, waits for the
+  pool's answer, and releases a grant that crossed the withdrawal.
+- **A grant that nobody wants goes back by itself.** When the pool answers a request that the run did not make, or one
+  that it already got `cancelled` for, the run sends the `Release`.
+- **The ids are at most 92 characters.** The steps save `permit`, `permit:wait`, `permit:cancel` and `permit:release`,
+  and send each message with up to 7 attempts over 63 seconds, as the steps in Rust do.
+- **At most 32 needs,** each of 1 to 100 characters. They are sorted, and each counts once. Needs that do not fit are a
+  permanent `StepError` of your code, as a bad container id is: the run fails and its cleanup gives back what it took.
+
+### Flows in Rust and in TypeScript
+
+A flow in TypeScript can start a flow in Rust as its child, and the other way round. Both write the same state and
+messages, so a node cannot tell their runs apart. The types of the other flow are all you need:
+
+```ts
+import type { FlowInterface } from "@helico-tech/cicada/flow";
+
+const verify: FlowInterface<string, number> = { type: "delivery.verify", input: t.string(), output: t.int() };
+
+const delivery = defineFlow({
+  type: "flows.delivery",
+  input: t.object({ build: t.string() }),
+  output: t.string(),
+  async run(step, { build }) {
+    const asked = await step.requestFlow("verify", verify, `${build}-verify`, build);
+    const end = await step.wait("verified", asked);
+    if (end.type !== "FlowDone") throw new PermanentFailure(`the check ended ${end.type}`);
+    return `${build}: ${end.output} checks`;
+  },
+});
+```
+
+`delivery.verify` is a flow in Rust. The worker that hosts it must be running, and its type registered, before the
+child is created. For a flow that `cicada-ts gen` wrote, give the constant it made.
+
+The other way round, a flow in Rust names the type of the flow in TypeScript with a `Flow` that nothing hosts, and asks
+for it as for any child:
+
+```rust,ignore
+struct Verify; // runs in a TypeScript worker: `type: "delivery.verify"`, input a string, output a number
+
+impl Flow for Verify {
+    const TYPE: &'static str = "delivery.verify";
+    type Input = String;
+    type Output = u32;
+    async fn run(&self, _step: &mut Step, _build: String) -> Result<u32, HandlerError> {
+        Err(HandlerError::permanent("this flow runs in the TypeScript worker"))
+    }
+}
+
+let run = FlowRun::<Verify>::named("b1-verify");
+let request = step.request_flow::<Verify>("verify", Target::child(&run, &FlowState::new(build))).await?;
+```
+
+The input and the output must fit the schemas of the TypeScript flow, which the node checks when it creates the child.
+
 ### Cancel and clean up
 
 `cicada.send(ship.ref("7"), "Cancel")` stops a run. `onCancel` then runs, as it does after a failure, and undoes what
@@ -907,6 +1032,7 @@ the flow did. It is a flow of its own with the same steps, and its own ids. It a
 | `mainKey(id)` | The key of a step of the flow, to undo a call that may have been done |
 | `mainRequest(id, codec)`, `mainReply(request)` | A request of the flow; whether it is `open`, `closed` or `replied` |
 | `cancelFlow(id, flow, time)` | Cancels a flow that this one started, and waits for its end |
+| `giveBack(id)` | Gives back the permit or the place that a `takePermit` or `takePlace` of the flow took, as [above](#take-a-permit-or-a-place) |
 
 A step that was interrupted may have done its work and left no result. So undo by `mainKey`, and not only when
 `mainResult` has a value.
@@ -1039,7 +1165,35 @@ value of each signal against it.
   be tried again rejects with a `TurnFailed`, as with `testTurn`.
 - **No real time passes within a turn.** The clock is the one you move: `advance("30s")` after a step failed with a
   pause of 30 s runs the new try, and a sleep after it ends exactly its time later.
-- A request to an actor or to another flow stays in `sent`. Nothing answers it, so a flow that waits for a reply waits.
+- A request to an actor or to another flow stays in `sent`. [Script it too](#script-a-container-a-pool-or-another-flow)
+  to answer it; a request that you did not script waits, and `FlowNotEnded` names the step to script.
+
+#### Script a container, a pool or another flow
+
+A step that asks another actor is scripted by its id, as a step of code is: `testFlow` answers it with a `Reply` from the
+actor that was asked, as that actor would, after the turn that sent the request.
+
+```ts
+test("a deploy takes a permit and a place, and gives both back", async () => {
+  const run = testFlow(deploy, { input: { app: "shop" } });
+  run.step("permit").returns({ kind: "granted", grant: 3 });
+  run.step("place").returns({ kind: "granted", grant: 1, node: "mac-1" });
+  run.step("deploy").returns({ id: "d-1" });
+  assert.deepEqual(await run.result(), { status: "done", output: "d-1" });
+  assert.deepEqual(run.sent.map(send => send.type), ["AcquireWithReply", "AskWithReply", "Release", "Release"]);
+});
+```
+
+| The step | `returns(value)` is |
+| --- | --- |
+| `container` | The end. `{ code: 0, logs: "hello\n" }` is an exit with 0; add `outcome` for another end, such as `{ outcome: "timedOut" }` |
+| `takePermit`, `takePlace` | The answer, such as `{ kind: "granted", grant: 3 }`. The pool and the request are filled in |
+| `requestFlow` | The output of the child, which the flow gets as `FlowDone`. `fails("why")` is a child that fails with that reason |
+| `request` | The reply, as the actor would send it |
+
+A cancel works too: `run.cancel()` runs the cleanup, so `giveBack` and the stop of a container show in `sent`. Script the
+container's end after the cancel, as the node would answer it, with `run.step("scan").returns({ outcome: "stopped" })`.
+`calls(id)` has the reply that was sent. `fails(…)` on any other request is an error of the test, as a reply is data.
 
 ### Start a node in a test
 

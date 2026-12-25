@@ -8,6 +8,28 @@ import { pause } from "../pause.ts";
 import { type CreateOptions, type RetryPolicy, wireRetry } from "../send.ts";
 import { type Codec, codecsOf, copy, type Log, PermanentFailure, reasonOf } from "../worker/actor.ts";
 import { expected, fieldsOf, retryPolicy, text } from "../worker/leases.ts";
+import {
+  CONTAINER_TYPE,
+  type ContainerEnd,
+  type ContainerRun,
+  containerEnd,
+  containerKey,
+  containerState,
+  MAX_CONTAINER_ID,
+} from "./containers.ts";
+import {
+  checkedNeeds,
+  MAX_POOL_ID,
+  type PermitNotice,
+  type PlacementAnswer,
+  type Pool,
+  POOL_RETRY,
+  permitNotice,
+  placementAnswer,
+  poolOf,
+  release,
+  withdraw,
+} from "./pools.ts";
 import type { FlowState, JournalEntry, ReplyTo, StoredMessage } from "./state.ts";
 import {
   type Call,
@@ -44,6 +66,8 @@ export interface Outbox {
   type: string;
   payload: unknown;
   make?: { state: unknown; child: boolean; options: CreateOptions };
+  /** The retry policy of the message; the actor type's where absent. */
+  retry?: RetryPolicy;
 }
 
 /** A retry policy as a node reads it, with ISO-8601 durations. */
@@ -480,7 +504,7 @@ export class Play {
     if (!saved) this.room(id, kind);
     // Sent again, the request keeps the id that the reply names.
     const message = saved?.message ?? crypto.randomUUID();
-    const { to, type, payload, create, child, labels, pinnedTo, onCancel } = make(message);
+    const { to, type, payload, create, child, labels, pinnedTo, onCancel, retry } = make(message);
     const what = `${kind} \`${id}\``;
     const address = to === undefined ? refuse(`the target of ${what} has no address`) : addressOf(to);
     if (address === this.run) refuse(`${what} names the run itself, ${address}; a flow sends nothing to itself`);
@@ -503,6 +527,7 @@ export class Play {
       to,
       type,
       payload: copy(payload, "payload"),
+      ...(retry !== undefined && { retry }),
       ...(state !== undefined && {
         make: {
           state: copy(state, "the first state"),
@@ -725,6 +750,87 @@ export class Play {
     if (reply.status === "closed") return "timedOut";
     return this.wait(`${id}:wait`, "wait", [request], "all", timeout)[0]?.value ?? "timedOut";
   }
+
+  /** Asks a pool for a permit or a place: the request `id` and the wait `id:wait` for its one answer. */
+  take<T>(helper: string, id: string, to: string, type: string, body: (request: string) => object, as: Codec<T>): T {
+    helperId(helper, id, MAX_POOL_ID);
+    const request = this.send(id, "request", message => ({
+      ...{ to, type, retry: POOL_RETRY },
+      payload: { ...body(message), reply: { run: this.run, request: message } },
+    }));
+    return (this.wait(`${id}:wait`, "wait", [{ id: request, as }], "all")[0] as Selected<T>).value;
+  }
+
+  /** The permit that the `take_permit` of `id` got is given back, when it was granted. */
+  releaseTaken(id: string): void {
+    helperId("release", id, MAX_POOL_ID);
+    const misuse = (holds: string): never =>
+      refuse(`release \`${id}\` pairs with a take of a pool, but the journal holds ${holds}`);
+    const replayed = this.journal.slice(0, this.cursor);
+    const entry = replayed.find(saved => saved.id === id);
+    if (!entry) return misuse(`no \`${id}\` before this call`);
+    if (entry.kind !== "send" || !entry.reply) return misuse(`${kindOf(entry)} \`${id}\``);
+    const pool = poolOf(entry.to);
+    if (pool === undefined) return misuse(`a request \`${id}\` to ${entry.to}`);
+    const closed = replayed.find((saved): saved is Wait => {
+      return saved.kind === "wait" && saved.id === `${id}:wait` && saved.outcome !== null && saved.requests.length === 1 && saved.requests[0] === entry.message;
+    });
+    if (!closed) return misuse(`no closed \`${id}:wait\` for the request \`${id}\` before this call`);
+    const answer = closed.received.includes(entry.message) ? this.reply(entry.message)?.value : undefined;
+    if (answer === undefined) return;
+    this.#giveBack(`release \`${id}\``, pool, entry.to, `${id}:release`, answer);
+  }
+
+  /** What the cleanup gives back of the take `id` of the main code: see `Cleanup.giveBack`. */
+  giveBack(id: string): void {
+    helperId("give_back", id, MAX_POOL_ID);
+    const entry = this.mainEntry(id, "give_back");
+    if (!entry) return;
+    const pool = entry.kind === "send" && entry.reply ? poolOf(entry.to) : undefined;
+    if (entry.kind !== "send" || pool === undefined) {
+      return refuse(
+        `give_back \`${id}\` pairs with a take of a pool, but the main journal holds ${kindOf(entry)} \`${id}\`, no ` +
+          "request to a pool",
+      );
+    }
+    const released = `${id}:release`;
+    if (this.main?.some(saved => saved.id === released)) return;
+    const request = { id: entry.message, as: anything };
+    const found = this.mainReply(request);
+    if (found.status === "closed") return;
+    let answer: unknown;
+    if (found.status === "replied") answer = found.value;
+    else {
+      const stop = withdraw(pool, this.run, entry.message);
+      this.send(`${id}:cancel`, "send", () => ({ to: entry.to, ...stop, retry: POOL_RETRY }));
+      answer = (this.wait(`${id}:wait`, "wait", [request], "all")[0] as Selected<unknown>).value;
+    }
+    this.#giveBack(`give_back \`${id}\``, pool, entry.to, released, answer);
+  }
+
+  /** Sends the `Release` that `answer` calls for, as `id`; nothing for an answer without a grant. */
+  #giveBack(what: string, pool: Pool, to: string, id: string, answer: unknown): void {
+    const given = release(pool, answer);
+    if (typeof given === "string") return refuse(`${what}: ${given}`);
+    if (given) this.send(id, "send", () => ({ to, ...given, retry: POOL_RETRY }));
+  }
+
+  /** Runs a container as a child of this run and waits for its end: the request `id` and the wait `id:wait`. */
+  container(id: string, run: ContainerRun): ContainerEnd {
+    // An error of the code that called, as in Rust: the run fails and cleans up, or the code catches it. Nothing is saved.
+    if (id.length > MAX_CONTAINER_ID) {
+      const why = `the id of a container step is at most ${MAX_CONTAINER_ID} characters, was ${id.length}`;
+      throw new StepError(id, why, true);
+    }
+    const request = this.send(id, "request", message => ({
+      to: addressOf({ type: CONTAINER_TYPE, key: containerKey(nameOf(this.run), id, message) }),
+      type: "StartWithReply",
+      payload: { reply: { run: this.run, request: message } },
+      child: containerState(run),
+      onCancel: { type: "Remove" },
+    }));
+    return (this.wait(`${id}:wait`, "wait", [{ id: request, as: containerEnd }], "all")[0] as Selected<ContainerEnd>).value;
+  }
 }
 
 /** What a send names: the target, how it is made, and the message. */
@@ -737,6 +843,7 @@ interface Target {
   labels?: Record<string, string>;
   pinnedTo?: string;
   onCancel?: { type: string; payload?: unknown };
+  retry?: RetryPolicy;
 }
 
 /** A reply that ended a wait, with the place of its request. */
@@ -862,6 +969,40 @@ export class Steps implements Cleanup {
     });
   }
 
+  container(id: string, run: ContainerRun): Promise<ContainerEnd> {
+    return this.#play.one(named("container", id), () => this.#play.container(id, run));
+  }
+
+  takePermit(id: string, pool: string): Promise<PermitNotice> {
+    const to = addressOf({ type: "cicada.permits", key: pool });
+    return this.#play.one(named("take_permit", id), () =>
+      this.#play.take("take_permit", id, to, "AcquireWithReply", request => ({ request }), permitNotice),
+    );
+  }
+
+  takePlace(id: string, pool: string, needs: readonly string[]): Promise<PlacementAnswer> {
+    const to = addressOf({ type: "cicada.placement", key: pool });
+    return this.#play.one(named("take_place", id), () => {
+      helperId("take_place", id, MAX_POOL_ID);
+      let sorted: string[];
+      try {
+        sorted = checkedNeeds(needs);
+      } catch (error) {
+        // An error of the code that called, as in Rust: the run fails and cleans up, or the code catches it.
+        throw new StepError(id, reasonOf(error), true);
+      }
+      return this.#play.take("take_place", id, to, "AskWithReply", holder => ({ holder, needs: sorted }), placementAnswer);
+    });
+  }
+
+  release(id: string): Promise<void> {
+    return this.#play.one(named("release", id), () => this.#play.releaseTaken(id));
+  }
+
+  giveBack(id: string): Promise<void> {
+    return this.#play.one(named("give_back", id), () => this.#play.giveBack(id));
+  }
+
   mainKey(id: string): string {
     return this.#play.look(() => {
       this.#play.mainEntry(id, "main_key");
@@ -906,6 +1047,16 @@ export class Steps implements Cleanup {
     timeout: Duration,
   ): Promise<FlowOutcome<O> | "timedOut" | undefined> {
     return this.#play.one(named("cancelFlow", id), () => this.#play.cancelFlow(id, flow, timeout));
+  }
+}
+
+/** The name of a run: the key of its address, as it is written without the encoding. */
+function nameOf(run: string): string {
+  const key = run.slice(run.indexOf("/") + 1);
+  try {
+    return decodeURIComponent(key);
+  } catch {
+    return key;
   }
 }
 

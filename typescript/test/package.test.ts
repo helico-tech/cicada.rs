@@ -41,7 +41,7 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "wire-flows.gen",
       "wire.gen",
       ...["actor", "canonical", "index", "leases", "notifications", "source", "t", "worker"].map(name => `worker/${name}`),
-      ...["contract", "definition", "engine", "index", "play", "state", "step", "time"].map(name => `flow/${name}`),
+      ...["containers", "contract", "definition", "engine", "index", "play", "pools", "state", "step", "time"].map(name => `flow/${name}`),
     ].flatMap(name => [`dist/${name}.d.ts`, `dist/${name}.js`]),
     "package.json",
   ].sort());

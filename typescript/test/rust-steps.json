@@ -1,0 +1,12 @@
+{
+  "about": "What the Rust steps of a flow put into a message, as serde_json writes it. Made by printing the values below from a throwaway Rust test (cicada-containers 0.41.0 after A07; PermitsMsg, PlacementMsg, ContainerMsg, ContainerState::new and the retry_policy of crates/cicada-actors/src/supervisor.rs), with the run flows.x/r1 and the request id req-1. The TypeScript steps must send the same.",
+  "containerState": {"request":{"image":"alpine:3","cmd":["echo","hello"]},"goal":null,"phase":"new","target":null,"reply":null,"deadline":null,"end":null,"pending":null,"undelivered":null,"armed":null,"due":null,"errors":0,"progressSeq":0,"progressHash":null,"outputsUntil":null,"logLinesRead":0,"logBytesRead":0,"logCut":false},
+  "startWithReply": {"type":"StartWithReply","reply":{"run":"flows.x/r1","request":"req-1"}},
+  "remove": {"type":"Remove"},
+  "poolRetry": {"maxAttempts":7,"backoff":{"kind":"exponential","initial":"PT1S","factor":2.0,"max":"PT32S"}},
+  "acquireWithReply": {"type":"AcquireWithReply","request":"m1","reply":{"run":"flows.x/r1","request":"req-1"}},
+  "permitRelease": {"type":"Release","request":"m1","grant":4},
+  "permitWithdraw": {"type":"Withdraw","request":"m1","reply":{"run":"flows.x/r1","request":"req-1"}},
+  "askWithReply": {"type":"AskWithReply","holder":"m1","needs":["docker"],"reply":{"run":"flows.x/r1","request":"req-1"}},
+  "placementRelease": {"type":"Release","holder":"m1","grant":4}
+}

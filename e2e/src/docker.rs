@@ -137,10 +137,28 @@ pub mod stock {
     pub const PROJECT: &str = "cicada-rs-e2e-server";
     /// The start of the names of the containers that the server's job makes.
     pub const JOB_PREFIX: &str = "cicada-rs-e2e-server-job-";
+    /// The compose project of the class of TypeScript flows: a second stock server, on its own volume and port.
+    pub const FLOWS_PROJECT: &str = "cicada-rs-e2e-flows";
+    /// The start of the names of the containers that its server's job makes.
+    pub const FLOWS_JOB_PREFIX: &str = "cicada-rs-e2e-flows-job-";
     /// The image under a tag of the suite: a developer's `cicada-server` stays as it is.
     pub const IMAGE: &str = "cicada-rs-e2e-server:e2e";
     /// The compose file, and the one that adds the Docker socket.
     pub const FILES: [&str; 2] = ["images/server/compose.yml", "images/server/compose.docker.yml"];
+
+    /// A compose project of the stock server: its name, and the start of the names of its job's containers.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Project {
+        /// The compose project name.
+        pub name: &'static str,
+        /// The start of the names of its job's containers.
+        pub jobs: &'static str,
+    }
+
+    /// The project of the stock server class.
+    pub const SERVER: Project = Project { name: PROJECT, jobs: JOB_PREFIX };
+    /// The project of the class of TypeScript flows.
+    pub const FLOWS: Project = Project { name: FLOWS_PROJECT, jobs: FLOWS_JOB_PREFIX };
 
     /// Builds [`IMAGE`] from `images/server/Dockerfile`, with the build caches of the sample's image.
     ///
@@ -152,31 +170,58 @@ pub mod stock {
         assert!(output.ok(), "docker build of {IMAGE} failed (exit {}):\n{}", output.code, output.text);
     }
 
-    /// `docker compose <args>` on `files`, with `env` and none of the shell's own `CICADA_` variables, which the
-    /// files read. The API gets a host port that Docker picks.
-    fn command(files: &[&str], env: &[(&str, &str)], args: &[&str]) -> std::process::Command {
-        let mut command = std::process::Command::new(cli());
-        command.current_dir(root()).stdin(Stdio::null()).args(["compose", "-p", PROJECT]);
-        command.args(files.iter().flat_map(|file| ["-f", file])).args(args);
-        for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("CICADA_")) {
-            command.env_remove(name);
+    impl Project {
+        /// `docker compose <args>` on `files`, with `env` and none of the shell's own `CICADA_` variables, which the
+        /// files read. The API gets a host port that Docker picks.
+        fn command(self, files: &[&str], env: &[(&str, &str)], args: &[&str]) -> std::process::Command {
+            let mut command = std::process::Command::new(cli());
+            command.current_dir(root()).stdin(Stdio::null()).args(["compose", "-p", self.name]);
+            command.args(files.iter().flat_map(|file| ["-f", file])).args(args);
+            for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("CICADA_")) {
+                command.env_remove(name);
+            }
+            command.envs([("CICADA_IMAGE", IMAGE), ("CICADA_PORT", "0"), ("CICADA_CONTAINER_PREFIX", self.jobs)]);
+            command.envs(env.iter().copied());
+            command
         }
-        command.envs([("CICADA_IMAGE", IMAGE), ("CICADA_PORT", "0"), ("CICADA_CONTAINER_PREFIX", JOB_PREFIX)]);
-        command.envs(env.iter().copied());
-        command
+
+        /// Runs `docker compose <args>` on `files` with `env`; an error unless it exits with 0 within three minutes.
+        pub async fn compose(self, files: &[&str], env: &[(&str, &str)], args: &[&str]) -> anyhow::Result<Output> {
+            let mut command = tokio::process::Command::from(self.command(files, env, args));
+            let output = tokio::time::timeout(Duration::from_secs(180), command.kill_on_drop(true).output())
+                .await
+                .with_context(|| format!("timed out: docker compose {}", args.join(" ")))??;
+            let output = Output::of(&output);
+            if !output.ok() {
+                bail!("Failed (exit {}): docker compose {}\n{}", output.code, args.join(" "), output.text);
+            }
+            Ok(output)
+        }
+
+        /// What the server and its database logged.
+        pub fn logs_blocking(self) -> String {
+            let mut logs = self.command(&FILES, &[], &["--profile", "postgres", "logs", "--no-color", "--timestamps"]);
+            logs.output().map_or_else(|e| e.to_string(), |output| Output::of(&output).text)
+        }
+
+        /// Removes the project with its volumes and network, and the containers of the job; what is not there is no
+        /// error. The image's tag stays: see [`remove_blocking`].
+        pub fn down_blocking(self) {
+            let down = ["--profile", "postgres", "down", "-v", "--remove-orphans", "--timeout", "5"];
+            match self.command(&FILES, &[], &down).output().map(|output| Output::of(&output)) {
+                Ok(output) if output.ok() => {}
+                Ok(output) => eprintln!("E2E: compose down of {} failed: {}", self.name, output.text),
+                Err(e) => eprintln!("E2E: compose down of {} failed: {e}", self.name),
+            }
+            for container in containers(self.jobs) {
+                docker_blocking(&["rm", "-f", "-v", &container]);
+            }
+        }
     }
 
-    /// Runs `docker compose <args>` on `files` with `env`; an error unless it exits with 0 within three minutes.
+    /// `docker compose <args>` of the stock server class's project: see [`Project::compose`].
     pub async fn compose(files: &[&str], env: &[(&str, &str)], args: &[&str]) -> anyhow::Result<Output> {
-        let mut command = tokio::process::Command::from(command(files, env, args));
-        let output = tokio::time::timeout(Duration::from_secs(180), command.kill_on_drop(true).output())
-            .await
-            .with_context(|| format!("timed out: docker compose {}", args.join(" ")))??;
-        let output = Output::of(&output);
-        if !output.ok() {
-            bail!("Failed (exit {}): docker compose {}\n{}", output.code, args.join(" "), output.text);
-        }
-        Ok(output)
+        SERVER.compose(files, env, args).await
     }
 
     /// The containers whose name starts with `prefix`.
@@ -187,24 +232,16 @@ pub mod stock {
         listed.text.split_whitespace().map(str::to_owned).collect()
     }
 
-    /// What the server and its database logged.
+    /// What the stock server class's server and its database logged.
     pub fn logs_blocking() -> String {
-        let logs = command(&FILES, &[], &["--profile", "postgres", "logs", "--no-color", "--timestamps"]).output();
-        logs.map_or_else(|e| e.to_string(), |output| Output::of(&output).text)
+        SERVER.logs_blocking()
     }
 
-    /// Removes the project with its volumes and network, the containers of the job, and the tag of the image; what is
-    /// not there is no error.
+    /// Removes both projects with their volumes and networks, the containers of their jobs, and the tag of the image;
+    /// what is not there is no error.
     pub fn remove_blocking() {
-        let down = ["--profile", "postgres", "down", "-v", "--remove-orphans", "--timeout", "5"];
-        match command(&FILES, &[], &down).output().map(|output| Output::of(&output)) {
-            Ok(output) if output.ok() => {}
-            Ok(output) => eprintln!("E2E: compose down of the stock server failed: {}", output.text),
-            Err(e) => eprintln!("E2E: compose down of the stock server failed: {e}"),
-        }
-        for container in containers(JOB_PREFIX) {
-            docker_blocking(&["rm", "-f", "-v", &container]);
-        }
+        SERVER.down_blocking();
+        FLOWS.down_blocking();
         docker_blocking(&["image", "rm", IMAGE]);
     }
 }

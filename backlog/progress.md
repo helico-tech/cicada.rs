@@ -395,6 +395,9 @@ Problems seen outside the task at hand that did not become a task.
   `task/<id>`, and the loop moves `task/<id>` forward to it (T08).
 - 2026-12-25, A41. A41. A store that opens still fails on one broken answer (`connect_with`), which a host sees at its
   start; the tests of `cicada` try again there, those of other crates do not.
+- 2026-12-25, T07. T07. In the TypeScript engine a duration text that is no duration, given to `step.sleep` or as a
+  container's `timeout`, refuses the turn, so the run stays as it is instead of ending `failed`; the types catch
+  literals. `isoDuration(\"10m\")` writes `PT600S`, Rust writes `PT10M`; the node reads both.
 
 ## Log
 
@@ -623,3 +626,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, A07. A container that prints a lot no longer blocks its own end: the log is stored up to a cap, the end
   says whether it was cut, and the container is removed. Six review rounds; the last sentence of the guide was checked
   by the loop.
+- 2026-12-25, T07. A TypeScript flow runs a container (`step.container`), takes and gives back permits and places, and
+  starts Rust flows as children, as Rust flows start its; `testFlow` scripts these steps too. Built by Sonnet, two
+  rounds.

@@ -26,11 +26,11 @@ Source: ADR 0108, decisions 3 and 7. It comes after T06, C02 and S01.
 
 ## Done when
 
-- [ ] Tests with a fake node for the container step and the pool steps: the messages sent equal those the Rust
+- [x] Tests with a fake node for the container step and the pool steps: the messages sent equal those the Rust
       steps send (compare with a recorded Rust run or with the contracts).
-- [ ] The E2E class passes. Name it.
-- [ ] A cancel while the container runs leaves no container behind (in the E2E class).
-- [ ] `docs/guide/typescript.md` covers the three.
+- [x] The E2E class passes. Name it.
+- [x] A cancel while the container runs leaves no container behind (in the E2E class).
+- [x] `docs/guide/typescript.md` covers the three.
 
 ## Check
 

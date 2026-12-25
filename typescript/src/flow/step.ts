@@ -3,6 +3,8 @@ import type { ActorRef, Messages } from "../address.ts";
 import type { Duration } from "../duration.ts";
 import type { CreateOptions, PayloadAnd, RetryPolicy } from "../send.ts";
 import type { Codec, Plain } from "../worker/actor.ts";
+import type { ContainerEnd, ContainerRun } from "./containers.ts";
+import type { PermitNotice, PlacementAnswer } from "./pools.ts";
 import type { ReplyTo } from "./state.ts";
 
 /** What JSON holds as it is. It also ends {@link Saved} at a type that names itself, which would have no end. */
@@ -145,6 +147,37 @@ export interface Step {
     options?: CreateOptions & { child?: boolean; onCancel?: { type: "Cancel" } },
   ): Promise<Request<FlowOutcome<O>>>;
 
+  /**
+   * Runs a container on the node and gives its end. The ready-made job `cicada.container` does the work: a node must
+   * host it, such as the stock server, and TypeScript never talks to Docker. **Every end is a result**, also a program
+   * that exits with 1, an image that is not allowed and a timeout: branch on it, or call `succeeded(end)`.
+   *
+   * The container runs once, also when the worker stops meanwhile. When the run is cancelled or fails while it works,
+   * the container is stopped and removed before the cleanup starts. It saves the request `id`, which creates the
+   * container's actor as a child of this run, and the wait `{id}:wait`; `id` is at most 93 characters, and a longer one
+   * is a permanent {@link StepError} of the code, with nothing saved or sent.
+   */
+  container(id: string, run: ContainerRun): Promise<ContainerEnd>;
+  /**
+   * Takes a permit of the pool `pool` (the key of a `cicada.permits` actor) for this run, in one call: the request
+   * `id` and the wait `{id}:wait` for its one answer, without a deadline. The answer is data to branch on: `granted`
+   * with its grant number, `refused` when the queue is full, `cancelled` when a withdrawal ended the request. It is
+   * never `queued`: the run parks until the answer comes. Give the permit back with {@link release}, and in the cleanup
+   * with {@link Cleanup.giveBack}. `id` is at most 92 characters.
+   */
+  takePermit(id: string, pool: string): Promise<PermitNotice>;
+  /**
+   * Takes a place of the pool `pool` (the key of a `cicada.placement` actor) on a node that has every one of `needs`,
+   * as {@link takePermit} takes a permit. `granted` holds the `node` to pin the work to. At most 32 needs of 1 through
+   * 100 characters each; others are a permanent {@link StepError} of the code, with nothing saved or sent.
+   */
+  takePlace(id: string, pool: string, needs: readonly string[]): Promise<PlacementAnswer>;
+  /**
+   * Gives back what the step `id`, a `takePermit` or a `takePlace` of this journal, got: when it was `granted`, the
+   * send `{id}:release` to the pool; otherwise it saves nothing, so a flow may call it on every path.
+   */
+  release(id: string): Promise<void>;
+
   /** Waits for the reply to a request. With a `timeout` it gives `undefined` when that is over. */
   wait<T>(id: string, request: Request<T>): Promise<T>;
   wait<T>(id: string, request: Request<T>, options: Timeout): Promise<T | undefined>;
@@ -176,6 +209,13 @@ export interface Cleanup extends Step {
   /** The result of a step of the main code; undefined when it has none. */
   mainResult(id: string): unknown;
   mainResult<T>(id: string, as: Codec<T>): T | undefined;
+  /**
+   * Gives back what the `takePermit` or `takePlace` step `id` of the main code took or asked for, from the main journal
+   * alone: nothing when the main code did not reach it or released it; the `Release` of a grant; and for a request
+   * that has no answer yet a `Withdraw` under `{id}:cancel`, a wait for the answer under `{id}:wait`, and the `Release`
+   * of a grant that crossed the withdrawal.
+   */
+  giveBack(id: string): Promise<void>;
   /** A request of the main code; undefined when it was not made. */
   mainRequest<T>(id: string, as: Codec<T>): Request<T> | undefined;
   /** What became of a request of the main code. */

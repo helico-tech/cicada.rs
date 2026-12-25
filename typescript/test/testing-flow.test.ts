@@ -233,3 +233,134 @@ test("a step that fails with the policy of the flow shows in the log", async () 
   assert.equal(run.log.filter(line => /^A turn of .* failed at attempt \d and is tried again/.test(line)).length, 6);
   assert.match(run.log.join("\n"), /Error: down\n\s+at /);
 });
+
+// ---- steps that ask another actor ----
+
+const child = defineFlow({
+  type: "flows.child",
+  input: t.object({ n: t.int() }),
+  output: t.object({ doubled: t.int() }),
+  run: async (step, { n }) => ({ doubled: await step.run("double", () => n * 2) }),
+});
+
+const pipeline = defineFlow({
+  type: "flows.pipeline",
+  input: t.object({ n: t.int() }),
+  output: t.json(),
+  async run(step, { n }) {
+    const permit = await step.takePermit("permit", "builds");
+    if (permit.kind !== "granted") return { permit: permit.kind };
+    const scan = await step.container("scan", { image: "alpine:3", cmd: ["echo", "hi"] });
+    const kid = await step.wait("kid-done", await step.requestFlow("kid", child, "k1", { n }));
+    const desk = await step.wait(
+      "desk-done",
+      await step.request("ask", "desk/a", "Review", reply => ({ reply }), t.object({ ok: t.boolean() })),
+    );
+    await step.release("permit");
+    return { code: scan.code, logs: scan.logs, kid, desk };
+  },
+  async onCancel(cleanup) {
+    await cleanup.giveBack("permit");
+  },
+});
+
+test("a container, a pool, a child flow and a request are scripted like a step of code", async () => {
+  const run = testFlow(pipeline, { input: { n: 4 } });
+  run.step("permit").returns({ kind: "granted", grant: 3 });
+  run.step("scan").returns({ code: 0, logs: "hi\n" });
+  run.step("kid").returns({ doubled: 8 });
+  run.step("ask").returns({ ok: true });
+  const end = await run.result();
+  assert.deepEqual(end, {
+    status: "done",
+    output: {
+      code: 0,
+      logs: "hi\n",
+      kid: { type: "FlowDone", run: "flows.child/k1", output: { doubled: 8 } },
+      desk: { ok: true },
+    },
+  });
+  // What the run sent is there to check, as the real engine sent it.
+  assert.deepEqual(run.sent.map(({ to, type }) => [to, type]), [
+    ["cicada.permits/builds", "AcquireWithReply"],
+    [run.created[0]?.address, "StartWithReply"],
+    ["flows.child/k1", "Start"],
+    ["desk/a", "Review"],
+    ["cicada.permits/builds", "Release"],
+  ]);
+  assert.deepEqual(run.calls("scan").map(call => call.result), [{ code: 0, logs: "hi\n" }]);
+});
+
+test("a child flow that fails is scripted with fails, and a request is answered with returns only", async () => {
+  const run = testFlow(pipeline, { input: { n: 1 } });
+  run.step("permit").returns({ kind: "granted", grant: 1 });
+  run.step("scan").returns({ code: 1, logs: "boom\n" });
+  run.step("kid").fails("no room");
+  run.step("ask").returns({ ok: false });
+  const end = await run.result();
+  assert.equal(end.status, "done");
+  assert.deepEqual(end.status === "done" && (end.output as { kid: unknown }).kid, {
+    type: "FlowFailed",
+    run: "flows.child/k1",
+    reason: "no room",
+  });
+  const wrong = testFlow(pipeline, { input: { n: 1 } });
+  wrong.step("permit").returns({ kind: "granted", grant: 1 });
+  wrong.step("scan").fails("no");
+  await assert.rejects(wrong.result(), { name: "TypeError", message: /the step "scan" is a request: script its reply with returns/ });
+});
+
+test("a pool that refuses is scripted too, and the run that waits for an unscripted request says what to script", async () => {
+  const refused = testFlow(pipeline, { input: { n: 1 } });
+  refused.step("permit").returns({ kind: "refused" });
+  assert.deepEqual(await refused.result(), { status: "done", output: { permit: "refused" } });
+  const run = testFlow(pipeline, { input: { n: 1 } });
+  run.step("permit").returns({ kind: "granted", grant: 1 });
+  const waiting = await run.result().catch((error: unknown) => error);
+  assert.ok(waiting instanceof FlowNotEnded);
+  assert.match(waiting.message, /waits for the replies to .*: script run\.step\("scan"\)\.returns\(…\), or send them/);
+  assert.deepEqual(waiting.waitingFor && waiting.waitingFor.kind === "reply" && waiting.waitingFor.steps, ["scan"]);
+});
+
+test("a cancel gives the permit back and removes the container, as the cleanup of the node does", async () => {
+  const run = testFlow(pipeline, { input: { n: 1 } });
+  run.step("permit").returns({ kind: "granted", grant: 5 });
+  await run.advance();
+  run.cancel();
+  // The container never answers: the run waits for its stop.
+  await run.advance();
+  assert.equal(run.state.status, "cancelling");
+  assert.ok(run.sent.some(send => send.type === "Remove"), "the container is told to stop");
+  run.step("scan").returns({ outcome: "stopped" });
+  await run.advance();
+  assert.deepEqual(await run.result(), { status: "cancelled" });
+  assert.ok(run.sent.some(send => send.type === "Release"), "the permit is given back");
+});
+
+test("the example of the guide: a deploy takes a permit and a place, and gives both back", async () => {
+  const deploy = defineFlow({
+    type: "flows.deploy",
+    input: t.object({ app: t.string() }),
+    output: t.string(),
+    async run(step, { app }) {
+      const permit = await step.takePermit("permit", "deploys");
+      if (permit.kind !== "granted") throw new PermanentFailure(`no permit: ${permit.kind}`);
+      const place = await step.takePlace("place", "runners", ["docker", "gpu"]);
+      if (place.kind !== "granted") throw new PermanentFailure(`no place: ${place.kind}`);
+      const done = await step.run("deploy", () => ({ id: `${app}@${place.node}` }));
+      await step.release("place");
+      await step.release("permit");
+      return done.id;
+    },
+    async onCancel(cleanup) {
+      await cleanup.giveBack("place");
+      await cleanup.giveBack("permit");
+    },
+  });
+  const run = testFlow(deploy, { input: { app: "shop" } });
+  run.step("permit").returns({ kind: "granted", grant: 3 });
+  run.step("place").returns({ kind: "granted", grant: 1, node: "mac-1" });
+  run.step("deploy").returns({ id: "d-1" });
+  assert.deepEqual(await run.result(), { status: "done", output: "d-1" });
+  assert.deepEqual(run.sent.map(send => send.type), ["AcquireWithReply", "AskWithReply", "Release", "Release"]);
+});

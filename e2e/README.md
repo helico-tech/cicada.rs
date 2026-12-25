@@ -99,6 +99,16 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and
   networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack
   still comes up first).
+- `TypeScriptFlowDockerTest` runs thirteenth: flows across languages and containers. A stock server from the image of
+  `images/server/Dockerfile` with its Docker socket, under the compose project `cicada-rs-e2e-flows` and a host port that
+  Docker picks; a TypeScript worker, `e2e/typescript/worker.ts`, run by the host's `node` (Node 26 or later on the
+  `PATH`, no packages needed); and a Rust worker in the test process, both over HTTP. It runs a TypeScript flow that
+  runs `busybox:1.37.0` through `step.container` and gets its end; a TypeScript parent that awaits a Rust child; a Rust
+  parent that awaits a TypeScript child; and a TypeScript flow whose container runs `sleep 300`, which the test cancels
+  while the container works: the run ends cancelled, and no container named `cicada-rs-e2e-flows-job-*` is left. The
+  class's hook and the suite's teardown remove the project with its volumes and those containers, and the hook stops
+  `node`; the worker's output is in `target/e2e-logs/typescript-worker.log`. Run only this class with
+  `CICADA_E2E_ONLY=TypeScriptFlowDockerTest` (the stack still comes up first).
 - `StockServerDockerTest` runs last: the stock server, `cicada-server`, from the image of `images/server/Dockerfile`
   and with the two compose files next to it as they are, under the compose project `cicada-rs-e2e-server`. The API has
   the host port that Docker picks, and the image the tag `cicada-rs-e2e-server:e2e`, so a `cicada-server` of your own

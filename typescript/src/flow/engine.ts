@@ -19,6 +19,7 @@ import {
   unfit,
   whyOf,
 } from "./play.ts";
+import { isCancelled, POOL_RETRY, poolOf, release as releaseOf } from "./pools.ts";
 import type { FlowMessages, FlowState, JournalEntry, ReplyRoute, ReplyTo } from "./state.ts";
 import { type Cleanup, type FlowOutcome, type Step, StepError } from "./step.ts";
 import { ceil, formatDuration, formatInstant, MAX_DELAY, MAX_INSTANT, nanosOf, parseInstant } from "./time.ts";
@@ -149,8 +150,13 @@ export class Run {
       case "Reply": {
         const { request, value } = message.payload;
         // A run that can be retried keeps the reply to a request that the retry has still.
-        if (this.#retryRefusal() === undefined && this.#eligible(request, this.#goesBack() ?? state.journal.length)) {
-          this.#keepReply(request, value);
+        if (!this.#unwanted(request) && this.#retryRefusal() === undefined) {
+          if (this.#eligible(request, this.#goesBack() ?? state.journal.length)) this.#keepReply(request, value);
+          return;
+        }
+        // Every other run ignores it, but gives a pool's grant back that it did not know of: nobody will use it.
+        if (this.#unwanted(request) || !state.replies.some(reply => reply.request === request)) {
+          this.#returnGrant(value);
         }
       }
     }
@@ -403,6 +409,8 @@ export class Run {
 
   #accept(request: string, value: unknown): void {
     const state = this.#state;
+    // A pool's grant for a request that this run did not make, or got `cancelled` for, goes back to the pool.
+    if (this.#unwanted(request)) return this.#returnGrant(value);
     if (!this.#eligible(request, state.journal.length)) return;
     this.#keepReply(request, value);
     const wait = this.#journal.at(-1);
@@ -425,6 +433,22 @@ export class Run {
       !decidedOn(journal.slice(0, until), request) &&
       !decidedOn(cleanup, request)
     );
+  }
+
+  /** Whether the run has no use for a reply to `request`: it did not make it, or it keeps a pool's `cancelled` for it. */
+  #unwanted(request: string): boolean {
+    const target = this.#asked(request);
+    return target === undefined || this.#state.replies.some(r => r.request === request && isCancelled(target, r.value));
+  }
+
+  /** Sends the pool that answered the `Release` of the grant in `value`, which this run has no use for. */
+  #returnGrant(value: unknown): void {
+    const from = this.#lease.message.from;
+    const pool = from === null ? undefined : poolOf(from);
+    if (from === null || pool === undefined) return;
+    const release = releaseOf(pool, value);
+    if (release === undefined || typeof release === "string") return;
+    this.#turn.send(from, release.type, release.payload, { ...correlated(this.#correlation), retry: POOL_RETRY });
   }
 
   #keepReply(request: string, value: unknown): void {
@@ -571,13 +595,14 @@ export class Run {
     this.#arm();
   }
 
-  #apply(entry: JournalEntry, { to, type, payload, make }: Outbox, again: boolean): void {
+  #apply(entry: JournalEntry, { to, type, payload, make, retry }: Outbox, again: boolean): void {
     if (entry.kind !== "send") throw new Error("only a send has an outbox");
     const options = correlated(this.#correlation);
     try {
       if (make?.child) this.#turn.createChild(to, make.state as never, make.options);
       else if (make) this.#turn.create(to, make.state as never, make.options);
-      this.#turn.send(to, type, payload, again ? options : { ...options, id: entry.message });
+      const sent = again ? options : { ...options, id: entry.message };
+      this.#turn.send(to, type, payload, retry === undefined ? sent : { ...sent, retry });
       if (again) this.#turn.send(entry.to, "Retry", {}, { ...options, retry: DEFAULT_RETRY });
     } catch (error) {
       refuse(`${kindOf(entry)} \`${entry.id}\` to ${entry.to} is refused: ${whyOf(error)}`);

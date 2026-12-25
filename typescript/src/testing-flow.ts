@@ -1,5 +1,6 @@
 import { isoDuration, nanoseconds, type Duration } from "./duration.ts";
 import { defineFlow, type FlowState, type FlowType } from "./flow/index.ts";
+import type { JournalEntry } from "./flow/state.ts";
 import { type FlowDefinition, recall } from "./flow/definition.ts";
 import { pauseAfter } from "./flow/engine.ts";
 import type { Step } from "./flow/step.ts";
@@ -65,6 +66,14 @@ export class StepScript {
     return outcome.returns;
   }
 
+  /** @internal The outcome that answers a request, and a note of it. */
+  answer(key: string): Outcome {
+    const outcome = this.#outcomes[Math.min(this.calls.length, this.#outcomes.length - 1)];
+    if (!outcome) throw new Error("the script has no outcome");
+    this.calls.push("fails" in outcome ? { key, error: outcome.fails } : { key, result: outcome.returns });
+    return outcome;
+  }
+
   /** @internal Whether an outcome is scripted. */
   get scripted(): boolean {
     return this.#outcomes.length > 0;
@@ -90,7 +99,7 @@ export class UnscriptedStep extends Error {
 export type Waiting =
   | { kind: "sleep"; id: string; until: string }
   | { kind: "signal"; name: string; until: string | null }
-  | { kind: "reply"; requests: string[]; until: string | null }
+  | { kind: "reply"; requests: string[]; steps: string[]; until: string | null }
   | { kind: "retry" };
 
 /** The end of the run is asked for, but it has not ended. `waitingFor` says why. */
@@ -107,7 +116,8 @@ export class FlowNotEnded extends Error {
         : waitingFor.kind === "signal"
           ? `it waits for the signal "${waitingFor.name}": send it with run.signal()`
           : waitingFor.kind === "reply"
-            ? `it waits for the replies to ${waitingFor.requests.join(", ")}`
+            ? `it waits for the replies to ${waitingFor.requests.join(", ")}: script ` +
+              `${waitingFor.steps.map(id => `run.step("${id}").returns(…)`).join(", ")}, or send them`
             : "it waits to try a step again";
     super(`the run has not ended at ${now}: ${what}`);
     this.waitingFor = waitingFor;
@@ -131,7 +141,7 @@ export interface TestFlowOptions<I> {
 }
 
 /** A message that waits, and the instant it is due. */
-type Pending = TurnSend & { due: bigint; attempt: number; failures: number };
+type Pending = TurnSend & { due: bigint; attempt: number; failures: number; from?: string };
 
 /** What was thrown, with its trace when it has one. */
 const stackOf = (error: unknown): string => (error instanceof Error ? (error.stack ?? String(error)) : String(error));
@@ -154,6 +164,9 @@ export class TestFlow<O, S extends Record<string, unknown>> {
   #mailbox: Pending[] = [];
   #unscripted: UnscriptedStep | undefined;
   #count = 0;
+  /** The requests whose reply was scripted, and the steps that ask for the run of a flow. */
+  readonly #answered = new Set<string>();
+  readonly #flows = new Set<string>();
 
   constructor(flow: FlowType<any, any, any>, options: TestFlowOptions<unknown>) {
     const definition = recall(flow);
@@ -243,7 +256,11 @@ export class TestFlow<O, S extends Record<string, unknown>> {
       return { kind: "sleep", id: last.id, until: last.until };
     }
     if (last?.kind === "signal" && !last.outcome) return { kind: "signal", name: last.id, until: last.until };
-    if (last?.kind === "wait" && !last.outcome) return { kind: "reply", requests: last.requests, until: last.until };
+    if (last?.kind === "wait" && !last.outcome) {
+      const all = [...state.journal, ...state.cleanup];
+      const steps = last.requests.flatMap(request => all.find(e => e.kind === "send" && e.message === request)?.id ?? []);
+      return { kind: "reply", requests: last.requests, steps, until: last.until };
+    }
     return null;
   }
 
@@ -269,6 +286,12 @@ export class TestFlow<O, S extends Record<string, unknown>> {
           return (id: string, calls: readonly unknown[], options?: object) =>
             target.all(id, calls.map((_, n) => script(`${id}:${n}`)), options);
         }
+        if (name === "requestFlow") {
+          return (id: string, ...rest: unknown[]) => {
+            this.#flows.add(id);
+            return (target.requestFlow as (...args: unknown[]) => unknown)(id, ...rest);
+          };
+        }
         const value: unknown = Reflect.get(target, name, target);
         return typeof value === "function" ? value.bind(target) : value;
       },
@@ -284,6 +307,8 @@ export class TestFlow<O, S extends Record<string, unknown>> {
 
   /** The turns that are due by `limit`, in the order of their time. With `retries` a pause before a new try is no limit. */
   async #drive(until: bigint, retries: boolean): Promise<void> {
+    // A request that the test scripted since the last turn is answered now.
+    this.#answer();
     while (!this.#ended()) {
       // What is due at the time that a pause has brought is due.
       const limit = until > this.#now ? until : this.#now;
@@ -301,10 +326,10 @@ export class TestFlow<O, S extends Record<string, unknown>> {
   }
 
   async #turn(pending: Pending): Promise<void> {
-    const { id, type, payload, retry, correlationId, attempt, failures } = pending;
+    const { id, type, payload, retry, correlationId, attempt, failures, from } = pending;
     const at = formatInstant(this.#now);
     const message = {
-      ...{ id, type, payload, to: this.#address, from: null, deliverAt: at, correlationId: correlationId ?? null },
+      ...{ id, type, payload, to: this.#address, from: from ?? null, deliverAt: at, correlationId: correlationId ?? null },
       ...{ headers: {}, seq: 1, attempt, failures, lostClaims: 0, lastError: null, retry: retry ?? null },
       ...{ causedBy: null, retention: null, notification: false },
     };
@@ -346,6 +371,57 @@ export class TestFlow<O, S extends Record<string, unknown>> {
       }
     }
     this.created.push(...creates);
+    this.#answer();
+  }
+
+  /** Answers the requests that the test scripted, as the actors that were asked would: a `Reply` from the target. */
+  #answer(): void {
+    const { journal, cleanup, replies } = this.#state;
+    for (const entry of [...journal, ...cleanup]) {
+      if (entry.kind !== "send" || !entry.reply || this.#answered.has(entry.message)) continue;
+      if (replies.some(reply => reply.request === entry.message)) continue;
+      const script = this.#scripts.get(entry.id);
+      if (!script?.scripted) continue;
+      this.#answered.add(entry.message);
+      const value = this.#replyTo(entry, script.answer(entry.message));
+      const id = `test-${++this.#count}`;
+      const due = this.#now;
+      const payload = { request: entry.message, value };
+      this.#mailbox.push({ id, type: "Reply", payload, to: this.#address, deliverAt: formatInstant(due), due, attempt: 1, failures: 0, from: entry.to });
+    }
+  }
+
+  /** The reply that the scripted outcome of a request stands for. */
+  #replyTo(entry: Extract<JournalEntry, { kind: "send" }>, outcome: Outcome): unknown {
+    const flow = this.#flows.has(entry.id);
+    if ("fails" in outcome) {
+      if (!flow) {
+        throw new TypeError(
+          `the step "${entry.id}" is a request: script its reply with returns(…); fails(…) is for steps of code ` +
+            "and for a flow that fails",
+        );
+      }
+      return { type: "FlowFailed", run: entry.to, reason: outcome.fails.message };
+    }
+    const value = outcome.returns;
+    if (flow) return { type: "FlowDone", run: entry.to, output: value ?? null };
+    const [type = "", key = ""] = entry.to.split("/");
+    const given = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+    switch (type) {
+      case "cicada.permits":
+        return { pool: key, request: entry.message, ...given };
+      case "cicada.placement":
+        return { pool: key, holder: entry.message, ...given };
+      case "cicada.container": {
+        // An end that says only its code is a program that exited.
+        const outcome = given.outcome ?? "exited";
+        const code = given.code ?? (outcome === "exited" ? 0 : null);
+        const reason = outcome === "exited" ? `exited with code ${String(code)}` : String(outcome);
+        return { outcome, code, reason, logs: "", ...given };
+      }
+      default:
+        return value ?? null;
+    }
   }
 }
 

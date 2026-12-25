@@ -78,6 +78,16 @@ moves: a correction is a new version.
   and a cleanup, with the types of what each step gives. Host it with `new Worker({ flows: [signUp] })`. It has the
   state and the messages of a flow in Rust, and passes the same cases
   ([write a flow in TypeScript](docs/guide/typescript.md#write-a-flow-in-typescript)).
+- `typescript/` — A flow in TypeScript runs a container with
+  `step.container("scan", { image: "alpine:3", cmd: [...] })` and takes a permit or a place of the ready-made pools
+  with `step.takePermit`, `step.takePlace`, `step.release` and `cleanup.giveBack`. They send the messages of the steps
+  in Rust, with the same ids, so a run that one engine started goes on in the other. A cancel stops and removes the
+  container, and a grant that a pool sends a run that has no use for it goes back. A flow in TypeScript starts a flow
+  in Rust as its child and awaits it, and a flow in Rust does the same with one in TypeScript
+  ([containers, pools and the other language](docs/guide/typescript.md#run-a-container)).
+- `typescript/` — `testFlow` scripts what the steps of containers, pools, requests and child flows give:
+  `run.step("scan").returns({ code: 0, logs: "hello\n" })`
+  ([script a container, a pool or another flow](docs/guide/typescript.md#script-a-container-a-pool-or-another-flow)).
 - `typescript/` — `cicada.watch(watcher, target)` sets a watch.
 - `typescript/` — `cicada-ts gen` writes typed actor references from the contracts of a node or of a folder, so that a
   wrong message name or payload does not compile

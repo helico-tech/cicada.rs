@@ -32,6 +32,21 @@ export type {
   Timeout,
 } from "./step.ts";
 export { StepError } from "./step.ts";
+export type {
+  ContainerEnd,
+  ContainerFailure,
+  ContainerOutputs,
+  ContainerOutcome,
+  ContainerRun,
+} from "./containers.ts";
+export { succeeded } from "./containers.ts";
+export type {
+  PermitNotice,
+  PermitNoticeKind,
+  PlacementAnswer,
+  PlacementAnswerKind,
+  PlacementRefusal,
+} from "./pools.ts";
 
 /** What the code of a flow with the output `O` returns: nothing will do where `null` is one. */
 export type Returned<O> = null extends O ? Plain<O> | void : Plain<O>;

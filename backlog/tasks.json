@@ -69,7 +69,7 @@
     {"id": "T06", "status": "done", "phase": 6, "touches": ["ts"], "after": ["T05", "F09"], "title": "Flows in TypeScript: the engine", "brief": "T06-flows-in-typescript.md", "design": true},
     {"id": "T08", "status": "done", "phase": 6, "touches": ["ts"], "after": ["T02", "F02"], "title": "Flow runs from the client", "brief": "T08-flow-runs-from-the-client.md"},
     {"id": "T09", "status": "done", "phase": 6, "touches": ["ts", "scripts"], "after": ["T06", "S01"], "title": "The testing kit: a flow on scripted steps, and a dev node from a test", "brief": "T09-testing-kit.md"},
-    {"id": "T07", "status": "doing", "phase": 6, "touches": ["ts", "e2e"], "after": ["T06", "C02", "S01"], "title": "Containers, pools and the other language from a TypeScript flow", "brief": "T07-flows-across-languages-and-containers.md"},
+    {"id": "T07", "status": "done", "phase": 6, "touches": ["ts", "e2e"], "after": ["T06", "C02", "S01"], "title": "Containers, pools and the other language from a TypeScript flow", "brief": "T07-flows-across-languages-and-containers.md"},
     {"id": "L01", "status": "done", "phase": 7, "touches": ["cicada", "cicada-axum"], "after": [], "title": "A node whose type was replaced checks inputs like a node without the type", "brief": "L01-validation-after-type-replacement.md", "design": true},
     {"id": "L02", "status": "done", "phase": 7, "touches": ["cicada"], "after": [], "title": "A projection result belongs to one life of its actor", "brief": "L02-projection-life-identity.md", "design": true},
     {"id": "L03", "status": "done", "phase": 7, "touches": ["cicada-agents", "e2e"], "after": [], "title": "The agent catalog gets a `door` section", "brief": "L03-catalog-door-section.md"},
