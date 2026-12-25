@@ -153,6 +153,12 @@ Questions, blocked tasks, and what waits for a yes.
   404 never comes, so the actor starts with the type's state and the given one is lost. The fix is one branch in that
   command and a test. The branch `task/K01` (head `a141beb0`) and its worktree `agent-a42a551f36d7dc0ba` stay. The
   question: a fourth round? K07 waits for it.
+- K03, a type's default retry policy, waits for a yes before any code is written. G6 says today: the runtime re-runs a
+  handler that failed "only when the message's own retry policy asks for it". With `fn retry() -> RetryPolicy` on an
+  actor, a message without a policy of its own is tried as its type says. A type that does not use it behaves as today,
+  and a handler that returned is still never run again. The design is in the brief on the branch `task/K03`, worktree
+  `agent-a19941ec8630b5708`. The question: may G6 read "only when the message's own retry policy, or else its type's,
+  asks for it"? I recommend yes: the author of a handler knows whether it is safe to run again, and its senders do not.
 - The limit of three review rounds has now stopped A07, F07 and K01, each with its code passed or nearly so and one small
   finding left. The question: five rounds as the limit, with the rule that a round after the third looks only at the
   finding and at what its fix touched?
