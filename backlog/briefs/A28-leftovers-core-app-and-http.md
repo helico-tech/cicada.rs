@@ -74,6 +74,14 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
 67. After K02. `docs/guide/http.md`, "Wait over HTTP", the point on the send: after a send that timed out the request may
     still be on its way, so `wait_outcome` can answer `None` at once and the message can arrive later. One sentence: `None`
     does not prove that the send was lost.
+68. After K04. A message enum written by hand with `Add(i64)` or `Add(Vec<..>)` gets a schema and fails at the first
+    send ("cannot serialize tagged newtype variant"). `message_schemas` in `crates/cicada/src/schema.rs`, near `:34`,
+    could refuse it at the start of a node, with the text of the macro: such a variant leaves `format` or `items` in its
+    schema. `String` looks like an empty variant there; leave it when it needs more than a few lines.
+69. After K04. `crates/cicada-macros/src/expand.rs`, `no_key`: a second field of a reference with
+    `#[serde(skip_serializing, skip_deserializing)]` is valid by hand, and the macro refuses it, as it knows `skip` alone.
+    The refusals of `untagged`, of `state` with arguments and of an `actor_ref` without `message` have no compile-fail
+    case. (`cicada-macros` belongs to this task's area.)
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 

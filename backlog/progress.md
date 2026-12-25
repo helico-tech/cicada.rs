@@ -166,6 +166,9 @@ Questions, blocked tasks, and what waits for a yes.
 - The limit of three review rounds has now stopped A07, F07 and K01, each with its code passed or nearly so and one small
   finding left. The question: five rounds as the limit, with the rule that a round after the third looks only at the
   finding and at what its fix touched?
+- To know for the push and the release: since K04 the README and `docs/how-to/install.md` name the tag `v0.41.0`, as their
+  first example needs the macros of that version. They work once that release exists, so push `main` with the release,
+  or shortly before it.
 - To know: on 2026-12-24 the Docker VM ran out of memory (8 GB for all projects), and the loop had part in it. Three loads
   ran at once: an image build of another project (20:38 to 21:16, not the loop's), the image build of our gate
   (21:03 to 21:16), and a million rows that A24's builder loaded at about 21:10. Between 21:12 and 21:16 local time the
