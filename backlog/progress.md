@@ -659,3 +659,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-25, gate on `60e82224` (A41, K07, T09, A07, T07, T10 and K05): green, the full checks and E2E with 119 passed
   and 0 failed. `lazydocker` was still open, but its connections had dropped to about 140.
 - 2026-12-25: every task of the list is done or dropped. The last gate runs on X01.
+- 2026-12-25, last gate on `e0c82ff3` (all tasks, X01 included): green, the full checks and E2E with 119 passed and 0
+  failed. The loop stops here: nothing is left to start, nothing is blocked. The push, the release of 0.41.0 and the
+  names in these notes wait for the owner.
