@@ -86,6 +86,13 @@ are those of A19. Each is a sentence, a comment or a few lines. Line numbers are
     `integer`, so a client that writes whole floats fits the schema and gets a `400`. Take a float without a fraction. The
     changelog says that a type that uses `serde_duration` no longer decodes from a format that does not describe itself
     (bincode, postcard). Lines over 120 columns: `docs/guide/http.md:317`, ADR 0012 line 42, `time.rs:5`.
+71. After L01. `docs/architecture.md:252` says of `turn.create_raw` that a node hosting the type refuses an address or a
+    state that the type cannot read; a node whose contract was replaced no longer does. No test holds "the hashes are
+    compared, not the versions": add one with `replace_contracts()` and a contract at the same version. Lines over 120
+    columns: `runtime/system.rs:1435` and `:1716`, `runtime/results.rs:26`.
+72. After L01. `SpanLog::install` in `crates/cicada/src/tests/runtime/common.rs`, near `:460`, may miss a log line that a
+    parallel test reaches first (tracing's shortcut for a single dispatcher). L01's log test holds a second dispatcher
+    for that. Not seen to fail; do the same in `install` if it is a line or two.
 
 Add what `backlog/progress.md` names under Found since for this area, when it is of this size.
 
