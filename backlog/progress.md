@@ -145,6 +145,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - F10 design: go. A wait that got a failed run counts as a failed step, so a retry of the parent goes back to it and the
   child retries itself by the same rules; a deleted child starts again from its input. Asked for besides: a signal or a
   permit behind a dropped wait is neither lost nor taken twice, and only waits are skipped on the way back.
+- F09 starts beside K03, by the owner's rule for two tasks in `cicada`: F09 changes only `tests/fixtures.rs` there, which
+  K03 leaves alone. In the tests of `cicada-actors` K03 adds one field to a few literals.
 - Speed (the owner, 2026-12-24): watch for what makes the loop faster, and say what was found.
 - Speed, found 2026-12-24 at 20:30: the table Crates of `docs/architecture.md` has one line per crate, up to 13,556
   characters, so tasks in different crates conflict there: three rebases in one hour. A32 makes sections of it, and
