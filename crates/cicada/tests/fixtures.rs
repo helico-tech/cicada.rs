@@ -541,9 +541,9 @@ fn every_invalid_lease_input_fails_at_its_declared_stage() {
 // ---- the set of files ----
 
 /// conformance-fixtures, Requirement: Fixed fixtures are checked against the implementation (membership, format,
-/// unique names and references across the five files).
+/// unique names and references across the six files).
 #[test]
-fn the_fixtures_are_five_format_1_files_with_unique_names_and_resolving_references() {
+fn the_fixtures_are_six_format_1_files_with_unique_names_and_resolving_references() {
     let mut found = BTreeSet::new();
     for entry in std::fs::read_dir(dir()).unwrap() {
         let entry = entry.unwrap();
@@ -551,14 +551,17 @@ fn the_fixtures_are_five_format_1_files_with_unique_names_and_resolving_referenc
         found.insert(entry.file_name().into_string().unwrap());
     }
     let expected: BTreeSet<String> =
-        ["canonical.json", "contracts.json", "leases.json", "status.json", "worker.json"].map(String::from).into();
-    assert_eq!(found, expected, "fixtures/ holds exactly the five files");
+        ["canonical.json", "contracts.json", "flows.json", "leases.json", "status.json", "worker.json"]
+            .map(String::from)
+            .into();
+    assert_eq!(found, expected, "fixtures/ holds exactly the six files");
 
     let canonical = fixture("canonical.json");
     cases(&canonical, "valid");
     cases(&canonical, "invalid");
     cases(&canonical, "childKeys");
     cases(&fixture("contracts.json"), "cases");
+    cases(&fixture("flows.json"), "cases"); // crates/cicada-actors/tests/flow_cases.rs runs them
     let leases = fixture("leases.json");
     let status = fixture("status.json");
     let success = status["success"].as_object().unwrap();

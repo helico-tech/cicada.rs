@@ -1181,7 +1181,7 @@ class Release:
         """Each release archive: what it is, its packager, its file name, and its members, each with the path at the
         tag whose bytes it holds (BUILT for a built file; None for a folder, and for each SOURCE.json, which is
         checked on its own)."""
-        fixtures = ("canonical.json", "contracts.json", "leases.json", "status.json", "worker.json")
+        fixtures = ("canonical.json", "contracts.json", "flows.json", "leases.json", "status.json", "worker.json")
         return [
             ("skill", "scripts/package-skill.py", f"cicada-skill-{self.tag}.tar.gz", self.skill_members(commit)),
             ("fixtures", "scripts/package-fixtures.py", f"cicada-fixtures-{self.tag}.tar.gz", {

@@ -41,9 +41,13 @@ write no Rust at all.
    | The HTTP wire types | Generated from `docs/openapi.json`; a test fails on drift |
    | Canonical JSON, contract hashes, lease bodies, status classes | The files in `fixtures/`, read by the tests of both |
    | The behaviour of a worker (W1 to W12) | The referee runs the TypeScript worker in the gate |
-   | The flow engine | Cases in `fixtures/flows/`: state, message and scripted step results in; state and effects out. Both engines run them |
+   | The flow engine | Cases in `fixtures/flows.json`: state, message and scripted step results in; state and effects out. Both engines run them |
 
    A change to one of these forms changes both implementations in the same task.
+
+   `fixtures/flows.json` is one file, as the other fixtures are, and each of its cases is one turn: the flow is a small
+   program in data, and the whole new state is compared. It leaves out the steps of the pools, panics, and what happens
+   before the engine gets the turn. [Cases for a flow engine](../flow-cases.md) has the form.
 
 3. **The same forms on the wire and in the store.** An actor hosted in TypeScript is an ordinary actor to every node.
    A flow in TypeScript has the state and the messages of a Rust flow, so a flow of one language starts and awaits a

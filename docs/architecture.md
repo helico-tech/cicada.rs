@@ -815,6 +815,8 @@ starts or recovers a run. `FlowRun::start_child_in` starts a run as an actor's c
 
 ##### Executions
 
+[Shared cases](flow-cases.md) state what one turn of a run does, for an engine in another language.
+
 Each execution, only by the armed `Continue`, replays the journal and runs one of these:
 
 - One new step, whose result commits with the next `Continue`.

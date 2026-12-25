@@ -37,7 +37,10 @@ found different digits. Publishing fixtures must not become an unproven replacem
 - Commit fixed, reviewed expectations in `fixtures/{canonical,contracts,leases,status}.json`. Each declares
   `format: 1`. JSON inputs, contract schemas and HTTP bodies are strings in these files, so loading the outer file
   does not lose numeric spelling or large integers. Unique case names are stable references. No update switch
-  regenerates expectations from a changed implementation.
+  regenerates expectations from a changed implementation. Later files join under the same rules: `worker.json`
+  ([ADR 0089](0089-rules-for-a-worker-over-http.md)) and `flows.json`
+  ([ADR 0108](0108-a-typescript-package-in-this-repository.md)), whose cases hold JSON as it is, as no number in them
+  can lose its spelling.
 - Canonical and contract cases assert exact text/hash. Lease cases include the four operations, all tagged
   alternatives, normalized tolerant/defaulted inputs and explicit decode/conversion failures. Their exact output
   is a Rust serializer regression check, not an HTTP requirement on member order or numeric spelling. Status data

@@ -37,6 +37,7 @@ The guides assume you know Rust, serde and async functions.
 | Write actors in TypeScript | [An actor in TypeScript](guide/typescript.md#write-an-actor-in-typescript) |
 | Publish a release | [Release procedure](how-to/releasing.md) |
 | Write a worker over HTTP in another language | [Worker rules](worker-rules.md), [test a worker](how-to/test-a-worker.md) |
+| Write a flow engine in another language | [Cases for a flow engine](flow-cases.md) |
 
 ## Look something up
 
@@ -45,6 +46,7 @@ The guides assume you know Rust, serde and async functions.
 | [Architecture](architecture.md) | Current behavior, guarantees, turn and HTTP semantics |
 | [Guarantees and tests](guarantees.md) | Tests proving G1–G6 and S1–S10 |
 | [Worker rules](worker-rules.md) | Rules W1–W12 of a worker over HTTP and the referee's case for each |
+| [Flow cases](flow-cases.md) | The form of `fixtures/flows.json`, the rules of the flow engine as data |
 | [CLI](reference/cli.md) | Generated command help |
 | [Actor contracts](reference/contracts/) | Checked state and message wire formats |
 | [OpenAPI](openapi.json) | Generated HTTP schema |

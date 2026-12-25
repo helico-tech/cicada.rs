@@ -494,12 +494,13 @@ gh release download v0.40.1 --repo helico-tech/cicada.rs --pattern 'cicada-fixtu
 tar -xzf cicada-fixtures-v0.40.1.tar.gz
 ```
 
-`cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The five files declare `format: 1`:
+`cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The six files declare `format: 1`:
 
 | File | Check |
 | --- | --- |
 | [canonical.json](../../fixtures/canonical.json) | Canonical text and hashes, including parser refusals and the tested dependency baseline, and child keys (`childKeys`, [ADR 0099](../adr/0099-a-child-key-from-a-parent-and-a-name.md)) |
 | [contracts.json](../../fixtures/contracts.json) | Contract hashes after removing schema descriptions; also contracts with a version and a base version, which are part of the hash only when they are not 1 and 0 |
+| [flows.json](../../fixtures/flows.json) | The rules of the flow engine, for a second engine: one turn of a flow in each case ([how to run them](../flow-cases.md)) |
 | [leases.json](../../fixtures/leases.json) | Bodies for the four lease operations: valid, accepted-and-normalized, and refused at decode or conversion |
 | [status.json](../../fixtures/status.json) | Success statuses, error classification and type-registration exceptions |
 | [worker.json](../../fixtures/worker.json) | The rules W1–W12 of a worker over HTTP (ADR 0089) and the conformance app: the contract and hash of `conformance.probe`, what each message does, and the start-up steps |
@@ -508,11 +509,10 @@ To run the [referee](../how-to/test-a-worker.md) against a worker, implement `co
 `worker.json` describes, register the text of `app.contract` as it is and lease with `app.hash`, and optionally run
 `app.start` as start-up code; `cicada-conformance-app` is a reference worker that passes every rule.
 
-JSON inputs and bodies are strings inside the files. Parse those strings with a parser that distinguishes integers
-from floats. Match canonical text and hashes byte for byte using the
-[canonical rules](../architecture.md#http-contract). Compare lease bodies by meaning: Rust's member order and numeric
-spelling are examples. Successful decoding does not establish that a server admits a lease or applies a report's
-effects.
+JSON inputs and bodies are strings inside the files, except in `flows.json`. Parse those strings with a parser that
+distinguishes integers from floats. Match canonical text and hashes byte for byte using the [canonical
+rules](../architecture.md#http-contract). Compare lease bodies by meaning: Rust's member order and numeric spelling are
+examples. Successful decoding does not establish that a server admits a lease or applies a report's effects.
 
 The registration exceptions include `422 invalid-contract` and `409 contract-conflict` with one `GET /types/{name}`;
 a `404 no-such-type` on that follow-up is Unavailable. Case names are stable; format 1 can gain cases, while changed

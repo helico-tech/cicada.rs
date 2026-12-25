@@ -165,6 +165,10 @@ moves: a correction is a new version.
   0.41.0 refuse the new forms ([send over HTTP](docs/guide/http.md#http-api)).
 - `cicada-app` — `send --delay` takes `5s` as well as `PT5S`.
 - `fixtures/` — `status.json` has the call `readState` under `actorApi`, with the success status of reading an actor.
+- `fixtures/` — The rules of the flow engine as data, for a second engine in another language: `flows.json`, with 387
+  cases under 25 rules, a sixth file in `cicada-fixtures-vX.Y.Z.tar.gz`. Each case is one turn of a flow: its state, a
+  message and the results of its calls go in, and the new state and the effects come out. The Rust engine runs them all
+  ([cases for a flow engine](docs/flow-cases.md)).
 
 ### Changed
 

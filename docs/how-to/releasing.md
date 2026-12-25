@@ -139,7 +139,7 @@ must change, the owner must inspect actual remote state before manually removing
 `scripts/release-check.sh [--before-push] vX.Y.Z` checks the checked-out commit and requires an existing local tag to
 point there. `--before-push` omits the fetch/main-ancestry check. It is a preflight, not check or E2E evidence.
 After tagging, `python3 scripts/package-skill.py vX.Y.Z dist` reproduces the archive from tagged Git objects.
-`python3 scripts/package-fixtures.py vX.Y.Z dist` reproduces the fixture archive the same way, with the five fixed
+`python3 scripts/package-fixtures.py vX.Y.Z dist` reproduces the fixture archive the same way, with the six fixed
 files and `SOURCE.json` identifying the repository, tag, commit and version under `cicada-fixtures/`.
 `python3 scripts/package-typescript.py vX.Y.Z dist` builds the TypeScript package from the tag's `typescript/` with
 `npm ci` and `npm pack`, adds both licences and writes the archive anew, so that the same tag gives the same bytes.

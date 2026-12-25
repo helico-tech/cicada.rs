@@ -346,6 +346,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, K03. K03. ADR 0023 says that a notification ends `failed` at once "only without such a policy"; one
   whose handler returns a permanent error does so too. `examples/src/steps.rs` advises a retry policy on each send,
   where `Actor::retry` is now the first choice.
+- 2026-12-25, F09. F09. ADR 0047 says that no number in `flows.json` can lose its spelling; `2.0` and `3.0` are there,
+  which JavaScript writes back as `2` and `3`. Compared by value it does no harm.
 
 ## Log
 
@@ -544,3 +546,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   a sender's own policy still wins (ADR 0119, G6).
 - 2026-12-25, gate with E2E on `d3ec2bc3`: green in 19 minutes, beside one builder: all full checks, and E2E 110 passed,
   0 failed. It covers F07, K01, F10 and K03. The first gate on the Docker VM with 16 GB; it did not wait for memory.
+- 2026-12-25, F09. The rules of the flow engine are data: 387 cases in `fixtures/flows.json`, each one turn of a flow,
+  which Rust runs and an engine in another language can run (`docs/flow-cases.md`).
