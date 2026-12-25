@@ -237,6 +237,10 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   build cache of 244 GB went with it on the owner's word.
 - The Docker VM has 16 GB and 4 CPUs since 2026-12-25 (8 GB before), on the owner's word. The dev stack of
   another project was stopped for that restart, on the owner's word too; it was not started again.
+- `/opt/homebrew/bin` is before the folder of nix on the `PATH`. On 2026-12-25 an install by Homebrew put its own `rustc`
+  there for two minutes; the gate and a builder compiled with both and failed with E0514. The gate runs with
+  `PATH="$HOME/.cache/cicada-tmp/toolchain:$PATH"` since then, a folder of links to the compiler of nix. After an E0514:
+  `cargo clean` of the build folder that has files of both.
 - PostgreSQL in Colima is about 0.65 ms away from the host while the gate and three builders run, against 0.04 ms inside
   the container. A test that makes tens of thousands of round trips fails here on time alone; A15 has the one that does.
 
@@ -381,6 +385,9 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-25, S01. S01. After a clean stop of `cicada-server dev`, `dev.db-wal` and `dev.db-shm` stay beside `dev.db`;
   the cause is not known. The test that compares the table of `docs/guide/server.md` with the binary does not run in
   the gate's docs checks.
+- 2026-12-25. The work skill gives a Sonnet task that is blocked after round 2 to a new builder in the same worktree. The
+  harness refuses git outside a builder's own worktree, so that builder commits on `task/<id>-fix`, from the head of
+  `task/<id>`, and the loop moves `task/<id>` forward to it (T08).
 
 ## Log
 
