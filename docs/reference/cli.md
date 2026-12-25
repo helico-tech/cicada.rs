@@ -22,8 +22,10 @@ Commands:
   create       Create an actor or a watch
   delete       Delete an actor, a type registration, a projection or a watch
   send         Send a message to an actor
-  cancel       Cancel a message, messages, or a running turn
-  retry        Send failed or cancelled messages again
+  run          Start a flow run; one that exists goes on as it is, and the input is not used
+  signal       Send a flow run a signal
+  cancel       Cancel a message, messages, a running turn, or a flow run
+  retry        Send failed or cancelled messages again, or run a failed flow run again
   deliver-now  Make a pending message due now
   pause        Pause an actor's mailbox: messages queue up, no turn starts
   resume       Resume a paused actor
@@ -71,6 +73,7 @@ Usage: cicada get [OPTIONS] <COMMAND>
 Commands:
   actors       Actor addresses under a prefix
   actor        One actor
+  run          One flow run: its status, and its output or failure. `get rows cicada.flow-runs` lists runs
   children     The direct children of one actor, in address order: the actors its turns created as children
   tree         One actor and every actor under it, as a tree
   mailbox      The pending messages of one actor, in delivery order
@@ -178,6 +181,47 @@ Arguments:
           The actor, `type/key`
 
 Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get run`
+
+```text
+One flow run: its status, and its output or failure. `get rows cicada.flow-runs` lists runs
+
+Usage: cicada get run [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>
+          The run, `type/key`
+
+Options:
+      --wait[=<DURATION>]
+          Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -1485,10 +1529,142 @@ Global options:
           - yaml:  The API's view as YAML
 ```
 
+## `cicada run`
+
+```text
+Start a flow run; one that exists goes on as it is, and the input is not used.
+
+This and the other commands of flow runs need a server with the flow routes: its app calls `App::routes(cicada_actors::flow_routes)`.
+
+Usage: cicada run [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>
+          The run, `type/key`: the flow's type name and a key of your choice
+
+Options:
+      --input <INPUT>
+          The input as JSON, which must match the flow's contract
+          
+          [default: null]
+
+      --wait[=<DURATION>]
+          Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada signal`
+
+```text
+Send a flow run a signal
+
+Usage: cicada signal [OPTIONS] <COMMAND>
+
+Commands:
+  run   Send a flow run a signal, which it keeps until it waits for one of that name
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada signal run`
+
+```text
+Send a flow run a signal, which it keeps until it waits for one of that name
+
+Usage: cicada signal run [OPTIONS] <RUN> <NAME>
+
+Arguments:
+  <RUN>
+          The run, `type/key`
+
+  <NAME>
+          The name that the flow waits for
+
+Options:
+      --value <VALUE>
+          The value as JSON
+          
+          [default: null]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
 ## `cicada cancel`
 
 ```text
-Cancel a message, messages, or a running turn
+Cancel a message, messages, a running turn, or a flow run
 
 Usage: cicada cancel [OPTIONS] <COMMAND>
 
@@ -1496,6 +1672,7 @@ Commands:
   message   Cancel a pending message
   messages  Cancel messages by ids or by filter, at most 1000 per call
   turn      Ask the owning node to stop the turn running on an actor
+  run       Ask a flow run to stop: it runs its cleanup and is then cancelled. A run that has ended keeps its end
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1644,16 +1821,55 @@ Global options:
           - yaml:  The API's view as YAML
 ```
 
+## `cicada cancel run`
+
+```text
+Ask a flow run to stop: it runs its cleanup and is then cancelled. A run that has ended keeps its end
+
+Usage: cicada cancel run [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>
+          The run, `type/key`
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
 ## `cicada retry`
 
 ```text
-Send failed or cancelled messages again
+Send failed or cancelled messages again, or run a failed flow run again
 
 Usage: cicada retry [OPTIONS] <COMMAND>
 
 Commands:
   message   Send a failed or cancelled message again, as a new message
   messages  Retry messages by ids or by filter (over failed outcomes), at most 1000 per call
+  run       Run a failed flow run again from where it failed
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1741,6 +1957,47 @@ Options:
 
       --type <MESSAGE_TYPE>
           Messages of this type, under `--prefix`
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada retry run`
+
+```text
+Run a failed flow run again from where it failed
+
+Usage: cicada retry run [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>
+          The run, `type/key`
+
+Options:
+      --wait[=<DURATION>]
+          Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
 
   -h, --help
           Print help (see a summary with '-h')

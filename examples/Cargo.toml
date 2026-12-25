@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 cicada.workspace = true
-cicada-actors.workspace = true
+cicada-actors = { workspace = true, features = ["http"] }
 # Example 15 runs a worker over HTTP.
 cicada-client.workspace = true
 reqwest.workspace = true

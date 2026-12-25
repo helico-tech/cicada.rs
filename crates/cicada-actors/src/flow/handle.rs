@@ -5,14 +5,16 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use cicada::api::flows::{FlowRunStatus, FlowRunView};
 use cicada::runtime::wait::{self, Wait};
 use cicada::runtime::{ActorApiError, ActorCalls};
 use cicada::store::MessageId;
 use cicada::time::Timestamp;
 use cicada::{ActorAddress, ActorRef};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
-use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, outcome};
+use super::{Flow, FlowMsg, FlowOutcome, FlowRun, FlowState, FlowStatus, not_failed, outcome};
 
 /// Which failure of which run one is: how often the run had been retried, and when it ended.
 type Failure = (u32, Option<Timestamp>);
@@ -26,8 +28,11 @@ type Failure = (u32, Option<Timestamp>);
 /// itself.
 ///
 /// A run that does not exist, also one that was deleted or removed itself after its [`Flow::keep`], is
-/// [`ActorApiError::NoSuchInstance`]. Over HTTP, [`Self::status`], [`Self::result`] and [`Self::retry`] read the actor,
-/// which a token of the scope `worker` may not: that is [`ActorApiError::Fatal`] with the server's `403`.
+/// [`ActorApiError::NoSuchInstance`].
+///
+/// Over HTTP, [`Self::status`], [`Self::result`] and [`Self::retry`] read the run through the flow routes
+/// (`flow_routes`, ADR 0122), which take a token of the scope `worker`. From a server without them they read the actor,
+/// which needs the scope `operator`: a `worker` token is then [`ActorApiError::Fatal`] with the server's `403`.
 ///
 /// ```
 /// # use cicada::prelude::*;
@@ -83,7 +88,7 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
 
     /// The run's status now.
     pub async fn status(&self) -> Result<FlowStatus, ActorApiError> {
-        Ok(self.state(&self.address()?).await?.status)
+        Ok(self.read(&self.address()?).await?.status)
     }
 
     /// Waits for the run's end and returns how it ended: done with its output, cancelled, or failed with its reason. At
@@ -109,13 +114,13 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
         Wait::new(timeout)
             .poll(
                 awaited,
-                || self.state(&run),
-                |state| {
-                    if state.status == FlowStatus::Failed && self.is_retried(&state) {
+                || self.read(&run),
+                |seen| {
+                    if seen.status == FlowStatus::Failed && self.is_retried(&seen) {
                         return ControlFlow::Continue("it is failed, and has not handled its retry yet".to_owned());
                     }
-                    let saw = format!("it is {}", state.status.name());
-                    let outcome = outcome(state.status, &run, state.output, state.failure.as_deref());
+                    let saw = format!("it is {}", seen.status.name());
+                    let outcome = outcome(seen.status, &run, seen.output, seen.failure.as_deref());
                     outcome.map_or(ControlFlow::Continue(saw), ControlFlow::Break)
                 },
             )
@@ -181,12 +186,12 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// ```
     pub async fn retry(&self) -> Result<(), ActorApiError> {
         let run = self.address()?;
-        let state = self.state(&run).await?;
-        if let Some(refusal) = state.retry_refusal(&run) {
+        let seen = self.read(&run).await?;
+        if let Some(refusal) = seen.retry_refusal {
             return Err(ActorApiError::Invalid(refusal));
         }
         self.api.send(&self.run, FlowMsg::Retry).await?;
-        *self.retried.lock().unwrap() = Some((state.retries, state.ended_at));
+        *self.retried.lock().unwrap() = Some((seen.retries, seen.ended_at));
         Ok(())
     }
 
@@ -207,17 +212,68 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
         Ok(self.api.send(&self.run, signal).await?.id)
     }
 
-    /// Whether the end of `state` is the one that this handle, or a clone of it, sent a retry for.
-    fn is_retried(&self, state: &FlowState<F::Input, F::Output>) -> bool {
-        *self.retried.lock().unwrap() == Some((state.retries, state.ended_at))
+    /// Whether the end that was `seen` is the one that this handle, or a clone of it, sent a retry for.
+    fn is_retried(&self, seen: &Seen<F::Output>) -> bool {
+        *self.retried.lock().unwrap() == Some((seen.retries, seen.ended_at))
     }
 
     fn address(&self) -> Result<ActorAddress, ActorApiError> {
         self.run.address().map_err(|e| ActorApiError::Invalid(e.to_string()))
     }
 
-    async fn state(&self, address: &ActorAddress) -> Result<FlowState<F::Input, F::Output>, ActorApiError> {
-        wait::read_state(self.api, address).await
+    /// Reads the run at `address`, through the flow routes when `api` has them, else from the state of its actor.
+    async fn read(&self, address: &ActorAddress) -> Result<Seen<F::Output>, ActorApiError> {
+        match self.api.flow_run(address).await? {
+            Some(view) => Seen::of(view),
+            None => {
+                let state: FlowState<F::Input, F::Output> = wait::read_state(self.api, address).await?;
+                Ok(Seen {
+                    retry_refusal: state.retry_refusal(address),
+                    status: state.status,
+                    output: state.output,
+                    failure: state.failure,
+                    retries: state.retries,
+                    ended_at: state.ended_at,
+                })
+            }
+        }
+    }
+}
+
+/// What one read of a run says.
+struct Seen<O> {
+    status: FlowStatus,
+    output: Option<O>,
+    failure: Option<String>,
+    retries: u32,
+    ended_at: Option<Timestamp>,
+    /// Why a retry is refused; `None` when it is not.
+    retry_refusal: Option<String>,
+}
+
+impl<O: DeserializeOwned> Seen<O> {
+    /// The run of `view`, with its output decoded.
+    fn of(view: FlowRunView) -> Result<Self, ActorApiError> {
+        let run = &view.run;
+        let unreadable = |why: String| ActorApiError::Fatal(format!("The run {run} cannot be read: {why}"));
+        let status = match view.status {
+            FlowRunStatus::Running => FlowStatus::Running,
+            FlowRunStatus::Cancelling => FlowStatus::Cancelling,
+            FlowRunStatus::Done => FlowStatus::Done,
+            FlowRunStatus::Cancelled => FlowStatus::Cancelled,
+            FlowRunStatus::Failed => FlowStatus::Failed,
+            other => return Err(unreadable(format!("the status {other:?} is not known here"))),
+        };
+        let output = match status {
+            FlowStatus::Done => {
+                let output = O::deserialize(view.output.unwrap_or_default());
+                Some(output.map_err(|e| unreadable(format!("its output does not decode: {e}")))?)
+            }
+            _ => None,
+        };
+        let retry_refusal = view.not_retryable.or_else(|| not_failed(status, run));
+        let (retries, ended_at) = (view.retries, view.ended_at);
+        Ok(Self { status, output, failure: view.failure, retries, ended_at, retry_refusal })
     }
 }
 

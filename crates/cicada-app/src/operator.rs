@@ -12,9 +12,12 @@ use cicada::{ActorFilter, CreateOptions, OutcomesQuery, SendOptions};
 use cicada_client::{ActorClient, CancelOutcome, ClientError, RowsQuery};
 use serde_json::json;
 
+mod flow_runs;
+
 use crate::Env;
 use crate::cli::{
-    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Get, Page, Retry, Selection, SendArgs, WatchArgs,
+    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Get, Page, Retry, Selection, SendArgs, Signal,
+    WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
 use crate::output::{self, Format, list, one, structured};
@@ -158,6 +161,12 @@ async fn run_on(
             }
         },
         Command::Send(args) => send_command(&client, args, format, out).await,
+        Command::Run { run, input, wait } => flow_runs::start(&client, &run, input, wait, format, out).await,
+        Command::Signal(Signal::Run { run, name, value }) => {
+            flow_runs::signal(&client, &run, &name, value, format, out).await
+        }
+        Command::Cancel(Cancel::Run { run }) => flow_runs::cancel(&client, &run, format, out).await,
+        Command::Retry(Retry::Run { run, wait }) => flow_runs::retry(&client, &run, wait, format, out).await,
         Command::Cancel(Cancel::Message { id }) => match client.cancel(&id).await? {
             CancelOutcome::Cancelled => say(out, &format!("message {id} cancelled")),
             CancelOutcome::Running => bail!("message {id} is running; stop its turn with `{name} cancel turn`"),
@@ -363,6 +372,7 @@ async fn get_command(
             list(out, format, &items.await?)
         }
         Get::Actor { actor } => one(out, format, &found(client.get_actor(&actor).await?, || format!("actor {actor}"))?),
+        Get::Run { run, wait } => flow_runs::get(client, &run, wait, format, out).await,
         Get::Children { actor, page } => {
             let actor = &actor;
             let items = pages(page, |c| async move {

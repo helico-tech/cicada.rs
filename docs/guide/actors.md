@@ -1441,9 +1441,25 @@ match run.result(Duration::from_secs(30)).await {
   asked again until the time runs out, and the text then holds the last error.
 - **A run that is gone.** A run that was never started, was deleted or [removed itself](#removing-ended-runs) is
   `NoSuchInstance`, at once.
-- **Tokens.** Over HTTP `status`, `result` and `retry` read the actor, which needs an [`operator`
-  token](app.md#authentication). With a `worker` token they are `Fatal` with the server's `403`; `start`,
+- **Tokens.** Over HTTP a [`worker` token](app.md#authentication) is enough when the server has the [routes of flow
+  runs](http.md#flow-runs-over-http), which the handle then reads. Without them `status`, `result` and `retry` read the
+  actor, which needs an `operator` token: with a `worker` token they are `Fatal` with the server's `403`, while `start`,
   `signal` and `cancel` work.
+
+**From the command line.** With the same routes on the server, an operator starts a run and waits for its output:
+
+```sh
+myapp run onboarding/user-42 --input '"ann@example.test"' --wait=5m
+```
+
+```text
+run onboarding/user-42 started
+"workspace-7"
+```
+
+`--wait` is 30 seconds without a time. A run that fails, is cancelled or has not ended in time makes the command exit
+with 1. The [other commands](app.md#flow-runs-on-the-command-line) read, signal, cancel and retry a run. A caller in
+another language uses [the routes](http.md#flow-runs-over-http) themselves.
 
 **Test a flow.** In a `#[tokio::test(start_paused = true)]`, drive the turns before you ask for the result, as
 [`TestActors`](core.md#testing-with-testactors) runs none by itself:

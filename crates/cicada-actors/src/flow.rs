@@ -44,8 +44,12 @@ use crate::{EncodeError, ReplyRoute, StoredMessage};
 
 mod handle;
 mod pools;
+#[cfg(feature = "http")]
+mod routes;
 
 pub use handle::FlowHandle;
+#[cfg(feature = "http")]
+pub use routes::{flow_openapi_document, flow_routes};
 
 /// The most entries a journal may hold.
 const MAX_ENTRIES: usize = 1_000;
@@ -769,6 +773,12 @@ impl FlowStatus {
             FlowStatus::Failed => "failed",
         }
     }
+
+    /// Whether the run has ended.
+    #[cfg(feature = "http")]
+    fn is_ended(self) -> bool {
+        matches!(self, FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed)
+    }
 }
 
 /// How a send entry created its target before its message: as an independent actor or as a child of the run.
@@ -1377,8 +1387,8 @@ impl<I, O> FlowState<I, O> {
     /// waits was saved after its `failed_step`, nor anything by its cleanup, and the run has room for the signals that
     /// those waits took. So a retry drops only failed steps and waits.
     fn retry_refusal(&self, run: &ActorAddress) -> Option<String> {
-        if self.status != FlowStatus::Failed {
-            return Some(format!("{run} is {}; only a failed run can be retried", self.status.name()));
+        if let Some(refusal) = not_failed(self.status, run) {
+            return Some(refusal);
         }
         // Before 0.41.0 only the reason tells, and one that starts so may be the main code's own.
         let cancelled = !self.main_failed && self.failure.as_deref().is_none_or(|why| why.starts_with(CLEANUP_REASON));
@@ -1526,6 +1536,11 @@ impl<I, O> FlowState<I, O> {
             _ => Ok(()),
         }
     }
+}
+
+/// Why the run at `run` cannot be retried when its `status` already says so: it has not failed.
+fn not_failed(status: FlowStatus, run: &ActorAddress) -> Option<String> {
+    (status != FlowStatus::Failed).then(|| format!("{run} is {}; only a failed run can be retried", status.name()))
 }
 
 /// Whether a retry may drop `entry` with a failed one before it: another failed step, or a wait that ended, which did

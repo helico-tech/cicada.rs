@@ -13,25 +13,31 @@ use crate::PROBLEM_JSON;
 
 /// A problem response, returned by handlers and rendered with the request's URI as `instance`.
 #[derive(Debug)]
-pub(crate) struct ApiProblem {
+pub struct ApiProblem {
+    /// The HTTP status.
     pub status: StatusCode,
+    /// The URI of the kind of problem.
     pub problem_type: &'static str,
+    /// Its summary.
     pub title: &'static str,
+    /// What happened here.
     pub detail: String,
     /// The `Allow` header of a `405`.
     pub allow: Option<&'static str>,
 }
 
 impl ApiProblem {
+    /// A problem of these fields.
     pub fn new(status: StatusCode, problem_type: &'static str, title: &'static str, detail: impl Into<String>) -> Self {
         Self { status, problem_type, title, detail: detail.into(), allow: None }
     }
 
+    /// A `400`.
     pub fn bad_request(detail: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, problem_types::BAD_REQUEST, "Bad request", detail)
     }
 
-    pub fn too_large(limit: usize) -> Self {
+    pub(crate) fn too_large(limit: usize) -> Self {
         Self::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             problem_types::REQUEST_TOO_LARGE,
@@ -40,7 +46,7 @@ impl ApiProblem {
         )
     }
 
-    pub fn internal() -> Self {
+    pub(crate) fn internal() -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             problem_types::INTERNAL_ERROR,
@@ -49,6 +55,7 @@ impl ApiProblem {
         )
     }
 
+    /// The response, with `instance` as the request's URI.
     pub fn render(self, instance: &str) -> Response {
         let problem = Problem {
             problem_type: self.problem_type.to_owned(),
@@ -67,8 +74,10 @@ impl ApiProblem {
 
 /// Why a handler failed: a problem it chose, or a failed operation of the node.
 #[derive(Debug)]
-pub(crate) enum ApiError {
+pub enum ApiError {
+    /// A problem the handler chose.
     Problem(ApiProblem),
+    /// A failed operation of the node.
     Op(OpError),
 }
 
@@ -123,7 +132,7 @@ pub(crate) fn panicked(instance: &str, panic: Box<dyn Any + Send>) -> Response {
 }
 
 /// A JSON response.
-pub(crate) fn json<T: Serialize>(status: StatusCode, value: &T) -> Response {
+pub fn json<T: Serialize>(status: StatusCode, value: &T) -> Response {
     body(status, "application/json", value)
 }
 

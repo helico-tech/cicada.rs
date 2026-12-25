@@ -88,6 +88,7 @@ fn main() -> std::process::ExitCode {
 | `myapp serve --store actors.db --types none` | Serve the API without running actors |
 | `myapp worker --store actors.db --types reports` | Run selected actors; serve no HTTP |
 | `myapp worker --server https://actors.internal` | Run through the HTTP API, with no database access |
+| `myapp run flows.onboarding/user-42 --input JSON --wait` | [Start a flow run](#flow-runs-on-the-command-line) and wait for its output |
 | `myapp get actors` | Run an operator command against the node on this machine |
 | `myapp get actors --server https://actors.internal` | Run an operator command against another server |
 
@@ -173,7 +174,7 @@ projection, the price of having no lease (ADR 0102). Example:
 ### Commands of the host
 
 A host adds commands of its own with `App::command(name, about, run)`, also in a binary without types: a
-`run` that starts a run and follows it, for example. A `clap::Args` type parses the command's arguments; `run` is async
+`launch` that starts a run of a task file and follows it, for example. A `clap::Args` type parses the command's arguments; `run` is async
 and gets them and a `CommandContext`, which finds the server, token and headers as the operator commands do:
 
 ```rust,no_run
@@ -181,14 +182,14 @@ use std::time::Duration;
 
 /// Starts a run of a task file and follows it.
 #[derive(clap::Args)]
-struct RunArgs {
+struct LaunchArgs {
     /// The task file.
     file: std::path::PathBuf,
 }
 
 fn main() -> std::process::ExitCode {
     cicada_app::App::new()
-        .command("run", "Run a task file", |args: RunArgs, ctx| async move {
+        .command("launch", "Run a task file", |args: LaunchArgs, ctx| async move {
             let client = ctx.default_server("http://127.0.0.1:8080").client(Duration::from_secs(30))?;
             anyhow::ensure!(client.health().await?, "the node is not healthy");
             println!("running {}", args.file.display());
@@ -210,7 +211,7 @@ fn main() -> std::process::ExitCode {
   is handled as any other task error. A code of 0 is allowed; callers read 2 as a usage error.
 - **Help.** `myapp --help` lists the host's commands after the built-in ones and before `help`, in the order of the
   calls, with the host's `about`. The host's `name` and `about` win over the type's `#[command(name, about)]`; a long
-  help from the type's doc comment stays the long help of `myapp run --help`, which also shows the type's arguments
+  help from the type's doc comment stays the long help of `myapp launch --help`, which also shows the type's arguments
   and `--context`, `--server` and `--token`.
 - **Server and token.** The command takes `--context`, `--server` and `--token` before or after its name (the one after
   it wins) and refuses `-o`. `ctx.server()` and `ctx.client(timeout)` resolve them as in [server and
@@ -347,7 +348,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | Scope | Routes |
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
-| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches` |
+| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada_actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
 | `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route |
 
 - **What a worker token can do.** Workers have trusted write authority
@@ -356,6 +357,8 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   included, so on a server that hosts the container actor it starts containers. A send alone creates an actor too, when
   its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin
   and read routes (delete, cancel, purge, the listings, `/changes`), not off the data.
+  The five routes of flow runs give it nothing new: with the routes above it can already create a run, send it any
+  message and lease its turns with their state. `GET /actors/{type}/{key}` stays with `operator`.
 - **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
   (`urn:cicada:problem:unauthorized`); a worker token on another route is `403` (`urn:cicada:problem:forbidden`).
   Neither answer nor any log line holds the token.
@@ -368,6 +371,10 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   `serve` with exit code 2. Move the lines into the host's config, or read the file in the host as above.
 - **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
   old hash and restart again.
+- **With `App::routes`.** `App::routes(|system| router)` merges routes of your own next to the API, behind the check:
+  each needs an `operator` token. Only the [routes of flow runs](http.md#flow-runs-over-http), which are added the same
+  way, take a `worker` token too. On a node without auth the check for [web
+  pages](#web-pages-and-a-node-without-auth) covers them.
 - **With `App::http`.** The check wraps the API router before the host's functions fold over it: a host's layers wrap
   outside and run first, and routes the host merges are not checked. `/ready` is public outside both; a host route named
   `/ready` cannot replace it. For your own layer, apply it after merging the routes it must protect; see [HTTP
@@ -635,6 +642,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | --- | --- |
 | Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
+| [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR` |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
@@ -739,6 +747,31 @@ A usage error hides URL passwords: `postgres://u:pw@h/db` prints as `postgres://
 with a raw `'` and each address in a list. This covers only `scheme://user:password@host` in usage errors;
 other output and libpq-style settings are not scrubbed. Percent-encode `/`, `?`, `#`, `"`, `` ` `` and spaces
 in passwords, as URLs require.
+
+### Flow runs on the command line
+
+Five commands start and steer the [flow](actors.md#flows) runs of a server, by `TYPE/KEY`: the flow's type name and a
+key of your choice. The server must have the [routes of flow runs](http.md#flow-runs-over-http); one without them gives
+an error that names the line to add.
+
+```sh
+myapp run flows.onboarding/user-42 --input '{"email":"a@example.com"}'
+myapp get run flows.onboarding/user-42
+myapp signal run flows.onboarding/user-42 approval --value '{"ok":true}'
+myapp get run flows.onboarding/user-42 --wait=5m
+myapp cancel run flows.onboarding/user-42
+myapp retry run flows.onboarding/user-42 --wait
+```
+
+- **`--input` and `--value`** are JSON, and `null` when you leave them out. A text needs its quotes: `--input '"ann"'`.
+- **A run that exists** goes on with its first input: `run` says so, does not use the new one, and exits 0.
+- **`--wait[=DURATION]`** on `run`, `get run` and `retry run` waits for the end, for at most 30 s unless you give a time,
+  and prints the output of the run as JSON. It exits 1 when the run fails (`error: run ADDR failed: …`), was cancelled,
+  or has not ended in time; the run then goes on. After a retry it waits for the new end.
+- **`-o json`** prints one object at the end: with `--wait`, and for `get run`, the run as [the
+  route](http.md#flow-runs-over-http) gives it.
+- **A list of runs** is the projection `cicada.flow-runs`: `myapp get rows cicada.flow-runs --filter status=failed`
+  ([list the runs](actors.md#list-the-runs)).
 
 ### Projections on the command line
 

@@ -166,11 +166,15 @@ pub(crate) struct HostTask {
     pub run: TaskFn,
 }
 
+/// A function of `App::routes`.
+pub(crate) type RoutesFn = Box<dyn FnOnce(ActorSystem) -> Router + Send>;
+
 /// What the host gave `App` for a node.
 pub(crate) struct Parts {
     pub types: Vec<HostedType>,
     pub projections: Vec<HostedProjection>,
     pub observers: Vec<Arc<dyn TurnObserver>>,
+    pub routes: Vec<RoutesFn>,
     pub http: Vec<HttpFn>,
     pub on_start: Vec<OnStartFn>,
     pub tasks: Vec<HostTask>,
@@ -452,7 +456,7 @@ pub(crate) async fn serve(
     let context = HttpContext { listen: address, token_check: tokens.is_some(), dev: is_dev, allowed_hosts };
     let system = build(parts.types, parts.projections, parts.observers, &settings, &store, is_dev);
     // A route of the host that clashes with one of the API makes axum panic here, before the node started.
-    let routes = || routes(parts.http, &system, config, tokens, open, &context);
+    let routes = || routes(parts.routes, parts.http, &system, config, tokens, open, &context);
     let routes = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
         Ok(routes) => routes,
         Err(panic) => {
@@ -786,10 +790,12 @@ fn build(
     }
 }
 
-/// The routes of `serve`, from the inside out: the API of `config`; the token check, when there are `tokens`; the host's
-/// functions, in order, with `context`; the check for web pages, when the node is `open`, without auth. `App` answers
-/// `/ready` outside all of it: no layer of the host covers it, and a route `/ready` of the host is never reached.
+/// The routes of `serve`, from the inside out: the API of `config` with the host's `merged` routes; the token check on
+/// both, when there are `tokens`; the host's functions, in order, with `context`; the check for web pages, when the
+/// node is `open`, without auth. `App` answers `/ready` outside all of it: no layer of the host covers it, and a route
+/// `/ready` of the host is never reached.
 fn routes(
+    merged: Vec<RoutesFn>,
     http: Vec<HttpFn>,
     system: &ActorSystem,
     config: ApiConfig,
@@ -798,9 +804,10 @@ fn routes(
     context: &HttpContext,
 ) -> Router {
     let api = actor_api_with(system.clone(), config);
-    let api = match tokens {
-        Some(tokens) => tokens::guard(api, tokens),
-        None => api,
+    let merged = merged.into_iter().fold(Router::new(), |router, f| router.merge(f(system.clone())));
+    let api = match tokens.map(Arc::new) {
+        Some(tokens) => tokens::guard(api, &tokens).merge(tokens::guard_merged(merged, &tokens)),
+        None => api.merge(merged),
     };
     let api = http.into_iter().fold(api, |router, f| f(router, system, context));
     let api = if open { web_check::guard(api, context.allowed_hosts.clone()) } else { api };

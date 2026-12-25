@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+pub use cicada::api::flows::FlowRunStatus;
 use cicada::prelude::*;
 use cicada::projection::{Projection, Rows, SourceActor};
 use cicada::time::Timestamp;
@@ -167,23 +168,6 @@ pub struct FlowRunRow {
     /// The run's labels.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
-}
-
-/// The status of a run in a [`FlowRunRow`], as [`FlowStatus`] names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub enum FlowRunStatus {
-    /// Its main code runs.
-    Running,
-    /// Its cleanup runs, after a `Cancel` or a failure of its main code.
-    Cancelling,
-    /// It returned its output.
-    Done,
-    /// It was cancelled and its cleanup succeeded.
-    Cancelled,
-    /// It failed for good; its `failure` says why.
-    Failed,
 }
 
 impl From<FlowStatus> for FlowRunStatus {

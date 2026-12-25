@@ -124,6 +124,8 @@ mod request;
 mod routes;
 mod schema_check;
 mod scopes;
+#[doc(hidden)]
+pub mod support;
 
 use std::sync::Arc;
 
@@ -134,7 +136,7 @@ use cicada::ActorSystem;
 use routes::Access;
 pub use routes::openapi_document;
 pub use schema_check::{assert_message_sample, assert_state_sample};
-pub use scopes::{OPEN_ROUTES, Scope, WORKER_ROUTES, route_scope};
+pub use scopes::{FLOW_ROUTES, OPEN_ROUTES, Scope, WORKER_ROUTES, route_scope};
 
 /// Largest accepted `limit` of a paged listing.
 pub const MAX_PAGE_SIZE: usize = 1000;

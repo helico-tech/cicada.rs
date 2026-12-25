@@ -8,9 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The routes of flow runs over HTTP (`flow_routes`), which a host merges next to the actor API.
+http = ["dep:aide", "dep:axum", "dep:cicada-axum"]
+
 [dependencies]
+aide = { workspace = true, optional = true }
 anyhow.workspace = true
+axum = { workspace = true, optional = true }
 cicada.workspace = true
+cicada-axum = { workspace = true, optional = true }
 futures.workspace = true
 schemars.workspace = true
 serde.workspace = true

@@ -15,22 +15,23 @@ use crate::problem::ApiProblem;
 
 /// The request as the client sent it (path and query), also when the API is nested under a prefix: the problem
 /// `instance`.
-pub(crate) fn instance(req: &Request) -> String {
+pub fn instance(req: &Request) -> String {
     let uri = req.extensions().get::<OriginalUri>().map(|o| &o.0).unwrap_or(req.uri());
     uri.path_and_query().map(|pq| pq.as_str().to_owned()).unwrap_or_else(|| uri.path().to_owned())
 }
 
-/// The actor a `/actors/{type}/{key}` request addresses. The two segments are read raw (still percent-encoded), so
-/// that an encoded `/` in a name is not mistaken for the end of the key.
-pub(crate) fn address(uri: &Uri) -> Result<ActorAddress, ApiProblem> {
+/// The actor that a request addresses whose path is `root`, such as `/actors/`, and then `{type}/{key}`. The two
+/// segments are read raw (still percent-encoded), so that an encoded `/` in a name is not mistaken for the end of the
+/// key.
+pub fn address(uri: &Uri, root: &str) -> Result<ActorAddress, ApiProblem> {
     let path = uri.path();
-    let below = path.strip_prefix("/actors/").unwrap_or(path);
+    let below = path.strip_prefix(root).unwrap_or(path);
     let mut segments = below.split('/');
     match (segments.next(), segments.next()) {
         (Some(type_name), Some(key)) => {
             ActorAddress::parse(&format!("{type_name}/{key}")).map_err(|e| ApiProblem::bad_request(e.to_string()))
         }
-        _ => Err(ApiProblem::bad_request("An actor path is /actors/{type}/{key}")),
+        _ => Err(ApiProblem::bad_request(format!("The path is {root}{{type}}/{{key}}"))),
     }
 }
 
@@ -40,9 +41,10 @@ pub(crate) fn message_id(raw: &str) -> Result<MessageId, ApiProblem> {
 }
 
 /// The decoded query parameters.
-pub(crate) struct Params(Vec<(String, String)>);
+pub struct Params(Vec<(String, String)>);
 
 impl Params {
+    /// The parameters of `uri`; a query that does not parse is `400`.
     pub fn of(uri: &Uri) -> Result<Self, ApiProblem> {
         Query::<Vec<(String, String)>>::try_from_uri(uri)
             .map(|q| Params(q.0))
@@ -116,10 +118,12 @@ impl Params {
             .collect()
     }
 
+    /// The `cursor` of a listing.
     pub fn cursor(&self) -> Option<PageCursor> {
         self.get("cursor").filter(|c| !c.is_empty()).map(|c| PageCursor(c.to_owned()))
     }
 
+    /// The `limit` of a listing.
     pub fn limit(&self) -> Result<usize, ApiProblem> {
         let Some(raw) = self.get("limit") else {
             return Ok(Page::<()>::DEFAULT_SIZE);
@@ -181,7 +185,7 @@ impl Params {
 /// Decodes the request body strictly (see [`cicada::api`]); `None` for an empty body. A body larger than `limit`
 /// bytes is refused with `413`: by its `Content-Length` when given, otherwise while reading, which stops one byte past
 /// the limit.
-pub(crate) async fn body<T: DeserializeOwned>(req: Request, limit: usize) -> Result<Option<T>, ApiProblem> {
+pub async fn body<T: DeserializeOwned>(req: Request, limit: usize) -> Result<Option<T>, ApiProblem> {
     let bytes = bounded_bytes(req, limit).await?;
     let text = String::from_utf8(bytes)
         .map_err(|e| ApiProblem::bad_request(format!("Unreadable request body: not UTF-8: {e}")))?;
@@ -308,7 +312,7 @@ mod tests {
     use super::*;
 
     fn address_of(path: &str) -> Result<ActorAddress, ApiProblem> {
-        address(&path.parse::<Uri>().unwrap())
+        address(&path.parse::<Uri>().unwrap(), "/actors/")
     }
 
     #[test]

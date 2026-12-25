@@ -23,7 +23,7 @@ use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
 use cicada::runtime::{BulkResult, RegisterContractResult, RetryResult, TurnReport, WatchResult};
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
-use cicada::{ActorAddress, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
+use cicada::{ActorAddress, ActorSystem, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
 use futures::FutureExt;
 use serde_json::Value;
 
@@ -33,10 +33,11 @@ use crate::request::{self, Params};
 use crate::schema_check;
 
 type Shared = State<Arc<Api>>;
-type Outcome = Result<Response, ApiError>;
+/// What a handler's work gives.
+pub type Outcome = Result<Response, ApiError>;
 
 /// Runs a handler's work and renders its failure as a problem with `instance`.
-async fn run(instance: String, work: impl Future<Output = Outcome>) -> Response {
+pub async fn run(instance: String, work: impl Future<Output = Outcome>) -> Response {
     match AssertUnwindSafe(work).catch_unwind().await {
         Ok(Ok(response)) => response,
         Ok(Err(e)) => e.render(&instance),
@@ -44,7 +45,8 @@ async fn run(instance: String, work: impl Future<Output = Outcome>) -> Response 
     }
 }
 
-fn no_such_instance(address: &ActorAddress) -> ApiProblem {
+/// The `404` for an actor that does not exist.
+pub fn no_such_instance(address: &ActorAddress) -> ApiProblem {
     ApiProblem::new(
         StatusCode::NOT_FOUND,
         problem_types::NO_SUCH_INSTANCE,
@@ -107,7 +109,8 @@ fn message_finished(id: &MessageId, status: cicada::store::OutcomeStatus) -> Api
     )
 }
 
-fn unprocessable(problem_type: &'static str, title: &'static str, detail: impl Into<String>) -> ApiProblem {
+/// A `422`.
+pub fn unprocessable(problem_type: &'static str, title: &'static str, detail: impl Into<String>) -> ApiProblem {
     ApiProblem::new(StatusCode::UNPROCESSABLE_ENTITY, problem_type, title, detail)
 }
 
@@ -116,35 +119,47 @@ fn unprocessable(problem_type: &'static str, title: &'static str, detail: impl I
 pub(crate) async fn put_actor(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         let body: CreateActorRequest = request::body(req, api.max_body).await?.ok_or_else(|| {
             ApiProblem::bad_request(r#"A create needs a body with the initial state: {"state": ...}"#)
         })?;
-        let response = |created| CreateActorResponse { address: address.clone(), created };
-        let what = format!("the state of {}", address.type_name());
-        let check = |schema: &Value, state: &Value| schema_check::check(schema, state, &what);
         let mut options = CreateOptions::new();
         options.pinned_to = body.pinned_to;
         options.labels = body.labels;
-        match api.system.create_actor_checked_with(&address, body.state, options, &check).await? {
-            CreateActorResult::Created => Ok(json(StatusCode::CREATED, &response(true))),
-            CreateActorResult::Exists(_) => Ok(json(StatusCode::OK, &response(false))),
-            CreateActorResult::NoSuchType => Err(no_such_type(&address).into()),
-            CreateActorResult::InvalidState(e) => {
-                Err(unprocessable(problem_types::INVALID_STATE, "Invalid state", e).into())
-            }
-            CreateActorResult::InvalidAddress(e) => {
-                Err(unprocessable(problem_types::INVALID_ADDRESS, "Invalid address", e).into())
-            }
-        }
+        let created = create(&api.system, &address, body.state, options).await?;
+        let status = if created { StatusCode::CREATED } else { StatusCode::OK };
+        Ok(json(status, &CreateActorResponse { address, created }))
     })
     .await
+}
+
+/// Creates `address` with `state`, checked against the registered schema: true when it was created, false when it
+/// existed. Every refusal is a problem.
+pub async fn create(
+    system: &ActorSystem,
+    address: &ActorAddress,
+    state: Value,
+    options: CreateOptions,
+) -> Result<bool, ApiError> {
+    let what = format!("the state of {}", address.type_name());
+    let check = |schema: &Value, state: &Value| schema_check::check(schema, state, &what);
+    match system.create_actor_checked_with(address, state, options, &check).await? {
+        CreateActorResult::Created => Ok(true),
+        CreateActorResult::Exists(_) => Ok(false),
+        CreateActorResult::NoSuchType => Err(no_such_type(address).into()),
+        CreateActorResult::InvalidState(e) => {
+            Err(unprocessable(problem_types::INVALID_STATE, "Invalid state", e).into())
+        }
+        CreateActorResult::InvalidAddress(e) => {
+            Err(unprocessable(problem_types::INVALID_ADDRESS, "Invalid address", e).into())
+        }
+    }
 }
 
 pub(crate) async fn get_actor(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         let snapshot = api.system.get_actor(&address).await?.ok_or_else(|| no_such_instance(&address))?;
         Ok(json(StatusCode::OK, &ActorView::from(snapshot)))
     })
@@ -154,7 +169,7 @@ pub(crate) async fn get_actor(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn mailbox(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         let params = Params::of(req.uri())?;
         let page = api
             .system
@@ -169,7 +184,7 @@ pub(crate) async fn mailbox(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn children(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         let params = Params::of(req.uri())?;
         let page = api
             .system
@@ -184,7 +199,7 @@ pub(crate) async fn children(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn pause_mailbox(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         if !api.system.pause_mailbox(&address).await? {
             return Err(no_such_instance(&address).into());
         }
@@ -196,7 +211,7 @@ pub(crate) async fn pause_mailbox(State(api): Shared, req: Request) -> Response 
 pub(crate) async fn resume_mailbox(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         if !api.system.resume_mailbox(&address).await? {
             return Err(no_such_instance(&address).into());
         }
@@ -208,7 +223,7 @@ pub(crate) async fn resume_mailbox(State(api): Shared, req: Request) -> Response
 pub(crate) async fn purge_mailbox(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         let purged = api.system.purge_mailbox(&address).await?.ok_or_else(|| no_such_instance(&address))?;
         Ok(json(StatusCode::OK, &PurgeResponse { purged }))
     })
@@ -218,7 +233,7 @@ pub(crate) async fn purge_mailbox(State(api): Shared, req: Request) -> Response 
 pub(crate) async fn running_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         let turn = api.system.running_turn(&address).await?.ok_or_else(|| no_running_turn(&address))?;
         Ok(json(StatusCode::OK, &RunningTurnView::from(turn)))
     })
@@ -228,7 +243,7 @@ pub(crate) async fn running_turn(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn cancel_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         if !api.system.cancel_turn(&address).await? {
             return Err(no_running_turn(&address).into());
         }
@@ -240,7 +255,7 @@ pub(crate) async fn cancel_turn(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn delete_actor(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         match api.system.delete_actor(&address).await? {
             DeleteResult::Deleted { .. } => Ok(StatusCode::NO_CONTENT.into_response()),
             DeleteResult::Absent => Err(no_such_instance(&address).into()),
@@ -269,7 +284,7 @@ pub(crate) async fn post_actor(req: Request) -> Response {
 pub(crate) async fn send_message(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let address = request::address(req.uri())?;
+        let address = request::address(req.uri(), "/actors/")?;
         send(&api, address, req).await
     })
     .await
@@ -280,23 +295,36 @@ async fn send(api: &Api, address: ActorAddress, req: Request) -> Outcome {
         .await?
         .ok_or_else(|| ApiProblem::bad_request("A send needs a JSON body with a type"))?;
     let delivery = body.delivery().map_err(|e| ApiProblem::bad_request(e.to_string()))?;
-    let id = body.id.unwrap_or_else(MessageId::random);
     let options = SendOptions {
         delivery,
         correlation_id: body.correlation_id,
         headers: body.headers,
         retry: body.retry,
         retention: body.retention,
-        id: Some(id.clone()),
+        id: body.id,
     };
-    let what = format!("message type '{}' of {}", body.message_type, address.type_name());
+    let (status, response) = deliver(&api.system, &address, &body.message_type, body.payload, options).await?;
+    Ok(json(status, &response))
+}
+
+/// Sends `address` a message, its payload checked against the registered schema: `202` when it was accepted, `200` when
+/// its id was before. Every refusal is a problem.
+pub async fn deliver(
+    system: &ActorSystem,
+    address: &ActorAddress,
+    message_type: &str,
+    payload: Value,
+    mut options: SendOptions,
+) -> Result<(StatusCode, SendResponse), ApiError> {
+    let id = options.id.get_or_insert_with(MessageId::random).clone();
+    let what = format!("message type '{message_type}' of {}", address.type_name());
     let check = |schema: &Value, payload: &Value| schema_check::check(schema, payload, &what);
-    match api.system.send_message_checked(&address, &body.message_type, body.payload, options, &check).await? {
+    match system.send_message_checked(address, message_type, payload, options, &check).await? {
         SendResult::Accepted(m) => {
-            Ok(json(StatusCode::ACCEPTED, &SendResponse { id: m.id, deliver_at: Some(m.deliver_at) }))
+            Ok((StatusCode::ACCEPTED, SendResponse { id: m.id, deliver_at: Some(m.deliver_at) }))
         }
         SendResult::Duplicate(existing) => {
-            Ok(json(StatusCode::OK, &SendResponse { id, deliver_at: existing.map(|m| m.deliver_at) }))
+            Ok((StatusCode::OK, SendResponse { id, deliver_at: existing.map(|m| m.deliver_at) }))
         }
         SendResult::IdConflict(existing) => Err(ApiProblem::new(
             StatusCode::CONFLICT,
@@ -305,8 +333,8 @@ async fn send(api: &Api, address: ActorAddress, req: Request) -> Outcome {
             format!("Message id {id} was already accepted for a {} message to {}", existing.message_type, existing.to),
         )
         .into()),
-        SendResult::NoSuchInstance => Err(no_such_instance(&address).into()),
-        SendResult::NoSuchType => Err(no_such_type(&address).into()),
+        SendResult::NoSuchInstance => Err(no_such_instance(address).into()),
+        SendResult::NoSuchType => Err(no_such_type(address).into()),
         SendResult::UnknownType { message_type, type_name } => Err(unprocessable(
             problem_types::UNKNOWN_MESSAGE_TYPE,
             "Unknown message type",

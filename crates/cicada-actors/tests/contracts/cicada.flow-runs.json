@@ -3,7 +3,7 @@
   "row": {
     "$defs": {
       "FlowRunStatus": {
-        "description": "The status of a run in a [`FlowRunRow`], as [`FlowStatus`] names it.",
+        "description": "The status of a flow run, as [`FlowRunView`] and a row of the projection `cicada.flow-runs` have it.",
         "oneOf": [
           {
             "const": "running",

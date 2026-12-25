@@ -60,7 +60,8 @@ The first command assumes the host gives `App::tokens` or has its own layer with
 always says how the API is protected. A deployment that still sets `CICADA_TOKENS_FILE` fails to start until the
 variable is removed and its lines go to `App::tokens`. The OpenAPI document (`GET /openapi.json`,
 [docs/openapi.json](openapi.json)) names the scope of every route from the same table the check
-uses, so a client or a proxy rule can be derived from it.
+uses, so a client or a proxy rule can be derived from it. The routes of flow runs, where the host adds them, are in
+[docs/openapi-flows.json](openapi-flows.json) in the same way.
 `serve --types none` serves without running turns. A worker serves no HTTP and has no readiness endpoint.
 See [App](guide/app.md) for mode selection and startup errors.
 

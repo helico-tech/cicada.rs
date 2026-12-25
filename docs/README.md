@@ -50,6 +50,7 @@ The guides assume you know Rust, serde and async functions.
 | [CLI](reference/cli.md) | Generated command help |
 | [Actor contracts](reference/contracts/) | Checked state and message wire formats |
 | [OpenAPI](openapi.json) | Generated HTTP schema |
+| [OpenAPI of flow runs](openapi-flows.json) | Generated schema of the routes a host adds with `flow_routes` |
 | [ADRs](adr/README.md) | Decisions and their rationale |
 | [Examples](guide/core.md#examples) | Complete implementations with tests |
 

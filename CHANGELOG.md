@@ -170,8 +170,26 @@ moves: a correction is a new version.
   message and the results of its calls go in, and the new state and the effects come out. The Rust engine runs them all
   ([cases for a flow engine](docs/flow-cases.md)).
 
+- `cicada-actors`, `cicada-app` — Flow runs over HTTP and on the command line. Turn on the feature `http` of
+  `cicada-actors`, add `.routes(cicada_actors::flow_routes)` to your `App`, and
+  `PUT /flows/flows.onboarding/user-42` with `{"input": …}` starts a run, `GET` with `?wait=30s` returns its output, and
+  three more routes signal, cancel and retry it. The commands are `run flows.onboarding/user-42 --input JSON --wait`,
+  `get run`, `signal run`, `cancel run` and `retry run`. A `worker` token is enough for all of them. The routes are
+  described in `docs/openapi-flows.json` ([flow runs over HTTP](docs/guide/http.md#flow-runs-over-http),
+  [on the command line](docs/guide/app.md#flow-runs-on-the-command-line),
+  [ADR 0122](docs/adr/0122-routes-for-flow-runs.md)).
+- `cicada-app` — `App::routes(|system| router)` merges routes of your own next to the API behind its token check, where
+  each needs an `operator` token. Routes merged in `App::http` have no token check
+  ([authentication](docs/guide/app.md#authentication)).
+- `cicada-client` — `ActorClient` has `start_run`, `get_run`, `wait_run`, `signal_run`, `cancel_run` and `retry_run`, by
+  address and JSON. With the flow routes on the server, `status`, `result` and `retry` of a `FlowHandle` work with a
+  `worker` token.
+
 ### Changed
 
+- **BREAKING** `cicada-app` — `run` and `signal` are built-in commands. A command of your own with one of these names, in
+  `App::command`, makes the binary exit with code 2 on every command line: give it another name, such as `launch`
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0410)).
 - **BREAKING** `cicada-actors` — `SchedulerMsg::Update` has the new field `clear_retry`, and `cicada.scheduler` a new
   contract, version 2. Add `clear_retry: false` where you build an `Update` by hand. `Scheduler::ensure` with a state
   without `retry` now takes an old policy away, so the deliveries follow the retry policy of the target's type; before,

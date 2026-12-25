@@ -2,10 +2,10 @@
 # `cargo test --workspace` turns every feature of cicada and cicada-app on, so each feature is also built alone, with
 # warnings denied: cicada with no feature, with its default one (the macros), and with that and only SQLite, only
 # PostgreSQL or only the test support; cicada-app with no feature, each store alone and the terminal UI alone, which build
-# cicada without the macros; cicada-containers with no feature, with its fake, with its Docker backend, with its object
-# store, and with its S3 and its Azure Blob backend each alone; cicada-sandbox with no feature, with its command line
-# alone and with its door alone. The script's target directory keeps RUSTFLAGS from rebuilding the workspace's cache.
-# Run from the repository root (scripts/gate.py, policy full).
+# cicada without the macros; cicada-actors without and with the routes of flow runs; cicada-containers with no feature,
+# with its fake, with its Docker backend, with its object store, and with its S3 and its Azure Blob backend each alone;
+# cicada-sandbox with no feature, with its command line alone and with its door alone. The script's target directory
+# keeps RUSTFLAGS from rebuilding the workspace's cache. Run from the repository root (scripts/gate.py, policy full).
 set -euo pipefail
 export RUSTFLAGS="-D warnings"
 export CARGO_TARGET_DIR=target/features
@@ -24,6 +24,8 @@ cargo check -p cicada-app
 cargo check -p cicada-app --features sqlite
 cargo check -p cicada-app --features postgres
 cargo check -p cicada-app --features tui
+cargo check -p cicada-actors
+cargo check -p cicada-actors --features http
 cargo check -p cicada-containers
 cargo check -p cicada-containers --features testing
 cargo check -p cicada-containers --features docker

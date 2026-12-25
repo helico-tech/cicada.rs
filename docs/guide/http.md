@@ -217,6 +217,7 @@ Use `{type}/{key}` from the canonical address, preserving its percent-encoded ke
 | [Read projections](#read-projections-over-http) | `GET /projections`, `GET /projections/{name}`, `GET /projections/{name}/schema` |
 | [Follow a projection](#follow-a-projection) | `GET /projections/{name}/changes` (SSE) |
 | [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
+| [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry` |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
 
@@ -258,6 +259,88 @@ that `GET /outcomes?status=failed&prefix=counter/` would list now, without a `si
 counts across all addresses. A failure stays visible as long as its message's keep policy, by default the store's
 retention, keeps it, so the count can go down. The server includes `failed` also when it is zero; `ActorClient`
 reads a missing field from an older server as `None`.
+
+### Flow runs over HTTP
+
+A caller in any language starts a [flow](actors.md#flows) run, waits for its result, signals it, cancels it and retries
+it, by the flow's type name and a key of its own. It needs to know nothing of how a flow keeps its state. A host adds
+the routes with one line and the feature `http` of `cicada-actors`:
+
+```toml
+cicada-actors = { git = "…", tag = "…", features = ["http"] }
+```
+
+<!-- doctest
+# struct Onboarding;
+# impl cicada_actors::Flow for Onboarding {
+#     const TYPE: &'static str = "flows.onboarding";
+#     type Input = String;
+#     type Output = String;
+#     async fn run(&self, _step: &mut cicada_actors::Step, user: String) -> Result<String, cicada::HandlerError> {
+#         Ok(user)
+#     }
+# }
+@@9
+-->
+```rust,no_run
+use cicada_actors::FlowActor;
+use cicada_app::App;
+
+fn main() -> std::process::ExitCode {
+    App::new()
+        .host(FlowActor::new(Onboarding))
+        .routes(cicada_actors::flow_routes)
+        .run()
+}
+```
+
+They serve every flow type that is registered, also one that only a worker hosts. Without `App`, merge
+`cicada_actors::flow_routes(system)` into your router, behind your own authentication: the routes start work.
+
+```sh
+curl -X PUT http://localhost:8080/flows/flows.onboarding/user-42 -H 'content-type: application/json' \
+  -d '{"input": {"email": "a@example.com"}}'
+curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
+```
+
+```json
+{"run": "flows.onboarding/user-42", "status": "done", "output": {"account": "a1"}, "failure": null, "waiting": null,
+ "startedAt": "2026-01-05T09:00:00Z", "endedAt": "2026-01-05T09:00:02Z", "retries": 0}
+```
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `PUT /flows/{type}/{key}` | `{"input": …}`; without it the input is `null` | `201` started, `200` it existed: `run`, `created` |
+| `GET /flows/{type}/{key}` | | `200` the run |
+| `POST /flows/{type}/{key}/signals` | `{"name": "approval", "value": …}`, and an `id` of your own if you like | `202`; `200` for an `id` it had |
+| `POST /flows/{type}/{key}/cancel` | | `202`; a run that has ended keeps its end |
+| `POST /flows/{type}/{key}/retry` | | `202` with the new number of `retries` |
+
+- **A second start does not use its input.** `PUT` on a run that exists leaves it as it is, with the input of the first
+  start, and answers `200` with `"created": false`. So a `PUT` without an answer is safe to repeat. To start again with
+  another input, use another key.
+- **The input is checked.** One that does not fit the flow's registered contract is a `422` of the type
+  `invalid-state`, and nothing is created. `GET /types/{name}` has the schema, as `input` of the state.
+- **The run.** `status` is `running`, `cancelling`, `done`, `cancelled` or `failed`. `output` is there only when the
+  run is `done`. `waiting` is the id of the wait it is in, or the name of the signal it waits for. A failed run that
+  cannot be retried has `notRetryable` with the reason. The input and the journal are in `GET /actors/{type}/{key}`.
+- **Wait for the end.** `GET` with `?wait=30s` answers when the run has ended. When that time is over, or the node
+  stops, it answers `200` with the run as it is: look at `status` and ask again. A wait is at most `60s`; a longer one is
+  a `400`. Give your HTTP client a longer timeout than the wait.
+- **Wait after a retry.** Give the `retries` of the answer: `?wait=30s&retries=1`. Without it a wait can return the
+  failure from before the retry, as the run has not taken the retry yet.
+- **Refusals.** A type that is not registered, or is no flow, is a `404` of the type `no-such-type`; a run that does not
+  exist is a `404` of the type `no-such-instance`. A signal to a run that has ended, and a retry of a run that has not
+  failed or [cannot be retried](actors.md#retry-a-failed-run), is a `409` of the type `flow-run-conflict`, with the
+  reason in `detail`.
+- **Tokens.** With `App::tokens` the five routes take a [`worker` token](app.md#authentication).
+- **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
+
+The routes have an OpenAPI document of their own, [openapi-flows.json](../openapi-flows.json), which
+`cicada_actors::flow_openapi_document()` returns. In Rust, `ActorClient` has `start_run`, `get_run`, `wait_run`,
+`signal_run`, `cancel_run` and `retry_run`, by address and JSON. Code that has the flow's type uses [its
+handle](actors.md#start-a-run-and-await-its-result). On the command line there are
+[`run` and `get run`](app.md#flow-runs-on-the-command-line).
 
 ### List outcomes
 
@@ -307,7 +390,7 @@ Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<
 | --- | --- |
 | 400 | Invalid envelope, query, path, order or cursor; unknown request keys; invalid policy; NUL or excessive depth |
 | 404 | No such actor, message, type, node or running turn |
-| 409 | An id belongs to another target/type, a contract the [version rule](#register-a-type-over-http) refuses, or operation cannot apply now |
+| 409 | An id belongs to another target/type, a flow run whose status does not allow the call, a contract the [version rule](#register-a-type-over-http) refuses, or operation cannot apply now |
 | 413 | Body exceeds the configured byte limit |
 | 422 | Schema/decoder refused the payload, state, address or contract |
 | 503 | Store unavailable; operations may be retried according to their idempotency rules |

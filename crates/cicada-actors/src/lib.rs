@@ -18,6 +18,7 @@
 //! | [`EventActor`] | `cicada.event` | Creates and starts one run of each subscribed flow for each publication, in one commit |
 //! | [`FlowActor`] | chosen by the [`Flow`] | Runs a multi-step job written as async code, one step or durable sleep per turn, replaying saved results |
 //! | [`FlowRuns`] | | A projection, `cicada.flow-runs`: one row per run of the flows a host names, with its status, failure, start, end and open wait |
+//! | `flow_routes` | | Behind the feature `http`: the routes that start, read, signal, cancel and retry a flow run over HTTP |
 //! | [`ReplyRoute`] | | A reply field for requests from flows and actors |
 //! | [`StoredMessage`] | | A message an actor keeps to send later: a type name and a JSON payload, built from a typed ref |
 //! | [`Schedule`] | | When a recurring job runs next |
@@ -62,6 +63,8 @@ pub use flow::{
     FlowStatus, JournalEntry, MainReply, ReplyTo, Request, Step, StepFailure, StepOptions, Target, WaitMode,
     WaitOutcome, Waited,
 };
+#[cfg(feature = "http")]
+pub use flow::{flow_openapi_document, flow_routes};
 pub use flow_runs::{FlowRunRow, FlowRunStatus, FlowRuns};
 pub use heartbeat_watch::{
     HeartbeatStatus, HeartbeatWatch, HeartbeatWatchActor, HeartbeatWatchMsg, HeartbeatWatchState, InvalidHeartbeat,

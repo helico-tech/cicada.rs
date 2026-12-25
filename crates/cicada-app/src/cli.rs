@@ -51,10 +51,28 @@ pub enum Command {
     Delete(Delete),
     /// Send a message to an actor.
     Send(SendArgs),
-    /// Cancel a message, messages, or a running turn.
+    /// Start a flow run; one that exists goes on as it is, and the input is not used.
+    ///
+    /// This and the other commands of flow runs need a server with the flow routes: its app calls
+    /// `App::routes(cicada_actors::flow_routes)`.
+    Run {
+        /// The run, `type/key`: the flow's type name and a key of your choice.
+        #[arg(value_parser = address)]
+        run: ActorAddress,
+        /// The input as JSON, which must match the flow's contract.
+        #[arg(long, value_parser = json, default_value = "null")]
+        input: serde_json::Value,
+        /// How long to wait for the end.
+        #[command(flatten)]
+        wait: RunWait,
+    },
+    /// Send a flow run a signal.
+    #[command(subcommand)]
+    Signal(Signal),
+    /// Cancel a message, messages, a running turn, or a flow run.
     #[command(subcommand)]
     Cancel(Cancel),
-    /// Send failed or cancelled messages again.
+    /// Send failed or cancelled messages again, or run a failed flow run again.
     #[command(subcommand)]
     Retry(Retry),
     /// Make a pending message due now.
@@ -97,6 +115,38 @@ pub enum Command {
     Tui,
 }
 
+/// The `--wait` of the commands of flow runs.
+#[derive(Debug, Clone, Copy, Args)]
+pub struct RunWait {
+    /// Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value.
+    /// Exits 1 when the run fails, is cancelled or has not ended in time.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = crate::settings::duration,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "30s"
+    )]
+    pub wait: Option<std::time::Duration>,
+}
+
+/// `signal` targets.
+#[derive(Debug, Subcommand)]
+pub enum Signal {
+    /// Send a flow run a signal, which it keeps until it waits for one of that name.
+    Run {
+        /// The run, `type/key`.
+        #[arg(value_parser = address)]
+        run: ActorAddress,
+        /// The name that the flow waits for.
+        name: String,
+        /// The value as JSON.
+        #[arg(long, value_parser = json, default_value = "null")]
+        value: serde_json::Value,
+    },
+}
+
 /// Paging of a listing.
 #[derive(Debug, Clone, Copy, Args)]
 pub struct Page {
@@ -130,6 +180,15 @@ pub enum Get {
         /// The actor, `type/key`.
         #[arg(value_parser = address)]
         actor: ActorAddress,
+    },
+    /// One flow run: its status, and its output or failure. `get rows cicada.flow-runs` lists runs.
+    Run {
+        /// The run, `type/key`.
+        #[arg(value_parser = address)]
+        run: ActorAddress,
+        /// How long to wait for the end.
+        #[command(flatten)]
+        wait: RunWait,
     },
     /// The direct children of one actor, in address order: the actors its turns created as children.
     Children {
@@ -457,6 +516,12 @@ pub enum Cancel {
         #[arg(value_parser = address)]
         actor: ActorAddress,
     },
+    /// Ask a flow run to stop: it runs its cleanup and is then cancelled. A run that has ended keeps its end.
+    Run {
+        /// The run, `type/key`.
+        #[arg(value_parser = address)]
+        run: ActorAddress,
+    },
 }
 
 /// `retry` targets.
@@ -474,6 +539,15 @@ pub enum Retry {
     ///
     /// A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
     Messages(Selection),
+    /// Run a failed flow run again from where it failed.
+    Run {
+        /// The run, `type/key`.
+        #[arg(value_parser = address)]
+        run: ActorAddress,
+        /// How long to wait for the end.
+        #[command(flatten)]
+        wait: RunWait,
+    },
 }
 
 /// `config` commands. `use-context` and `set-context` rewrite the whole file, so comments in it are not kept.

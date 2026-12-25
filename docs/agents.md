@@ -21,7 +21,7 @@ If the dependency tree lacks these docs, use that version’s Rust source/rustdo
 | Design actors and protocols | [Design with actors](guide/design.md); `actor-design` walks through its nine steps with you | [Websocket session](../examples/src/websocket_session.rs) |
 | Review an actor design or implementation | `actor-design` review mode checks the same guide; [common mistakes](guide/design.md#recognize-design-mistakes) | Your resolved source and the consumer files read; a review is not proof of correctness |
 | Design keys/state/turns | [Actor design](guide/core.md#design-an-actor) | [Turn](../crates/cicada/src/turn.rs) |
-| Integrate an HTTP service/client | [HTTP](guide/http.md) | [OpenAPI](openapi.json), [client](../crates/cicada-client/src/lib.rs) |
+| Integrate an HTTP service/client | [HTTP](guide/http.md) | [OpenAPI](openapi.json), [flow runs](openapi-flows.json), [client](../crates/cicada-client/src/lib.rs) |
 | Run App or a remote worker | [App](guide/app.md) | [CLI reference](reference/cli.md), [remote worker example](../examples/src/remote_worker.rs) |
 | Choose a ready-made actor | [Pattern chooser](guide/actors.md) | [Contracts](reference/contracts/) |
 | Write/change a flow | [Flows](guide/actors.md#flows) | [Flow source](../crates/cicada-actors/src/flow.rs) |

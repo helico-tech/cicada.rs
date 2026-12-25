@@ -948,7 +948,18 @@ A `Retry` runs a failed run again from where it failed, in a turn without flow c
 
 `FlowHandle`, which `FlowRun::start` returns to code outside a turn, reads the run's state through `ActorCalls`, at once
 and then after 50 ms doubled up to 1 s, until the run ended or the caller's time ran out. After its own `retry` it takes
-the failure it retried, told by its `retries` and `endedAt`, as not ended yet.
+the failure it retried, told by its `retries` and `endedAt`, as not ended yet. Over HTTP it reads the run through the
+flow routes, and through `GET /actors/{type}/{key}` from a server without them.
+
+`flow_routes`, behind the feature `http`, are the routes of flow runs (ADR 0122): `PUT` and `GET /flows/{type}/{key}`
+and `POST …/signals`, `…/cancel` and `…/retry`. They serve every registered type whose contract takes a `Continue` and
+whose state has an `input` and a `journal`; any other is `404 no-such-type`. They create the actor, send it its messages
+and read its state, so no node needs the flow's Rust type. A start checks the whole first state against the registered
+contract. On a run that exists it changes nothing, except that it sends the `Continue` when no turn began the run and no
+`Continue` or `Start` is pending: a start that was cut off between its two commits. A read waits at most 60 s, polls as
+above, holds nothing of the store between reads, and answers `200` with the run as it is when the time is over or the
+node stops. A signal to an ended run and a retry that the flow would refuse are `409 flow-run-conflict`. Their document
+is [openapi-flows.json](openapi-flows.json).
 
 `FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102) of the runs of the flow types a host names: one
 row per run with its type, status, failure, start, end (ADR 0106), open wait, parent and labels, filtered by type and
@@ -1233,7 +1244,7 @@ runs' doors, as the MCP server `app`, behind a secret of the host's.
 
 ## HTTP contract
 
-See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document. Durations are written as ISO-8601 strings (`PT5S`); a request may also give a short form (`5s`) or a whole number of milliseconds ([ADR 0012](adr/0012-slimmer-api-and-wire-format.md)), and the store holds ISO-8601. Instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
+See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document; the routes of flow runs, which a host merges, have [their own](openapi-flows.json) (ADR 0122). Durations are written as ISO-8601 strings (`PT5S`); a request may also give a short form (`5s`) or a whole number of milliseconds ([ADR 0012](adr/0012-slimmer-api-and-wire-format.md)), and the store holds ISO-8601. Instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
 axum `Router` that the host nests into its own router and wraps in its own authentication layers. The bodies are the
 types of `cicada::api`, used by both `cicada-axum` and `cicada-client`; request envelopes decode strictly (an unknown
 key is `400`). The limits of an envelope and of a value come first, on every send and create, also one from code: a

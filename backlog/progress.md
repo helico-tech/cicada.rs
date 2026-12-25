@@ -359,6 +359,11 @@ Problems seen outside the task at hand that did not become a task.
   where `Actor::retry` is now the first choice.
 - 2026-12-25, F09. F09. ADR 0047 says that no number in `flows.json` can lose its spelling; `2.0` and `3.0` are there,
   which JavaScript writes back as `2` and `3`. Compared by value it does no harm.
+- 2026-12-25, F02. F02. The doc of the flow calls in `crates/cicada-client/src/flows.rs` says that a server without
+  the routes answers 404; with a `worker` token it is a 403. `send --wait=0s` prints "timed out after 0ns"
+  (`crates/cicada-app/src/operator.rs`).
+- 2026-12-25, F02. F02. `FlowRun::start` on a running run sends a fresh `Continue`, which gives its failing step all
+  attempts again, as its doc says; `PUT /flows/{type}/{key}` does not.
 
 ## Log
 
@@ -559,3 +564,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   0 failed. It covers F07, K01, F10 and K03. The first gate on the Docker VM with 16 GB; it did not wait for memory.
 - 2026-12-25, F09. The rules of the flow engine are data: 387 cases in `fixtures/flows.json`, each one turn of a flow,
   which Rust runs and an engine in another language can run (`docs/flow-cases.md`).
+- 2026-12-25, F02. Flow runs over HTTP and on the command line: `.routes(cicada_actors::flow_routes)` in the app, then
+  `run TYPE/KEY --input JSON --wait`, `get run`, `signal run`, `cancel run` and `retry run`; a `worker` token is
+  enough (ADR 0122).

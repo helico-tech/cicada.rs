@@ -42,7 +42,8 @@ Landed implementation changes collect under one `## X.Y.Z — unreleased` headin
   that heading. A breaking change raises an unreleased patch version to the next minor, renames the heading and
   rewrites the summary for the whole batch.
 - When setting the batch version, the builder updates `Cargo.toml`, runs `cargo check` for `Cargo.lock`, regenerates
-  `docs/openapi.json`, and keeps `metadata.cicada-version` in both `skills/cicada/SKILL.md` and
+  `docs/openapi.json` and `docs/openapi-flows.json`, which hold the version (`CICADA_UPDATE_OPENAPI=true cargo test
+  --workspace` writes both), and keeps `metadata.cicada-version` in both `skills/cicada/SKILL.md` and
   `skills/actor-design/SKILL.md`, and `version` in `.claude-plugin/plugin.json`, equal to the workspace version.
   `npm version X.Y.Z --no-git-tag-version` in `typescript/` sets the version of the TypeScript package, in
   `typescript/package.json`, `typescript/package-lock.json` and `typescript/src/version.ts`.

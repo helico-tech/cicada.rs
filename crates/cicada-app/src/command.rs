@@ -566,7 +566,7 @@ mod tests {
     }
 
     fn run_command() -> Vec<HostCommand> {
-        hosts(crate::App::new().command("run", "Run a task file", |_: RunArgs, _| async { Ok(()) }))
+        hosts(crate::App::new().command("launch", "Run a task file", |_: RunArgs, _| async { Ok(()) }))
     }
 
     fn with_hosts(commands: &[HostCommand]) -> Extras<'_> {
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn the_help_lists_host_commands_after_the_built_in_ones_and_before_help() {
         let commands =
-            hosts(crate::App::new().command("run", "Run a task file", |_: RunArgs, _| async { Ok(()) }).command(
+            hosts(crate::App::new().command("launch", "Run a task file", |_: RunArgs, _| async { Ok(()) }).command(
                 "audit",
                 "Audit the runs",
                 |_: RunArgs, _| async { Ok(()) },
@@ -610,22 +610,22 @@ mod tests {
         for node in [true, false] {
             let help = help(&["myapp", "--help"], node, with_hosts(&commands));
             let names = listed(&help);
-            assert_eq!(names[names.len() - 3..], ["run", "audit", "help"], "{help}");
+            assert_eq!(names[names.len() - 3..], ["launch", "audit", "help"], "{help}");
             assert_eq!(names.contains(&"serve".to_owned()), node, "{help}");
-            assert!(help.contains("  run ") && help.contains("Run a task file"), "{help}");
+            assert!(help.contains("  launch ") && help.contains("Run a task file"), "{help}");
         }
     }
 
     /// app, Scenario: The host's name and about win over the type's.
     #[test]
     fn the_host_s_name_and_about_win_over_the_type_s() {
-        let commands = hosts(crate::App::new().command("run", "ours", |_: Documented, _| async { Ok(()) }));
+        let commands = hosts(crate::App::new().command("launch", "ours", |_: Documented, _| async { Ok(()) }));
         let extras = with_hosts(&commands);
         let top = help(&["myapp", "--help"], true, extras);
         assert!(top.contains("ours") && !top.contains("theirs") && !listed(&top).contains(&"other".to_owned()));
-        let short = help(&["myapp", "run", "-h"], true, extras);
-        assert!(short.starts_with("ours") && short.contains("Usage: myapp run"), "{short}");
-        let long = help(&["myapp", "run", "--help"], true, extras);
+        let short = help(&["myapp", "launch", "-h"], true, extras);
+        assert!(short.starts_with("ours") && short.contains("Usage: myapp launch"), "{short}");
+        let long = help(&["myapp", "launch", "--help"], true, extras);
         assert!(long.contains("it says more than the first paragraph"), "{long}");
         let Err(error) = parse(&args(&["myapp", "other", "x"]), true, extras) else { panic!("other is no command") };
         assert!(error.contains("unrecognized subcommand 'other'"), "{error}");
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn the_help_of_a_host_command_shows_its_arguments_and_the_global_flags() {
         let commands = run_command();
-        let help = help(&["myapp", "run", "--help"], false, with_hosts(&commands));
+        let help = help(&["myapp", "launch", "--help"], false, with_hosts(&commands));
         assert!(help.contains("<FILE>") && help.contains("--follow"), "{help}");
         for flag in ["--context <CONTEXT>", "--server <SERVER>", "--token <TOKEN>"] {
             assert!(help.contains(flag), "{flag}: {help}");
@@ -654,31 +654,33 @@ mod tests {
         };
         let all = (Some("c".to_owned()), Some("http://x".to_owned()), Some("t".to_owned()));
         for line in [
-            &["myapp", "--context", "c", "--server", "http://x", "--token", "t", "run", "f"][..],
-            &["myapp", "run", "f", "--context", "c", "--server", "http://x", "--token", "t"],
-            &["myapp", "--server", "http://x", "run", "--context", "c", "f", "--token", "t"],
+            &["myapp", "--context", "c", "--server", "http://x", "--token", "t", "launch", "f"][..],
+            &["myapp", "launch", "f", "--context", "c", "--server", "http://x", "--token", "t"],
+            &["myapp", "--server", "http://x", "launch", "--context", "c", "f", "--token", "t"],
         ] {
             assert_eq!(flags(line), all, "{line:?}");
         }
-        let after = flags(&["myapp", "--server", "http://a", "run", "f", "--server", "http://b"]);
+        let after = flags(&["myapp", "--server", "http://a", "launch", "f", "--server", "http://b"]);
         assert_eq!(after.1.as_deref(), Some("http://b"), "the flag after the command wins");
-        assert_eq!(flags(&["myapp", "run", "f"]), (None, None, None));
+        assert_eq!(flags(&["myapp", "launch", "f"]), (None, None, None));
     }
 
     /// app, Scenario: The output flag.
     #[test]
     fn a_host_command_refuses_the_output_flag_with_a_message_of_its_own() {
         let commands = run_command();
-        for line in [&["myapp", "run", "task.toml", "-o", "json"][..], &["myapp", "-o", "json", "run", "task.toml"]] {
+        for line in
+            [&["myapp", "launch", "task.toml", "-o", "json"][..], &["myapp", "-o", "json", "launch", "task.toml"]]
+        {
             let Err(error) = parse(&args(line), true, with_hosts(&commands)) else { panic!("{line:?}: an error") };
-            assert_eq!(error, "run does not take -o", "{line:?}");
+            assert_eq!(error, "launch does not take -o", "{line:?}");
         }
     }
 
     /// app, Scenario: Not a node command.
     #[test]
     fn a_host_command_is_not_a_node_command() {
-        assert!(!crate::node_command(&args(&["myapp", "run", "task.toml"])));
+        assert!(!crate::node_command(&args(&["myapp", "launch", "task.toml"])));
     }
 
     /// Arguments that clash with a flag of every command, by long flag, short flag or id.
@@ -727,7 +729,7 @@ mod tests {
     #[command(short_flag = 'g', short_flag_alias = 'h')]
     struct ShortFlagAlias {}
     #[derive(Debug, clap::Args)]
-    #[command(alias = "run")]
+    #[command(alias = "launch")]
     struct AliasRun {}
     #[derive(Debug, clap::Args)]
     #[command(alias = "fetch")]
@@ -770,66 +772,91 @@ mod tests {
     #[test]
     fn host_commands_that_shadow_a_built_in_one_are_refused() {
         let ok = |_: RunArgs, _| async { Ok(()) };
-        for name in ["serve", "worker", "get", "config", "tui", "help"] {
+        for name in ["serve", "worker", "get", "run", "signal", "config", "tui", "help"] {
             let error = check_hosts(&hosts(crate::App::new().command(name, "x", ok))).unwrap_err();
             assert!(error.contains(&format!("host command {name} ")), "{error}");
         }
-        let error = check_hosts(&hosts(crate::App::new().command("run", "a", ok).command("run", "b", ok))).unwrap_err();
-        assert_eq!(error, "two host commands named run");
+        let error =
+            check_hosts(&hosts(crate::App::new().command("launch", "a", ok).command("launch", "b", ok))).unwrap_err();
+        assert_eq!(error, "two host commands named launch");
         let flag = |commands: Vec<HostCommand>| check_hosts(&commands).unwrap_err();
         let cases = [
-            (flag(hosts(crate::App::new().command("run", "x", |_: OwnServer, _| async { Ok(()) }))), "--server"),
-            (flag(hosts(crate::App::new().command("run", "x", |_: OwnVersion, _| async { Ok(()) }))), "-V"),
-            (flag(hosts(crate::App::new().command("run", "x", |_: OwnHelp, _| async { Ok(()) }))), "--help"),
-            (flag(hosts(crate::App::new().command("run", "x", |_: TokenById, _| async { Ok(()) }))), "--token"),
-            (flag(hosts(crate::App::new().command("run", "x", |_: OwnOutput, _| async { Ok(()) }))), "-o"),
+            (flag(hosts(crate::App::new().command("launch", "x", |_: OwnServer, _| async { Ok(()) }))), "--server"),
+            (flag(hosts(crate::App::new().command("launch", "x", |_: OwnVersion, _| async { Ok(()) }))), "-V"),
+            (flag(hosts(crate::App::new().command("launch", "x", |_: OwnHelp, _| async { Ok(()) }))), "--help"),
+            (flag(hosts(crate::App::new().command("launch", "x", |_: TokenById, _| async { Ok(()) }))), "--token"),
+            (flag(hosts(crate::App::new().command("launch", "x", |_: OwnOutput, _| async { Ok(()) }))), "-o"),
         ];
         for (error, named) in cases {
-            assert!(error.contains("host command run ") && error.contains(&format!(" {named},")), "{named}: {error}");
+            assert!(
+                error.contains("host command launch ") && error.contains(&format!(" {named},")),
+                "{named}: {error}"
+            );
         }
         check_hosts(&run_command()).unwrap();
 
         let refused = |app: crate::App| check_hosts(&hosts(app)).unwrap_err();
         let one = |app: fn(crate::App) -> crate::App| refused(app(crate::App::new()));
         let cases = [
-            (one(|a| a.command("run", "x", |_: AliasGet, _| async { Ok(()) })), ["host command run ", "alias get,"]),
             (
-                one(|a| a.command("run", "x", |_: SeenAsServe, _| async { Ok(()) })),
-                ["host command run ", "alias serve,"],
+                one(|a| a.command("launch", "x", |_: AliasGet, _| async { Ok(()) })),
+                ["host command launch ", "alias get,"],
             ),
             (
-                one(|a| a.command("run", "x", |_: FlagServer, _| async { Ok(()) })),
-                ["host command run ", "flag --server,"],
-            ),
-            (one(|a| a.command("run", "x", |_: FlagVersion, _| async { Ok(()) })), ["host command run ", "flag -V,"]),
-            (
-                one(|a| a.command("run", "x", |_: FlagAliases, _| async { Ok(()) })),
-                ["host command run ", "flag --token,"],
+                one(|a| a.command("launch", "x", |_: SeenAsServe, _| async { Ok(()) })),
+                ["host command launch ", "alias serve,"],
             ),
             (
-                one(|a| a.command("run", "x", |_: ShortFlagAlias, _| async { Ok(()) })),
-                ["host command run ", "flag -h,"],
+                one(|a| a.command("launch", "x", |_: FlagServer, _| async { Ok(()) })),
+                ["host command launch ", "flag --server,"],
             ),
-            (one(|a| a.command("run", "x", |_: ArgAlias, _| async { Ok(()) })), ["host command run ", " --server,"]),
-            (one(|a| a.command("run", "x", |_: ArgShortAlias, _| async { Ok(()) })), ["host command run ", " -V,"]),
             (
-                one(|a| a.command("run", "x", |_: SeenArgAlias, _| async { Ok(()) })),
-                ["host command run ", " --context,"],
+                one(|a| a.command("launch", "x", |_: FlagVersion, _| async { Ok(()) })),
+                ["host command launch ", "flag -V,"],
             ),
-            (one(|a| a.command("run", "x", |_: SeenShortAlias, _| async { Ok(()) })), ["host command run ", " -o,"]),
+            (
+                one(|a| a.command("launch", "x", |_: FlagAliases, _| async { Ok(()) })),
+                ["host command launch ", "flag --token,"],
+            ),
+            (
+                one(|a| a.command("launch", "x", |_: ShortFlagAlias, _| async { Ok(()) })),
+                ["host command launch ", "flag -h,"],
+            ),
+            (
+                one(|a| a.command("launch", "x", |_: ArgAlias, _| async { Ok(()) })),
+                ["host command launch ", " --server,"],
+            ),
+            (
+                one(|a| a.command("launch", "x", |_: ArgShortAlias, _| async { Ok(()) })),
+                ["host command launch ", " -V,"],
+            ),
+            (
+                one(|a| a.command("launch", "x", |_: SeenArgAlias, _| async { Ok(()) })),
+                ["host command launch ", " --context,"],
+            ),
+            (
+                one(|a| a.command("launch", "x", |_: SeenShortAlias, _| async { Ok(()) })),
+                ["host command launch ", " -o,"],
+            ),
             (
                 one(|a| {
-                    a.command("run", "x", |_: RunArgs, _| async { Ok(()) })
-                        .command("go", "y", |_: AliasRun, _| async { Ok(()) })
+                    a.command("launch", "x", |_: RunArgs, _| async { Ok(()) }).command(
+                        "go",
+                        "y",
+                        |_: AliasRun, _| async { Ok(()) },
+                    )
                 }),
-                [" run and go ", " run"],
+                [" launch and go ", " launch"],
             ),
             (
                 one(|a| {
-                    a.command("go", "y", |_: AliasRun, _| async { Ok(()) })
-                        .command("run", "x", |_: RunArgs, _| async { Ok(()) })
+                    a.command("go", "y", |_: AliasRun, _| async { Ok(()) }).command(
+                        "launch",
+                        "x",
+                        |_: RunArgs, _| async { Ok(()) },
+                    )
                 }),
-                [" go and run ", " run"],
+                [" go and launch ", " launch"],
             ),
             (
                 one(|a| {
@@ -839,27 +866,27 @@ mod tests {
                         |_: AliasRun, _| async { Ok(()) },
                     )
                 }),
-                [" go and walk ", " run"],
+                [" go and walk ", " launch"],
             ),
             (
                 one(|a| {
-                    a.command("run", "x", |_: FlagStart, _| async { Ok(()) }).command(
+                    a.command("launch", "x", |_: FlagStart, _| async { Ok(()) }).command(
                         "go",
                         "y",
                         |_: FlagAliasStart, _| async { Ok(()) },
                     )
                 }),
-                [" run and go ", "flag --start"],
+                [" launch and go ", "flag --start"],
             ),
             (
                 one(|a| {
-                    a.command("run", "x", |_: ShortR, _| async { Ok(()) }).command(
+                    a.command("launch", "x", |_: ShortR, _| async { Ok(()) }).command(
                         "go",
                         "y",
                         |_: ShortAliasR, _| async { Ok(()) },
                     )
                 }),
-                [" run and go ", "flag -r"],
+                [" launch and go ", "flag -r"],
             ),
         ];
         for (error, named) in cases {
@@ -876,9 +903,9 @@ mod tests {
         let named_g = hosts(crate::App::new().command("g", "x", |_: RunArgs, _| async { Ok(()) }));
         let error = check_hosts_in(&named_g, &tree).unwrap_err();
         assert_eq!(error, "the host command g has the name of a built-in command");
-        let alias_fetch = hosts(crate::App::new().command("run", "x", |_: AliasFetch, _| async { Ok(()) }));
+        let alias_fetch = hosts(crate::App::new().command("launch", "x", |_: AliasFetch, _| async { Ok(()) }));
         let error = check_hosts_in(&alias_fetch, &tree).unwrap_err();
-        assert!(error.contains("host command run ") && error.contains("alias fetch,"), "{error}");
+        assert!(error.contains("host command launch ") && error.contains("alias fetch,"), "{error}");
         check_hosts_in(&alias_fetch, &Command::new("myapp")).unwrap();
     }
 }

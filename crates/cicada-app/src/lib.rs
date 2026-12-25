@@ -95,7 +95,7 @@ use cicada_axum::ApiConfig;
 use crate::command::{Extras, HostCommand, Parsed};
 pub use crate::config::CommandContext;
 pub use crate::logging::log_filter;
-use crate::node::{Dev, HostTask, HostedProjection, HostedType, HttpFn, HttpSide, OnStartFn, Parts, Stop};
+use crate::node::{Dev, HostTask, HostedProjection, HostedType, HttpFn, HttpSide, OnStartFn, Parts, RoutesFn, Stop};
 pub use crate::node::{HttpContext, Stopping};
 use crate::settings::{Kind, ParsedSettings, Settings, WorkerMode};
 use crate::tokens::{Auth, HostTokens};
@@ -111,6 +111,7 @@ pub struct App {
     observers: Vec<Arc<dyn TurnObserver>>,
     quiet_turns: bool,
     node_config: Option<NodeConfigSource>,
+    routes: Vec<RoutesFn>,
     http: Vec<HttpFn>,
     on_start: Vec<OnStartFn>,
     tasks: Vec<HostTask>,
@@ -146,6 +147,7 @@ impl fmt::Debug for App {
             .field("observers", &self.observers.len())
             .field("quiet_turns", &self.quiet_turns)
             .field("node_config", &self.node_config)
+            .field("routes", &self.routes.len())
             .field("http", &self.http.len())
             .field("on_start", &self.on_start.len())
             .field("tasks", &self.tasks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>())
@@ -174,6 +176,7 @@ impl App {
             observers: Vec::new(),
             quiet_turns: false,
             node_config: None,
+            routes: Vec::new(),
             http: Vec::new(),
             on_start: Vec::new(),
             tasks: Vec::new(),
@@ -251,6 +254,23 @@ impl App {
         f: impl FnOnce(&[&'static str]) -> anyhow::Result<NodeConfig> + Send + 'static,
     ) -> Self {
         self.node_config = Some(NodeConfigSource::ForTypes(Box::new(f)));
+        self
+    }
+
+    /// Merges routes next to the API of `dev` and `serve`, behind the same protection as the API. The routes of flow
+    /// runs are one line, with the feature `http` of `cicada-actors`:
+    ///
+    /// ```
+    /// cicada_app::App::new().routes(cicada_actors::flow_routes);
+    /// ```
+    ///
+    /// `f` gets the node and returns the routes. With [`Self::tokens`] every one of them needs an `operator` token, but
+    /// for the routes of flow runs, which a `worker` token reaches too (ADR 0122); without tokens the check for web
+    /// pages covers them (ADR 0112). A layer that [`Self::http`] puts on the router covers them as it covers the API.
+    /// That is the difference from a route merged in [`Self::http`], which no token check covers. A path that the API
+    /// has already fails the command, as described there. Routes of several calls are all merged.
+    pub fn routes(mut self, f: impl FnOnce(ActorSystem) -> Router + Send + 'static) -> Self {
+        self.routes.push(Box::new(f));
         self
     }
 
@@ -460,11 +480,11 @@ impl App {
         self
     }
 
-    /// Adds a command of the host named `name`, next to the built-in ones, also in a binary without types: Factory's
-    /// `run`, which starts a run and follows it, for example. The type of the closure's arguments, a `clap::Args`,
-    /// parses the arguments of the command; `run` gets them and a [`CommandContext`], which finds the server, the token
-    /// and the headers as the operator commands do. When nothing names a server it fails, where the operator commands
-    /// use `http://127.0.0.1:8080`; [`CommandContext::default_server`] gives it one.
+    /// Adds a command of the host named `name`, next to the built-in ones, also in a binary without types: a
+    /// `launch` that starts a run of a task file and follows it, for example. The type of the closure's arguments, a
+    /// `clap::Args`, parses the arguments of the command; `run` gets them and a [`CommandContext`], which finds the
+    /// server, the token and the headers as the operator commands do. When nothing names a server it fails, where the
+    /// operator commands use `http://127.0.0.1:8080`; [`CommandContext::default_server`] gives it one.
     ///
     /// `Ok` gives exit code 0; `Err` gives 1, printed as `error: …`, unless the error is an [`Exit`] returned as it is,
     /// which gives its own code and prints nothing; arguments that the type refuses are a usage error, 2, and `run` is
@@ -489,14 +509,14 @@ impl App {
     ///
     /// /// Starts a run of a task file and follows it.
     /// #[derive(clap::Args)]
-    /// struct RunArgs {
+    /// struct LaunchArgs {
     ///     /// The task file.
     ///     file: std::path::PathBuf,
     /// }
     ///
     /// fn main() -> std::process::ExitCode {
     ///     cicada_app::App::new()
-    ///         .command("run", "Run a task file", |args: RunArgs, ctx| async move {
+    ///         .command("launch", "Run a task file", |args: LaunchArgs, ctx| async move {
     ///             let client = ctx.default_server("http://127.0.0.1:8080").client(Duration::from_secs(30))?;
     ///             anyhow::ensure!(client.health().await?, "the node is not healthy");
     ///             println!("running {}", args.file.display());
@@ -699,6 +719,7 @@ impl App {
             types: self.types,
             projections: self.projections,
             observers: self.observers,
+            routes: self.routes,
             http: self.http,
             on_start: self.on_start,
             tasks: self.tasks,
@@ -795,11 +816,11 @@ impl AppError {
 ///
 /// ```no_run
 /// #[derive(clap::Args)]
-/// struct RunArgs {}
+/// struct LaunchArgs {}
 ///
 /// fn main() -> std::process::ExitCode {
 ///     cicada_app::App::new()
-///         .command("run", "Run a task file", |_: RunArgs, _ctx| async move {
+///         .command("launch", "Run a task file", |_: LaunchArgs, _ctx| async move {
 ///             println!("the run failed");
 ///             Err(cicada_app::Exit(1).into())
 ///         })

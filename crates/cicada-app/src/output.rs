@@ -5,6 +5,7 @@ use std::io::Write;
 
 use chrono::Utc;
 use cicada::ActorAddress;
+use cicada::api::flows::FlowRunView;
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
     ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView,
@@ -195,6 +196,28 @@ impl Columns for ActorView {
         ];
         if wide {
             cells.extend([dash(self.parent.as_ref()), dash(self.pinned_to.as_ref()), json_cell(&self.state)]);
+        }
+        cells
+    }
+}
+
+impl Columns for FlowRunView {
+    fn headers(wide: bool) -> Vec<&'static str> {
+        let base = vec!["RUN", "STATUS", "WAITING", "RETRIES", "STARTED", "ENDED", "FAILURE"];
+        wide_cols(base, &["OUTPUT", "NOT-RETRYABLE"], wide)
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        let mut cells = vec![
+            self.run.to_string(),
+            self.status.name().to_owned(),
+            dash(self.waiting.as_ref()),
+            self.retries.to_string(),
+            when(self.started_at, wide, now),
+            maybe_when(self.ended_at, wide, now),
+            brief(self.failure.as_deref(), wide),
+        ];
+        if wide {
+            cells.extend([dash(self.output.as_ref().map(json_cell)), dash(self.not_retryable.as_ref())]);
         }
         cells
     }

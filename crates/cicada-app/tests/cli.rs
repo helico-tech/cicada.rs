@@ -1404,7 +1404,7 @@ type Calls = Arc<std::sync::Mutex<Vec<String>>>;
 fn run_app(result: Result<(), &'static str>) -> (App, Calls) {
     let calls = Calls::default();
     let seen = calls.clone();
-    let app = App::new().host(AccountActor).command("run", "Run a task file", move |args: RunArgs, _| async move {
+    let app = App::new().host(AccountActor).command("launch", "Run a task file", move |args: RunArgs, _| async move {
         seen.lock().unwrap().push(args.file);
         result.map_err(anyhow::Error::msg)
     });
@@ -1415,18 +1415,20 @@ fn run_app(result: Result<(), &'static str>) -> (App, Calls) {
 #[tokio::test]
 async fn a_host_command_runs_with_its_arguments_and_its_result_is_the_exit_code() {
     let (app, calls) = run_app(Ok(()));
-    assert_eq!(run(app, &no_config(), &["myapp", "run", "task.toml"]).await.unwrap(), "");
+    assert_eq!(run(app, &no_config(), &["myapp", "launch", "task.toml"]).await.unwrap(), "");
     assert_eq!(*calls.lock().unwrap(), ["task.toml"]);
 
     let (app, calls) = run_app(Err("the run failed"));
-    let error = run(app, &no_config(), &["myapp", "run", "task.toml"]).await.unwrap_err();
+    let error = run(app, &no_config(), &["myapp", "launch", "task.toml"]).await.unwrap_err();
     assert!(matches!(error, AppError::Failed(_)) && error.exit_code() == 1, "{error:?}");
     assert_eq!(error.to_string(), "the run failed");
     assert_eq!(*calls.lock().unwrap(), ["task.toml"]);
 
     let (app, calls) = run_app(Ok(()));
-    let Err(AppError::Usage(usage)) = run(app, &no_config(), &["myapp", "run"]).await else { panic!("a usage error") };
-    assert!(usage.contains("<FILE>") && usage.contains("Usage: myapp run"), "{usage}");
+    let Err(AppError::Usage(usage)) = run(app, &no_config(), &["myapp", "launch"]).await else {
+        panic!("a usage error")
+    };
+    assert!(usage.contains("<FILE>") && usage.contains("Usage: myapp launch"), "{usage}");
     assert!(calls.lock().unwrap().is_empty(), "run is not called");
 }
 
@@ -1442,7 +1444,7 @@ async fn the_help_lists_a_host_command_before_help() {
         .take_while(|l| l.starts_with("  "))
         .filter_map(|l| l.split_whitespace().next())
         .collect();
-    assert_eq!(commands[commands.len() - 2..], ["run", "help"], "{help}");
+    assert_eq!(commands[commands.len() - 2..], ["launch", "help"], "{help}");
     assert!(help.contains("Run a task file"), "{help}");
 }
 
@@ -1453,12 +1455,12 @@ async fn a_binary_without_types_runs_its_host_command_and_still_has_no_serve() {
     let seen = calls.clone();
     let app = || {
         let seen = seen.clone();
-        App::new().command("run", "Run a task file", move |args: RunArgs, _| async move {
+        App::new().command("launch", "Run a task file", move |args: RunArgs, _| async move {
             seen.lock().unwrap().push(args.file);
             Ok(())
         })
     };
-    run(app(), &no_config(), &["myapp", "run", "task.toml"]).await.unwrap();
+    run(app(), &no_config(), &["myapp", "launch", "task.toml"]).await.unwrap();
     assert_eq!(*calls.lock().unwrap(), ["task.toml"]);
     let Err(AppError::Usage(usage)) = run(app(), &no_config(), &["myapp", "serve", "--store", "actors.db"]).await
     else {
@@ -1471,10 +1473,11 @@ async fn a_binary_without_types_runs_its_host_command_and_still_has_no_serve() {
 #[tokio::test]
 async fn a_host_command_refuses_the_output_flag() {
     let (app, calls) = run_app(Ok(()));
-    let Err(AppError::Usage(usage)) = run(app, &no_config(), &["myapp", "run", "task.toml", "-o", "json"]).await else {
+    let Err(AppError::Usage(usage)) = run(app, &no_config(), &["myapp", "launch", "task.toml", "-o", "json"]).await
+    else {
         panic!("a usage error")
     };
-    assert_eq!(usage, "run does not take -o");
+    assert_eq!(usage, "launch does not take -o");
     assert!(calls.lock().unwrap().is_empty());
 }
 
@@ -1618,9 +1621,9 @@ impl std::error::Error for RunFailed {
 
 /// Runs the host command `run` that returns `error`; what `run_with` wrote to its output, and the error.
 async fn run_failing(error: impl FnOnce() -> anyhow::Error + Send + 'static) -> (String, AppError) {
-    let app = App::new().command("run", "Run a task file", move |_: RunArgs, _| async move { Err(error()) });
+    let app = App::new().command("launch", "Run a task file", move |_: RunArgs, _| async move { Err(error()) });
     let out = common::Out::default();
-    let line = common::args(&["myapp", "run", "task.toml"]);
+    let line = common::args(&["myapp", "launch", "task.toml"]);
     let result = app.run_with(line, no_config(), out.clone(), std::future::pending()).await;
     (out.text(), result.unwrap_err())
 }
@@ -1706,11 +1709,11 @@ async fn a_host_command_that_shadows_a_built_in_one_fails_every_command_line() {
         (Box::new(move || App::new().command("serve", "x", ok)), &["serve"]),
         (Box::new(move || App::new().host(AccountActor).command("tui", "x", ok)), &["tui"]),
         (Box::new(move || App::new().command("help", "x", ok)), &["help"]),
-        (Box::new(move || App::new().command("run", "a", ok).command("run", "b", ok)), &["run"]),
-        (Box::new(|| App::new().command("run", "x", |_: OwnServer, _| async { Ok(()) })), &["run", "--server"]),
-        (Box::new(|| App::new().command("run", "x", |_: OwnVersion, _| async { Ok(()) })), &["run", "-V"]),
-        (Box::new(|| App::new().command("run", "x", |_: OwnHelp, _| async { Ok(()) })), &["run", "--help"]),
-        (Box::new(|| App::new().command("run", "x", |_: AliasGet, _| async { Ok(()) })), &["run", "get"]),
+        (Box::new(move || App::new().command("launch", "a", ok).command("launch", "b", ok)), &["launch"]),
+        (Box::new(|| App::new().command("launch", "x", |_: OwnServer, _| async { Ok(()) })), &["launch", "--server"]),
+        (Box::new(|| App::new().command("launch", "x", |_: OwnVersion, _| async { Ok(()) })), &["launch", "-V"]),
+        (Box::new(|| App::new().command("launch", "x", |_: OwnHelp, _| async { Ok(()) })), &["launch", "--help"]),
+        (Box::new(|| App::new().command("launch", "x", |_: AliasGet, _| async { Ok(()) })), &["launch", "get"]),
     ];
     for (app, named) in cases {
         for line in
@@ -1755,7 +1758,7 @@ async fn bad_log_directives_do_not_refuse_an_operator_or_host_command() {
     let listed = run(app(), &no_config(), &["myapp", "--server", &s, "get", "actors"]).await.unwrap();
     assert!(listed.starts_with("ADDRESS"), "{listed}");
     let (host, calls) = run_app(Ok(()));
-    run(host.log_default("myapp=loud"), &no_config(), &["myapp", "run", "task.toml"]).await.unwrap();
+    run(host.log_default("myapp=loud"), &no_config(), &["myapp", "launch", "task.toml"]).await.unwrap();
     assert_eq!(calls.lock().unwrap().len(), 1);
     assert!(run(app(), &no_config(), &["myapp", "serve", "--help"]).await.is_ok(), "nor the help");
 }

@@ -2,25 +2,34 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
-use cicada::ActorApiError;
+use cicada::api::flows::FlowRunStatus;
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowStatus, Permits, PermitsActor, PermitsState, Step};
+use cicada::runtime::{NodeConfig, Worker, WorkerConfig};
+use cicada::store::{MessageId, SqliteOptions};
+use cicada::{ActorApiError, Store};
+use cicada_actors::{
+    Flow, FlowActor, FlowOutcome, FlowRun, FlowStatus, Permits, PermitsActor, PermitsState, Step, flow_routes,
+};
 use cicada_axum::{Scope, actor_api, route_scope};
 use cicada_client::ActorClient;
 use common::*;
+use serde_json::json;
 
 /// Counts the letters of its input, after a sleep of an hour for `later`; `bad` fails, and `ask` counts
-/// those of a signal; `once` fails the first time.
+/// those of a signal; `once`, `twice` and `worker` each fail the first time.
 struct Count;
 
-static FAILED_ONCE: AtomicBool = AtomicBool::new(false);
+/// The texts that failed already.
+static FAILED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 impl Flow for Count {
     const TYPE: &'static str = "count";
@@ -35,7 +44,7 @@ impl Flow for Count {
             _ => {}
         }
         step.run("count", |_key| async move {
-            if text == "once" && !FAILED_ONCE.swap(true, Ordering::SeqCst) {
+            if matches!(text.as_str(), "once" | "twice" | "worker") && FAILED.lock().unwrap().insert(text.clone()) {
                 return Err(HandlerError::permanent("a bug"));
             }
             Ok(text.len())
@@ -89,20 +98,12 @@ async fn a_client_alone_signals_a_run() {
     assert!(matches!(refused, ActorApiError::Invalid(_)), "{refused}");
 }
 
-/// With a token of the scope `worker` a run starts, takes a signal and is cancelled, but the reads of its state are
-/// refused at once.
+/// On a server without the flow routes: with a token of the scope `worker` a run starts, takes a signal and is
+/// cancelled, but the reads of its state are refused at once.
 #[tokio::test]
 async fn a_worker_token_starts_and_cancels_a_run_and_does_not_read_it() {
     let system = node_with(|node| node.host(FlowActor::new(Count))).await;
-    // The answer of `serve` to a worker token, by the same table of routes.
-    let worker = middleware::from_fn(async |request: Request, next: Next| {
-        let template = request.extensions().get::<MatchedPath>().map_or("", |path| path.as_str());
-        if route_scope(request.method(), template) == Some(Scope::Operator) {
-            return (StatusCode::FORBIDDEN, "the token has not the scope operator").into_response();
-        }
-        next.run(request).await
-    });
-    let client = ActorClient::new(serve(actor_api(system.clone()).layer(worker)).await);
+    let client = ActorClient::new(serve(for_a_worker(actor_api(system.clone()))).await);
     let run = FlowRun::<Count>::named("c1").start(&client, "ask".to_owned()).await.unwrap();
     for refused in [run.status().await.unwrap_err(), run.result(WAIT).await.unwrap_err()] {
         assert!(matches!(&refused, ActorApiError::Fatal(why) if why.contains("403")), "{refused:?}");
@@ -132,4 +133,133 @@ async fn a_client_alone_sets_up_a_pool_with_ensure() {
     assert!(!builds.ensure(&client, PermitsState::new(4, 10).unwrap()).await.unwrap(), "existed: resized");
     let resized = |s: PermitsState| (s.capacity == 4).then_some(());
     client.wait_state(&builds, WAIT, resized).await.unwrap();
+}
+
+// ---- the flow routes (ADR 0122) ----
+
+/// The routes a token of the scope `worker` reaches, as `serve` answers by the same table.
+fn for_a_worker(router: axum::Router) -> axum::Router {
+    router.layer(middleware::from_fn(async |request: Request, next: Next| {
+        let template = request.extensions().get::<MatchedPath>().map_or("", |path| path.as_str());
+        if route_scope(request.method(), template) == Some(Scope::Operator) {
+            return (StatusCode::FORBIDDEN, "the token has not the scope operator").into_response();
+        }
+        next.run(request).await
+    }))
+}
+
+fn address(run: &str) -> ActorAddress {
+    ActorAddress::parse(run).unwrap()
+}
+
+/// The handle reads the run through the flow routes, so everything it does works with a `worker` token.
+#[tokio::test]
+async fn with_the_flow_routes_a_worker_token_reads_and_retries_a_run() {
+    let system = node_with(|node| node.host(FlowActor::new(Count))).await;
+    let app = actor_api(system.clone()).merge(flow_routes(system));
+    let client = ActorClient::new(serve(for_a_worker(app)).await);
+
+    let run = FlowRun::<Count>::named("r1").start(&client, "ask".to_owned()).await.unwrap();
+    assert_eq!(run.status().await.unwrap(), FlowStatus::Running);
+    let late = run.result(Duration::from_millis(200)).await.unwrap_err();
+    assert!(matches!(late, ActorApiError::TimedOut(_)), "{late}");
+    let refused = run.retry().await.unwrap_err();
+    assert_eq!(refused, ActorApiError::Invalid("count/r1 is running; only a failed run can be retried".into()));
+    run.signal("text", "abcd").await.unwrap();
+    assert!(matches!(run.result(WAIT).await.unwrap(), FlowOutcome::FlowDone { output: 4, .. }));
+
+    let failed = FlowRun::<Count>::named("r2").start(&client, "twice".to_owned()).await.unwrap();
+    assert!(matches!(failed.result(WAIT).await.unwrap(), FlowOutcome::FlowFailed { .. }));
+    failed.retry().await.unwrap();
+    assert!(matches!(failed.result(WAIT).await.unwrap(), FlowOutcome::FlowDone { output: 5, .. }));
+
+    let missing = FlowRun::<Count>::named("nobody").handle(&client).status().await.unwrap_err();
+    assert!(matches!(missing, ActorApiError::NoSuchInstance(_)), "{missing}");
+}
+
+/// A node that hosts nothing, and a worker over HTTP that hosts the flow: every route works by the registered contract.
+#[tokio::test]
+async fn a_flow_that_only_a_worker_over_http_hosts_has_the_five_routes() {
+    let system = node_with(|node| node).await;
+    let base = serve(actor_api(system.clone()).merge(flow_routes(system))).await;
+    let client = ActorClient::new(&base);
+    let config = WorkerConfig { poll_interval: Duration::from_millis(50), ..WorkerConfig::default() };
+    let worker = Worker::builder(ActorClient::new(&base)).config(config).host(FlowActor::new(Count)).build();
+    worker.start().await.unwrap();
+
+    let run = address("count/w1");
+    let refused = client.start_run(&run, json!(5)).await.unwrap_err();
+    assert_eq!(refused.problem().unwrap().status, 422, "{refused}");
+    assert!(client.start_run(&run, json!("ask")).await.unwrap().created);
+    assert!(!client.start_run(&run, json!("other")).await.unwrap().created);
+    let id = MessageId::new("s1").unwrap();
+    assert!(!client.signal_run(&run, "text", json!("abcd"), Some(id.clone())).await.unwrap().duplicate);
+    assert!(client.signal_run(&run, "text", json!("abcd"), Some(id)).await.unwrap().duplicate);
+    let done = client.wait_run(&run, WAIT, 0).await.unwrap().unwrap();
+    assert_eq!((done.status, done.output), (FlowRunStatus::Done, Some(json!(4))));
+
+    let cancelled = address("count/w2");
+    client.start_run(&cancelled, json!("ask")).await.unwrap();
+    client.cancel_run(&cancelled).await.unwrap();
+    assert_eq!(client.wait_run(&cancelled, WAIT, 0).await.unwrap().unwrap().status, FlowRunStatus::Cancelled);
+
+    let failed = address("count/w3");
+    client.start_run(&failed, json!("worker")).await.unwrap();
+    let end = client.wait_run(&failed, WAIT, 0).await.unwrap().unwrap();
+    assert_eq!((end.status, end.not_retryable), (FlowRunStatus::Failed, None));
+    let retried = client.retry_run(&failed).await.unwrap();
+    assert_eq!(retried.retries, 1);
+    let end = client.wait_run(&failed, WAIT, retried.retries).await.unwrap().unwrap();
+    assert_eq!((end.status, end.output, end.retries), (FlowRunStatus::Done, Some(json!(6)), 1));
+
+    assert_eq!(client.get_run(&address("count/nobody")).await.unwrap(), None);
+    worker.stop().await;
+}
+
+/// Many waits at once hold no connection of a store that has few, and one whose client goes away ends with it.
+#[tokio::test]
+async fn waits_hold_nothing_of_the_store_and_end_with_their_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::sqlite(dir.path().join("a.db"), SqliteOptions::default()).await.unwrap();
+    let config = NodeConfig { poll_interval: Duration::from_millis(50), ..NodeConfig::default() };
+    let system = ActorSystem::builder(store).config(config).host(FlowActor::new(Count)).build();
+    system.start().await.unwrap();
+    static OPEN: AtomicUsize = AtomicUsize::new(0);
+    struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {
+            OPEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let counted = middleware::from_fn(async |request: Request, next: Next| {
+        OPEN.fetch_add(1, Ordering::SeqCst);
+        let _held = Held;
+        next.run(request).await
+    });
+    let client = ActorClient::new(serve(flow_routes(system).layer(counted)).await);
+    let run = address("count/c1");
+    client.start_run(&run, json!("ask")).await.unwrap();
+
+    let waits: Vec<_> = (0..64)
+        .map(|_| {
+            let (client, run) = (client.clone(), run.clone());
+            tokio::spawn(async move { client.wait_run(&run, WAIT, 0).await })
+        })
+        .collect();
+    let gone: Vec<_> = (0..8)
+        .map(|_| {
+            let (client, run) = (client.clone(), run.clone());
+            tokio::spawn(async move { client.wait_run(&run, WAIT, 0).await })
+        })
+        .collect();
+    eventually(async || OPEN.load(Ordering::SeqCst) == 72).await;
+    for wait in &gone {
+        wait.abort();
+    }
+    eventually(async || OPEN.load(Ordering::SeqCst) == 64).await;
+
+    client.signal_run(&run, "text", json!("abcd"), None).await.unwrap();
+    for wait in waits {
+        assert_eq!(wait.await.unwrap().unwrap().unwrap().output, Some(json!(4)));
+    }
 }

@@ -516,6 +516,11 @@ longer call the node.
 **`dev` is a built-in command** ([start a node while you develop](../guide/app.md#start-a-node-while-you-develop)). If
 your binary has a command of its own named `dev` (`App::command`), rename it: the binary exits with code 2 otherwise.
 
+**`run` and `signal` are built-in commands too** ([flow runs on the command
+line](../guide/app.md#flow-runs-on-the-command-line)). Rename a command of your own with one of these names, for example
+to `launch`: `.command("run", …)` becomes `.command("launch", …)`. The binary exits with code 2 on every command line
+otherwise, `serve` included.
+
 **A dashboard on loopback needs the same check.** A host that merges routes without a login when `ctx.listen` is
 loopback puts them behind it, `router.merge(ctx.refuse_web_pages(dashboard()))`: on a node with tokens a web page still
 reaches them otherwise. See [web pages](../guide/app.md#web-pages-and-a-node-without-auth).

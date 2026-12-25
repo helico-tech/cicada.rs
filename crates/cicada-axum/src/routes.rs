@@ -45,7 +45,7 @@ pub(crate) enum Access {
 }
 
 /// A problem+json answer, the form of every error.
-struct ProblemJson;
+pub struct ProblemJson;
 
 impl OperationOutput for ProblemJson {
     type Inner = Problem;
@@ -312,7 +312,8 @@ struct OutcomesQuery {
     limit: Option<u32>,
 }
 
-fn described<'a>(op: TransformOperation<'a>, id: &str, summary: &str) -> TransformOperation<'a> {
+/// An operation with its id and summary, whose errors are problems.
+pub fn described<'a>(op: TransformOperation<'a>, id: &str, summary: &str) -> TransformOperation<'a> {
     op.id(id).summary(summary).default_response::<ProblemJson>()
 }
 
@@ -805,30 +806,30 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
         )
 }
 
-fn empty_document() -> OpenApi {
+/// The title of the API's document.
+const TITLE: &str = "Cicada actor API";
+
+/// An OpenAPI document of `title` without paths, in this version.
+pub fn empty_document(title: &str) -> OpenApi {
     OpenApi {
-        info: Info {
-            title: "Cicada actor API".to_owned(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            ..Info::default()
-        },
+        info: Info { title: title.to_owned(), version: env!("CARGO_PKG_VERSION").to_owned(), ..Info::default() },
         ..OpenApi::default()
     }
 }
 
 /// The router of `access` with its document at `GET /openapi.json`.
 pub(crate) fn router(access: Access, api: Arc<Api>) -> Router {
-    let mut document = empty_document();
+    let mut document = empty_document(TITLE);
     let router = routes(access).finish_api(&mut document);
-    let document = Arc::new(secure(document));
+    let document = Arc::new(secure(document, problem_types::ALL));
     router.route("/openapi.json", get(move || async move { Json(document.as_ref().clone()) })).with_state(api)
 }
 
 /// The OpenAPI document of the full API.
 pub fn openapi_document() -> serde_json::Value {
-    let mut document = empty_document();
+    let mut document = empty_document(TITLE);
     let _: Router<Arc<Api>> = routes(Access::Full).finish_api(&mut document);
-    secure(document)
+    secure(document, problem_types::ALL)
 }
 
 /// The description of the security scheme `bearer`.
@@ -841,8 +842,9 @@ const METHODS: [&str; 8] = ["get", "put", "post", "delete", "options", "head", "
 
 /// `document` with the token check described: the security scheme `bearer`, each operation's scope by
 /// [`route_scope`](crate::route_scope) (`security: []` for an open one), a `401` problem answer on every operation that
-/// needs a token and a `403` on those that need `operator`, and the problem types as the examples of `Problem.type`.
-fn secure(document: OpenApi) -> serde_json::Value {
+/// needs a token and a `403` on those that need `operator`, and `types`, the problem types it answers with, as the
+/// examples of `Problem.type`.
+pub fn secure(document: OpenApi, types: &[&str]) -> serde_json::Value {
     let mut document = serde_json::to_value(&document).expect("an OpenAPI document serializes");
     let problem = |description: &str| {
         json!({
@@ -877,6 +879,6 @@ fn secure(document: OpenApi) -> serde_json::Value {
         "A URI identifying the kind of problem; the examples are every type this version returns. A client classifies \
          an error by `type`, and treats an unknown one, which a later version may add, by its HTTP status."
     );
-    problem_type["examples"] = json!(problem_types::ALL);
+    problem_type["examples"] = json!(types);
     document
 }

@@ -14,7 +14,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::api::{Problem, problem_types};
-use cicada_axum::{OPEN_ROUTES, Scope, WORKER_ROUTES};
+use cicada_axum::{FLOW_ROUTES, OPEN_ROUTES, Scope, WORKER_ROUTES};
 use sha2::{Digest, Sha256};
 use subtle::{Choice, ConstantTimeEq};
 
@@ -173,9 +173,25 @@ pub(crate) fn log_start(auth: &Auth, listen: SocketAddr, dev: bool) {
     }
 }
 
-/// `api` behind the token check.
-pub(crate) fn guard(api: Router, tokens: Tokens) -> Router {
-    api.layer(middleware::from_fn_with_state(Arc::new(tokens), check))
+/// `api`, the routes of `cicada-axum`, behind the token check.
+pub(crate) fn guard(api: Router, tokens: &Arc<Tokens>) -> Router {
+    api.layer(middleware::from_fn_with_state((tokens.clone(), needs as Needs), check))
+}
+
+/// A router of `App::routes` behind the token check: the routes of flow runs take a `worker` token, and every other one
+/// needs `operator`.
+pub(crate) fn guard_merged(routes: Router, tokens: &Arc<Tokens>) -> Router {
+    routes.layer(middleware::from_fn_with_state((tokens.clone(), needs_merged as Needs), check))
+}
+
+/// The scope that a request needs, by its method and the route template that axum matched.
+type Needs = fn(&Method, Option<&str>) -> Option<Scope>;
+
+/// [`needs`] of a route merged with `App::routes`. A host's own route can end as a worker or an open route of the API
+/// does, such as `/tenants/health`, so only the templates of [`FLOW_ROUTES`] count here, under a prefix too.
+fn needs_merged(method: &Method, matched: Option<&str>) -> Option<Scope> {
+    let is_flow = |t: &str| FLOW_ROUTES.iter().any(|(m, flow)| m == method && t.ends_with(flow));
+    Some(if matched.is_some_and(is_flow) { Scope::Worker } else { Scope::Operator })
 }
 
 /// The scope a request needs: none for an open route, `worker` for a worker route, else `operator`. `matched` is the
@@ -220,7 +236,7 @@ fn bearer_token(request: &Request) -> Result<&str, &'static str> {
 }
 
 /// The check: `401` without a known token, `403` for a known token whose scope lacks the route.
-async fn check(State(tokens): State<Arc<Tokens>>, request: Request, next: Next) -> Response {
+async fn check(State((tokens, needs)): State<(Arc<Tokens>, Needs)>, request: Request, next: Next) -> Response {
     let matched = request.extensions().get::<MatchedPath>().map(|m| m.as_str().to_owned());
     let Some(needed) = needs(request.method(), matched.as_deref()) else { return next.run(request).await };
     let path = request.uri().path().to_owned();
@@ -357,6 +373,20 @@ mod tests {
         assert_eq!(needs(&Method::GET, Some("/api/actors/{type}/{key}/messages")), Some(Scope::Operator));
         assert_eq!(needs(&Method::DELETE, Some("/actors/{type}/{key}")), Some(Scope::Operator));
         assert_eq!(needs(&Method::GET, None), Some(Scope::Operator));
+    }
+
+    /// Only the flow routes take a worker token among what a host merges, whatever its own routes end with.
+    #[test]
+    fn a_merged_route_needs_operator_unless_it_is_a_flow_route() {
+        for (method, template) in &FLOW_ROUTES {
+            assert_eq!(needs_merged(method, Some(template)), Some(Scope::Worker), "{method} {template}");
+            assert_eq!(needs_merged(method, Some(&format!("/api{template}"))), Some(Scope::Worker));
+        }
+        assert_eq!(needs_merged(&Method::DELETE, Some("/flows/{type}/{key}")), Some(Scope::Operator));
+        for (method, template) in WORKER_ROUTES.iter().chain(&OPEN_ROUTES) {
+            assert_eq!(needs_merged(method, Some(&format!("/tenants{template}"))), Some(Scope::Operator));
+        }
+        assert_eq!(needs_merged(&Method::GET, None), Some(Scope::Operator));
     }
 
     /// A host prefix joined with a shorter template of the API can read as a worker or open template, but never with

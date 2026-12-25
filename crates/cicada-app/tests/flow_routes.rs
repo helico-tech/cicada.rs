@@ -1,0 +1,342 @@
+//! Flow runs on a served node (ADR 0122): the commands `run`, `get run`, `signal run`, `cancel run` and `retry run`
+//! against the routes of `App::routes(cicada_actors::flow_routes)`, and what protects those routes and a host's own.
+//! In real time, on a SQLite file and a port of the loopback address.
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
+use cicada::prelude::*;
+use cicada_actors::{Flow, FlowActor, Step, flow_routes};
+use cicada_app::App;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::common::{CounterActor, Running, TempDb, no_config, run};
+
+const OPEN: [&str; 5] = ["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+struct User {
+    email: String,
+}
+
+/// Waits for the signal `approval` and returns what it said; `broken@` fails the first time.
+struct Onboarding;
+
+static FAILED_ONCE: AtomicBool = AtomicBool::new(false);
+
+impl Flow for Onboarding {
+    const TYPE: &'static str = "flows.onboarding";
+    type Input = User;
+    type Output = Value;
+
+    async fn run(&self, step: &mut Step, user: User) -> Result<Value, HandlerError> {
+        if user.email.starts_with("quick@") {
+            return Ok(json!({"account": "a1"}));
+        }
+        if user.email.starts_with("broken@") {
+            return step
+                .run("mail", |_key| async move {
+                    if FAILED_ONCE.swap(true, Ordering::SeqCst) {
+                        return Ok(json!("mailed"));
+                    }
+                    Err(HandlerError::permanent("no mail server"))
+                })
+                .await;
+        }
+        step.signal::<Value>("approval").await
+    }
+}
+
+fn app() -> App {
+    App::new().host(FlowActor::new(Onboarding)).host(CounterActor).routes(flow_routes)
+}
+
+/// Runs `myapp --server <base> <args>` as an operator does; its output, or its error.
+async fn myapp(base: &str, args: &[&str]) -> Result<String, String> {
+    let line = [&["myapp", "--server", base], args].concat();
+    run(app(), &no_config(), &line).await.map_err(|e| {
+        assert_eq!(e.exit_code(), 1, "{e}");
+        e.to_string()
+    })
+}
+
+const QUICK: &str = r#"{"email":"quick@example.com"}"#;
+const SLOW: &str = r#"{"email":"a@example.com"}"#;
+
+#[tokio::test]
+async fn run_starts_a_flow_and_with_wait_prints_its_output() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+
+    let done = myapp(&base, &["run", "flows.onboarding/u1", "--input", QUICK, "--wait"]).await.unwrap();
+    assert_eq!(done, "run flows.onboarding/u1 started\n{\n  \"account\": \"a1\"\n}\n");
+    let again = myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW]).await.unwrap();
+    assert_eq!(again, "run flows.onboarding/u1 exists; its first input stays, this one is not used\n");
+    let runs = myapp(&base, &["get", "actors", "--prefix", "flows."]).await.unwrap();
+    assert_eq!(runs.lines().count(), 2, "one run: {runs}");
+
+    let json = myapp(&base, &["-o", "json", "run", "flows.onboarding/u1", "--input", QUICK, "--wait=5s"]).await;
+    let json: Value = serde_json::from_str(&json.unwrap()).unwrap();
+    assert_eq!(
+        (&json["created"], &json["status"], &json["output"]),
+        (&json!(false), &json!("done"), &json!({"account": "a1"}))
+    );
+
+    let refused = myapp(&base, &["run", "flows.onboarding/u2", "--input", "{}"]).await.unwrap_err();
+    assert!(refused.contains("422 Invalid input: The input does not fit the contract of flows.onb"), "{refused}");
+    let none = myapp(&base, &["run", "counter/c1"]).await.unwrap_err();
+    assert!(none.contains("The type counter is no flow"), "{none}");
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_is_read_signalled_and_cancelled_from_the_command_line() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW]).await.unwrap();
+
+    let late = myapp(&base, &["get", "run", "flows.onboarding/u1", "--wait=500ms"]).await.unwrap_err();
+    assert_eq!(late, "timed out after 500ms: run flows.onboarding/u1 is still running, waiting for approval");
+    let now = myapp(&base, &["get", "run", "flows.onboarding/u1", "--wait=0s"]).await.unwrap_err();
+    assert_eq!(now, "timed out after 0s: run flows.onboarding/u1 is still running, waiting for approval");
+    let table = myapp(&base, &["get", "run", "flows.onboarding/u1"]).await.unwrap();
+    let cells: Vec<&str> = table.lines().nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(cells[..4], ["flows.onboarding/u1", "running", "approval", "0"], "{table}");
+
+    let args = ["signal", "run", "flows.onboarding/u1", "approval", "--value", r#"{"ok":true}"#];
+    assert_eq!(myapp(&base, &args).await.unwrap(), "signal approval sent to run flows.onboarding/u1\n");
+    let done = myapp(&base, &["get", "run", "flows.onboarding/u1", "--wait"]).await.unwrap();
+    assert_eq!(done, "{\n  \"ok\": true\n}\n");
+    let over = myapp(&base, &args).await.unwrap_err();
+    assert!(over.contains("flows.onboarding/u1 is done and takes no more signals"), "{over}");
+
+    myapp(&base, &["run", "flows.onboarding/u2", "--input", SLOW]).await.unwrap();
+    let cancelled = myapp(&base, &["cancel", "run", "flows.onboarding/u2"]).await.unwrap();
+    assert_eq!(cancelled, "run flows.onboarding/u2 asked to cancel\n");
+    let ended = myapp(&base, &["get", "run", "flows.onboarding/u2", "--wait"]).await.unwrap_err();
+    assert_eq!(ended, "run flows.onboarding/u2 was cancelled");
+
+    for args in [
+        &["get", "run", "flows.onboarding/u9"][..],
+        &["get", "run", "flows.onboarding/u9", "--wait"],
+        &["signal", "run", "flows.onboarding/u9", "approval"],
+        &["cancel", "run", "flows.onboarding/u9"],
+        &["retry", "run", "flows.onboarding/u9"],
+    ] {
+        assert_eq!(myapp(&base, args).await.unwrap_err(), "run flows.onboarding/u9 not found", "{args:?}");
+    }
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_run_is_retried_from_the_command_line() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    let input = r#"{"email":"broken@example.com"}"#;
+    let failed = myapp(&base, &["run", "flows.onboarding/u1", "--input", input, "--wait"]).await.unwrap_err();
+    assert!(failed.starts_with("run flows.onboarding/u1 failed: ") && failed.contains("no mail server"), "{failed}");
+    let retried = myapp(&base, &["retry", "run", "flows.onboarding/u1", "--wait"]).await.unwrap();
+    assert_eq!(retried, "run flows.onboarding/u1 retried\n\"mailed\"\n", "not the failure from before");
+    let refused = myapp(&base, &["retry", "run", "flows.onboarding/u1"]).await.unwrap_err();
+    assert!(refused.contains("only a failed run can be retried"), "{refused}");
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_without_the_routes_is_told_apart_from_a_run_that_is_missing() {
+    let db = TempDb::new();
+    let plain = App::new().host(FlowActor::new(Onboarding));
+    let (node, base) = Running::serve(plain, &db.env(), &OPEN).await;
+    for args in [
+        &["run", "flows.onboarding/u1", "--input", QUICK][..],
+        &["get", "run", "flows.onboarding/u1"],
+        &["signal", "run", "flows.onboarding/u1", "approval"],
+        &["cancel", "run", "flows.onboarding/u1"],
+        &["retry", "run", "flows.onboarding/u1"],
+    ] {
+        let error = myapp(&base, args).await.unwrap_err();
+        assert!(error.contains("App::routes(cicada_actors::flow_routes)"), "{args:?}: {error}");
+    }
+    node.stop().await.unwrap();
+}
+
+/// The check for web pages (ADR 0112) refuses a name such as `myhost.local` with a `403` too: the error is that
+/// refusal, with what allows the name, and says nothing of missing routes.
+#[tokio::test]
+async fn a_refused_host_is_not_told_as_missing_routes() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    // A proxy on loopback that names the node `myhost.local`, as a client on the network does.
+    let node_url = base.clone();
+    let proxy = Router::new().fallback(move |request: axum::extract::Request| {
+        let url = format!("{node_url}{}", request.uri());
+        async move {
+            let request = reqwest::Client::new().request(request.method().clone(), url).header("host", "myhost.local");
+            let answer = request.send().await.unwrap();
+            let status = answer.status();
+            let headers = [("content-type", "application/problem+json")];
+            (status, headers, answer.text().await.unwrap())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let named = format!("http://{}", listener.local_addr().unwrap());
+    let served = tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+
+    for args in [
+        &["run", "flows.onboarding/u1", "--input", QUICK][..],
+        &["get", "run", "flows.onboarding/u1"],
+        &["signal", "run", "flows.onboarding/u1", "approval"],
+        &["cancel", "run", "flows.onboarding/u1"],
+        &["retry", "run", "flows.onboarding/u1"],
+    ] {
+        let error = myapp(&named, args).await.unwrap_err();
+        assert!(error.starts_with("403 Forbidden: the Host header names 'myhost.local'"), "{args:?}: {error}");
+        assert!(error.contains("--allowed-hosts myhost.local") && !error.contains("App::routes"), "{error}");
+    }
+    served.abort();
+    node.stop().await.unwrap();
+}
+
+/// `serve` waits for open requests when it stops: one that waits for a run's end does not hold it up.
+#[tokio::test]
+async fn an_open_wait_does_not_hold_up_the_stop_of_the_node() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW]).await.unwrap();
+    let waiting = tokio::spawn(reqwest::get(format!("{base}/flows/flows.onboarding/u1?wait=60s")));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopping = Instant::now();
+    node.stop().await.unwrap();
+    assert!(stopping.elapsed() < Duration::from_secs(10), "{:?}", stopping.elapsed());
+    let answer = waiting.await.unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.json::<Value>().await.unwrap()["status"], "running");
+}
+
+// ---- what protects the routes ----
+
+const WORKER_TOKEN: &str = "worker-0123456789abcdef0123456789abcdef";
+const OPERATOR_TOKEN: &str = "operator-0123456789abcdef0123456789abcdef";
+
+fn sha256_line(scope: &str, token: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(token.as_bytes());
+    format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// Routes of the host's own, one of them named as an open route of the API and one as a worker's.
+fn own_routes(_: ActorSystem) -> Router {
+    Router::new()
+        .route("/reports", get(|| async { "report" }))
+        .route("/tenants/health", get(|| async { "secret" }))
+        .route("/tenants/types", get(|| async { "secret" }))
+}
+
+const OWN: [&str; 3] = ["/reports", "/tenants/health", "/tenants/types"];
+
+/// The five calls for a run, in an order in which each succeeds, with their status.
+const CALLS: [(&str, &str, &str, StatusCode); 5] = [
+    ("PUT", "", r#"{"input":{"email":"a@example.com"}}"#, StatusCode::CREATED),
+    ("GET", "", "", StatusCode::OK),
+    ("POST", "/signals", r#"{"name":"other","value":null}"#, StatusCode::ACCEPTED),
+    ("POST", "/cancel", "", StatusCode::ACCEPTED),
+    ("POST", "/retry", "", StatusCode::CONFLICT),
+];
+
+/// The status of `method path` with `headers`.
+async fn status(base: &str, method: &str, path: &str, body: &str, headers: &[(&str, &str)]) -> StatusCode {
+    let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+    let mut request = reqwest::Client::new().request(method, format!("{base}{path}")).body(body.to_owned());
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    request.send().await.unwrap().status()
+}
+
+#[tokio::test]
+async fn with_tokens_a_worker_token_reaches_the_flow_routes_and_no_route_of_the_host() {
+    let db = TempDb::new();
+    let lines = sha256_line("worker", WORKER_TOKEN) + &sha256_line("operator", OPERATOR_TOKEN);
+    let guarded = app().routes(own_routes).tokens(lines);
+    let (node, base) = Running::serve(guarded, &db.env(), &OPEN[..4]).await;
+    let bearer = |token| format!("Bearer {token}");
+    let (worker, operator) = (bearer(WORKER_TOKEN), bearer(OPERATOR_TOKEN));
+    let (worker, operator) = ([("authorization", worker.as_str())], [("authorization", operator.as_str())]);
+
+    for (method, below, body, _) in CALLS {
+        let path = format!("/flows/flows.onboarding/u1{below}");
+        assert_eq!(status(&base, method, &path, body, &[]).await, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    for (key, token) in [("u1", &worker), ("u2", &operator)] {
+        for (method, below, body, expected) in CALLS {
+            let path = format!("/flows/flows.onboarding/{key}{below}");
+            assert_eq!(status(&base, method, &path, body, token).await, expected, "{method} {path}");
+        }
+    }
+    for path in OWN {
+        assert_eq!(status(&base, "GET", path, "", &[]).await, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(status(&base, "GET", path, "", &worker).await, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(status(&base, "GET", path, "", &operator).await, StatusCode::OK, "{path}");
+    }
+    // The API itself is as it was, and so is a path without a route.
+    assert_eq!(status(&base, "GET", "/actors/flows.onboarding/u1", "", &worker).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(&base, "GET", "/types", "", &worker).await, StatusCode::OK);
+    assert_eq!(status(&base, "GET", "/health", "", &[]).await, StatusCode::OK);
+    assert_eq!(status(&base, "GET", "/no/such/route", "", &[]).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(&base, "GET", "/no/such/route", "", &worker).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(&base, "GET", "/no/such/route", "", &operator).await, StatusCode::NOT_FOUND);
+    node.stop().await.unwrap();
+}
+
+/// A worker token on a node without the routes: the token check refuses the path before anything can say it is missing.
+#[tokio::test]
+async fn a_worker_token_on_a_server_without_the_routes_gets_the_hint_too() {
+    let db = TempDb::new();
+    let plain = App::new().host(FlowActor::new(Onboarding)).tokens(sha256_line("worker", WORKER_TOKEN));
+    let (node, base) = Running::serve(plain, &db.env(), &OPEN[..4]).await;
+    let args = ["--token", WORKER_TOKEN, "get", "run", "flows.onboarding/u1"];
+    let error = myapp(&base, &args).await.unwrap_err();
+    assert!(error.contains("App::routes(cicada_actors::flow_routes)"), "{error}");
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn without_tokens_a_web_page_reaches_none_of_the_merged_routes() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app().routes(own_routes), &db.env(), &OPEN).await;
+    let pages = [("host", "evil.example"), ("origin", "https://evil.example"), ("sec-fetch-site", "cross-site")];
+    for page in pages {
+        for (method, below, body, _) in CALLS {
+            let path = format!("/flows/flows.onboarding/u1{below}");
+            assert_eq!(
+                status(&base, method, &path, body, &[page]).await,
+                StatusCode::FORBIDDEN,
+                "{page:?} {method} {path}"
+            );
+        }
+        for path in OWN {
+            assert_eq!(status(&base, "GET", path, "", &[page]).await, StatusCode::FORBIDDEN, "{page:?} {path}");
+        }
+    }
+    for (method, below, body, expected) in CALLS {
+        let path = format!("/flows/flows.onboarding/u1{below}");
+        assert_eq!(status(&base, method, &path, body, &[]).await, expected, "{method} {path}");
+    }
+    assert_eq!(status(&base, "GET", "/reports", "", &[]).await, StatusCode::OK);
+    node.stop().await.unwrap();
+}
+
+/// A path that the API has already fails the start, with axum's reason.
+#[tokio::test]
+async fn a_merged_route_that_the_api_has_fails_the_start() {
+    let db = TempDb::new();
+    let app = app().routes(|_| Router::new().route("/actors", get(|| async { "mine" })));
+    let error = run(app, &db.env(), &OPEN).await.unwrap_err();
+    assert!(error.to_string().contains("the HTTP routes cannot be built") && error.exit_code() == 1, "{error}");
+}

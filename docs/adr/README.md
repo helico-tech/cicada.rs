@@ -125,6 +125,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0119](0119-a-type-has-a-retry-policy.md) | An actor type has a retry policy (`Actor::retry`, `retry` in `defineActor`), one run by default, for each message whose sender attached none. It is not stored and not in the contract: the code that ran the handler decides, and a worker over HTTP sends it with the failure as `defaultRetry`. Amends G6, 0023 and 0038. |
 | [0120](0120-macros-for-references-messages-and-state.md) | `#[cicada::actor_ref]`, `#[cicada::message]` and `#[cicada::state]` in the crate `cicada-macros`, behind the default feature `macros`: they write the long form, with the same contract, and refuse shapes that would fail later; replaces "no proc macro" of 0003. |
 | [0121](0121-a-replaced-host-checks-like-a-node-without-the-type.md) | A node, or a worker in its turns, checks creates and sends with its own decoder and ref only while its contract hash of the type is the registered one; after a replace it checks like a node without the type, and logs that once. Amends 0026 and 0100. |
+| [0122](0122-routes-for-flow-runs.md) | Five routes under `/flows/{type}/{key}` start, read (with a wait), signal, cancel and retry a flow run by the registered contract, from `cicada-actors` behind the feature `http`; `App::routes` merges routes behind the token check; the five take a `worker` token; `FlowHandle` reads through them. Adds to 0087. |
 
 ## Design questions
 

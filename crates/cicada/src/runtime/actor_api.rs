@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::results::{CreateActorResult, OpError, SendResult, WatchResult};
 use super::system::ActorSystem;
 use crate::address::{ActorAddress, ActorRef, TypeName};
+use crate::api::flows::FlowRunView;
 use crate::message;
 use crate::store::{DeleteResult, MessageId, NodeId, StoreError};
 use crate::time::Timestamp;
@@ -131,6 +132,14 @@ pub trait ActorCalls: Send + Sync {
     /// [`Stopped`](crate::Stopped). A running turn of a deleted actor commits nothing, but what it did outside the
     /// store stays.
     async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError>;
+
+    /// The flow run at `address` as the flow routes give it (ADR 0122), for a `FlowHandle` of `cicada-actors`, which
+    /// reads the state of the actor when this is `None`. `None` by default, as on a node on the store; over HTTP it is
+    /// `None` when the server does not have the routes. A run that does not exist is `NoSuchInstance` then.
+    async fn flow_run(&self, address: &ActorAddress) -> Result<Option<FlowRunView>, ActorApiError> {
+        let _ = address;
+        Ok(None)
+    }
 }
 
 /// Start-up code of an `App` (`App::on_start` and `App::task` of `cicada-app`) gets an `Arc<dyn ActorApi>`: the calls

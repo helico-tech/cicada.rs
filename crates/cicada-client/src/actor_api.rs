@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use cicada::address::TypeName;
+use cicada::api::flows::FlowRunView;
 use cicada::api::{CreateActorRequest, CreateActorResponse, MessageStatusView, WatchRequest, WatchView, problem_types};
 use cicada::runtime::{ActorApi, ActorApiError, ActorCalls, SendReceipt, Worker};
 use cicada::store::{MessageId, NodeId};
@@ -129,9 +130,10 @@ impl ActorClient {
 /// /actors/{address}` (`201` created, `200` existed), [`send_message`](ActorCalls::send_message) is `POST
 /// /actors/{address}/messages` (`202`, or `200` for a repeated id), [`watch`](ActorCalls::watch) is `PUT /watches`
 /// (`201` new, `200` stored already), [`read_state`](ActorCalls::read_state) is `GET /actors/{address}` and
-/// [`delete_actor`](ActorCalls::delete_actor) is `DELETE /actors/{address}` (`204`). The server
-/// checks state and payload against the registered schema (ADR 0026). Called on the client itself, a method of the same
-/// name is the client's own, with a [`ClientError`]; these are the ones of a `&dyn ActorCalls`.
+/// [`delete_actor`](ActorCalls::delete_actor) is `DELETE /actors/{address}` (`204`).
+/// [`flow_run`](ActorCalls::flow_run) is `GET /flows/{address}`, and `None` from a server without the flow routes. The
+/// server checks state and payload against the registered schema (ADR 0026). Called on the client itself, a method of
+/// the same name is the client's own, with a [`ClientError`]; these are the ones of a `&dyn ActorCalls`.
 ///
 /// **Retries.** None of its own: a send keeps the client's retry with the same id on transport errors and `503`
 /// ([`ActorClient::send_attempts`]), which can only make it arrive once; the other calls are one request. A caller that
@@ -227,6 +229,24 @@ impl ActorCalls for ActorClient {
             },
         }
     }
+
+    async fn flow_run(&self, address: &ActorAddress) -> Result<Option<FlowRunView>, ActorApiError> {
+        let is_ours = |answer: &Answer| {
+            let known = [problem_types::NO_SUCH_INSTANCE, problem_types::NO_SUCH_TYPE];
+            known.contains(&answer.problem().problem_type.as_str())
+        };
+        let what = format!("Reading the run {address}");
+        let url = self.url(&crate::flows::path(address, ""), &[]).map_err(|e| client_error(&what, e))?;
+        let answer = self.call(Method::GET, url, None).await.map_err(|e| client_error(&what, e))?;
+        match answer.status {
+            // Another program of the host may answer the path; what it says is no run.
+            StatusCode::OK => Ok(answer.decode().ok()),
+            StatusCode::NOT_FOUND if is_ours(&answer) => Err(unexpected(&what, &answer)),
+            // Without the route: no such path, or a token check that lets only an operator ask for one.
+            StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED => Ok(None),
+            _ => Err(unexpected(&what, &answer)),
+        }
+    }
 }
 
 /// The calls of the client.
@@ -261,6 +281,10 @@ impl ActorCalls for HttpActorApi {
 
     async fn delete_actor(&self, address: &ActorAddress) -> Result<bool, ActorApiError> {
         ActorCalls::delete_actor(&self.client, address).await
+    }
+
+    async fn flow_run(&self, address: &ActorAddress) -> Result<Option<FlowRunView>, ActorApiError> {
+        self.client.flow_run(address).await
     }
 }
 
