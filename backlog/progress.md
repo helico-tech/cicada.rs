@@ -204,6 +204,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - Order (2026-12-24): 16 of the open tasks touch `cicada` and run one after another, so the ones that open work in other
   crates go first: F01 (then F04 and F07 run beside a task of `cicada` alone), D01, F06. The file's order holds for the
   rest. C01 goes before A07, which changes the same code: A07 rebases on it when it goes on.
+- 2026-12-26, M04: an operator write whose client went away gets its audit line too, and the logged path is encoded
+  and cut, as a review showed lost and forged lines on a running server.
 
 ## For the owner
 
@@ -723,3 +725,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M03. a node serves one OpenAPI document of all its routes, those of flows and of the host too, and the
   scope of a token follows from it. `docs/openapi-flows.json` is gone. Two review rounds. Third task without a green
   gate.
+- 2026-12-26, gate with E2E on `c5441b40` (P03, M01, M02, M06, M18, M24, M25 and M03): green, the full checks and E2E,
+  beside the port forwarding helper.
