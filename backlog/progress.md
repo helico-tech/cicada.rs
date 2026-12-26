@@ -753,3 +753,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M11. `GET /outcomes` and `GET /messages` find failures that nobody retried, by error text, node, type
   and correlation id, and messages that are overdue; an outcome and a running turn say which node or worker ran it
   and since when. Three review rounds, one at 1,000,000 outcomes, and a check of the last text.
+- 2026-12-26, gate with E2E on `8a439389`: green, full checks and E2E (M04, M05, M07, M10 and M11).
