@@ -486,6 +486,9 @@ Problems seen outside the task at hand that did not become a task.
   clock. `docs/operations.md` says that the version before an incomplete one was still served, also where there is none.
   The Rust client's error on the counts of an older node does not name 0.42.0. No screen of the terminal UI shows
   projections. For the upgrade section: upgrade nodes before clients that read `/stats`.
+- 2026-12-26, M20. `read_logs` of the folder store reads the file from its start for every page, so paging a full log takes
+  quadratic time. A sample node warns at its start that its pool of 20 connections is one short of what it may need.
+  `ClusterRestartTest` failed once with lost claims while a fuzz run used the machine, and passed alone.
 
 ## Log
 
