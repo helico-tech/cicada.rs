@@ -25,15 +25,15 @@ Operations, as `openapi.json` of the design has them (`operationId`): `listOutco
 
 ## Done when
 
-- [ ] Conformance cases on every store for each filter, with pages and both orders; a page that is short while `next`
+- [x] Conformance cases on every store for each filter, with pages and both orders; a page that is short while `next`
       is set is one of them.
-- [ ] The query plans on PostgreSQL and SQLite: open failures and the correlation id use their index.
-- [ ] A test: a correlation id of 1000 characters of 4 bytes commits a turn on PostgreSQL.
-- [ ] A test: an outcome made again under an old id has neither mark.
-- [ ] The changelog and `docs/how-to/upgrading.md` say that the indexes are built while writes wait.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] The query plans on PostgreSQL and SQLite: open failures and the correlation id use their index.
+- [x] A test: a correlation id of 1000 characters of 4 bytes commits a turn on PostgreSQL.
+- [x] A test: an outcome made again under an old id has neither mark.
+- [x] The changelog and `docs/how-to/upgrading.md` say that the indexes are built while writes wait.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/operations.md` says it, with an example.
+- [x] `docs/operations.md` says it, with an example.
 
 ## Check
 

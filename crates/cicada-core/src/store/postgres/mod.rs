@@ -7,6 +7,7 @@
 mod config;
 mod error;
 mod listener;
+mod listing;
 pub(crate) mod schema;
 mod store;
 

@@ -61,7 +61,23 @@ fn message_view_has_the_lost_claims_and_reads_a_view_without_them_as_none() {
 fn status_views_write_every_field() {
     let pending = serde_json::to_value(MessageStatusView::from(MessageStatus::Pending(message()))).unwrap();
     let keys: Vec<&str> = pending.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["id", "status", "error", "failures", "lastError", "finishedAt", "node", "leaseUntil", "message"]);
+    assert_eq!(
+        keys,
+        [
+            "id",
+            "status",
+            "error",
+            "failures",
+            "lastError",
+            "finishedAt",
+            "node",
+            "leaseUntil",
+            "startedAt",
+            "retriedBy",
+            "dismissedAt",
+            "message"
+        ]
+    );
     assert_eq!(pending["status"], "pending");
     let outcome = OutcomeRecord {
         message_id: MessageId::new("m1").unwrap(),
@@ -70,10 +86,21 @@ fn status_views_write_every_field() {
         error: Some("boom".into()),
         finished_at: parse_instant("2026-01-01T00:00:01Z").unwrap(),
         envelope: message(),
+        retried_by: Some(MessageId::new("copy").unwrap()),
+        dismissed_at: Some(parse_instant("2026-01-01T00:00:03Z").unwrap()),
+        node: Some(NodeId::new("n1").unwrap()),
+        started_at: Some(parse_instant("2026-01-01T00:00:00.500Z").unwrap()),
     };
     let view = serde_json::to_value(OutcomeView::from(outcome.clone())).unwrap();
     assert_eq!(view["finishedAt"], "2026-01-01T00:00:01Z");
     assert_eq!(view["status"], "failed");
+    let more = |v: &serde_json::Value| json!([v["node"], v["startedAt"], v["retriedBy"], v["dismissedAt"]]);
+    let expected = json!(["n1", "2026-01-01T00:00:00.500Z", "copy", "2026-01-01T00:00:03Z"]);
+    assert_eq!(more(&view), expected);
+    assert_eq!(
+        more(&serde_json::to_value(MessageStatusView::from(MessageStatus::Finished(outcome.clone()))).unwrap()),
+        expected
+    );
     let finished = MessageStatusView::from(MessageStatus::Finished(outcome));
     assert!(finished.status.is_finished());
     assert_eq!(finished.error.as_deref(), Some("boom"));

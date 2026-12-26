@@ -402,7 +402,8 @@ pub(crate) async fn list_pending(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let params = Params::of(req.uri())?;
-        let page = api.system.list_pending(&params.prefix(), params.cursor().as_ref(), params.limit()?).await?;
+        let filter = params.message_filter()?;
+        let page = api.system.list_pending(filter, params.cursor().as_ref(), params.limit()?).await?;
         Ok(json(StatusCode::OK, &PageView::of(page, MessageView::from)))
     })
     .await

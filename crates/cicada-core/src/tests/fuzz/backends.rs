@@ -324,7 +324,7 @@ fn claims_compare_in_address_order() {
 async fn each_backend_pages_with_its_own_cursors() {
     // Page size 1 forces a cursor on every page; the seq in the cursors differs per store, the pages do not.
     let mut pair = Pair::memory_twice().await;
-    let list = Op::ListPending { prefix: 0, limit: 1 };
+    let list = Op::ListPending { prefix: 0, filter: 0, limit: 1 };
     pair.step(0, &list).await.expect("paging agrees");
     let cursor = Op::ProbeCursor { listing: 2, cursor: 1, limit: 1 };
     pair.step(1, &cursor).await.expect("both refuse a bad cursor alike");
@@ -421,7 +421,7 @@ fn restarts(commit: &Commit) -> impl Iterator<Item = usize> + '_ {
 
 /// The sum of the lost claims of every pending message: only a claim that replaces a lost one makes it grow.
 async fn lost_claims(store: &dyn Backend) -> u64 {
-    let page = store.list_pending("", None, 10_000).await.expect("the pending messages");
+    let page = store.list_pending(&"".into(), None, 10_000).await.expect("the pending messages");
     page.items.iter().map(|m| u64::from(m.lost_claims)).sum()
 }
 

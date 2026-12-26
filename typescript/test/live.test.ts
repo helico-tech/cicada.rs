@@ -78,6 +78,9 @@ test("a waiting message: listed, cancelled, sent again, delivered now", live, as
   const [waiting] = await Array.fromAsync(cicada.mailbox(counter));
   assert.deepEqual([waiting?.id, waiting?.state, waiting?.headers], [sent.id, "pending", { h: "1" }]);
   assert.deepEqual((await Array.fromAsync(cicada.messages({ prefix: address }))).map(m => m.id), [sent.id]);
+  const byFilter = cicada.messages({ prefix: address, messageType: "Step", correlationId: "c" });
+  assert.deepEqual((await Array.fromAsync(byFilter)).map(m => m.id), [sent.id]);
+  assert.deepEqual(await Array.fromAsync(cicada.messages({ prefix: address, overdue: true })), [], "not due, and paused");
   await assert.rejects(cicada.retry(sent.id), ConflictError);
 
   assert.equal(await cicada.cancel(sent.id), "cancelled");
@@ -90,6 +93,8 @@ test("a waiting message: listed, cancelled, sent again, delivered now", live, as
 
   const again = await cicada.retry(sent.id);
   assert.ok(again && again.id !== sent.id);
+  const [handled] = await Array.fromAsync(cicada.outcomes({ actor: counter, handled: true, messageType: "Step" }));
+  assert.deepEqual([handled?.id, handled?.retriedBy, handled?.dismissedAt, handled?.node], [sent.id, again.id, null, null]);
   const later = await cicada.send(counter, "Step", { seq: 2 }, { deliverAt: new Date(Date.now() + 3_600_000) });
   assert.equal((await cicada.deliverNow(later.id))?.id, later.id);
   assert.equal(await cicada.resume(counter), true);

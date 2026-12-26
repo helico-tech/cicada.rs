@@ -699,7 +699,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
-| Diagnose | `get outcomes --status failed`, `--address ADDR` for one actor, `--desc` for the newest first; `get turns`, `get nodes`, `get workers`, `get worker ID`, `stats`, `health` |
+| Diagnose | `get outcomes --status failed --handled false` for the open failures, `--address ADDR` for one actor, `--desc` for the newest first ([more filters](../operations.md#open-failures)); `get messages --overdue` for what waits; `get turns`, `get nodes`, `get workers`, `get worker ID`, `stats`, `health` |
 
 Create an actor, send it a message and see what its handler did, in one command:
 

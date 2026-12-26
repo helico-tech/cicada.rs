@@ -96,15 +96,43 @@ export interface ActorFilter extends PageOptions {
 export interface MessageFilter extends PageOptions {
   /** The start of the actor's address. */
   prefix?: string;
+  /** Only messages of this type. A page may then hold fewer items than `limit`, or none, and still have a `next`. */
+  messageType?: string;
+  /** Only messages with this correlation id. Together with `overdue`, a page may be short as with `messageType`. */
+  correlationId?: string;
+  /**
+   * True for only the next message of each actor, when it is due while no turn runs and the actor is not paused, the
+   * longest overdue first: what waits for capacity.
+   */
+  overdue?: boolean;
 }
 
-/** Which outcomes to list. */
-export interface OutcomeFilter extends MessageFilter {
+/**
+ * Which outcomes to list. The open failures are `{ status: "failed", handled: false }`.
+ *
+ * With `messageType`, `errorContains`, `node`, or a `handled` that asks for something else than the open failures, a
+ * page may hold fewer items than `limit`, or none, and still have a `next`. A loop over the listing reads on.
+ */
+export interface OutcomeFilter extends PageOptions {
+  /** The start of the actor's address. */
+  prefix?: string;
   /** The one actor, without the longer addresses that a `prefix` also matches. Not together with `prefix`. */
   actor?: ActorRef | string;
   status?: Outcome["status"];
   /** Only messages that ended at or after this time. */
   since?: Date | string;
+  /** Only messages that ended before this time. */
+  until?: Date | string;
+  /** False for only the messages that were neither retried nor dismissed, true for only the others. */
+  handled?: boolean;
+  /** Only messages of this type. */
+  messageType?: string;
+  /** Only messages whose error holds this text, upper and lower case told apart. */
+  errorContains?: string;
+  /** Only messages whose turn ran on the node or worker with this id. One that failed at the claim limit names none. */
+  node?: string;
+  /** Only messages with this correlation id. */
+  correlationId?: string;
   /** `asc`, the oldest first, by default; `desc` for the newest first. */
   order?: "asc" | "desc";
 }
@@ -363,20 +391,40 @@ export class Cicada {
     return answer && decode(answer);
   }
 
-  /** The messages that wait or run, actor by actor. */
-  messages({ prefix, limit }: MessageFilter = {}): Listing<wire.MessageView> {
-    return this.#list("/messages", { prefix, limit });
+  /** The messages that wait or run, actor by actor, or with `overdue` the longest overdue first. */
+  messages(filter: MessageFilter = {}): Listing<wire.MessageView> {
+    const { prefix, messageType, correlationId, overdue, limit } = filter;
+    refuseEmpty({ messageType, correlationId });
+    const query = { prefix, messageType, correlationId, overdue, limit };
+    return this.#list<wire.MessageView, Page<wire.MessageView>>("/messages", query, (_, page) => {
+      const taken = page.items.every(message => fits(filter, message)) && (!overdue || isOverdue(page.items));
+      if (!taken) throw ignoredFilter();
+    });
   }
 
   /** The messages that ended and whose record is still kept. */
-  outcomes({ actor, prefix, status, since, order, limit }: OutcomeFilter = {}): Listing<wire.OutcomeView> {
+  outcomes(filter: OutcomeFilter = {}): Listing<wire.OutcomeView> {
+    const { actor, prefix, status, since, until, handled, messageType, errorContains, node } = filter;
+    const { correlationId, order, limit } = filter;
+    refuseEmpty({ until, messageType, errorContains, node, correlationId });
     const address = actor === undefined ? undefined : addressOf(actor);
-    const query = { address, prefix, status, since: since && instant(since), order, limit };
+    const times = { since: since && instant(since), until: until && instant(until) };
+    const what = { address, prefix, status, ...times, handled, messageType, errorContains, node, correlationId };
+    const query = { ...what, order, limit };
     return this.#list<wire.OutcomeView, Page<wire.OutcomeView>>("/outcomes", query, (_, page) => {
       // An older node ignores the address and lists every actor.
       if (address !== undefined && page.items.some(outcome => outcome.actor !== address)) {
         throw new ResponseError(`The node ignored the address ${address}; upgrade it to 0.41.0 or later`);
       }
+      const taken = page.items.every(outcome =>
+        fits(filter, outcome.message)
+        && (!errorContains || outcome.error?.includes(errorContains))
+        && (!node || outcome.node === node)
+        // An older node writes no `retriedBy`, a newer one always, null for none.
+        && (handled === undefined
+          || (outcome.retriedBy !== undefined && handled === Boolean(outcome.retriedBy ?? outcome.dismissedAt)))
+        && (!times.until || !(Date.parse(outcome.finishedAt) > Date.parse(times.until))));
+      if (!taken) throw ignoredFilter();
     });
   }
 
@@ -563,6 +611,34 @@ function actorPath(actor: ActorRef | string): string {
 
 function messagePath(id: string): string {
   return `/messages/${segment(id, "id of a message")}`;
+}
+
+/** True when `message` is of the type and the correlation id that `filter` asks for, if any. */
+function fits({ messageType, correlationId }: MessageFilter, message: wire.MessageView): boolean {
+  return (!messageType || message.type === messageType) && (!correlationId || message.correlationId === correlationId);
+}
+
+/** Whether `messages` can be a page of overdue ones: one of each actor, by its time and then by the actor. */
+function isOverdue(messages: readonly wire.MessageView[]): boolean {
+  return new Set(messages.map(message => message.to)).size === messages.length
+    && messages.every((message, i) => {
+      const before = messages[i - 1];
+      // A `Date` has no microseconds, so of two times in one millisecond only equal texts tell the order.
+      return !before || !(Date.parse(before.deliverAt) > Date.parse(message.deliverAt)
+        || (before.deliverAt === message.deliverAt && before.to > message.to));
+    });
+}
+
+/** Refuses an empty text in `filters`: left out of the query, as elsewhere, it would list everything. */
+function refuseEmpty(filters: Record<string, unknown>): void {
+  for (const [name, value] of Object.entries(filters)) {
+    if (value === "") throw new TypeError(`The filter ${name} is empty: leave it out to list all`);
+  }
+}
+
+/** An answer with an item that its filter leaves out: an older node ignores a filter it does not know. */
+function ignoredFilter(): ResponseError {
+  return new ResponseError("The node ignored a filter; upgrade it to 0.42.0 or later");
 }
 
 function isProblem(error: unknown, kind: typeof NotFoundError | typeof ConflictError, slug: string): boolean {

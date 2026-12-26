@@ -20,10 +20,10 @@ use crate::address::{ActorAddress, TypeName};
 use crate::retry::RetryPolicy;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef,
-    WorkerRecord,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
+    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
+    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
+    TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
@@ -518,7 +518,7 @@ impl FaultStore {
     async fn log_notifications(&self, event: &MessageId) {
         let prefix = format!("{event}.");
         let mut cursor = None;
-        while let Ok(page) = self.inner.list_pending("", cursor.as_ref(), Page::<Message>::DEFAULT_SIZE).await {
+        while let Ok(page) = self.inner.list_pending(&"".into(), cursor.as_ref(), Page::<Message>::DEFAULT_SIZE).await {
             for message in page.items.iter().filter(|m| m.notification && m.id.as_str().starts_with(&prefix)) {
                 self.log_accepted(message);
             }
@@ -791,11 +791,11 @@ impl Backend for FaultStore {
 
     async fn list_pending(
         &self,
-        prefix: &str,
+        filter: &MessageFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<Message>> {
-        self.gate(Method::ListPending, || self.inner.list_pending(prefix, cursor, limit)).await
+        self.gate(Method::ListPending, || self.inner.list_pending(filter, cursor, limit)).await
     }
 
     async fn deliver_now(&self, id: &MessageId) -> StoreResult<DeliverNowResult> {

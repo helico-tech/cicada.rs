@@ -142,6 +142,21 @@ const latest = await cicada.outcomes({ actor: "counter/a", order: "desc", limit:
 `actor` is that one actor. `prefix` takes every address that starts with it: `counter/a` also gives `counter/ab`. Use
 one of the two: with both the call throws an `InvalidError`.
 
+`outcomes` and `messages` have filters. The failures that nobody retried yet, with a text in their error,
+and the messages that wait longest for a free node:
+
+```ts
+const open = cicada.outcomes({ status: "failed", handled: false, errorContains: "connection refused" });
+for await (const failure of open) console.log(failure.id, failure.node, failure.startedAt);
+
+const waiting = await cicada.messages({ overdue: true, limit: 10 }).page();
+```
+
+The others are `messageType`, `correlationId`, and for outcomes `since`, `until` and `node`. An empty text throws a
+`TypeError`, as without the filter the call would list everything; only an empty `prefix` or `since` is left out. If you
+read pages yourself, read on until `next` is null: with some filters a page holds fewer items than `limit`, or none,
+while there are more ([list outcomes](http.md#list-outcomes)).
+
 `limit` is the size of a page, not the number of items a loop sees. The pages are not one snapshot: a message that is
 rescheduled in between can show up twice.
 

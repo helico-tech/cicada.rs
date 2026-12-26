@@ -16,9 +16,9 @@ use crate::store::projection::{
 };
 use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
+    OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
+    RunningTurn, SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::testing::{TokioClock, default_start};
 use crate::time::{self, Timestamp};
@@ -896,11 +896,11 @@ impl<F: Faults> Backend for Faulty<F> {
 
     async fn list_pending(
         &self,
-        prefix: &str,
+        filter: &MessageFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<Message>> {
-        self.inner.list_pending(prefix, cursor, limit).await
+        self.inner.list_pending(filter, cursor, limit).await
     }
 
     async fn cancel(&self, id: &MessageId) -> StoreResult<CancelResult> {

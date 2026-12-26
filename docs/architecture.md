@@ -161,7 +161,7 @@ checks creates and sends of the type like a node without it, and logs that once 
 with `ActorSystemBuilder::replace_contracts` replaced a contract that the version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 19. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 25. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -235,6 +235,20 @@ additive. An older node that still runs creates an actor of SQLite with 0 and ke
 PostgreSQL in its row, so the store compares the creation time next to the number. Migration 19 adds the nullable column
 `nodes.settings` ([ADR 0127](adr/0127-what-a-node-is.md)), the settings a node runs with as JSON (`TEXT` on SQLite,
 `jsonb` on PostgreSQL), which each heartbeat writes. It is additive: the row of a running schema-18 node has none.
+Migrations 20 to 25 ([ADR 0130](adr/0130-find-open-failures-and-what-ran-where.md)) are additive too. Migration 20 adds
+the nullable column `outcomes.dismissed_at`, and migration 21 the partial index `outcomes_open` on
+`(finished_at, message_id)`, which holds the failures that were neither retried nor dismissed. Migration 22 adds the
+nullable column `actors.claimed_at`, which every claim sets and every end of a lease clears. Migration 23 adds the
+nullable columns `outcomes.node` and `outcomes.started_at`, which the commit of a turn writes from the lease to the
+outcome of its own message, but not for a failure of the claim limit, where no turn ran. An outcome made again under an
+old id starts with neither mark. Migrations 24 and 25 add the indexes `messages_correlation_id` and
+`outcomes_correlation_id`. On PostgreSQL they are B-trees on a digest of the id (`hashtextextended`), as a B-tree
+refuses an id of 1000 characters of 4 bytes; a statement compares the digest and the id. On PostgreSQL each migration
+from 18 on runs in a transaction of its own. Migrations 21, 24 and 25 hold the writes to the table that they index, not
+the reads, until the index is built; 20, 22 and 23 lock their one table for a moment. An outcome that a running
+schema-19 node writes has no node and no start. While nodes older than 0.42.0 still run, a turn that such a node claimed
+has no start, or the start of an earlier turn of that actor; from the moment that every node is on 0.42.0, each turn
+that starts has its own.
 The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
 another program, and opening it fails and leaves it as it was (ADR 0017).
 
@@ -1377,6 +1391,20 @@ every page of a listing is asked for with the same `order`. Another value than `
 the one actor at that address and `prefix` every address that starts with it; both together are `400`
 ([ADR 0117](adr/0117-outcomes-of-one-actor.md)). A client that sent `address` treats an answer with an outcome of
 another actor as an error, as a server before 0.41.0 ignores the parameter.
+
+An outcome shows the marks `retriedBy` and `dismissedAt`, and the `node` and `startedAt` of the turn that ended it.
+`GET /outcomes` also takes `until` (not included), `handled` (`true` for an outcome with one of the marks, `false` for
+one without), `correlationId`, `messageType`, `errorContains` (the text as it is) and `node`
+([ADR 0130](adr/0130-find-open-failures-and-what-ran-where.md)). `GET /messages` lists the pending messages in the order
+of address, delivery time and sequence, and takes `messageType`, `correlationId` and `overdue`. With `overdue=true` it
+lists the first message of each actor that is due while no turn runs and the actor is not paused, in the order of that
+time; its cursors are its own, and one of the other order is `400`. A page with a filter that has no index looks at no
+more than 10,000 rows: `messageType`, `errorContains`, `node`, `handled` other than `status=failed&handled=false`, and
+`overdue` with `correlationId`. When it reaches them before it is full, it ends there with a `next` after the last row
+it looked at, so it may be short or empty while `next` is set. The open failures and a correlation id are read through
+their own indexes. PostgreSQL plans the statements of these two listings with their values each time, not once as a
+prepared statement: one plan for all values reads the whole table for a page. An empty text filter is `400`, and so is
+one that is longer than what the store keeps.
 
 `GET /changes?prefix=` (ADR 0035) serves the change hints below as Server-Sent Events on both routers: `changed` with
 `{"address":"<canonical>"}` and `resync` with `{}`, no `id` or `retry` field and no replay (`Last-Event-ID` is

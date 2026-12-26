@@ -161,6 +161,29 @@ const calls: {
     gives: [envelope],
   },
   {
+    name: "messages by their filters",
+    call: c => read(c.messages({ messageType: "Add", correlationId: "c 1", overdue: true })),
+    request: "GET /messages?messageType=Add&correlationId=c+1&overdue=true",
+    reply: json({ items: [{ ...envelope, type: "Add", correlationId: "c 1" }] }),
+    gives: [{ ...envelope, type: "Add", correlationId: "c 1" }],
+  },
+  {
+    name: "outcomes by their filters",
+    call: c => read(c.outcomes({
+      status: "failed",
+      until: "2026-01-01T00:00:00Z",
+      handled: false,
+      messageType: "Add",
+      errorContains: "refused",
+      node: "n1",
+      correlationId: "c",
+    })),
+    request:
+      "GET /outcomes?status=failed&until=2026-01-01T00%3A00%3A00Z&handled=false&messageType=Add&errorContains=refused&node=n1&correlationId=c",
+    reply: json({ items: [] }),
+    gives: [],
+  },
+  {
     name: "outcomes",
     call: c => read(c.outcomes({ status: "failed", since: new Date(0), order: "desc", limit: 9 })),
     request: "GET /outcomes?status=failed&since=1970-01-01T00%3A00%3A00.000Z&order=desc&limit=9",
@@ -396,6 +419,49 @@ test("a success that is not the API's is a ResponseError", async () => {
   // It ignores the address of an actor too.
   const others = fake(json({ items: [{ id: "m1", actor: "counter/ab" }] })).cicada;
   await assert.rejects(others.outcomes({ actor: "counter/a" }).page(), /ignored the address counter\/a; upgrade/);
+  // And the filters of a listing, which it can answer with what they leave out.
+  const message = { type: "Add", correlationId: "c" };
+  const outcome = { id: "m1", error: "refused", finishedAt: "2026-01-01T00:00:00Z", node: "n1", retriedBy: "m2", message };
+  const { cicada: old } = fake(() => json({ items: [outcome] }));
+  for (const filter of [
+    { messageType: "Step" },
+    { correlationId: "d" },
+    { errorContains: "Refused" },
+    { node: "n2" },
+    { handled: false },
+    { until: "2025-01-01T00:00:00Z" },
+  ]) {
+    await assert.rejects(old.outcomes(filter).page(), /ignored a filter; upgrade/, inspect(filter));
+  }
+  const { cicada: oldMessages } = fake(() => json({ items: [message] }));
+  await assert.rejects(oldMessages.messages({ messageType: "Step" }).page(), /ignored a filter; upgrade/);
+  // It has no marks, so none of its outcomes shows whether somebody handled it.
+  const { retriedBy: _, ...unmarked } = outcome;
+  for (const handled of [true, false]) {
+    await assert.rejects(fake(json({ items: [unmarked] })).cicada.outcomes({ handled }).page(), /ignored a filter/);
+    const marked = { ...unmarked, retriedBy: handled ? "m2" : null };
+    assert.equal((await fake(json({ items: [marked] })).cicada.outcomes({ handled }).page()).items.length, 1);
+  }
+  // It lists every message of every actor, actor by actor; the overdue ones are one of each, the longest overdue first.
+  const waits = (to: string, second: string) => ({ ...message, to, deliverAt: `2026-01-01T00:00:${second}Z` });
+  const overdue = (...items: unknown[]) => fake(json({ items })).cicada.messages({ overdue: true }).page();
+  await assert.rejects(overdue(waits("a/1", "01"), waits("a/1", "02")), /ignored a filter/);
+  await assert.rejects(overdue(waits("a/1", "02"), waits("a/2", "01")), /ignored a filter/);
+  await assert.rejects(overdue(waits("a/2", "01"), waits("a/1", "01")), /ignored a filter/);
+  const right = [waits("a/3", "01"), waits("a/4", "01"), waits("a/2", "01.0005"), waits("a/1", "01.0001")];
+  assert.equal((await overdue(...right)).items.length, 4);
+});
+
+test("an empty text in a filter is refused, as it would list everything", () => {
+  const { cicada, seen } = fake(json({ items: [] }));
+  for (const name of ["messageType", "correlationId", "errorContains", "node", "until"]) {
+    assert.throws(() => cicada.outcomes({ [name]: "" }), (e: unknown) => {
+      return e instanceof TypeError && e.message.includes(`The filter ${name} is empty`);
+    });
+  }
+  assert.throws(() => cicada.messages({ messageType: "" }), TypeError);
+  assert.throws(() => cicada.messages({ correlationId: "" }), TypeError);
+  assert.equal(seen.length, 0);
 });
 
 test("a send is repeated with one id on a transport error and a 503, up to the limit", async () => {
@@ -492,6 +558,7 @@ test("a wrong URL, token or duration is refused, and the token is not shown", as
   }
   await assert.rejects(cicada.send(counter, "Add", {}, { deliverAt: new Date("x") }), TypeError);
   assert.throws(() => cicada.outcomes({ since: new Date("x") }), TypeError);
+  assert.throws(() => cicada.outcomes({ until: new Date("x") }), TypeError);
   assert.equal(seen.length, 0);
   for (const timeoutMs of [0, -1, NaN, Infinity, 2 ** 31]) {
     assert.throws(() => new Cicada("http://node", { timeoutMs }), TypeError, `${timeoutMs}`);

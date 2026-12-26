@@ -64,6 +64,7 @@ mod children;
 mod control;
 mod create_on_send;
 mod env;
+mod filters;
 mod fixture;
 mod label_filter;
 mod labels;
@@ -83,6 +84,7 @@ mod watch_existing;
 mod watches;
 
 pub use env::*;
+pub(crate) use filters::{OLD_EPOCH, older_claims_have_no_start};
 pub use fixture::{FixtureFactory, StoreFixture};
 
 /// Every case of the suite, as an `async fn`, one module per suite.
@@ -92,6 +94,7 @@ pub mod cases {
     pub use super::children::*;
     pub use super::control::*;
     pub use super::create_on_send::*;
+    pub use super::filters::*;
     pub use super::label_filter::*;
     pub use super::labels::*;
     pub use super::last_turn::*;
@@ -246,6 +249,15 @@ macro_rules! for_each_case {
             chain_caused_by_is_stored_with_the_message_and_returned_everywhere_also_in_the_outcome_envelope,
             chain_caused_by_survives_reschedule_and_reopen,
             chain_caused_by_lists_one_level_of_pending_and_retained_visible_messages_in_id_order_across_pages,
+            // filters.rs
+            outcomes_are_listed_by_each_filter_with_pages_in_both_orders,
+            outcomes_a_page_that_looked_at_its_bound_is_short_and_has_a_next,
+            outcomes_have_the_node_and_the_start_of_the_turn_that_ended_them,
+            outcomes_made_again_under_an_old_id_have_neither_mark,
+            outcomes_and_messages_refuse_a_filter_that_nothing_can_match,
+            messages_are_listed_by_each_filter_with_pages,
+            messages_a_page_that_looked_at_its_bound_is_short_and_has_a_next,
+            messages_overdue_are_the_next_of_each_actor_that_nobody_runs_the_longest_due_first,
             // turn_cancel.rs
             turn_cancel_pending_messages_of_the_instance_are_cancelled_in_the_commit_others_are_ignored,
             turn_cancel_a_cancelled_due_message_is_no_longer_claimed,
@@ -469,6 +481,7 @@ fn every_case_is_generated() {
         include_str!("children.rs"),
         include_str!("control.rs"),
         include_str!("create_on_send.rs"),
+        include_str!("filters.rs"),
         include_str!("label_filter.rs"),
         include_str!("labels.rs"),
         include_str!("last_turn.rs"),

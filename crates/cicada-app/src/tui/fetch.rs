@@ -209,7 +209,10 @@ pub fn message_facts(status: &MessageStatusView) -> Vec<Fact> {
     facts.extend(status.error.as_ref().map(|e| Fact { label: "Error", value: e.clone(), tone: Tone::Bad }));
     facts.extend(status.finished_at.map(|t| fact("Finished", when(t))));
     facts.extend(status.node.as_ref().map(|n| Fact { label: "Node", value: n.clone(), tone: Tone::Info }));
+    facts.extend(status.started_at.map(|t| fact("Started", when(t))));
     facts.extend(status.lease_until.map(|t| fact("Lease", when(t))));
+    facts.extend(status.retried_by.as_ref().map(|id| fact("Retried by", id.to_string())));
+    facts.extend(status.dismissed_at.map(|t| fact("Dismissed", when(t))));
     if !m.headers.is_empty() {
         let headers: Vec<String> = m.headers.iter().map(|(k, v)| format!("{k}={v}")).collect();
         facts.push(fact("Headers", headers.join(", ")));

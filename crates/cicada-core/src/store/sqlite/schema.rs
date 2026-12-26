@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 19: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 25: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -40,7 +40,13 @@
 //! Migration 18 is additive: it adds the number of an actor's life (ADR 0102); a node of version 17 that keeps running
 //! inserts actors with the number 0 and tells two lives apart by the creation time only when it writes projection rows.
 //! Migration 19 is additive: it adds the nullable settings of a node (ADR 0127), as migration 7 adds its details.
-//! Start the new nodes before stopping the old ones.
+//! Migrations 20 to 25 are additive (ADR 0130): 20 adds the mark of a dismissed failure, 21 the index of the open
+//! failures, 22 the start of a turn, 23 the node that ran a message and since when, and 24 and 25 the indexes of the
+//! correlation id. A node of version 19 that keeps running writes its outcomes without a node and a start. While nodes
+//! older than 0.42.0 still run, a turn that such a node claimed has no start, or the start of an earlier turn of that
+//! actor; from the moment that every node is on 0.42.0, each turn that starts has its own. The indexes are built inside
+//! the migration's transaction, so every write waits until they are done. Start the new nodes before stopping the old
+//! ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -313,6 +319,27 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // 19: node settings (ADR 0127). `nodes.settings` is the JSON object that a node's heartbeat writes; existing rows and
     // the rows of a node of version 18 have none. Additive (see the module docs).
     &["ALTER TABLE nodes ADD COLUMN settings TEXT"],
+    // 20: the mark of a dismissed failure (ADR 0130). `outcomes.dismissed_at` is the time at which an operator dismissed
+    // a failure, null for none. Additive (see the module docs).
+    &["ALTER TABLE outcomes ADD COLUMN dismissed_at INTEGER"],
+    // 21: the open failures (ADR 0130). `outcomes_open` holds the failures that were neither retried nor dismissed, in
+    // the order of the listing. A statement states these conditions literally, so SQLite can prove this partial index
+    // applies. Additive (see the module docs).
+    &["CREATE INDEX outcomes_open ON outcomes (finished_at, message_id)
+    WHERE status = 'failed' AND retried_by IS NULL AND dismissed_at IS NULL"],
+    // 22 and 23: which node ran a message, and since when (ADR 0130). A claim writes `actors.claimed_at`, which goes
+    // with the lease; the commit writes it and the owner of the lease to the outcome of the turn's message. Null for an
+    // outcome that no turn ended, and for every row before. Additive (see the module docs).
+    &["ALTER TABLE actors ADD COLUMN claimed_at INTEGER"],
+    &[
+        "ALTER TABLE outcomes ADD COLUMN node TEXT",
+        "ALTER TABLE outcomes ADD COLUMN started_at INTEGER",
+    ],
+    // 24 and 25: the messages of one correlation id (ADR 0130). A stripped outcome has none, so it is not in the index.
+    // A statement states the expression and the condition literally. Additive (see the module docs).
+    &["CREATE INDEX messages_correlation_id ON messages (correlation_id) WHERE correlation_id IS NOT NULL"],
+    &["CREATE INDEX outcomes_correlation_id ON outcomes (json_extract(envelope, '$.correlationId'))
+    WHERE json_extract(envelope, '$.correlationId') IS NOT NULL"],
 ];
 
 /// The schema version this code writes.

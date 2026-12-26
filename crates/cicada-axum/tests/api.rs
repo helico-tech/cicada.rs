@@ -897,6 +897,91 @@ async fn outcomes_list_finished_messages_with_envelope_and_error() {
     assert_problem(&get(&app, "/outcomes?status=").await, 400, pt::BAD_REQUEST);
 }
 
+/// The filters of `GET /outcomes` and what an outcome tells of its turn and its retry. The conformance suite of the core
+/// has each filter on every store.
+#[tokio::test(start_paused = true)]
+async fn outcomes_are_listed_by_their_filters() {
+    let app = app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
+    let mut sent = Vec::new();
+    for body in [
+        r#"{"type": "Fail", "payload": {"reason": "kaput"}, "correlationId": "req 1"}"#,
+        r#"{"type": "Add", "payload": {"n": 1}, "correlationId": "req 1"}"#,
+        r#"{"type": "Fail", "payload": {"reason": "other"}}"#,
+    ] {
+        let id = send_id(&app, "/actors/counter/a/messages", body).await;
+        eventually(async || get_json(&app, &format!("/messages/{id}")).await["finishedAt"].is_string()).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sent.push(id);
+    }
+    let ids = |page: &Value| items(page).iter().map(|o| o["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let last = get_json(&app, &format!("/messages/{}", sent[2])).await;
+    let node = last["node"].as_str().unwrap().to_owned();
+    let until = last["finishedAt"].as_str().unwrap().to_owned();
+    assert!(last["startedAt"].as_str().unwrap() <= until.as_str(), "{last}");
+
+    let cases = [
+        ("messageType=Fail".to_owned(), vec![0, 2]),
+        ("correlationId=req%201".to_owned(), vec![0, 1]),
+        ("errorContains=kaput".to_owned(), vec![0]),
+        (format!("node={node}"), vec![0, 1, 2]),
+        ("node=nobody".to_owned(), vec![]),
+        (format!("until={}", enc(&until)), vec![0, 1]),
+        ("status=failed&handled=false".to_owned(), vec![0, 2]),
+        ("handled=true".to_owned(), vec![]),
+    ];
+    for (query, expected) in cases {
+        let expected: Vec<String> = expected.into_iter().map(|n: usize| sent[n].clone()).collect();
+        assert_eq!(ids(&get_json(&app, &format!("/outcomes?{query}")).await), expected, "{query}");
+    }
+
+    // A retry marks the failure as handled, in every view of it.
+    let copy = post(&app, &format!("/messages/{}/retry", sent[0]), "").await.json()["id"].clone();
+    let handled = get_json(&app, "/outcomes?handled=true").await;
+    assert_eq!((ids(&handled), &items(&handled)[0]["retriedBy"]), (vec![sent[0].clone()], &copy));
+    assert_eq!(items(&handled)[0]["dismissedAt"], Value::Null);
+    assert_eq!(get_json(&app, &format!("/messages/{}", sent[0])).await["retriedBy"], copy);
+
+    let long = "x".repeat(201);
+    for bad in [
+        "handled=yes",
+        "handled=",
+        "until=tomorrow",
+        "messageType=",
+        "errorContains=",
+        "correlationId=",
+        "node=",
+        &format!("messageType={long}"),
+        &format!("errorContains={long}"),
+    ] {
+        assert_problem(&get(&app, &format!("/outcomes?{bad}")).await, 400, pt::BAD_REQUEST);
+    }
+}
+
+/// The filters of `GET /messages`, and the two orders with a cursor each.
+#[tokio::test(start_paused = true)]
+async fn pending_messages_are_listed_by_their_filters() {
+    let app = app().await;
+    let mut sent = Vec::new();
+    for actor in ["b", "a"] {
+        put(&app, &format!("/actors/counter/{actor}"), r#"{"state": {}}"#).await;
+        post(&app, &format!("/actors/counter/{actor}/mailbox/pause"), "").await;
+        let path = format!("/actors/counter/{actor}/messages");
+        sent.push(send_id(&app, &path, r#"{"type": "Add", "payload": {"n": 1}, "correlationId": "c"}"#).await);
+        sent.push(send_id(&app, &path, r#"{"type": "Fail", "payload": {"reason": "x"}}"#).await);
+    }
+    let ids = |page: &Value| items(page).iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let of = |numbers: &[usize]| numbers.iter().map(|n| sent[*n].clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&get_json(&app, "/messages?messageType=Add").await), of(&[2, 0]));
+    assert_eq!(ids(&get_json(&app, "/messages?correlationId=c&prefix=counter/a").await), of(&[2]));
+    assert_eq!(ids(&get_json(&app, "/messages?overdue=false").await).len(), 4);
+    assert!(ids(&get_json(&app, "/messages?overdue=true").await).is_empty(), "a paused actor waits for no capacity");
+    let next = get_json(&app, "/messages?limit=1").await["next"].as_str().unwrap().to_owned();
+    for bad in ["overdue=1", "messageType=", "correlationId=", &format!("overdue=true&cursor={}", enc(&next))] {
+        assert_problem(&get(&app, &format!("/messages?{bad}")).await, 400, pt::BAD_REQUEST);
+    }
+}
+
 /// `order=desc` lists the newest first, and its cursor goes on in that order.
 #[tokio::test(start_paused = true)]
 async fn outcomes_are_listed_newest_first_with_order_desc() {

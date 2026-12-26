@@ -368,7 +368,7 @@ async fn deliver_now_makes_a_delayed_message_run_now() {
 // ---- bulk actions ----
 
 async fn pending_ids(memory: &dyn Backend) -> Vec<crate::store::MessageId> {
-    memory.list_pending("counter/", None, 1000).await.unwrap().items.into_iter().map(|m| m.id).collect()
+    memory.list_pending(&"counter/".into(), None, 1000).await.unwrap().items.into_iter().map(|m| m.id).collect()
 }
 
 #[tokio::test(start_paused = true)]

@@ -267,6 +267,16 @@ pub enum Get {
         /// Address prefix.
         #[arg(long, default_value = "")]
         prefix: String,
+        /// Only messages of this type.
+        #[arg(long = "type", value_name = "TYPE")]
+        message_type: Option<String>,
+        /// Only messages with this correlation id.
+        #[arg(long)]
+        correlation_id: Option<String>,
+        /// Only the next message of each actor, when it is due while no turn runs and the actor is not paused, the
+        /// longest overdue first.
+        #[arg(long)]
+        overdue: bool,
         /// Paging.
         #[command(flatten)]
         page: Page,
@@ -300,6 +310,26 @@ pub enum Get {
         /// Only outcomes from this instant on (ISO-8601).
         #[arg(long, value_parser = instant)]
         since: Option<Timestamp>,
+        /// Only outcomes from before this instant (ISO-8601).
+        #[arg(long, value_parser = instant)]
+        until: Option<Timestamp>,
+        /// `false` for only those that were neither retried nor dismissed, `true` for only the others. The open
+        /// failures are `--status failed --handled false`.
+        #[arg(long, value_name = "BOOL")]
+        handled: Option<bool>,
+        /// Only messages of this type.
+        #[arg(long = "type", value_name = "TYPE")]
+        message_type: Option<String>,
+        /// Only those with this text in their error, upper and lower case told apart.
+        #[arg(long, value_name = "TEXT")]
+        error_contains: Option<String>,
+        /// Only messages whose turn ran on the node or worker with this id. One that failed at the claim limit names
+        /// none.
+        #[arg(long, value_parser = node_id)]
+        node: Option<NodeId>,
+        /// Only messages with this correlation id.
+        #[arg(long)]
+        correlation_id: Option<String>,
         /// The newest first, instead of the oldest.
         #[arg(long)]
         desc: bool,

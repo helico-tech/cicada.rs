@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::address::ActorAddress;
-use crate::store::{Backend, Clock};
+use crate::store::{Backend, Clock, MessageId};
 use crate::testing::{InMemoryStore, VirtualClock};
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
 use crate::time::{self, Timestamp};
@@ -73,6 +73,10 @@ impl StoreFixture for InMemoryFixture {
 
     async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
         self.store.set_created_at_by_hand(address, at);
+    }
+
+    async fn set_dismissed_at(&self, id: &MessageId, at: Timestamp) {
+        self.store.set_dismissed_at_by_hand(id, at);
     }
 
     async fn close(&mut self) {

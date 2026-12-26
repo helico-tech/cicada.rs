@@ -280,7 +280,8 @@ pub(crate) fn check_labels(labels: &BTreeMap<String, String>) -> Result<(), Stri
     Ok(())
 }
 
-fn field(what: &str, value: &str, max: usize) -> Result<(), String> {
+/// Refuses a text of more than `max` characters, and one with a NUL.
+pub(crate) fn field(what: &str, value: &str, max: usize) -> Result<(), String> {
     let length = value.chars().count();
     if length > max {
         return Err(format!("The {what} is too long: {length} characters, at most {max}"));

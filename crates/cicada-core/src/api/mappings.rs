@@ -61,6 +61,10 @@ impl From<OutcomeRecord> for OutcomeView {
             status: o.status.into(),
             error: o.error,
             finished_at: o.finished_at,
+            retried_by: o.retried_by,
+            dismissed_at: o.dismissed_at,
+            node: o.node.map(|node| node.to_string()),
+            started_at: o.started_at,
             message: o.envelope.into(),
         }
     }
@@ -78,9 +82,12 @@ impl From<MessageStatus> for MessageStatusView {
                 finished_at: None,
                 node: None,
                 lease_until: None,
+                started_at: None,
+                retried_by: None,
+                dismissed_at: None,
                 message: m.into(),
             },
-            MessageStatus::Running { message: m, node, lease_until } => Self {
+            MessageStatus::Running { message: m, node, lease_until, started_at } => Self {
                 id: m.id.clone(),
                 status: MessageState::Running,
                 error: None,
@@ -89,6 +96,9 @@ impl From<MessageStatus> for MessageStatusView {
                 finished_at: None,
                 node: Some(node.to_string()),
                 lease_until: Some(lease_until),
+                started_at,
+                retried_by: None,
+                dismissed_at: None,
                 message: m.into(),
             },
             MessageStatus::Finished(o) => Self {
@@ -98,8 +108,11 @@ impl From<MessageStatus> for MessageStatusView {
                 failures: o.envelope.failures,
                 last_error: o.envelope.last_error.clone(),
                 finished_at: Some(o.finished_at),
-                node: None,
+                node: o.node.map(|node| node.to_string()),
                 lease_until: None,
+                started_at: o.started_at,
+                retried_by: o.retried_by,
+                dismissed_at: o.dismissed_at,
                 message: o.envelope.into(),
             },
         }
@@ -136,6 +149,7 @@ impl From<RunningTurn> for RunningTurnView {
             message_id: t.message_id,
             node: t.node,
             lease_until: t.lease_until,
+            started_at: t.started_at,
             cancel_requested: t.cancel_requested,
         }
     }

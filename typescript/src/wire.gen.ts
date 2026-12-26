@@ -132,7 +132,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The pending messages of every actor under a prefix. */
+        /**
+         * The pending messages of every actor under a prefix, by message type and correlation id, or only the overdue ones.
+         * @description In the order of address, delivery time and sequence, unless `overdue` says otherwise.
+         */
         get: operations["listMessages"];
         put?: never;
         post?: never;
@@ -149,7 +152,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A message: pending, running or finished. */
+        /** A message: pending, running or finished, with the retry or dismissal of a failure. */
         get: operations["getMessage"];
         put?: never;
         post?: never;
@@ -183,7 +186,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Finished messages with envelope and error, by actor and status, from old to new or the newest first. */
+        /**
+         * Finished messages with envelope and error, by actor, status, time, type, error and correlation id, from old to new or the newest first.
+         * @description Open failures are `status=failed&handled=false`. A client that polls for new failures reads those with `order=desc` and a small `limit`.
+         */
         get: operations["listOutcomes"];
         put?: never;
         post?: never;
@@ -1097,7 +1103,8 @@ export interface components {
              */
             finishedAt?: string | null;
             /**
-             * @description Node holding the lease, for running messages.
+             * @description The node or worker that holds the lease of a running message, or whose turn ended a finished one. Null for a
+             *     message that failed at the claim limit: no turn ended it.
              * @default null
              */
             node?: string | null;
@@ -1107,6 +1114,26 @@ export interface components {
              * @default null
              */
             leaseUntil?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time at which the turn that runs or ended the message started: its claim. Null when no turn did. While
+             *     nodes older than 0.42.0 still run, a turn that such a node claimed has null, or the start of an earlier turn of
+             *     that actor; from the moment that every node is on 0.42.0, each turn that starts has its own.
+             * @default null
+             */
+            startedAt?: string | null;
+            /**
+             * @description The id of the latest copy that an operator's retry sent, or null when there was none. Set on failed and cancelled
+             *     messages.
+             * @default null
+             */
+            retriedBy?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time at which an operator dismissed the failure; null when it was not dismissed.
+             * @default null
+             */
+            dismissedAt?: string | null;
             /** @description The envelope; for finished messages as it left the mailbox. */
             message: components["schemas"]["MessageView"];
         };
@@ -1379,6 +1406,14 @@ export interface components {
              * @description Lease expiry (store time).
              */
             leaseUntil: string;
+            /**
+             * Format: date-time
+             * @description Store time at which the turn that runs now started: its claim. While nodes older than 0.42.0 still run, a turn
+             *     that such a node claimed has null, or the start of an earlier turn of that actor; from the moment that every
+             *     node is on 0.42.0, each turn that starts has its own.
+             * @default null
+             */
+            startedAt?: string | null;
             /** @description True when an operator asked to cancel this turn. */
             cancelRequested: boolean;
         };
@@ -1436,6 +1471,33 @@ export interface components {
              * @description Store time of the outcome.
              */
             finishedAt: string;
+            /**
+             * @description The id of the latest copy that an operator's retry sent, or null when there was none. Set on failed and cancelled
+             *     messages.
+             * @default null
+             */
+            retriedBy?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time at which an operator dismissed the failure; null when it was not dismissed.
+             * @default null
+             */
+            dismissedAt?: string | null;
+            /**
+             * @description The node or worker whose turn ended the message; null for one cancelled while pending, for a purged one, for one
+             *     that failed at the claim limit, and for one of a node before this field.
+             * @default null
+             */
+            node?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time at which the turn that ended the message started: its claim. Null when no turn did. While nodes older
+             *     than 0.42.0 still run, a turn that such a node claimed has null, or the start of an earlier turn of that actor;
+             *     from the moment that every node is on 0.42.0, each turn that starts has its own. The turn took `finishedAt`
+             *     minus `startedAt`.
+             * @default null
+             */
+            startedAt?: string | null;
             /** @description The envelope as it left the mailbox. */
             message: components["schemas"]["MessageView"];
         };
@@ -3076,6 +3138,21 @@ export interface operations {
             query?: {
                 /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
                 prefix?: string;
+                /**
+                 * @description Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page
+                 *     until `next` is null.
+                 */
+                messageType?: string;
+                /**
+                 * @description Only messages with exactly this correlation id. Together with `overdue` a page may hold fewer items than `limit`,
+                 *     or none, while `next` is set: page until `next` is null.
+                 */
+                correlationId?: string;
+                /**
+                 * @description `true` for only the message that each actor would run next, when it is due and neither running nor held by a
+                 *     pause of that actor, the longest overdue first: what waits for capacity. All pending messages by default.
+                 */
+                overdue?: boolean;
                 /** @description The `next` of the previous page. */
                 cursor?: string;
                 /** @description Items per page, 1 to 1000; 100 by default. */
@@ -3253,6 +3330,30 @@ export interface operations {
                 prefix?: string;
                 /** @description Only messages that finished at or after this instant. */
                 since?: string;
+                /** @description Only messages that finished before this instant, which is not included. */
+                until?: string;
+                /**
+                 * @description `false` for only outcomes that were neither retried nor dismissed, `true` for only those that were; all by
+                 *     default.
+                 */
+                handled?: boolean;
+                /**
+                 * @description Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page
+                 *     until `next` is null.
+                 */
+                messageType?: string;
+                /**
+                 * @description Only outcomes whose error contains this text, compared exactly, case included. A page may hold fewer items than
+                 *     `limit`, or none, while `next` is set: page until `next` is null.
+                 */
+                errorContains?: string;
+                /**
+                 * @description Only messages whose turn ran on this node or worker, by its id. One that failed at the claim limit names none. A
+                 *     page may hold fewer items than `limit`, or none, while `next` is set: page until `next` is null.
+                 */
+                node?: string;
+                /** @description Only messages with exactly this correlation id. */
+                correlationId?: string;
                 /** @description `asc` (by default) for the oldest first, or `desc` for the newest first. */
                 order?: string;
                 /** @description The `next` of the previous page, read with the same filters and order. */

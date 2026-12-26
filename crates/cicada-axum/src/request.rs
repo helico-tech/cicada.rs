@@ -5,7 +5,7 @@ use axum::http::{Uri, header};
 use cicada::runtime::limits::MAX_LABELS;
 use cicada::store::{MessageId, NodeId, OutcomeStatus, Page, PageCursor};
 use cicada::time::{MAX_INSTANT, Timestamp, format_instant, parse_instant};
-use cicada::{ActorAddress, ActorFilter, OutcomesQuery, WatchTarget};
+use cicada::{ActorAddress, ActorFilter, MessageFilter, OutcomesQuery, WatchTarget};
 use futures::StreamExt;
 use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -137,16 +137,49 @@ impl Params {
             .ok_or_else(|| ApiProblem::bad_request(format!("limit must be a number in 1..{MAX_PAGE_SIZE}: '{raw}'")))
     }
 
-    /// The outcomes to list, in which order and which page. That `address` and `prefix` exclude each other is checked by
-    /// the read.
+    /// The pending messages to list. The read checks the bounds of the filters.
+    pub fn message_filter(&self) -> Result<MessageFilter, ApiProblem> {
+        let mut filter = MessageFilter::prefix(self.prefix());
+        filter.message_type = self.text("messageType");
+        filter.correlation_id = self.text("correlationId");
+        filter.overdue = self.flag("overdue")?.unwrap_or(false);
+        Ok(filter)
+    }
+
+    /// The outcomes to list, in which order and which page. That `address` and `prefix` exclude each other, and the
+    /// bounds of the filters, are checked by the read.
     pub fn outcomes_query(&self) -> Result<OutcomesQuery, ApiProblem> {
         let mut query = OutcomesQuery::new().prefix(self.prefix()).limit(self.limit()?);
         query.address = self.address("address")?;
         query.status = self.status()?;
         query.since = self.instant("since")?;
+        query.until = self.instant("until")?;
+        query.handled = self.flag("handled")?;
+        query.message_type = self.text("messageType");
+        query.correlation_id = self.text("correlationId");
+        query.error_contains = self.text("errorContains");
+        query.node = self
+            .get("node")
+            .map(|node| NodeId::new(node).map_err(|e| ApiProblem::bad_request(format!("node: {e}"))))
+            .transpose()?;
         query.newest_first = self.descending()?;
         query.cursor = self.cursor();
         Ok(query)
+    }
+
+    /// The text of the filter `name`, `None` when absent.
+    fn text(&self, name: &str) -> Option<String> {
+        self.get(name).map(str::to_owned)
+    }
+
+    /// The `true` or `false` of the parameter `name`; `None` when absent.
+    fn flag(&self, name: &str) -> Result<Option<bool>, ApiProblem> {
+        match self.get(name) {
+            None => Ok(None),
+            Some("true") => Ok(Some(true)),
+            Some("false") => Ok(Some(false)),
+            Some(other) => Err(ApiProblem::bad_request(format!("{name} must be true or false: '{other}'"))),
+        }
     }
 
     /// The `status` of the outcomes to list; `None` for all.

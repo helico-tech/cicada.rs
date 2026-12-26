@@ -601,7 +601,7 @@ pub async fn closed_after_close_every_operation_fails_as_unavailable<B: FixtureF
             store.renew(&a, c.epoch, t.ttl()),
             store.next_due_at(&types, &crate::tests::owner()),
             store.pending(&a, None, 10),
-            store.list_pending("", None, 10),
+            store.list_pending(&"".into(), None, 10),
             store.deliver_now(&m.id),
             store.cancel(&m.id),
             store.set_paused(&a, true),

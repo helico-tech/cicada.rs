@@ -8,7 +8,7 @@ use cicada::api::{BulkRequest, MessageState, MessageStatusView, PageView, Projec
 use cicada::projection::RemoveProjectionResult;
 use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::format_instant;
-use cicada::{ActorFilter, CreateOptions, OutcomesQuery, SendOptions};
+use cicada::{ActorFilter, CreateOptions, MessageFilter, OutcomesQuery, SendOptions};
 use cicada_axum::MAX_PAGE_SIZE;
 use cicada_client::{ActorClient, CancelOutcome, ClientError, FlowRunsQuery, RowsQuery};
 use serde_json::json;
@@ -408,10 +408,13 @@ async fn get_command(
             });
             list(out, format, &items.await?)
         }
-        Get::Messages { prefix, page } => {
-            let prefix = &prefix;
-            let items =
-                pages(page, |c| async move { Ok(client.list_pending(prefix, c.as_deref(), Some(page.limit)).await?) });
+        Get::Messages { prefix, message_type, correlation_id, overdue, page } => {
+            let mut filter = MessageFilter::prefix(prefix);
+            (filter.message_type, filter.correlation_id, filter.overdue) = (message_type, correlation_id, overdue);
+            let filter = &filter;
+            let items = pages(page, |c| async move {
+                Ok(client.list_pending(filter.clone(), c.as_deref(), Some(page.limit)).await?)
+            });
             list(out, format, &items.await?)
         }
         Get::Message { id } => one(out, format, &found(client.status(&id).await?, || format!("message {id}"))?),
@@ -422,9 +425,25 @@ async fn get_command(
             });
             list(out, format, &items.await?)
         }
-        Get::Outcomes { status, address, prefix, since, desc, page } => {
+        Get::Outcomes {
+            status,
+            address,
+            prefix,
+            since,
+            until,
+            handled,
+            message_type,
+            error_contains,
+            node,
+            correlation_id,
+            desc,
+            page,
+        } => {
             let mut query = OutcomesQuery::new().prefix(prefix).limit(page.limit);
             (query.address, query.status, query.since, query.newest_first) = (address, status, since, desc);
+            (query.until, query.handled, query.node) = (until, handled, node);
+            (query.message_type, query.error_contains, query.correlation_id) =
+                (message_type, error_contains, correlation_id);
             let query = &query;
             let items = pages(page, |c| async move {
                 let query = c.into_iter().fold(query.clone(), OutcomesQuery::after);
@@ -599,7 +618,8 @@ fn config_command(
     Ok(())
 }
 
-/// The items of one page, or of every page with `--all`; `fetch` gets the cursor of the page.
+/// The items of one page, or of every page with `--all`; `fetch` gets the cursor of the page. A page of the API that
+/// holds fewer items than the limit while there are more, which a filter without an index gives, is filled from the next.
 async fn pages<T, F, Fut>(page: Page, mut fetch: F) -> anyhow::Result<Vec<T>>
 where
     F: FnMut(Option<String>) -> Fut,
@@ -611,10 +631,14 @@ where
         let next = fetch(cursor.take()).await?;
         items.extend(next.items);
         match next.next {
-            Some(next) if page.all => cursor = Some(next),
-            _ => return Ok(items),
+            Some(next) if page.all || items.len() < page.limit => cursor = Some(next),
+            _ => break,
         }
     }
+    if !page.all {
+        items.truncate(page.limit);
+    }
+    Ok(items)
 }
 
 /// `Some` as found; `None` is the error "<what> not found".
@@ -760,6 +784,25 @@ mod tests {
         {
             let error = myapp("http://127.0.0.1:2", env, args).await.unwrap_err();
             assert!(error.starts_with("HTTP request failed"), "a server that somebody named: {error}");
+        }
+    }
+
+    /// A page of the API that is short, or empty, while there are more is filled from the next ones, up to the limit.
+    #[tokio::test]
+    async fn a_short_page_is_filled_from_the_next() {
+        let served: [&[i32]; 5] = [&[1], &[], &[2, 3], &[4], &[5]];
+        for (limit, all, expected) in [
+            (2, false, vec![1, 2]),
+            (3, false, vec![1, 2, 3]),
+            (9, false, vec![1, 2, 3, 4, 5]),
+            (2, true, vec![1, 2, 3, 4, 5]),
+        ] {
+            let items = pages(Page { limit, all }, |c| async move {
+                let at = c.map_or(0, |c| c.parse::<usize>().unwrap());
+                let next = (at + 1 < served.len()).then(|| (at + 1).to_string());
+                Ok(PageView { items: served[at].to_vec(), next })
+            });
+            assert_eq!(items.await.unwrap(), expected, "limit {limit}, all {all}");
         }
     }
 

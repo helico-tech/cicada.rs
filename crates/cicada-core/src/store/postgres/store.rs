@@ -10,17 +10,18 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::store::postgres::listing::{OutcomePage, PendingPage, planned};
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredRow,
 };
-use crate::store::support::{self, Notice, Removal, check_limit};
+use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
     ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef,
-    WorkerRecord,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
+    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
+    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
+    TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -84,7 +85,8 @@ macro_rules! transaction {
 /// [`Backend`] on PostgreSQL: the multi-node reference backend. Any number of nodes (processes, hosts) may open a store on the same database and schema; the database is their only coordination.
 ///
 /// **Transactions.** Every operation is one transaction at `READ COMMITTED` on a pooled connection, except a sweep,
-/// which takes one for each part (`support::SWEEP_PART`). A transaction that writes an instance or its mailbox first
+/// which takes one for each part (`support::SWEEP_PART`), and a listing with a filter that has no index, which reads
+/// its page and where the next one starts in two statements at `REPEATABLE READ` (ADR 0130). A transaction that writes an instance or its mailbox first
 /// locks the instance's `actors` row (`SELECT … FOR UPDATE`), so all writes to one instance are serialised (S3);
 /// `commit` locks the committing instance together with every instance it sends to, creates, pauses, resumes, purges or
 /// deletes, in address order, which avoids deadlocks between commits. A commit that deletes and creates one address
@@ -622,6 +624,13 @@ impl Tx {
         Ok(())
     }
 
+    /// Makes every later statement of the transaction read the snapshot of the first one. Called before any other
+    /// statement; PostgreSQL refuses it after one.
+    async fn one_snapshot(&mut self) -> Result<(), TxError> {
+        sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *self.c).await?;
+        Ok(())
+    }
+
     /// Retention cutoff: outcomes that finished at or before it are expired.
     async fn cutoff(&mut self) -> Result<Timestamp, TxError> {
         Ok(time::sub(self.now().await?, self.retention))
@@ -755,7 +764,7 @@ fn corrupt(message: impl Into<String>) -> TxError {
 
 /// `instant` as a lower bound PostgreSQL can hold: `timestamptz` starts in 4713 BC, so earlier instants (such as
 /// `DateTime::MIN_UTC` for "since ever") become 0001-01-01, before which no store time lies.
-fn lower_bound(instant: Timestamp) -> Timestamp {
+pub(super) fn lower_bound(instant: Timestamp) -> Timestamp {
     const EARLIEST: Timestamp = match chrono::DateTime::from_timestamp(-62_135_596_800, 0) {
         Some(t) => t,
         None => panic!("0001-01-01 is representable"),
@@ -765,7 +774,7 @@ fn lower_bound(instant: Timestamp) -> Timestamp {
 
 /// An exclusive upper bound for strings starting with `prefix` under the `"C"` collation, so prefix filters can use a
 /// B-tree range. Exact for canonical addresses, which are ASCII; `starts_with` keeps the filter exact anyway.
-fn upper_bound(prefix: &str) -> String {
+pub(super) fn upper_bound(prefix: &str) -> String {
     format!("{prefix}{}", char::MAX)
 }
 
@@ -948,9 +957,12 @@ macro_rules! message_columns {
 
 macro_rules! outcome_columns {
     () => {
-        "message_id, actor_address, status, error, finished_at, envelope"
+        "message_id, actor_address, status, error, finished_at, envelope, retried_by, dismissed_at, node, started_at"
     };
 }
+
+pub(super) const MESSAGE_COLUMNS: &str = message_columns!();
+pub(super) const OUTCOME_COLUMNS: &str = outcome_columns!();
 
 // ---- mapping ----
 
@@ -1017,6 +1029,10 @@ fn outcome(row: &PgRow) -> Result<OutcomeRecord, TxError> {
         error: row.try_get("error")?,
         finished_at: row.try_get("finished_at")?,
         envelope: support::envelope_from_json(&row.try_get::<Value, _>("envelope")?)?,
+        retried_by: row.try_get::<Option<String>, _>("retried_by")?.map(message_id).transpose()?,
+        dismissed_at: row.try_get("dismissed_at")?,
+        node: row.try_get::<Option<String>, _>("node")?.map(node_id).transpose()?,
+        started_at: row.try_get("started_at")?,
     })
 }
 
@@ -1089,6 +1105,7 @@ fn running_turn(row: &PgRow) -> Result<RunningTurn, TxError> {
         message_id: message_id(row.try_get("lease_message")?)?,
         node: node_id(row.try_get("lease_owner")?)?,
         lease_until: row.try_get("lease_until")?,
+        started_at: row.try_get("claimed_at")?,
         cancel_requested: row.try_get("cancel_requested")?,
     })
 }
@@ -1096,8 +1113,8 @@ fn running_turn(row: &PgRow) -> Result<RunningTurn, TxError> {
 // ---- statements shared by several operations ----
 
 /// The columns of a running turn; `cancel_requested` is true only for the current epoch.
-const RUNNING_TURN: &str =
-    "address, lease_message, lease_owner, lease_until, cancel_epoch IS NOT DISTINCT FROM epoch AS cancel_requested";
+const RUNNING_TURN: &str = "address, lease_message, lease_owner, lease_until, claimed_at,
+    cancel_epoch IS NOT DISTINCT FROM epoch AS cancel_requested";
 
 /// The registration of `name`, with its row locked for an update when `lock` is set.
 async fn type_def_in(tx: &mut Tx, name: &TypeName, lock: bool) -> Result<Option<TypeDef>, TxError> {
@@ -1548,7 +1565,9 @@ async fn finish(
     message: &Message,
     status: OutcomeStatus,
     error: Option<&str>,
+    ran: Option<&Ran>,
 ) -> Result<OutcomeRecord, TxError> {
+    let (node, started_at) = (ran.map(|ran| ran.node.clone()), ran.and_then(|ran| ran.started_at));
     let now = tx.now().await?;
     let cutoff = tx.cutoff().await?;
     sqlx::query("DELETE FROM messages WHERE id = $1").bind(message.id.as_str()).execute(&mut *tx.c).await?;
@@ -1562,13 +1581,14 @@ async fn finish(
     sqlx::query(
         "INSERT INTO outcomes
             (message_id, actor_address, status, error, finished_at, envelope, caused_by, visible_until, keep_last,
-             keep_seq, stripped)
-         VALUES ($1, $2, $3, $4, $5, $6, $10, $7, $8, CASE WHEN $8 THEN nextval('message_seq') END, $9)
+             keep_seq, stripped, node, started_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $10, $7, $8, CASE WHEN $8 THEN nextval('message_seq') END, $9, $11, $12)
          ON CONFLICT (message_id) DO UPDATE SET actor_address = excluded.actor_address, status = excluded.status,
             error = excluded.error, finished_at = excluded.finished_at, envelope = excluded.envelope,
             caused_by = excluded.caused_by,
             visible_until = excluded.visible_until, keep_last = excluded.keep_last,
-            keep_seq = excluded.keep_seq, stripped = excluded.stripped, retried_by = NULL",
+            keep_seq = excluded.keep_seq, stripped = excluded.stripped, node = excluded.node,
+            started_at = excluded.started_at, retried_by = NULL, dismissed_at = NULL",
     )
     .bind(message.id.as_str())
     .bind(message.to.as_str())
@@ -1580,6 +1600,8 @@ async fn finish(
     .bind(keep_last.is_some())
     .bind(removed)
     .bind(message.caused_by.as_ref().map(MessageId::as_str))
+    .bind(node.as_ref().map(NodeId::as_str))
+    .bind(started_at)
     .execute(&mut *tx.c)
     .await?;
     if let Some(count) = keep_last {
@@ -1610,6 +1632,10 @@ async fn finish(
         error: error.map(str::to_owned),
         finished_at: now,
         envelope: message.clone(),
+        retried_by: None,
+        dismissed_at: None,
+        node,
+        started_at,
     })
 }
 
@@ -1626,7 +1652,7 @@ async fn purge_mailboxes(tx: &mut Tx, addresses: &[String]) -> Result<usize, TxE
     .await?;
     let pending = rows.iter().map(message).collect::<Result<Vec<_>, _>>()?;
     for m in &pending {
-        finish(tx, m, OutcomeStatus::Purged, None).await?;
+        finish(tx, m, OutcomeStatus::Purged, None, None).await?;
     }
     Ok(pending.len())
 }
@@ -1661,13 +1687,14 @@ async fn purge_in(tx: &mut Tx, addr: &str, own: Option<&str>) -> Result<Option<u
     let pending = rows.iter().map(message).collect::<Result<Vec<_>, _>>()?;
     let mut purged: u64 = 0;
     for m in pending.iter().filter(|m| held.as_deref() != Some(m.id.as_str())) {
-        finish(tx, m, OutcomeStatus::Purged, None).await?;
+        finish(tx, m, OutcomeStatus::Purged, None, None).await?;
         purged += 1;
     }
     if held.is_none() {
         // Void an expired lease whose message is gone, so that the stale turn cannot commit.
         sqlx::query(
-            "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL WHERE address = $1",
+            "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
+             WHERE address = $1",
         )
         .bind(addr)
         .execute(&mut *tx.c)
@@ -1698,7 +1725,7 @@ async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>,
     let row = sqlx::query(concat!(
         "SELECT ",
         message_columns!("m."),
-        ", a.lease_owner, a.lease_until FROM messages m
+        ", a.lease_owner, a.lease_until, a.claimed_at FROM messages m
          LEFT JOIN actors a ON a.address = m.actor_address AND a.lease_message = m.id AND a.lease_owner IS NOT NULL
              AND a.lease_until > $1
          WHERE m.id = $2"
@@ -1716,6 +1743,7 @@ async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>,
                 message,
                 node: NodeId::new(owner).map_err(|e| corrupt(e.to_string()))?,
                 lease_until,
+                started_at: row.try_get("claimed_at")?,
             },
             _ => MessageStatus::Pending(message),
         }));
@@ -1723,96 +1751,32 @@ async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>,
     Ok(live_outcome(tx, id).await?.map(MessageStatus::Finished))
 }
 
-/// How the statement of [`PostgresStore::outcome_page`] names the actors whose outcomes it lists.
-#[derive(Clone, Copy)]
-pub(crate) enum OutcomesOf {
-    /// The one actor at an address: `outcomes_by_actor` gives its rows in order.
-    Actor,
-    /// Those under a prefix that can be an address. The actor at that very address is read apart from those whose
-    /// address is longer (`order/71` for `order/7`), so a page of its rows reads no more than a page. For the others the
-    /// planner chooses.
-    ActorAndLonger,
-    /// Those under any other prefix; the planner chooses.
-    Prefix,
-}
-
-/// The statement of [`PostgresStore::outcome_page`]. Its parameters: since, cutoff, now, the address or prefix, for a
-/// prefix also its upper bound and the prefix again, then the status when there is one, the time and the id after which
-/// the page starts when it is not the first, and the limit.
-pub(crate) fn outcome_page_sql(
-    of: OutcomesOf,
-    status: bool,
-    unretried: bool,
-    after: bool,
-    newest_first: bool,
-) -> String {
-    let (beyond, desc) = if newest_first { ("<", " DESC") } else { (">", "") };
-    let n = if matches!(of, OutcomesOf::Actor) { 4 } else { 6 };
-    // Without a status the condition is left out (a null status parameter would hide the partial index).
-    let status_filter = if status { format!(" AND status = ${}", n + 1) } else { String::new() };
-    let retry_filter = if unretried { " AND retried_by IS NULL" } else { "" };
-    let n = n + usize::from(status);
-    let (after_filter, limit) = if after {
-        (format!(" AND (finished_at, message_id) {beyond} (${}, ${})", n + 1, n + 2), n + 3)
-    } else {
-        (String::new(), n + 1)
-    };
-    let order = format!("ORDER BY finished_at{desc}, message_id{desc} LIMIT ${limit}");
-    let page = |actors: &str| {
-        let base = concat!(
-            "SELECT ",
-            outcome_columns!(),
-            " FROM outcomes
-             WHERE finished_at >= $1 AND ",
-            visible!(2, 3),
-        );
-        format!("{base} AND {actors}{status_filter}{retry_filter}{after_filter} {order}")
-    };
-    match of {
-        OutcomesOf::Actor => page("actor_address = $4"),
-        OutcomesOf::ActorAndLonger => {
-            let this = page("actor_address = $4");
-            let longer = page("actor_address > $4 AND actor_address < $5 AND starts_with(actor_address, $6)");
-            format!("({this}) UNION ALL ({longer}) {order}")
-        }
-        OutcomesOf::Prefix => page("actor_address >= $4 AND actor_address < $5 AND starts_with(actor_address, $6)"),
-    }
-}
-
 fn commit<T>(value: T) -> TxResult<T> {
     Ok(Done::Commit(value))
 }
 
 impl PostgresStore {
-    /// The page `query` asks for, of the visible outcomes, and only those no retry marked when `unretried`.
-    async fn outcome_page(&self, query: &OutcomesQuery, unretried: bool) -> StoreResult<Page<OutcomeRecord>> {
+    /// The page `query` asks for, of the visible outcomes.
+    async fn outcome_page(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         let limit = query.page_size();
         check_limit(limit)?;
         let after = query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?;
-        let since = lower_bound(time::truncate(query.earliest()));
-        let prefix = query.prefix.as_str();
-        let of = match &query.address {
-            Some(_) => OutcomesOf::Actor,
-            None if ActorAddress::parse(prefix).is_ok() => OutcomesOf::ActorAndLonger,
-            None => OutcomesOf::Prefix,
-        };
         transaction!(self, true, |tx| -> Page<OutcomeRecord> {
+            if query.bound().is_some() {
+                tx.one_snapshot().await?;
+            }
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
-            let sql = outcome_page_sql(of, query.status.is_some(), unretried, after.is_some(), query.newest_first);
-            let mut statement = sqlx::query(AssertSqlSafe(sql)).bind(since).bind(cutoff).bind(now);
-            statement = match &query.address {
-                Some(address) => statement.bind(address.as_str()),
-                None => statement.bind(prefix).bind(upper_bound(prefix)).bind(prefix),
-            };
-            if let Some(status) = query.status {
-                statement = statement.bind(status.wire_name());
+            let page = OutcomePage { query, cutoff, now, after: after.clone() };
+            let rows = planned(&mut page.page(limit)).fetch_all(&mut *tx.c).await?;
+            let items = rows.iter().map(outcome).collect::<Result<Vec<_>, _>>()?;
+            let mut edge = None;
+            if let Some(bound) = query.bound().filter(|_| items.len() <= limit)
+                && let Some(row) = planned(&mut page.edge(bound)).fetch_optional(&mut *tx.c).await?
+            {
+                let id = message_id(row.try_get("message_id")?)?;
+                edge = Some(support::outcome_cursor(row.try_get("finished_at")?, &id));
             }
-            if let Some((at, id)) = &after {
-                statement = statement.bind(lower_bound(time::from_micros(*at))).bind(id.clone());
-            }
-            let rows = statement.bind(limit as i64 + 1).fetch_all(&mut *tx.c).await?;
-            let outcomes = rows.iter().map(outcome).collect::<Result<Vec<_>, _>>()?;
-            commit(support::page_of(outcomes, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+            commit(support::page_within(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id), edge))
         })
     }
 }
@@ -2131,13 +2095,15 @@ impl Backend for PostgresStore {
                     .execute(&mut *tx.c)
                     .await?;
                 let epoch: i64 = sqlx::query_scalar(
-                    "UPDATE actors SET epoch = nextval('epoch_seq'), lease_owner = $1, lease_until = $2, lease_message = $3
+                    "UPDATE actors SET epoch = nextval('epoch_seq'), lease_owner = $1, lease_until = $2, lease_message = $3,
+                         claimed_at = $5
                      WHERE address = $4 RETURNING epoch",
                 )
                 .bind(node.as_str())
                 .bind(lease_until)
                 .bind(claimed.id.as_str())
                 .bind(&addr)
+                .bind(now)
                 .fetch_one(&mut *tx.c)
                 .await?;
                 claims.push(Claim {
@@ -2186,7 +2152,7 @@ impl Backend for PostgresStore {
     async fn release(&self, address: &ActorAddress, epoch: i64) -> StoreResult<()> {
         transaction!(self, false, |tx| -> () {
             let t: Option<String> = sqlx::query_scalar(
-                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL
+                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
                  WHERE address = $1 AND epoch = $2 AND lease_owner IS NOT NULL
                  RETURNING type",
             )
@@ -2269,52 +2235,29 @@ impl Backend for PostgresStore {
 
     async fn list_pending(
         &self,
-        prefix: &str,
+        filter: &MessageFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<Message>> {
         check_limit(limit)?;
-        let after = cursor.map(support::decode_pending_cursor).transpose()?;
+        let after = cursor.map(|cursor| PendingAfter::decode(cursor, filter.overdue)).transpose()?;
         transaction!(self, true, |tx| -> Page<Message> {
-            // A range on actor_address walks the mailbox index (actor_address, deliver_at, seq) in order; no sort.
-            let rows = match &after {
-                None => {
-                    sqlx::query(concat!(
-                        "SELECT ",
-                        message_columns!(),
-                        " FROM messages
-                         WHERE actor_address >= $1 AND actor_address < $2 AND starts_with(actor_address, $3)
-                         ORDER BY actor_address, deliver_at, seq LIMIT $4"
-                    ))
-                    .bind(prefix)
-                    .bind(upper_bound(prefix))
-                    .bind(prefix)
-                    .bind(limit as i64 + 1)
-                    .fetch_all(&mut *tx.c)
-                    .await?
-                }
-                Some((addr, at, seq)) => {
-                    sqlx::query(concat!(
-                        "SELECT ",
-                        message_columns!(),
-                        " FROM messages
-                         WHERE actor_address >= $1 AND actor_address < $2 AND starts_with(actor_address, $3)
-                           AND (actor_address, deliver_at, seq) > ($4, $5, $6)
-                         ORDER BY actor_address, deliver_at, seq LIMIT $7"
-                    ))
-                    .bind(prefix)
-                    .bind(upper_bound(prefix))
-                    .bind(prefix)
-                    .bind(addr)
-                    .bind(lower_bound(time::from_micros(*at)))
-                    .bind(*seq)
-                    .bind(limit as i64 + 1)
-                    .fetch_all(&mut *tx.c)
-                    .await?
-                }
-            };
-            let messages = rows.iter().map(message).collect::<Result<Vec<_>, _>>()?;
-            commit(support::page_of(messages, limit, support::pending_cursor))
+            if filter.bound().is_some() {
+                tx.one_snapshot().await?;
+            }
+            let page = PendingPage { filter, now: tx.now().await?, after: after.clone() };
+            let rows = planned(&mut page.page(limit)).fetch_all(&mut *tx.c).await?;
+            let items = rows.iter().map(message).collect::<Result<Vec<_>, _>>()?;
+            let cursor = if filter.overdue { support::overdue_cursor } else { support::pending_cursor };
+            let mut edge = None;
+            if let Some(bound) = filter.bound().filter(|_| items.len() <= limit)
+                && let Some(row) = planned(&mut page.edge(bound)).fetch_optional(&mut *tx.c).await?
+            {
+                let at = time::to_micros(row.try_get("at")?);
+                let address: String = row.try_get("address")?;
+                edge = Some(support::pending_edge(at, row.try_get("seq")?, &address, filter.overdue));
+            }
+            commit(support::page_within(items, limit, cursor, edge))
         })
     }
 
@@ -2359,13 +2302,14 @@ impl Backend for PostgresStore {
                 }
                 // Void the expired lease so that the stale turn cannot commit.
                 sqlx::query(
-                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL WHERE address = $1",
+                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
+                     WHERE address = $1",
                 )
                 .bind(message.to.as_str())
                 .execute(&mut *tx.c)
                 .await?;
             }
-            let outcome = finish(tx, &message, OutcomeStatus::Cancelled, None).await?;
+            let outcome = finish(tx, &message, OutcomeStatus::Cancelled, None, None).await?;
             refresh_next_due(tx, message.to.as_str()).await?;
             if lease.is_some() {
                 tx.notify(t);
@@ -2454,7 +2398,7 @@ impl Backend for PostgresStore {
     }
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(query, false).await
+        self.outcome_page(query).await
     }
 
     async fn unretried_failures(
@@ -2463,7 +2407,7 @@ impl Backend for PostgresStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(&support::failures(prefix, cursor, limit), true).await
+        self.outcome_page(&support::open_failures(prefix, cursor, limit)).await
     }
 
     async fn caused_by(
@@ -3046,14 +2990,16 @@ impl Backend for PostgresStore {
             // delete by another transaction committed before it, or waits for it and then finds the watch.
             let absent: HashSet<&ActorAddress> =
                 existing.into_iter().filter(|a| !locked.contains(a.as_str())).collect();
-            let claimed: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT lease_message FROM actors WHERE address = $1 AND epoch = $2 AND lease_owner IS NOT NULL",
+            let held: Option<(Option<String>, String, Option<Timestamp>)> = sqlx::query_as(
+                "SELECT lease_message, lease_owner, claimed_at FROM actors
+                 WHERE address = $1 AND epoch = $2 AND lease_owner IS NOT NULL",
             )
             .bind(r.address.as_str())
             .bind(r.epoch)
             .fetch_optional(&mut *tx.c)
             .await?;
-            let Some(Some(claimed)) = claimed else { return commit(CommitResult::LeaseLost) };
+            let Some((Some(claimed), owner, started_at)) = held else { return commit(CommitResult::LeaseLost) };
+            let ran = Ran::by(node_id(owner)?, started_at, r.cause);
             if claimed != r.message_id.as_str() {
                 return Err(invalid(format!(
                     "Message {} is not the message claimed under epoch {}",
@@ -3271,7 +3217,7 @@ impl Backend for PostgresStore {
                 }
                 outcome => {
                     let status = outcome.status().expect("a final outcome has a status");
-                    finish(tx, &claimed_message, status, outcome.error()).await?;
+                    finish(tx, &claimed_message, status, outcome.error(), ran.as_ref()).await?;
                 }
             }
             // 2. cancels: only this instance's pending messages, whose row lock we hold (next_due_at is refreshed below)
@@ -3288,7 +3234,7 @@ impl Backend for PostgresStore {
                 .fetch_optional(&mut *tx.c)
                 .await?;
                 if let Some(row) = row {
-                    finish(tx, &message(&row)?, OutcomeStatus::Cancelled, None).await?;
+                    finish(tx, &message(&row)?, OutcomeStatus::Cancelled, None, None).await?;
                     cancelled.push(id.clone());
                 }
             }
@@ -3317,8 +3263,9 @@ impl Backend for PostgresStore {
                 let now = tx.now().await?;
                 sqlx::query(
                     "UPDATE actors SET state = $2, version = 0, epoch = 0, lease_owner = NULL, lease_until = NULL,
-                         lease_message = NULL, cancel_epoch = NULL, paused = false, next_due_at = NULL, parent = $3,
-                         created_at = $4, pinned_to = $5, labels = $6, last_turn_at = NULL, life = DEFAULT
+                         lease_message = NULL, claimed_at = NULL, cancel_epoch = NULL, paused = false,
+                         next_due_at = NULL, parent = $3, created_at = $4, pinned_to = $5, labels = $6,
+                         last_turn_at = NULL, life = DEFAULT
                      WHERE address = $1",
                 )
                 .bind(at)
@@ -3396,7 +3343,8 @@ impl Backend for PostgresStore {
             // The release records the turn's time: the commit's store time, the `finished_at` of its outcome.
             let now = tx.now().await?;
             let (version, has_more): (i64, bool) = sqlx::query_as(
-                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, last_turn_at = $2
+                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL,
+                     last_turn_at = $2
                  WHERE address = $1
                  RETURNING version, next_due_at IS NOT NULL",
             )

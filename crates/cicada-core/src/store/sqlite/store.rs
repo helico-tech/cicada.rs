@@ -14,13 +14,14 @@ use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredRow,
 };
-use crate::store::support::{self, Notice, Removal, check_limit};
+use crate::store::sqlite::listing::{self, OutcomePage, PendingPage};
+use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock,
-    TurnOutcome, TypeDef, WorkerRecord,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
+    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
+    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
+    SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -191,9 +192,12 @@ macro_rules! message_columns {
 
 macro_rules! outcome_columns {
     () => {
-        "message_id, actor_address, status, error, finished_at, envelope"
+        "message_id, actor_address, status, error, finished_at, envelope, retried_by, dismissed_at, node, started_at"
     };
 }
+
+pub(super) const MESSAGE_COLUMNS: &str = message_columns!();
+pub(super) const OUTCOME_COLUMNS: &str = outcome_columns!();
 
 /// The outcome row is visible to reads (parameters: cutoff, now; by position, or by the numbers given).
 macro_rules! visible {
@@ -219,7 +223,7 @@ macro_rules! actor_columns {
 }
 
 /// The columns of a running turn; `cancel_requested` is true only for the current epoch.
-const RUNNING_TURN: &str = "address, lease_message, lease_owner, lease_until, (cancel_epoch IS NOT NULL AND cancel_epoch = epoch) AS cancel_requested";
+const RUNNING_TURN: &str = "address, lease_message, lease_owner, lease_until, claimed_at, (cancel_epoch IS NOT NULL AND cancel_epoch = epoch) AS cancel_requested";
 
 /// Finds a handled actor of one type in any version of a projection: bind its name twice, then the bounds of the type's
 /// addresses. By the version and the source, so it is one step in the primary key for each version.
@@ -240,7 +244,7 @@ fn admitted_types(n: usize) -> String {
 }
 
 /// The SQL `substr(column, 1, n) = prefix` compares characters; this is `n`.
-fn prefix_len(prefix: &str) -> i64 {
+pub(super) fn prefix_len(prefix: &str) -> i64 {
     prefix.chars().count() as i64
 }
 
@@ -330,80 +334,6 @@ fn count_rows_query(name: &str, version: u32, filter: &RowsFilter, by: &[&str]) 
     }
     q.push(" LIMIT ").push_bind(projection::MAX_GROUPS as i64 + 1);
     q
-}
-
-/// The most outcomes that a page of [`SqliteStore::outcome_page`] reads through `outcomes_by_actor` only to sort them.
-const SORTED_OUTCOMES: i64 = 10_000;
-
-/// The statement of [`SqliteStore::outcome_page`], with numbered parameters: since, cutoff, now, the time and the id
-/// after which the page starts, the length of the prefix, the prefix, the limit, and the status when there is one. With
-/// `one_actor` the prefix is the address of the one actor that is listed.
-///
-/// `by_actor` reads `outcomes_by_actor`: the actor at the address `prefix` in order, merged with those whose address
-/// is longer (`order/71` for `order/7`), whose rows are all read and sorted. Otherwise the page goes by time, through
-/// `outcomes_finished`, or through `outcomes_failures` with a status, until it is full. `newest_first` reads the same
-/// index from its other end.
-fn outcome_page_sql(one_actor: bool, by_actor: bool, status: bool, unretried: bool, newest_first: bool) -> String {
-    // The bound of `finished_at` lets a later page start at its place in the index; the condition after it says the
-    // rest. Oldest first it is one bound with `since`: SQLite starts at one lower bound and only filters by another. It
-    // can derive the bound of the cursor from the condition: 3.54.1 does, and starts at the cursor by itself. A page
-    // must not depend on that.
-    let (since, after, order) = if newest_first {
-        ("?1", "finished_at <= ?4 AND (finished_at < ?4 OR (finished_at = ?4 AND message_id < ?5))", " DESC")
-    } else {
-        ("max(?1, ?4)", "(finished_at > ?4 OR (finished_at = ?4 AND message_id > ?5))", "")
-    };
-    let page = |index: &str, actors: &str| {
-        format!(
-            "SELECT {} FROM outcomes {index} WHERE {}{}finished_at >= {since} AND {}
-               AND {after}
-               AND substr(actor_address, 1, ?6) = ?7{actors}",
-            outcome_columns!(),
-            // Without a status the condition is left out, so that `outcomes_finished` serves the order.
-            if status { "status = ?9 AND " } else { "" },
-            if unretried { "retried_by IS NULL AND " } else { "" },
-            visible!(2, 3),
-        )
-    };
-    const BY_ACTOR: &str = "INDEXED BY outcomes_by_actor";
-    let this = page(BY_ACTOR, " AND actor_address = ?7");
-    let rows = match (by_actor, one_actor) {
-        (true, true) => this,
-        (true, false) => {
-            let longer = page(BY_ACTOR, " AND actor_address > ?7 AND actor_address < ?7 || char(0x10FFFF)");
-            format!("{this} UNION ALL {longer}")
-        }
-        // The `+` keeps SQLite from `outcomes_by_actor`.
-        (false, true) => page("", " AND +actor_address = ?7"),
-        (false, false) => page("", ""),
-    };
-    format!("{rows} ORDER BY finished_at{order}, message_id{order} LIMIT ?8")
-}
-
-/// Whether a page of the outcomes for `prefix`, or of the actor at that address with `one_actor`, goes through
-/// `outcomes_by_actor` (see [`outcome_page_sql`]). SQLite keeps no statistics here, so the index is asked whether the rows
-/// it could not give in order are few: at most [`SORTED_OUTCOMES`]. When they are more, going by time finds a page of
-/// them soon.
-async fn lists_by_actor(
-    c: &mut SqliteConnection,
-    one_actor: bool,
-    prefix: &str,
-    status: Option<OutcomeStatus>,
-) -> StoreResult<bool> {
-    // Failures are few beside the other outcomes, so their own index is short, however many rows the actors have.
-    if prefix.is_empty() || status == Some(OutcomeStatus::Failed) {
-        return Ok(false);
-    }
-    // The actor at the very address is read in order and until the page is full, so without a status its rows do not
-    // count. With one they do: it may have many rows and none of that status.
-    let counted = match (one_actor, status.is_some()) {
-        (true, false) => return Ok(true),
-        (true, true) => "actor_address = ?1",
-        (false, true) => "actor_address >= ?1 AND actor_address < ?1 || char(0x10FFFF)",
-        (false, false) => "actor_address > ?1 AND actor_address < ?1 || char(0x10FFFF)",
-    };
-    let sql = format!("SELECT 1 FROM outcomes INDEXED BY outcomes_by_actor WHERE {counted} LIMIT 1 OFFSET ?2");
-    Ok(fetch_optional(c, sqlx::query(AssertSqlSafe(sql)).bind(prefix).bind(SORTED_OUTCOMES)).await?.is_none())
 }
 
 /// The pause between two parts of a sweep. A write of another process that found the file locked tries again every
@@ -1176,7 +1106,7 @@ impl SqliteStore {
         .await?;
         let purged = pending.len();
         for message in pending {
-            self.finish(c, message, OutcomeStatus::Purged, None, now).await?;
+            self.finish(c, message, OutcomeStatus::Purged, None, None, now).await?;
         }
         Ok(purged)
     }
@@ -1220,7 +1150,7 @@ impl SqliteStore {
         .await?;
         let mut purged = 0;
         for message in pending.into_iter().filter(|m| held.as_deref() != Some(m.id.as_str())) {
-            self.finish(c, message, OutcomeStatus::Purged, None, now).await?;
+            self.finish(c, message, OutcomeStatus::Purged, None, None, now).await?;
             purged += 1;
         }
         if held.is_none() {
@@ -1228,7 +1158,8 @@ impl SqliteStore {
             execute(
                 c,
                 sqlx::query(
-                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL WHERE address = ?",
+                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
+                     WHERE address = ?",
                 )
                 .bind(address.as_str()),
             )
@@ -1300,34 +1231,29 @@ impl SqliteStore {
         Ok(stored)
     }
 
-    /// The page `query` asks for, of the visible outcomes, and only those no retry marked when `unretried`.
-    async fn outcome_page(&self, query: &OutcomesQuery, unretried: bool) -> StoreResult<Page<OutcomeRecord>> {
+    /// The page `query` asks for, of the visible outcomes: one read transaction, so what it looks at and where the next
+    /// page starts are of one snapshot.
+    async fn outcome_page(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         let limit = query.page_size();
         check_limit(limit)?;
-        let one_actor = query.address.is_some();
-        let prefix = query.address.as_ref().map_or(query.prefix.as_str(), ActorAddress::as_str);
-        let start = if query.newest_first { i64::MAX } else { i64::MIN };
-        let (after_at, after_id) =
-            query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?.unwrap_or((start, String::new()));
+        let after = query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?;
         let mut tx = self.read().await?;
-        let now = tx.now;
+        let (cutoff, now) = (self.cutoff(tx.now), micros(tx.now));
         let result = async {
-            let by_actor = lists_by_actor(tx.conn(), one_actor, prefix, query.status).await?;
-            let sql = outcome_page_sql(one_actor, by_actor, query.status.is_some(), unretried, query.newest_first);
-            let mut statement = sqlx::query(AssertSqlSafe(sql))
-                .bind(micros(query.earliest()))
-                .bind(self.cutoff(now))
-                .bind(micros(now))
-                .bind(after_at)
-                .bind(after_id.as_str())
-                .bind(prefix_len(prefix))
-                .bind(prefix)
-                .bind(limit as i64 + 1);
-            if let Some(status) = query.status {
-                statement = statement.bind(status.wire_name());
+            let c = tx.conn();
+            let by_actor = listing::lists_by_actor(c, query).await?;
+            let page = OutcomePage { query, by_actor, cutoff, now, after };
+            let items = fetch_all(c, page.page(limit).build(), rows::outcome).await?;
+            let mut edge = None;
+            if let Some(bound) = query.bound().filter(|_| items.len() <= limit)
+                && let Some(row) = fetch_optional(c, page.edge(bound).build()).await?
+            {
+                edge = Some(support::outcome_cursor(
+                    instant(col(&row, "finished_at")?),
+                    &rows::message_id(col(&row, "message_id")?)?,
+                ));
             }
-            let items = fetch_all(tx.conn(), statement, rows::outcome).await?;
-            Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+            Ok(support::page_within(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id), edge))
         }
         .await;
         tx.end(result).await
@@ -1358,6 +1284,7 @@ impl SqliteStore {
         message: Message,
         status: OutcomeStatus,
         error: Option<String>,
+        ran: Option<Ran>,
         now: Timestamp,
     ) -> StoreResult<OutcomeRecord> {
         execute(c, sqlx::query("DELETE FROM messages WHERE id = ?").bind(message.id.as_str())).await?;
@@ -1368,18 +1295,20 @@ impl SqliteStore {
             None => None,
         };
         let envelope = if removed { support::stripped(&message) } else { message.clone() };
+        let (node, started_at) = ran.map_or((None, None), |ran| (Some(ran.node), ran.started_at));
         execute(
             c,
             sqlx::query(
                 "INSERT INTO outcomes
                     (message_id, actor_address, status, error, finished_at, envelope, caused_by, visible_until, keep_last,
-                     keep_seq, stripped)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     keep_seq, stripped, node, started_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (message_id) DO UPDATE SET actor_address = excluded.actor_address, status = excluded.status,
                     error = excluded.error, finished_at = excluded.finished_at, envelope = excluded.envelope,
                     caused_by = excluded.caused_by,
                     visible_until = excluded.visible_until, keep_last = excluded.keep_last,
-                    keep_seq = excluded.keep_seq, stripped = excluded.stripped, retried_by = NULL",
+                    keep_seq = excluded.keep_seq, stripped = excluded.stripped, node = excluded.node,
+                    started_at = excluded.started_at, retried_by = NULL, dismissed_at = NULL",
             )
             .bind(message.id.as_str())
             .bind(message.to.as_str())
@@ -1391,7 +1320,9 @@ impl SqliteStore {
             .bind(support::visible_until(&message, status, now).map(micros))
             .bind(i64::from(keep_last.is_some()))
             .bind(keep_seq)
-            .bind(i64::from(removed)),
+            .bind(i64::from(removed))
+            .bind(node.as_ref().map(NodeId::as_str))
+            .bind(started_at.map(micros)),
         )
         .await?;
         if let Some(count) = keep_last {
@@ -1424,6 +1355,10 @@ impl SqliteStore {
             error,
             finished_at: now,
             envelope: message,
+            retried_by: None,
+            dismissed_at: None,
+            node,
+            started_at,
         })
     }
 
@@ -1505,12 +1440,14 @@ impl SqliteStore {
             execute(
                 c,
                 sqlx::query(
-                    "UPDATE actors SET epoch = ?, lease_owner = ?, lease_until = ?, lease_message = ? WHERE address = ?",
+                    "UPDATE actors SET epoch = ?, lease_owner = ?, lease_until = ?, lease_message = ?, claimed_at = ?
+                     WHERE address = ?",
                 )
                 .bind(epoch)
                 .bind(node.as_str())
                 .bind(micros(lease_until))
                 .bind(claimed.id.as_str())
+                .bind(micros(now))
                 .bind(addr.as_str()),
             )
             .await?;
@@ -1527,19 +1464,25 @@ impl SqliteStore {
         Ok(claims)
     }
 
-    /// The message claimed under `epoch` while the lease is held: `Some(lease_message)`, else `None`.
-    async fn holds_lease(c: &mut SqliteConnection, address: &ActorAddress, epoch: i64) -> StoreResult<Option<String>> {
+    /// The message claimed under `epoch` while the lease is held, who claimed it, and when.
+    async fn holds_lease(
+        c: &mut SqliteConnection,
+        address: &ActorAddress,
+        epoch: i64,
+    ) -> StoreResult<Option<(String, NodeId, Option<Timestamp>)>> {
         let row = fetch_optional(
             c,
-            sqlx::query("SELECT lease_message FROM actors WHERE address = ? AND epoch = ? AND lease_owner IS NOT NULL")
-                .bind(address.as_str())
-                .bind(epoch),
+            sqlx::query(
+                "SELECT lease_message, lease_owner, claimed_at FROM actors
+                 WHERE address = ? AND epoch = ? AND lease_owner IS NOT NULL AND lease_message IS NOT NULL",
+            )
+            .bind(address.as_str())
+            .bind(epoch),
         )
         .await?;
-        Ok(match row {
-            Some(row) => col::<Option<String>>(&row, "lease_message")?,
-            None => None,
-        })
+        let Some(row) = row else { return Ok(None) };
+        let started_at = col::<Option<i64>>(&row, "claimed_at")?.map(instant);
+        Ok(Some((col(&row, "lease_message")?, rows::node_id(col(&row, "lease_owner")?)?, started_at)))
     }
 
     async fn live_outcome(
@@ -1587,7 +1530,7 @@ impl SqliteStore {
         let running = fetch_optional(
             c,
             sqlx::query(
-                "SELECT lease_owner, lease_until FROM actors
+                "SELECT lease_owner, lease_until, claimed_at FROM actors
                  WHERE address = ? AND lease_message = ? AND lease_owner IS NOT NULL AND lease_until > ?",
             )
             .bind(message.to.as_str())
@@ -1600,6 +1543,7 @@ impl SqliteStore {
                 node: NodeId::new(col::<String>(&row, "lease_owner")?)
                     .map_err(|e| StoreError::Corrupt(e.to_string()))?,
                 lease_until: instant(col(&row, "lease_until")?),
+                started_at: col::<Option<i64>>(&row, "claimed_at")?.map(instant),
                 message,
             },
             None => MessageStatus::Pending(message),
@@ -1630,14 +1574,15 @@ impl SqliteStore {
             execute(
                 c,
                 sqlx::query(
-                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL WHERE address = ?",
+                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
+                     WHERE address = ?",
                 )
                 .bind(message.to.as_str()),
             )
             .await?;
         }
         let addr = message.to.as_str().to_owned();
-        let outcome = self.finish(c, message, OutcomeStatus::Cancelled, None, now).await?;
+        let outcome = self.finish(c, message, OutcomeStatus::Cancelled, None, None, now).await?;
         Self::refresh_next_due(c, &addr).await?;
         Ok(CancelResult::Cancelled(outcome))
     }
@@ -1664,7 +1609,7 @@ impl SqliteStore {
             watches,
             controls,
         } = commit;
-        let Some(claimed) = Self::holds_lease(c, &address, epoch).await? else {
+        let Some((claimed, owner, started_at)) = Self::holds_lease(c, &address, epoch).await? else {
             return Ok(CommitResult::LeaseLost);
         };
         if claimed != message_id.as_str() {
@@ -1774,7 +1719,15 @@ impl SqliteStore {
             }
             outcome => {
                 let status = outcome.status().expect("a final outcome has a status");
-                self.finish(c, message, status, outcome.error().map(str::to_owned), now).await?;
+                self.finish(
+                    c,
+                    message,
+                    status,
+                    outcome.error().map(str::to_owned),
+                    Ran::by(owner, started_at, cause),
+                    now,
+                )
+                .await?;
             }
         }
         // 2. cancels: only this instance's pending messages (next_due_at is refreshed below)
@@ -1795,7 +1748,7 @@ impl SqliteStore {
             .map(|row| rows::message(&row))
             .transpose()?;
             if let Some(m) = pending {
-                self.finish(c, m, OutcomeStatus::Cancelled, None, now).await?;
+                self.finish(c, m, OutcomeStatus::Cancelled, None, None, now).await?;
                 cancelled.push(id.clone());
             }
         }
@@ -1859,7 +1812,8 @@ impl SqliteStore {
             execute(
                 c,
                 sqlx::query(
-                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, last_turn_at = ?
+                    "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL,
+                         last_turn_at = ?
                      WHERE address = ?",
                 )
                 .bind(micros(now))
@@ -1879,7 +1833,7 @@ async fn execute(c: &mut SqliteConnection, query: Query<'_>) -> StoreResult<u64>
     Ok(query.execute(&mut *c).await.map_err(db_error)?.rows_affected())
 }
 
-async fn fetch_optional(c: &mut SqliteConnection, query: Query<'_>) -> StoreResult<Option<SqliteRow>> {
+pub(super) async fn fetch_optional(c: &mut SqliteConnection, query: Query<'_>) -> StoreResult<Option<SqliteRow>> {
     query.fetch_optional(&mut *c).await.map_err(db_error)
 }
 
@@ -2226,7 +2180,7 @@ impl Backend for SqliteStore {
         let result = execute(
             tx.conn(),
             sqlx::query(
-                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL
+                "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
                  WHERE address = ? AND epoch = ? AND lease_owner IS NOT NULL",
             )
             .bind(address.as_str())
@@ -2293,48 +2247,29 @@ impl Backend for SqliteStore {
 
     async fn list_pending(
         &self,
-        prefix: &str,
+        filter: &MessageFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<Message>> {
         check_limit(limit)?;
-        let after = cursor.map(support::decode_pending_cursor).transpose()?;
-        let query = match &after {
-            None => sqlx::query(concat!(
-                "SELECT ",
-                message_columns!(),
-                " FROM messages WHERE actor_address >= ? AND substr(actor_address, 1, ?) = ?
-                 ORDER BY actor_address, deliver_at, seq LIMIT ?"
-            ))
-            .bind(prefix)
-            .bind(prefix_len(prefix))
-            .bind(prefix)
-            .bind(limit as i64 + 1),
-            Some((addr, at, seq)) => {
-                // The lower bound lets the scan start in the mailbox index; substr() keeps the prefix filter exact.
-                let lower_bound = if addr.as_str() >= prefix { addr.as_str() } else { prefix };
-                sqlx::query(concat!(
-                    "SELECT ",
-                    message_columns!(),
-                    " FROM messages WHERE actor_address >= ? AND substr(actor_address, 1, ?) = ?
-                       AND (actor_address > ? OR (actor_address = ? AND (deliver_at > ? OR (deliver_at = ? AND seq > ?))))
-                     ORDER BY actor_address, deliver_at, seq LIMIT ?"
-                ))
-                .bind(lower_bound)
-                .bind(prefix_len(prefix))
-                .bind(prefix)
-                .bind(addr.as_str())
-                .bind(addr.as_str())
-                .bind(*at)
-                .bind(*at)
-                .bind(*seq)
-                .bind(limit as i64 + 1)
-            }
-        };
+        let after = cursor.map(|cursor| PendingAfter::decode(cursor, filter.overdue)).transpose()?;
         let mut tx = self.read().await?;
-        let result = fetch_all(tx.conn(), query, rows::message)
-            .await
-            .map(|items| support::page_of(items, limit, support::pending_cursor));
+        let now = micros(tx.now);
+        let result = async {
+            let c = tx.conn();
+            let page = PendingPage { filter, now, after };
+            let items = fetch_all(c, page.page(limit).build(), rows::message).await?;
+            let cursor = if filter.overdue { support::overdue_cursor } else { support::pending_cursor };
+            let mut edge = None;
+            if let Some(bound) = filter.bound().filter(|_| items.len() <= limit)
+                && let Some(row) = fetch_optional(c, page.edge(bound).build()).await?
+            {
+                let (at, seq): (i64, i64) = (col(&row, "at")?, col(&row, "seq")?);
+                edge = Some(support::pending_edge(at, seq, &col::<String>(&row, "address")?, filter.overdue));
+            }
+            Ok(support::page_within(items, limit, cursor, edge))
+        }
+        .await;
         tx.end(result).await
     }
 
@@ -2353,7 +2288,7 @@ impl Backend for SqliteStore {
     }
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(query, false).await
+        self.outcome_page(query).await
     }
 
     async fn unretried_failures(
@@ -2362,7 +2297,7 @@ impl Backend for SqliteStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(&support::failures(prefix, cursor, limit), true).await
+        self.outcome_page(&support::open_failures(prefix, cursor, limit)).await
     }
 
     async fn caused_by(

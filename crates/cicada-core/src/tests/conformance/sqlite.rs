@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::address::ActorAddress;
 use crate::store::sqlite::{SqliteOptions, SqliteStore};
-use crate::store::{Backend, Clock, SystemClock};
+use crate::store::{Backend, Clock, MessageId, SystemClock};
 use crate::testing::VirtualClock;
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
 use crate::time::{self, Timestamp};
@@ -39,6 +39,17 @@ async fn set_created_at(file: &PathBuf, address: &ActorAddress, at: Timestamp) {
     let update = sqlx::query("UPDATE actors SET created_at = ? WHERE address = ?").bind(time::to_micros(at));
     let updated = update.bind(address.as_str()).execute(&mut c).await.expect("updated");
     assert_eq!(updated.rows_affected(), 1, "the actor exists");
+    c.close().await.expect("closed");
+}
+
+/// Sets the dismissal of the outcome of `id` in the database file on a connection of its own, past the store.
+async fn set_dismissed_at(file: &PathBuf, id: &MessageId, at: Timestamp) {
+    use sqlx::Connection;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(file);
+    let mut c = sqlx::SqliteConnection::connect_with(&options).await.expect("a raw connection");
+    let update = sqlx::query("UPDATE outcomes SET dismissed_at = ? WHERE message_id = ?").bind(time::to_micros(at));
+    let updated = update.bind(id.as_str()).execute(&mut c).await.expect("updated");
+    assert_eq!(updated.rows_affected(), 1, "the outcome exists");
     c.close().await.expect("closed");
 }
 
@@ -133,6 +144,10 @@ mod virtual_time {
             set_created_at(&self.file, address, at).await;
         }
 
+        async fn set_dismissed_at(&self, id: &MessageId, at: Timestamp) {
+            set_dismissed_at(&self.file, id, at).await;
+        }
+
         fn supports_clock_step_back(&self) -> bool {
             true
         }
@@ -207,6 +222,10 @@ mod real_time {
 
         async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
             set_created_at(&self.file, address, at).await;
+        }
+
+        async fn set_dismissed_at(&self, id: &MessageId, at: Timestamp) {
+            set_dismissed_at(&self.file, id, at).await;
         }
 
         async fn close(&mut self) {

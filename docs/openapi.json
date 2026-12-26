@@ -827,7 +827,8 @@
     },
     "/messages": {
       "get": {
-        "summary": "The pending messages of every actor under a prefix.",
+        "summary": "The pending messages of every actor under a prefix, by message type and correlation id, or only the overdue ones.",
+        "description": "In the order of address, delivery time and sequence, unless `overdue` says otherwise.",
         "operationId": "listMessages",
         "parameters": [
           {
@@ -837,6 +838,40 @@
             "schema": {
               "description": "A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.",
               "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "messageType",
+            "description": "Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page\nuntil `next` is null.",
+            "schema": {
+              "description": "Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page\nuntil `next` is null.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "correlationId",
+            "description": "Only messages with exactly this correlation id. Together with `overdue` a page may hold fewer items than `limit`,\nor none, while `next` is set: page until `next` is null.",
+            "schema": {
+              "description": "Only messages with exactly this correlation id. Together with `overdue` a page may hold fewer items than `limit`,\nor none, while `next` is set: page until `next` is null.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "overdue",
+            "description": "`true` for only the message that each actor would run next, when it is due and neither running nor held by a\npause of that actor, the longest overdue first: what waits for capacity. All pending messages by default.",
+            "schema": {
+              "description": "`true` for only the message that each actor would run next, when it is due and neither running nor held by a\npause of that actor, the longest overdue first: what waits for capacity. All pending messages by default.",
+              "type": "boolean"
             },
             "style": "form"
           },
@@ -916,7 +951,7 @@
     },
     "/messages/{id}": {
       "get": {
-        "summary": "A message: pending, running or finished.",
+        "summary": "A message: pending, running or finished, with the retry or dismissal of a failure.",
         "operationId": "getMessage",
         "parameters": [
           {
@@ -1074,7 +1109,8 @@
     },
     "/outcomes": {
       "get": {
-        "summary": "Finished messages with envelope and error, by actor and status, from old to new or the newest first.",
+        "summary": "Finished messages with envelope and error, by actor, status, time, type, error and correlation id, from old to new or the newest first.",
+        "description": "Open failures are `status=failed&handled=false`. A client that polls for new failures reads those with `order=desc` and a small `limit`.",
         "operationId": "listOutcomes",
         "parameters": [
           {
@@ -1114,6 +1150,72 @@
             "schema": {
               "description": "Only messages that finished at or after this instant.",
               "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "description": "Only messages that finished before this instant, which is not included.",
+            "schema": {
+              "description": "Only messages that finished before this instant, which is not included.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "handled",
+            "description": "`false` for only outcomes that were neither retried nor dismissed, `true` for only those that were; all by\ndefault.",
+            "schema": {
+              "description": "`false` for only outcomes that were neither retried nor dismissed, `true` for only those that were; all by\ndefault.",
+              "type": "boolean"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "messageType",
+            "description": "Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page\nuntil `next` is null.",
+            "schema": {
+              "description": "Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page\nuntil `next` is null.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "errorContains",
+            "description": "Only outcomes whose error contains this text, compared exactly, case included. A page may hold fewer items than\n`limit`, or none, while `next` is set: page until `next` is null.",
+            "schema": {
+              "description": "Only outcomes whose error contains this text, compared exactly, case included. A page may hold fewer items than\n`limit`, or none, while `next` is set: page until `next` is null.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "node",
+            "description": "Only messages whose turn ran on this node or worker, by its id. One that failed at the claim limit names none. A\npage may hold fewer items than `limit`, or none, while `next` is set: page until `next` is null.",
+            "schema": {
+              "description": "Only messages whose turn ran on this node or worker, by its id. One that failed at the claim limit names none. A\npage may hold fewer items than `limit`, or none, while `next` is set: page until `next` is null.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "correlationId",
+            "description": "Only messages with exactly this correlation id.",
+            "schema": {
+              "description": "Only messages with exactly this correlation id.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
             },
             "style": "form"
           },
@@ -4909,7 +5011,7 @@
             "default": null
           },
           "node": {
-            "description": "Node holding the lease, for running messages.",
+            "description": "The node or worker that holds the lease of a running message, or whose turn ended a finished one. Null for a\nmessage that failed at the claim limit: no turn ended it.",
             "type": [
               "string",
               "null"
@@ -4918,6 +5020,33 @@
           },
           "leaseUntil": {
             "description": "Lease expiry (store time), for running messages.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
+          "startedAt": {
+            "description": "Store time at which the turn that runs or ended the message started: its claim. Null when no turn did. While\nnodes older than 0.42.0 still run, a turn that such a node claimed has null, or the start of an earlier turn of\nthat actor; from the moment that every node is on 0.42.0, each turn that starts has its own.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
+          "retriedBy": {
+            "description": "The id of the latest copy that an operator's retry sent, or null when there was none. Set on failed and cancelled\nmessages.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "default": null
+          },
+          "dismissedAt": {
+            "description": "Store time at which an operator dismissed the failure; null when it was not dismissed.",
             "type": [
               "string",
               "null"
@@ -5397,6 +5526,15 @@
             "type": "string",
             "format": "date-time"
           },
+          "startedAt": {
+            "description": "Store time at which the turn that runs now started: its claim. While nodes older than 0.42.0 still run, a turn\nthat such a node claimed has null, or the start of an earlier turn of that actor; from the moment that every\nnode is on 0.42.0, each turn that starts has its own.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
           "cancelRequested": {
             "description": "True when an operator asked to cancel this turn.",
             "type": "boolean"
@@ -5512,6 +5650,41 @@
             "description": "Store time of the outcome.",
             "type": "string",
             "format": "date-time"
+          },
+          "retriedBy": {
+            "description": "The id of the latest copy that an operator's retry sent, or null when there was none. Set on failed and cancelled\nmessages.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "default": null
+          },
+          "dismissedAt": {
+            "description": "Store time at which an operator dismissed the failure; null when it was not dismissed.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
+          "node": {
+            "description": "The node or worker whose turn ended the message; null for one cancelled while pending, for a purged one, for one\nthat failed at the claim limit, and for one of a node before this field.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "startedAt": {
+            "description": "Store time at which the turn that ended the message started: its claim. Null when no turn did. While nodes older\nthan 0.42.0 still run, a turn that such a node claimed has null, or the start of an earlier turn of that actor;\nfrom the moment that every node is on 0.42.0, each turn that starts has its own. The turn took `finishedAt`\nminus `startedAt`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
           },
           "message": {
             "description": "The envelope as it left the mailbox.",

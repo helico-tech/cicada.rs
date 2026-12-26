@@ -1,4 +1,5 @@
-//! What the reads of a projection's rows cost on PostgreSQL: the plans, over some thousand rows.
+//! What the reads of a projection's rows, of the outcomes and of the pending messages cost on PostgreSQL: the plans, over
+//! some thousand rows.
 
 use std::collections::BTreeMap;
 
@@ -7,8 +8,11 @@ use sqlx::{AssertSqlSafe, Execute, PgConnection, Postgres, QueryBuilder};
 
 use super::{count_rows_query, read_rows_query};
 use crate::address::ActorAddress;
-use crate::store::Backend;
+use crate::store::postgres::PostgresOptions;
+use crate::store::postgres::listing::{OutcomePage, PendingPage};
 use crate::store::projection::{ProjectionRow, ReadRows, RowsFilter};
+use crate::store::support::PendingAfter;
+use crate::store::{Backend, MessageFilter, NodeId, OutcomeStatus, OutcomesQuery};
 use crate::tests::postgres::common::test_db;
 
 /// The rows of the projection `runs`, one of each actor.
@@ -107,6 +111,128 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         let by_children = plan.contains("using actors_parent") && plan.contains("using projection_rows_source");
         assert!(by_children && !plan.contains("Seq Scan on projection_rows"), "{page}: {plan}");
     }
+    db.cleanup().await;
+}
+
+/// The open failures come from their own index in order, also a later page and a page with a filter that no index has; an
+/// outcome or a message is found by its correlation id through the index of that, however many others there are; the
+/// overdue messages come from the due actors and their mailboxes.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_index() {
+    let db = test_db!("open_plans");
+    let store = db.open().await;
+    let mut c = db.connect().await;
+    // One failure in ten is open, and one row in a hundred has the correlation id of a request.
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "SET search_path TO \"{}\";
+         INSERT INTO actors (address, type, state, version, created_at, next_due_at)
+             SELECT 'x/' || lpad(n::text, 5, '0'), 'x', '{{}}', 0, now(), now() - n * interval '1 second'
+             FROM generate_series(0, {ROWS} - 1) AS n;
+         INSERT INTO messages (id, actor_address, seq, type, payload, headers, correlation_id, deliver_at)
+             SELECT 'p' || n, 'x/' || lpad(n::text, 5, '0'), n, 'M', '{{}}', '{{}}', 'c' || n / 100, now() - n * interval '1 second'
+             FROM generate_series(0, {ROWS} - 1) AS n;
+         INSERT INTO outcomes (message_id, actor_address, status, error, finished_at, envelope, retried_by)
+             SELECT 'm' || n, 'x/' || lpad((n % 50)::text, 5, '0'), CASE WHEN n % 3 = 0 THEN 'failed' ELSE 'done' END, 'boom',
+                 now() - n * interval '1 second', jsonb_build_object('type', 'M', 'correlationId', 'c' || n / 100),
+                 CASE WHEN n % 30 = 0 THEN NULL ELSE 'copy' END
+             FROM generate_series(0, {ROWS} - 1) AS n;
+         ANALYZE actors, messages, outcomes;",
+        db.schema
+    )))
+    .execute(&mut c)
+    .await
+    .unwrap();
+    let now = store.now().await.unwrap();
+    let cutoff = now - chrono::TimeDelta::days(7);
+    let middle = Some((crate::time::to_micros(now) - 5_000_000_000, String::new()));
+
+    let open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false);
+    let one = OutcomesQuery::new().correlation_id("c7");
+    for (query, index) in [
+        (open.clone(), "Index Scan using outcomes_open"),
+        (open.clone().newest_first(), "Index Scan Backward using outcomes_open"),
+        (open.clone().error_contains("boom"), "Index Scan using outcomes_open"),
+        (one.clone(), "outcomes_correlation_id"),
+        (one.clone().newest_first(), "outcomes_correlation_id"),
+        (one.clone().status(OutcomeStatus::Failed).handled(false), "outcomes_correlation_id"),
+        (one.message_type("M").prefix("x/"), "outcomes_correlation_id"),
+    ] {
+        for after in [None, middle.clone()] {
+            let page = OutcomePage { query: &query, cutoff, now, after };
+            for part in [page.page(100), page.edge(10)] {
+                let plan = explain(&mut c, part).await.join("\n");
+                assert!(plan.contains(index) && !plan.contains("Seq Scan"), "{query:?}: {plan}");
+                let sorted = plan.contains("Sort");
+                assert_eq!(sorted, query.correlation_id.is_some(), "only one id's rows are sorted, {query:?}: {plan}");
+                assert!(!plan.contains("Rows Removed") || sorted, "{query:?}: {plan}");
+            }
+        }
+    }
+
+    let by_id = MessageFilter::new().correlation_id("c7");
+    let overdue = MessageFilter::new().overdue();
+    let later = Some(PendingAfter::Overdue(crate::time::to_micros(now) - 5_000_000_000, "x/05000".into()));
+    for (filter, after, index) in [
+        (&by_id, None, "messages_correlation_id"),
+        (&overdue, None, "using actors_due"),
+        (&overdue, later, "using actors_due"),
+    ] {
+        let page = PendingPage { filter, now, after };
+        let plan = explain(&mut c, page.page(100)).await.join("\n");
+        assert!(plan.contains(index) && !plan.contains("Seq Scan"), "{filter:?}: {plan}");
+        assert!(!filter.overdue || plan.contains("using messages_mailbox"), "{plan}");
+    }
+    drop(c);
+    db.cleanup().await;
+}
+
+/// A listing is planned with its values also after many executions on one connection. A statement that stays prepared
+/// gets one plan for all values then, which reads and sorts the whole table for a page (ADR 0130). The plans above are
+/// those of one execution, so they do not show it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_keeps_its_plan_after_many_executions_on_one_connection() {
+    let db = test_db!("kept_plans");
+    let store = db.open_with(PostgresOptions { max_pool_size: 1, ..db.config() }).await;
+    db.sql(&format!(
+        "SET search_path TO \"{}\";
+         INSERT INTO messages (id, actor_address, seq, type, payload, headers, correlation_id, deliver_at)
+             SELECT 'p' || n, 'x/' || n % 1000, n, 'M', '{{}}', '{{}}', 'c' || n / 100, now() - n * interval '1 second'
+             FROM generate_series(1, {ROWS}) AS n;
+         INSERT INTO outcomes (message_id, actor_address, status, error, finished_at, envelope, node)
+             SELECT 'm' || n, 'x/' || n % 1000, 'failed', 'boom', now() - n * interval '1 second',
+                 message || jsonb_build_object('type', 'M', 'correlationId', 'c' || n / 100), 'here'
+             FROM generate_series(1, {ROWS}) AS n, (SELECT '{{\"id\": \"m\", \"to\": \"x/a\", \"payload\": {{}},
+                 \"deliverAt\": \"2026-01-01T00:00:00Z\", \"seq\": 1}}'::jsonb AS message) AS m;
+         ANALYZE messages, outcomes;",
+        db.schema
+    ))
+    .await;
+    let all = OutcomesQuery::new().limit(100);
+    let outcomes = [
+        all.clone(),
+        all.clone().node(&NodeId::new("gone").unwrap()),
+        all.clone().message_type("M"),
+        all.clone().status(OutcomeStatus::Failed).handled(false),
+        all.clone().prefix("x/7"),
+        all.correlation_id("c7"),
+    ];
+    let of = MessageFilter::new;
+    let pending = [of(), of().message_type("gone"), of().correlation_id("c7"), of().overdue()];
+    for _ in 0..12 {
+        for query in &outcomes {
+            store.outcome_page(query).await.unwrap();
+        }
+        for filter in &pending {
+            store.list_pending(filter, None, 100).await.unwrap();
+        }
+    }
+    let generic: Vec<String> =
+        sqlx::query_scalar("SELECT statement FROM pg_prepared_statements WHERE generic_plans > 0")
+            .fetch_all(&store.pool)
+            .await
+            .unwrap();
+    let listings: Vec<_> = generic.iter().filter(|sql| sql.contains("LIMIT") || sql.contains("OFFSET")).collect();
+    assert!(listings.is_empty(), "planned without their values: {listings:#?}");
     db.cleanup().await;
 }
 

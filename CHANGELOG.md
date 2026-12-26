@@ -63,6 +63,20 @@ moves: a correction is a new version.
 - `@helico-tech/cicada` — Typed references of the ready-made actors in the new entry `@helico-tech/cicada/actors`:
   `cicada.send(Permits("builders"), "Resize", { capacity: 4 })` is checked by the compiler
   ([ready-made actors](docs/guide/typescript.md#ready-made-actors)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Find the failures that still need work.
+  `GET /outcomes?status=failed&handled=false` lists those that nobody retried. New filters of outcomes are `handled`,
+  `until`, `messageType`, `errorContains`, `node` and `correlationId`; on the command line
+  `cicada get outcomes --status failed --handled false --error-contains "refused"`. An outcome shows `retriedBy`, the
+  copy that a retry sent ([open failures](docs/operations.md#open-failures),
+  [ADR 0130](docs/adr/0130-find-open-failures-and-what-ran-where.md)).
+- `cicada`, `cicada-axum` — What ran where, and how long: an outcome and `GET /messages/{id}` have `node` and `startedAt`,
+  and a running turn has `startedAt`. `cicada get turns` shows it. A failure of the claim limit names no node, as none
+  ran it.
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — What waits for a free node.
+  `GET /messages?overdue=true`, or `cicada get messages --overdue`, lists the next message of each actor that is due while
+  nobody runs it, the longest overdue first. `messageType` and `correlationId` filter pending messages too. In Rust
+  `list_pending` takes a `MessageFilter`, and a prefix as before, but not a `&&str` or an `&Arc<str>`: write `prefix`
+  for `&prefix`, or `&*prefix` ([what waits for a node](docs/operations.md#what-waits-for-a-node)).
 
 ### Changed
 
@@ -81,8 +95,15 @@ moves: a correction is a new version.
   turns of them. If you build a `PermitHolder`, `WaitingRequest`, `PlacementHolder` or `PlacementAsk` yourself, add
   `since: None`; a `match` on `DeadLettersMsg` without a wildcard needs an arm for `DiscardAll`
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
-- `cicada` — The database moves to schema version 19 with an additive migration. Nodes of 0.41.0 keep running, but one
-  cannot start again on the migrated database.
+- `cicada` — The database moves to schema version 25 with additive migrations. **The first new node builds three indexes
+  on the outcomes and the pending messages while writes wait**: with millions of rows, upgrade at a quiet time. Nodes of
+  0.41.0 keep running, but one cannot start again on the migrated database
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- **BREAKING** `cicada` — `OutcomeRecord`, `OutcomeView` and `MessageStatusView` have the new fields `retried_by`,
+  `dismissed_at`, `node` and `started_at`, and `RunningTurn`, `RunningTurnView` and `MessageStatus::Running` have
+  `started_at`. If you build one yourself, or match `Running` without `..`, add them
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada-app` — `cicada get turns` has the column `STARTED`, before `LEASE`.
 
 - **BREAKING** `cicada-server` — A token with a comma or a colon in it no longer works: these characters now separate
   tokens and names. Replace it before you upgrade; the server tells only some of them at its start

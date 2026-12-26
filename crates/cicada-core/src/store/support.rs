@@ -605,9 +605,54 @@ pub fn decode_pending_cursor(cursor: &PageCursor) -> StoreResult<(String, i64, i
     Ok((address, at, seq))
 }
 
-/// The query of the failed outcomes under `prefix`, the oldest first.
-pub(crate) fn failures(prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> OutcomesQuery {
-    let query = OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed).limit(limit);
+/// The cursor after `message` in a listing of the overdue messages: `micros:address`. It is no [`pending_cursor`], and
+/// none of those is one: an address starts with its type, which is no number and holds no colon.
+pub fn overdue_cursor(message: &Message) -> PageCursor {
+    PageCursor(format!("{}:{}", time::to_micros(message.deliver_at), message.to))
+}
+
+/// The cursor after the last row that a page of pending messages looked at: an actor of the listing of the overdue ones,
+/// which has no `seq`, or else a message.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub fn pending_edge(at: i64, seq: i64, address: &str, overdue: bool) -> PageCursor {
+    PageCursor(if overdue { format!("{at}:{address}") } else { format!("{at}:{seq}:{address}") })
+}
+
+/// Where a page of pending messages starts: after a place in the one order or in the other.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[derive(Clone)]
+pub(crate) enum PendingAfter {
+    /// The address, the delivery time and the sequence of a message.
+    Mailbox(String, i64, i64),
+    /// The time at which an actor became due, and its address.
+    Overdue(i64, String),
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl PendingAfter {
+    /// The place of `cursor`, which must be one of the order that is asked for.
+    pub(crate) fn decode(cursor: &PageCursor, overdue: bool) -> StoreResult<Self> {
+        Ok(if overdue {
+            let (at, address) = decode_overdue_cursor(cursor)?;
+            Self::Overdue(at, address)
+        } else {
+            let (address, at, seq) = decode_pending_cursor(cursor)?;
+            Self::Mailbox(address, at, seq)
+        })
+    }
+}
+
+/// Decodes an [`overdue_cursor`] into `(micros, address)`.
+pub fn decode_overdue_cursor(cursor: &PageCursor) -> StoreResult<(i64, String)> {
+    let invalid = || StoreError::Invalid(format!("Invalid cursor '{cursor}'"));
+    let (at, address) = cursor.0.split_once(':').ok_or_else(invalid)?;
+    let address = ActorAddress::parse(address).map_err(|_| invalid())?;
+    Ok((at.parse().map_err(|_| invalid())?, address.to_string()))
+}
+
+/// The query of the failed outcomes under `prefix` that nobody retried or dismissed, the oldest first.
+pub(crate) fn open_failures(prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> OutcomesQuery {
+    let query = OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed).handled(false).limit(limit);
     OutcomesQuery { cursor: cursor.cloned(), ..query }
 }
 
@@ -640,6 +685,34 @@ pub fn page_of<T>(mut items: Vec<T>, limit: usize, cursor: impl Fn(&T) -> PageCu
         Page::new(items, next)
     } else {
         Page::new(items, None)
+    }
+}
+
+/// The page of a listing that looks at no more than a number of rows: [`page_of`] the `items` it found among them, or
+/// when these are no more than the page, one that continues after `edge`, the last row looked at when that number was
+/// reached (ADR 0130).
+pub fn page_within<T>(
+    items: Vec<T>,
+    limit: usize,
+    cursor: impl Fn(&T) -> PageCursor,
+    edge: Option<PageCursor>,
+) -> Page<T> {
+    let page = page_of(items, limit, cursor);
+    Page { next: page.next.or(edge), ..page }
+}
+
+/// The turn that ends a message, as its outcome tells: who held the lease, and since when.
+pub(crate) struct Ran {
+    pub(crate) node: NodeId,
+    /// `None` when a node of an older version claimed it.
+    pub(crate) started_at: Option<Timestamp>,
+}
+
+impl Ran {
+    /// The turn of the claim that `node` made at `started_at`, whose commit has the cause `cause`. `None` at the claim
+    /// limit: that claimant only found that the claims before it were lost, and ran nothing.
+    pub(crate) fn by(node: NodeId, started_at: Option<Timestamp>, cause: FailureCause) -> Option<Self> {
+        (cause != FailureCause::ClaimLimit).then_some(Self { node, started_at })
     }
 }
 
@@ -880,6 +953,14 @@ mod tests {
         let (uri, _, seq) = decode_pending_cursor(&pending_cursor(&m)).unwrap();
         assert_eq!((uri.as_str(), seq), ("a/b", 3));
         assert!(decode_mailbox_cursor(&PageCursor("x".into())).is_err());
+        // The two listings of pending messages refuse each other's cursor, also for a key with colons.
+        for to in ["a/b", "a/1:2:c"] {
+            let m = Message { to: ActorAddress::parse(to).unwrap(), ..m.clone() };
+            let (pending, overdue) = (pending_cursor(&m), overdue_cursor(&m));
+            assert_eq!(decode_overdue_cursor(&overdue).unwrap(), (time::to_micros(m.deliver_at), to.to_owned()));
+            assert!(decode_overdue_cursor(&pending).is_err(), "{pending}");
+            assert!(decode_pending_cursor(&overdue).is_err(), "{overdue}");
+        }
     }
 }
 

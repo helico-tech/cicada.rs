@@ -106,7 +106,7 @@ export class Http {
   }
 }
 
-export type Query = Record<string, string | number | readonly string[] | null | undefined>;
+export type Query = Record<string, string | number | boolean | readonly string[] | null | undefined>;
 
 /** The query of `values`: a list repeats its name, and what is absent or empty is left out. */
 export function search(values: Query): URLSearchParams {

@@ -211,7 +211,7 @@ canonical address, preserving its percent-encoded key.
 | Send | `POST /actors/{type}/{key}/messages` |
 | Inspect/control mailbox | `GET /actors/{type}/{key}/mailbox`; `POST …/mailbox/pause`, `resume`, `purge` |
 | Inspect/cancel running turn | `GET /actors/{type}/{key}/turn`; `POST …/turn/cancel` |
-| List messages, [outcomes](#list-outcomes) or turns | `GET /messages`, `GET /outcomes`, `GET /turns` |
+| List [messages](#list-pending-messages), [outcomes](#list-outcomes) or turns | `GET /messages`, `GET /outcomes`, `GET /turns` |
 | Inspect message/cause chain | `GET /messages/{id}`, `GET /messages/{id}/caused` |
 | Control a message | `POST /messages/{id}/cancel`, `retry`, `deliver-now` |
 | Bulk cancel/retry | `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` |
@@ -561,7 +561,30 @@ curl 'http://localhost:8080/outcomes?address=counter/a&order=desc&limit=10'
 - **`address`** is one actor.
 - **`prefix`** is every actor whose address starts with it: `counter/` is one type, and `counter/a` also matches
   `counter/ab`. With `address` and `prefix` together the answer is a `400`.
-- **`status`** (`done`, `failed`, `cancelled` or `purged`) and **`since`** (an instant) narrow the list further.
+- **`status`** is `done`, `failed`, `cancelled` or `purged`.
+- **`since`** and **`until`** are instants. `until` itself is not included.
+- **`handled=false`** leaves out what was retried; `handled=true` gives only that. The failures that still need work are
+  `status=failed&handled=false`.
+- **`correlationId`** is the id of one request, compared exactly. It finds everything that ran for it.
+- **`messageType`** is the type of the message.
+- **`errorContains`** is a text in the error. Upper and lower case count, and no character is special.
+- **`node`** is the id of the node or worker that ran the message. A failure of the
+  [claim limit](core.md#claim-limit) names none.
+
+```sh
+curl 'http://localhost:8080/outcomes?status=failed&handled=false&errorContains=connection%20refused&order=desc'
+```
+
+**Read until `next` is null, and not until a page is empty.** The store has no index for `messageType`, `errorContains`
+and `node`, nor for `handled` without `status=failed&handled=false`. With these a page looks at no more than 10,000
+messages. So it can hold fewer items than `limit`, or none, while there are more. Add `status`, `address`,
+`correlationId` or a time to get there in fewer pages.
+
+Each outcome tells what happened to it: `node` and `startedAt`, the turn that ended it, so it took `finishedAt` minus
+`startedAt`. A message that no turn ended has neither: a cancelled or purged one, and one that failed at the
+[claim limit](core.md#claim-limit), as the node that found the limit did not run it. `retriedBy` is the id of the latest
+copy that a retry sent. `GET /messages/{id}` shows the same. The field `dismissedAt` is for a failure that is set aside
+without a retry; no call does that yet, so it is `null`.
 
 `next` in the answer is the `cursor` of the page after it. Send the same `order` and filters with it: a cursor is only a
 place in the list, so without `order=desc` the next page goes back to newer outcomes.
@@ -586,6 +609,60 @@ for outcome in &page.items {
 }
 if let Some(next) = page.next {
     let ten_before = client.outcomes(&last_ten.after(next)).await?;
+}
+```
+
+The other filters are methods of the same query:
+
+<!-- doctest
+# async fn example(client: cicada::client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+@@12
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::OutcomesQuery;
+use cicada::store::OutcomeStatus;
+
+let mut open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false).error_contains("connection refused");
+loop {
+    let page = client.outcomes(&open).await?;
+    for failure in &page.items {
+        println!("{} on {:?}", failure.id, failure.node);
+    }
+    let Some(next) = page.next else { break };
+    open = open.after(next);
+}
+```
+
+### List pending messages
+
+`GET /messages` lists the messages that wait or run, actor by actor. It takes `prefix`, `messageType` and
+`correlationId` as the outcomes do. `messageType` has no index here either, and nor has `correlationId` together with
+`overdue`, so read until `next` is null.
+
+**`overdue=true` shows what waits for capacity**: the next message of each actor, when it is due while no turn runs and
+the actor is not paused. The one that waits longest comes first. The messages behind it are left out, as they wait for
+it anyway. When this list does not get empty, there are too few nodes, or none that hosts the type.
+
+```sh
+curl 'http://localhost:8080/messages?overdue=true&limit=10'
+```
+
+A cursor belongs to one of the two orders. With and without `overdue` you need another one; the wrong one is a `400`.
+
+In Rust, `list_pending` of `ActorClient` and `ActorSystem` takes a prefix or a `MessageFilter`:
+
+<!-- doctest
+# async fn example(client: cicada::client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+@@6
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::MessageFilter;
+
+let waiting = client.list_pending(MessageFilter::prefix("order/").overdue(), None, Some(10)).await?;
+for message in &waiting.items {
+    println!("{} waits since {}", message.to, message.deliver_at);
 }
 ```
 

@@ -18,7 +18,7 @@
 //! | `POST /actors/{type}/{key}/mailbox/purge` | 200 `{purged}` | 404 |
 //! | `GET /actors/{type}/{key}/turn` | 200 | 404 no running turn |
 //! | `POST /actors/{type}/{key}/turn/cancel` | 202 | 404 no running turn |
-//! | `GET /messages?prefix=&cursor=&limit=` | 200 | |
+//! | `GET /messages?prefix=&messageType=&correlationId=&overdue=&cursor=&limit=` | 200 | 400 an `overdue` other than `true` or `false`, a filter that is empty or too long, a cursor of the other order |
 //! | `GET /messages/{id}` | 200 | 404 |
 //! | `POST /messages/{id}/cancel` | 204 | 404, 409 running or finished |
 //! | `POST /messages/{id}/retry` | 202 | 404, 409 not retryable |
@@ -31,7 +31,7 @@
 //! | `GET /workers` (workers seen in lease requests, display only, ADR 0084) | 200 | |
 //! | `GET /turns?node=&prefix=&cursor=&limit=` | 200 | |
 //! | `GET /messages/{id}/caused?cursor=&limit=` | 200 | 404 |
-//! | `GET /outcomes?address=&prefix=&status=&since=&order=&cursor=&limit=` | 200 | 400 unknown status, an `order` other than `asc` or `desc`, `address` with `prefix` |
+//! | `GET /outcomes?address=&prefix=&status=&since=&until=&handled=&messageType=&errorContains=&node=&correlationId=&order=&cursor=&limit=` | 200 | 400 unknown status, an `order` other than `asc` or `desc`, a `handled` other than `true` or `false`, a filter that is empty or too long, `address` with `prefix` |
 //! | `GET /stats?prefix=` | 200 `{actors, pending, oldestDue, failed}` | |
 //! | `GET /types` | 200 | |
 //! | `GET /types/{name}` | 200 | 404 |

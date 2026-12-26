@@ -77,7 +77,7 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     enqueue_ok(store, send(&other, 7)).await;
     let mailbox = pages(|c| async move { store.pending(actor_ref, c.as_ref(), 1).await.unwrap() }).await;
     assert_eq!(mailbox.len(), 6);
-    let all = pages(|c| async move { store.list_pending(prefix, c.as_ref(), 1).await.unwrap() }).await;
+    let all = pages(|c| async move { store.list_pending(&prefix.into(), c.as_ref(), 1).await.unwrap() }).await;
     assert_eq!(all.len(), 7);
     assert!(matches!(store.status(&first.id).await.unwrap(), Some(MessageStatus::Pending(_))));
     assert!(store.next_due_at(&types, &crate::tests::owner()).await.unwrap().is_some());

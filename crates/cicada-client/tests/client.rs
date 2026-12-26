@@ -19,7 +19,9 @@ use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::store::{Delivery, MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
 use cicada::time::parse_instant;
-use cicada::{ActorAddress, ActorApiError, ActorFilter, ActorSystem, CreateOptions, OutcomesQuery, WatchTarget};
+use cicada::{
+    ActorAddress, ActorApiError, ActorFilter, ActorSystem, CreateOptions, MessageFilter, OutcomesQuery, WatchTarget,
+};
 use cicada_axum::actor_api;
 use cicada_client::{ActorClient, CancelOutcome, ClientError};
 use common::*;
@@ -859,6 +861,126 @@ async fn outcomes_of_one_actor() {
     assert_eq!((&before.items[0].id, before.next), (&sent[0], None));
 
     assert_problem(actors.outcomes(&query.prefix("account/")).await, 400, pt::BAD_REQUEST);
+}
+
+/// The filters of the outcomes and of the pending messages, and the marks and the turn of an outcome.
+#[tokio::test]
+async fn outcomes_and_messages_by_their_filters() {
+    let (actors, _, _) = client_test(|r| r).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let request = || SendOptions::new().correlation_id("req 1/ü");
+    let boom = actors.send_with(&acme(), AccountMsg::Explode, request()).await.unwrap().id;
+    let deposit = actors.send_with(&acme(), AccountMsg::Deposit { amount: 1 }, request()).await.unwrap().id;
+    let done = actors.wait_outcome(&deposit, Duration::from_secs(10)).await.unwrap().unwrap();
+    let node = NodeId::new(done.node.expect("the node that ran it")).unwrap();
+    assert!(done.started_at.unwrap() <= done.finished_at);
+
+    let all = OutcomesQuery::new;
+    let failed = || all().status(OutcomeStatus::Failed);
+    let ids = async |query: OutcomesQuery| {
+        let page = actors.outcomes(&query).await.unwrap();
+        page.items.into_iter().map(|o| o.id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(all().message_type("Explode")).await, std::slice::from_ref(&boom));
+    assert_eq!(ids(all().correlation_id("req 1/ü")).await, [boom.clone(), deposit.clone()]);
+    assert_eq!(ids(all().error_contains("boom")).await, std::slice::from_ref(&boom));
+    assert_eq!(ids(all().node(&node)).await, [boom.clone(), deposit]);
+    assert!(ids(all().until(parse_instant("2020-01-01T00:00:00Z").unwrap())).await.is_empty());
+    assert_eq!(ids(failed().handled(false)).await, std::slice::from_ref(&boom));
+    assert_problem(actors.outcomes(&all().error_contains("")).await, 400, pt::BAD_REQUEST);
+
+    actors.pause_mailbox(&acme().address().unwrap()).await.unwrap();
+    let copy = actors.retry(&boom).await.unwrap().unwrap().id;
+    assert!(ids(failed().handled(false)).await.is_empty(), "the retry handled it");
+    let handled = actors.outcomes(&failed().handled(true)).await.unwrap().items.remove(0);
+    assert_eq!((handled.id, handled.retried_by, handled.dismissed_at), (boom, Some(copy.clone()), None));
+
+    let pending = async |filter: MessageFilter| {
+        let page = actors.list_pending(filter, None, None).await.unwrap();
+        page.items.into_iter().map(|m| m.id).collect::<Vec<_>>()
+    };
+    let messages = MessageFilter::new;
+    assert_eq!(
+        pending(messages().message_type("Explode").correlation_id("req 1/ü")).await,
+        std::slice::from_ref(&copy)
+    );
+    assert!(pending(messages().message_type("Deposit")).await.is_empty());
+    assert!(pending(messages().overdue()).await.is_empty(), "the actor is paused");
+}
+
+/// A server before 0.42.0 ignores the filters it does not know: an item that they leave out is an error.
+#[tokio::test]
+async fn a_filter_that_the_server_ignored_is_an_error() {
+    let older = |router: Router| {
+        router.layer(middleware::from_fn(|mut req: Request, next: Next| async move {
+            if let path @ ("/outcomes" | "/messages") = req.uri().path() {
+                *req.uri_mut() = path.parse().unwrap();
+            }
+            next.run(req).await
+        }))
+    };
+    let (actors, _, _) = client_test(older).await;
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let boom = actors.send(&acme(), AccountMsg::Explode).await.unwrap().id;
+    actors.wait_outcome(&boom, Duration::from_secs(10)).await.unwrap();
+    actors.send_with(&acme(), AccountMsg::Deposit { amount: 1 }, hour()).await.unwrap();
+    let all = OutcomesQuery::new;
+    for query in [
+        all().message_type("Deposit"),
+        all().correlation_id("c"),
+        all().error_contains("bang"),
+        all().node(&NodeId::new("nobody").unwrap()),
+        all().until(parse_instant("2020-01-01T00:00:00Z").unwrap()),
+        all().handled(true),
+    ] {
+        let e = actors.outcomes(&query).await.unwrap_err();
+        assert!(e.to_string().contains("the server ignored a filter"), "{query:?}: {e}");
+    }
+    let one = actors.list_pending(MessageFilter::new().overdue(), None, None).await.unwrap().items;
+    assert_eq!(one.len(), 1, "one message can be a page of overdue ones");
+    // Each has one message, in the order of the actors and not of the time; then one of them has two.
+    let far = SendOptions::new().delay(Duration::from_secs(7200));
+    actors.create(&account("a", 1), &AccountState::default()).await.unwrap();
+    actors.send_with(&account("a", 1), AccountMsg::Deposit { amount: 1 }, far).await.unwrap();
+    let messages = MessageFilter::new;
+    let ignored = async |filter: MessageFilter| {
+        let e = actors.list_pending(filter, None, None).await.unwrap_err();
+        assert!(e.to_string().contains("the server ignored a filter"), "{e}");
+    };
+    ignored(messages().message_type("Explode")).await;
+    ignored(messages().correlation_id("c")).await;
+    ignored(messages().overdue()).await;
+    actors.send_with(&acme(), AccountMsg::Deposit { amount: 1 }, hour()).await.unwrap();
+    ignored(messages().overdue()).await;
+}
+
+/// The outcomes of a server before 0.42.0 have no marks, so each of them would pass as one that nobody handled.
+#[tokio::test]
+async fn an_outcome_without_marks_is_no_answer_to_handled() {
+    let older = |router: Router| {
+        router.layer(middleware::from_fn(|req: Request, next: Next| async move {
+            let outcomes = req.uri().path() == "/outcomes";
+            let answer = next.run(req).await;
+            if !outcomes {
+                return answer;
+            }
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+            let mut page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            for item in page["items"].as_array_mut().unwrap() {
+                item.as_object_mut().unwrap().retain(|key, _| key != "retriedBy" && key != "dismissedAt");
+            }
+            axum::Json(page).into_response()
+        }))
+    };
+    let (actors, _, _) = client_test(older).await;
+    let open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false);
+    assert!(actors.outcomes(&open).await.unwrap().items.is_empty(), "nothing shows it");
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let boom = actors.send(&acme(), AccountMsg::Explode).await.unwrap().id;
+    actors.wait_outcome(&boom, Duration::from_secs(10)).await.unwrap();
+    assert_eq!(actors.outcomes(&OutcomesQuery::new()).await.unwrap().items.len(), 1);
+    let e = actors.outcomes(&open).await.unwrap_err();
+    assert!(e.to_string().contains("the server ignored a filter"), "{e}");
 }
 
 /// A server before 0.41.0 does not know `address` and lists every actor: that is an error and not an answer.

@@ -25,9 +25,9 @@ use serde_json::Value;
 
 pub use handle::Store;
 pub use model::{
-    ActorCreate, ActorFilter, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageId,
-    MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor, RunningTurn, StoreStats,
-    TurnOutcome, TypeDef,
+    ActorCreate, ActorFilter, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageFilter,
+    MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor, RunningTurn,
+    StoreStats, TurnOutcome, TypeDef,
 };
 pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange, WorkerRecord};
 #[cfg(feature = "postgres")]
@@ -307,9 +307,17 @@ pub(crate) trait Backend: Send + Sync + 'static {
         limit: usize,
     ) -> StoreResult<Page<Message>>;
 
-    /// The pending messages of every instance whose URI starts with `prefix`, ordered by `(to, deliver_at, seq)`.
-    async fn list_pending(&self, prefix: &str, cursor: Option<&PageCursor>, limit: usize)
-    -> StoreResult<Page<Message>>;
+    /// The pending messages that `filter` takes, ordered by `(to, deliver_at, seq)`. With [`MessageFilter::overdue`] the
+    /// first message of each instance that is due while the instance is not paused and has no valid lease, ordered by
+    /// `(deliver_at, to)`; the cursor of the one order is [`StoreError::Invalid`] in the other. A filter without an index
+    /// ends the page after [`MessageFilter::bound`] rows, and `next` goes on after the last of them, so a page may be
+    /// short or empty while it has a `next` (ADR 0130). [`MessageFilter::check`] was done.
+    async fn list_pending(
+        &self,
+        filter: &MessageFilter,
+        cursor: Option<&PageCursor>,
+        limit: usize,
+    ) -> StoreResult<Page<Message>>;
 
     /// Makes a pending message that is not running due at store now, with a new `seq` (a new place in delivery order,
     /// as a reschedule does).
@@ -334,10 +342,13 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// The retained, visible outcomes that `query` takes, ordered by `(finished_at, message_id)`, or in the exact reverse
     /// with [`OutcomesQuery::newest_first`]. A cursor holds a place and no order: every page of a listing is read with
-    /// the same query. [`OutcomesQuery::check`] was done.
+    /// the same query. A filter without an index ends the page after [`OutcomesQuery::bound`] rows, and `next` goes on
+    /// after the last of them, so a page may be short or empty while it has a `next` (ADR 0130).
+    /// [`OutcomesQuery::check`] was done.
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>>;
 
-    /// The `failed` outcomes [`Self::outcomes`] lists under `prefix`, without those [`Self::enqueue_retry`] marked.
+    /// The `failed` outcomes [`Self::outcomes`] lists under `prefix`, without those that [`Self::enqueue_retry`] marked
+    /// or an operator dismissed.
     async fn unretried_failures(
         &self,
         prefix: &str,

@@ -11,13 +11,13 @@ use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredRow,
 };
-use crate::store::support::{self, Notice, Removal, check_limit};
+use crate::store::support::{self, Notice, Ran, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock,
-    TurnOutcome, TypeDef, WorkerRecord,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
+    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
+    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
+    SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -46,6 +46,8 @@ struct ActorRow {
     labels: BTreeMap<String, String>,
     /// The store time of the latest commit of a turn of it (ADR 0094).
     last_turn_at: Option<Timestamp>,
+    /// The store time of the latest claim: the start of the turn while the lease is held.
+    claimed_at: Option<Timestamp>,
     /// Pending messages ordered by `(deliver_at, seq)`.
     mailbox: BTreeSet<(Timestamp, i64, MessageId)>,
 }
@@ -59,6 +61,7 @@ impl ActorRow {
         self.lease_owner = None;
         self.lease_until = None;
         self.lease_message = None;
+        self.claimed_at = None;
     }
 
     /// Its life, for what a projection made of it.
@@ -87,6 +90,7 @@ impl ActorRow {
             message_id: self.lease_message.clone().expect("a held lease has a message"),
             node: self.lease_owner.clone().expect("a valid lease has an owner"),
             lease_until: self.lease_until.expect("a valid lease has an expiry"),
+            started_at: self.claimed_at,
             cancel_requested: self.cancel_epoch == Some(self.epoch),
         })
     }
@@ -103,8 +107,6 @@ struct OutcomeRow {
     visible_until: Option<Timestamp>,
     keep_seq: Option<i64>,
     stripped: bool,
-    /// The latest copy an operator's retry sent.
-    retried_by: Option<MessageId>,
 }
 
 #[derive(Default)]
@@ -198,6 +200,13 @@ impl InMemoryStore {
     pub(crate) fn set_created_at_by_hand(&self, address: &ActorAddress, at: Timestamp) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.actors.get_mut(address.as_str()).expect("the actor exists").created_at = at;
+    }
+
+    /// Sets the dismissal of the outcome of `id`, past the rules of the store, as SQL could in a database.
+    #[cfg(test)]
+    pub(crate) fn set_dismissed_at_by_hand(&self, id: &MessageId, at: Timestamp) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.outcomes.get_mut(id).expect("the outcome exists").record.dismissed_at = Some(at);
     }
 
     /// The instances whose URIs start with `prefix`, in URI order, after `cursor` when it is given.
@@ -309,12 +318,8 @@ impl InMemoryStore {
         support::first_state(&s.types.get(address.type_name().as_str())?.contract).cloned()
     }
 
-    /// The page `query` asks for, of the visible outcomes that `keep` takes too.
-    fn outcome_page(
-        &self,
-        query: &OutcomesQuery,
-        keep: impl Fn(&OutcomeRow) -> bool,
-    ) -> StoreResult<Page<OutcomeRecord>> {
+    /// The page `query` asks for, of the visible outcomes.
+    fn outcome_page(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         let (limit, newest_first) = (query.page_size(), query.newest_first);
         check_limit(limit)?;
         let after = query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?;
@@ -323,17 +328,16 @@ impl InMemoryStore {
             (time::to_micros(r.finished_at), r.message_id.as_str())
         }
         self.locked(|s, now| {
-            let mut items: Vec<OutcomeRecord> = s
+            let mut looked: Vec<&OutcomeRecord> = s
                 .outcomes
                 .values()
-                .filter(|r| self.is_visible(r, now) && query.matches(&r.record) && keep(r))
+                .filter(|r| self.is_visible(r, now) && query.looks_at(&r.record))
                 .map(|r| &r.record)
                 .filter(|r| after.as_ref().is_none_or(|(at, id)| in_order(place(r), (*at, id)).is_gt()))
-                .cloned()
                 .collect();
-            items.sort_by(|a, b| in_order(place(a), place(b)));
-            items.truncate(limit + 1);
-            Ok(support::page_of(items, limit, |o| support::outcome_cursor(o.finished_at, &o.message_id)))
+            looked.sort_by(|a, b| in_order(place(a), place(b)));
+            let cursor = |o: &OutcomeRecord| support::outcome_cursor(o.finished_at, &o.message_id);
+            Ok(looked_page(looked.into_iter(), query.bound(), limit, |o| query.matches(o), cursor))
         })
     }
 
@@ -343,9 +347,11 @@ impl InMemoryStore {
         message: Message,
         status: OutcomeStatus,
         error: Option<String>,
+        ran: Option<Ran>,
         now: Timestamp,
     ) -> OutcomeRecord {
         s.messages.remove(&message.id);
+        let (node, started_at) = ran.map_or((None, None), |ran| (Some(ran.node), ran.started_at));
         let record = OutcomeRecord {
             message_id: message.id.clone(),
             actor: message.to.clone(),
@@ -353,6 +359,10 @@ impl InMemoryStore {
             error: error.clone(),
             finished_at: now,
             envelope: message.clone(),
+            retried_by: None,
+            dismissed_at: None,
+            node,
+            started_at,
         };
         let kept = if support::removed_at_once(&message, status) {
             OutcomeRecord { error: None, envelope: support::stripped(&message), ..record.clone() }
@@ -371,7 +381,6 @@ impl InMemoryStore {
                 visible_until: support::visible_until(&message, status, now),
                 keep_seq,
                 stripped: false,
-                retried_by: None,
             },
         );
         if let Some(count) = keep_last {
@@ -488,7 +497,7 @@ impl InMemoryStore {
         };
         for id in &ids {
             if let Some(m) = s.messages.get(id).cloned() {
-                self.finish(s, m, OutcomeStatus::Purged, None, now);
+                self.finish(s, m, OutcomeStatus::Purged, None, None, now);
             }
         }
         ids.len()
@@ -519,7 +528,7 @@ impl InMemoryStore {
         }
         for (_, _, id) in &purged {
             let message = s.messages.get(id).cloned().expect("mailbox entry has a message");
-            self.finish(s, message, OutcomeStatus::Purged, None, now);
+            self.finish(s, message, OutcomeStatus::Purged, None, None, now);
         }
         Some(purged.len() as u64)
     }
@@ -532,6 +541,7 @@ impl InMemoryStore {
                     message: message.clone(),
                     node: row.lease_owner.clone().expect("valid lease has an owner"),
                     lease_until: row.lease_until.expect("valid lease has an expiry"),
+                    started_at: row.claimed_at,
                 }
             } else {
                 MessageStatus::Pending(message.clone())
@@ -574,6 +584,7 @@ impl InMemoryStore {
                 pinned_to: pinned_to.cloned(),
                 labels,
                 last_turn_at: None,
+                claimed_at: None,
                 mailbox: BTreeSet::new(),
             },
         );
@@ -584,6 +595,21 @@ impl InMemoryStore {
 
 fn held_lease<'a>(s: &'a mut State, address: &ActorAddress, epoch: i64) -> Option<&'a mut ActorRow> {
     s.actors.get_mut(address.as_str()).filter(|r| r.epoch == epoch && r.lease_owner.is_some())
+}
+
+/// The page of a listing over `rows`, which are in its order: at most `limit` of those that `keep` takes among the first
+/// `bound`, continuing after the last row looked at when there were as many (ADR 0130).
+fn looked_page<'a, T: Clone + 'a>(
+    rows: impl Iterator<Item = &'a T>,
+    bound: Option<usize>,
+    limit: usize,
+    keep: impl Fn(&T) -> bool,
+    cursor: impl Fn(&T) -> PageCursor,
+) -> Page<T> {
+    let looked: Vec<&T> = rows.take(bound.unwrap_or(usize::MAX)).collect();
+    let edge = looked.last().filter(|_| Some(looked.len()) == bound).map(|row| cursor(row));
+    let found = looked.into_iter().filter(|row| keep(row)).take(limit + 1).cloned().collect();
+    support::page_within(found, limit, cursor, edge)
 }
 
 /// The rows of `version` of projection `name` that pass `filter`, each with its source.
@@ -775,14 +801,14 @@ impl Backend for InMemoryStore {
         once: bool,
     ) -> StoreResult<Option<EnqueueResult>> {
         self.locked(|s, now| {
-            if once && s.outcomes.get(original).is_none_or(|r| r.retried_by.is_some()) {
+            if once && s.outcomes.get(original).is_none_or(|r| r.record.retried_by.is_some()) {
                 return Ok(None);
             }
             let result = self.enqueue_locked(s, copy, now)?;
             if let EnqueueResult::Enqueued(copy) = &result
                 && let Some(row) = s.outcomes.get_mut(original)
             {
-                row.retried_by = Some(copy.id.clone());
+                row.record.retried_by = Some(copy.id.clone());
             }
             Ok(Some(result))
         })
@@ -832,6 +858,7 @@ impl Backend for InMemoryStore {
                 row.lease_owner = Some(node.clone());
                 row.lease_until = Some(lease_until);
                 row.lease_message = Some(claimed.id.clone());
+                row.claimed_at = Some(now);
                 claims.push(Claim {
                     actor: row.address.clone(),
                     epoch,
@@ -922,18 +949,40 @@ impl Backend for InMemoryStore {
 
     async fn list_pending(
         &self,
-        prefix: &str,
+        filter: &MessageFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<Message>> {
         check_limit(limit)?;
+        let prefix = filter.prefix.as_str();
+        if filter.overdue {
+            let after = cursor.map(support::decode_overdue_cursor).transpose()?;
+            return self.locked(|s, now| {
+                let mut first: Vec<&Message> = s
+                    .actors
+                    .values()
+                    .filter(|r| r.address.has_prefix(prefix) && !r.paused && !r.has_valid_lease(now))
+                    .filter_map(|r| r.head().filter(|(at, _, _)| *at <= now))
+                    .map(|(_, _, id)| &s.messages[id])
+                    .collect();
+                let place = |m: &Message| (time::to_micros(m.deliver_at), m.to.to_string());
+                first.sort_by_key(|m| place(m));
+                let rest = first.into_iter().filter(|m| after.as_ref().is_none_or(|after| place(m) > *after));
+                Ok(looked_page(rest, filter.bound(), limit, |m| filter.matches(m), support::overdue_cursor))
+            });
+        }
         let after = cursor.map(support::decode_pending_cursor).transpose()?;
         self.locked(|s, _| {
             let from = match &after {
                 Some((address_text, _, _)) if address_text.as_str() >= prefix => address_text.clone(),
                 _ => prefix.to_owned(),
             };
-            let items: Vec<Message> = s
+            // The correlation id has an index in the SQL stores, so what it leaves out is not looked at.
+            let indexed = |m: &&Message| match &filter.correlation_id {
+                Some(id) => m.correlation_id.as_ref() == Some(id),
+                None => true,
+            };
+            let rows = s
                 .actors
                 .range(from..)
                 .map(|(_, r)| r)
@@ -947,10 +996,8 @@ impl Backend for InMemoryStore {
                             || (m.to.as_str() == address_text && (m_at > *at || (m_at == *at && m.seq > *seq)))
                     }
                 })
-                .take(limit + 1)
-                .cloned()
-                .collect();
-            Ok(support::page_of(items, limit, support::pending_cursor))
+                .filter(indexed);
+            Ok(looked_page(rows, filter.bound(), limit, |m| filter.matches(m), support::pending_cursor))
         })
     }
 
@@ -970,7 +1017,7 @@ impl Backend for InMemoryStore {
                 row.clear_lease(); // void the expired lease so the stale turn cannot commit
             }
             row.mailbox.remove(&(message.deliver_at, message.seq, message.id.clone()));
-            Ok(CancelResult::Cancelled(self.finish(s, message, OutcomeStatus::Cancelled, None, now)))
+            Ok(CancelResult::Cancelled(self.finish(s, message, OutcomeStatus::Cancelled, None, None, now)))
         })
     }
 
@@ -1018,7 +1065,7 @@ impl Backend for InMemoryStore {
     }
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(query, |_| true)
+        self.outcome_page(query)
     }
 
     async fn unretried_failures(
@@ -1027,7 +1074,7 @@ impl Backend for InMemoryStore {
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(&support::failures(prefix, cursor, limit), |r| r.retried_by.is_none())
+        self.outcome_page(&support::open_failures(prefix, cursor, limit))
     }
 
     async fn caused_by(
@@ -1207,6 +1254,7 @@ impl Backend for InMemoryStore {
             // 1. outcome, or back to pending
             let message = s.messages.get(&commit.message_id).cloned().expect("claimed message is pending");
             let row = s.actors.get_mut(commit.address.as_str()).expect("lease holder exists");
+            let ran = row.lease_owner.clone().and_then(|node| Ran::by(node, row.claimed_at, commit.cause));
             row.mailbox.remove(&(message.deliver_at, message.seq, message.id.clone()));
             let failed = match &commit.outcome {
                 TurnOutcome::Failed(error) if !message.notification => Some((message.clone(), error.clone())),
@@ -1227,7 +1275,7 @@ impl Backend for InMemoryStore {
                 }
                 outcome => {
                     let status = outcome.status().expect("final outcome");
-                    self.finish(s, message, status, outcome.error().map(str::to_owned), now);
+                    self.finish(s, message, status, outcome.error().map(str::to_owned), ran, now);
                 }
             }
             // 2. cancels: only this instance's pending messages
@@ -1240,7 +1288,7 @@ impl Backend for InMemoryStore {
                 if let Some(row) = s.actors.get_mut(commit.address.as_str()) {
                     row.mailbox.remove(&(m.deliver_at, m.seq, m.id.clone()));
                 }
-                self.finish(s, m, OutcomeStatus::Cancelled, None, now);
+                self.finish(s, m, OutcomeStatus::Cancelled, None, None, now);
                 cancelled.push(id.clone());
             }
             // 3. deletes, 4. creates, 5. purges, 6. pauses and resumes, 7. sends

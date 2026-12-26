@@ -362,9 +362,35 @@ logs a warning. **The first node of 0.42.0 builds the list again**, beside the o
 `complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new fields. In Rust their
 `phase` is `None`.
 
-**The database moves to schema version 19.** The migration is additive: nodes of 0.41.0 keep running during a rolling
-deploy, and [the node table](../operations.md#node-table) shows no settings for them. A node of 0.41.0 cannot open the
-database after it, so it cannot restart and you cannot go back.
+**The database moves to schema version 25, and the first new node builds three indexes while writes wait.** They are on
+the outcomes (the open failures, and the correlation id) and on the pending messages (the correlation id). A node builds
+them at its start, before it takes work.
+
+On PostgreSQL, sends, claims and commits wait while an index is built on their table; reads go on. Each index takes one
+read of its table: with a million outcomes less than a second in our measurement, and longer on a slow disk. A send, a
+claim or a commit on a running node that waits longer than the socket timeout (30 s by default) fails as unavailable.
+The nodes go on by themselves once the index is there. On SQLite every write waits until all three are built. So:
+
+- With some thousand rows you notice nothing.
+- To see how much there is, run `SELECT count(*) FROM outcomes`, and the same for `messages`. With
+  `PostgresOptions::schema` set, put the schema in front, as in `FROM orders.outcomes`.
+- With millions of rows, start the first new node at a quiet moment.
+- With so many that an index can take 30 s, do not roll: stop every old node, start one new node, wait until it is
+  ready, then start the rest.
+- Give a start probe enough time, so that nothing stops the node while it builds. A migration that was stopped is rolled
+  back, and the next start goes on from there.
+
+The migrations are additive: nodes of 0.41.0 keep running during a rolling deploy. [The node
+table](../operations.md#node-table) shows no settings for them. The outcomes they write have no `node` and no
+`startedAt`. While nodes older than 0.42.0 still run, a turn that such a node claimed has no `startedAt`, or that of an
+earlier turn of that actor; from the moment that every node is on 0.42.0, each turn that starts has its own. A node of
+0.41.0 cannot open the database after the upgrade, so it cannot restart and you cannot go back.
+
+**Read a listing until `next` is null**, in a client of your own that uses the new filters of `GET /outcomes` and
+`GET /messages`: with `messageType`, `errorContains` or `node`, or with `overdue` and `correlationId`, a page can be
+empty while there are more ([list outcomes](../guide/http.md#list-outcomes)). Listings without the new filters answer as
+before. Upgrade the nodes before the clients: an older node ignores these filters. `ActorClient` and the TypeScript
+client fail when an answer shows that it did.
 
 **The permit pool, the placement pool and the dead letters have a new contract**: `cicada.permits` and
 `cicada.placement` version 3, `cicada.dead-letters` version 2
@@ -373,9 +399,15 @@ and older nodes then run no more turns of these actors. So if only some nodes ho
 together. Everything they hold stays: a request from before the upgrade has no `since`. A `match` on `DeadLettersMsg`
 without a wildcard needs an arm for `DiscardAll`.
 
-**Add the new field where you build one of these structs yourself**, most often in a test. `NodeInfo` and `NodeView` get
-`settings: None`. `PermitHolder`, `WaitingRequest`, `PlacementHolder` and `PlacementAsk` get `since: None`. For
-`ApiConfig` end with the defaults:
+**Add the new fields where you build one of these structs yourself**, most often in a test:
+
+- `OutcomeRecord`, `OutcomeView` and `MessageStatusView`: `retried_by: None`, `dismissed_at: None`, `node: None` and
+  `started_at: None`. A `MessageStatusView` has `node` already.
+- `RunningTurn` and `RunningTurnView`: `started_at: None`. A pattern on `MessageStatus::Running` without `..` names
+  `started_at` too.
+
+`NodeInfo` and `NodeView` get `settings: None`. `PermitHolder`, `WaitingRequest`, `PlacementHolder` and `PlacementAsk`
+get `since: None`. For `ApiConfig` end with the defaults:
 
 ```rust
 use cicada::axum::ApiConfig;

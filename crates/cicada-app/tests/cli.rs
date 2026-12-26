@@ -578,6 +578,44 @@ async fn the_outcomes_of_one_actor_are_listed_by_its_address() {
     assert!(both.contains("--address") && both.contains("--prefix"), "{both}");
 }
 
+/// The filters of the listings, and what a failure tells after its retry.
+#[tokio::test]
+async fn outcomes_and_messages_are_listed_by_their_filters() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/acme:2", "--state", "{}"]).await;
+    let send = async |id: &str, args: &[&str]| {
+        cicada(&s, &[&["send", "account/acme:2", "--id", id], args].concat()).await;
+        eventually_status(&s, id, if id.starts_with('e') { "failed" } else { "done" }).await;
+    };
+    send("e1", &["--type", "Explode", "--correlation-id", "req 1"]).await;
+    send("d1", &["--type", "Deposit", "--payload", r#"{"amount":1}"#, "--correlation-id", "req 1"]).await;
+    send("e2", &["--type", "Explode"]).await;
+    let ids = async |args: &[&str]| -> Vec<String> {
+        let listed = json(&s, &[&["get"], args].concat()).await;
+        listed.as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let ended = json(&s, &["get", "message", "e2"]).await;
+    let (node, until) = (ended["node"].as_str().unwrap(), ended["finishedAt"].as_str().unwrap());
+    assert_eq!(ids(&["outcomes", "--type", "Explode"]).await, ["e1", "e2"]);
+    assert_eq!(ids(&["outcomes", "--type", "Explode", "--limit", "1"]).await, ["e1"]);
+    assert_eq!(ids(&["outcomes", "--correlation-id", "req 1"]).await, ["e1", "d1"]);
+    assert_eq!(ids(&["outcomes", "--error-contains", "boom", "--node", node]).await, ["e1", "e2"]);
+    assert_eq!(ids(&["outcomes", "--until", until]).await, ["e1", "d1"]);
+
+    cicada(&s, &["pause", "account/acme:2"]).await;
+    let retried = sent_id(&cicada(&s, &["retry", "message", "e1", "-o", "json"]).await);
+    assert_eq!(ids(&["outcomes", "--status", "failed", "--handled", "false"]).await, ["e2"]);
+    let handled = cicada(&s, &["get", "outcomes", "--handled", "true", "-o", "wide"]).await;
+    assert!(handled.contains("RETRIED-BY") && handled.contains(&retried) && handled.contains(node), "{handled}");
+
+    assert_eq!(ids(&["messages", "--type", "Explode"]).await, std::slice::from_ref(&retried));
+    assert!(ids(&["messages", "--type", "Deposit"]).await.is_empty());
+    assert!(ids(&["messages", "--overdue"]).await.is_empty(), "a paused actor waits for no capacity");
+    assert_eq!(ids(&["messages", "--correlation-id", "req 1"]).await, [retried]);
+    let bad = usage_error(&["get", "outcomes", "--handled", "maybe"]).await;
+    assert!(bad.contains("--handled") && bad.contains("true, false"), "{bad}");
+}
+
 #[tokio::test]
 async fn failed_messages_are_listed_and_retried() {
     let s = server().await;

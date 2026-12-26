@@ -42,9 +42,9 @@ use crate::schema::SchemaCheck;
 use crate::store::projection::RemoveResult;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
-    EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult,
-    Store, StoreError, StoreStats, TurnOutcome, TypeDef, support as store_support,
+    EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus,
+    OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
+    SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef, support as store_support,
 };
 use crate::time::{self, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
@@ -1926,14 +1926,30 @@ impl ActorSystem {
         Ok(self.inner.store.purge(address).await?)
     }
 
-    /// The pending messages of every instance whose URI starts with `prefix` (`GET /messages?prefix=`).
+    /// The pending messages that `filter` takes, or those of the actors under a prefix (`GET /messages`): in the order
+    /// of address, delivery time and sequence, or with [`MessageFilter::overdue`] the first message of each actor that
+    /// is due while nobody runs it, the longest overdue first. Read each page with the same filter. With a filter by
+    /// type, or by correlation id among the overdue ones, a page may hold fewer messages than `limit`, or none, while it
+    /// has a `next`: read on until `next` is `None`. A filter beyond its bounds, and a cursor of the other order, are [`OpError::Invalid`].
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+    /// use cicada::MessageFilter;
+    ///
+    /// let waiting = system.list_pending("order/", None, 100).await?;
+    /// let longest_overdue = system.list_pending(MessageFilter::prefix("order/").overdue(), None, 10).await?;
+    /// # let _ = (waiting, longest_overdue);
+    /// # Ok(()) }
+    /// ```
     pub async fn list_pending(
         &self,
-        prefix: &str,
+        filter: impl Into<MessageFilter>,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> Result<Page<Message>, OpError> {
-        Ok(self.inner.store.list_pending(prefix, cursor, limit).await?)
+        let filter = filter.into();
+        filter.check().map_err(OpError::Invalid)?;
+        Ok(self.inner.store.list_pending(&filter, cursor, limit).await?)
     }
 
     /// Status of a message (`GET /messages/{id}`): pending, running or finished; `None` when unknown or expired.
@@ -2110,8 +2126,9 @@ impl ActorSystem {
     }
 
     /// Finished messages with envelope and error (`GET /outcomes`): one page of those `query` takes, the oldest first
-    /// unless it says [`newest_first`](OutcomesQuery::newest_first). A query with an address and a prefix is
-    /// [`OpError::Invalid`].
+    /// unless it says [`newest_first`](OutcomesQuery::newest_first). A query with an address and a prefix, and a filter
+    /// beyond its bounds, are [`OpError::Invalid`]. With a filter that has no index, such as a message type, a page may
+    /// hold fewer outcomes than its limit, or none, while it has a `next`: read on until `next` is `None`.
     ///
     /// ```no_run
     /// # async fn example(system: cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {

@@ -137,6 +137,7 @@ async fn a_mixed_batch_returns_only_the_runnable_message_and_fails_the_one_at_th
     let outcome = outcome_of(&memory, &limited.id).await.expect("failed at the limit");
     assert_eq!(outcome.error.as_deref(), Some("claim limit: 3 lost claims"));
     assert_eq!((outcome.envelope.attempt, outcome.envelope.lost_claims, outcome.envelope.failures), (4, 3, 0));
+    assert_eq!((outcome.node, outcome.started_at), (None, None), "the worker that asked for work never ran it");
     assert_eq!(events.all(), vec!["start:Run:4".to_owned(), format!("end:{LIMIT_FAILURE}:sent=0")]);
     for watcher in ["watcher-a", "watcher-b"] {
         let told = notifications(&memory, &addr(&job(watcher))).await;

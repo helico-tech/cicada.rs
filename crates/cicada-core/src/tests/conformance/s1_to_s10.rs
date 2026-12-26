@@ -20,9 +20,9 @@ use serde_json::json;
 use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
 
-const RETENTION_TICKS: u32 = 10;
+pub(super) const RETENTION_TICKS: u32 = 10;
 
-fn tick_retention<B: FixtureFactory>(backend: &B) -> Duration {
+pub(super) fn tick_retention<B: FixtureFactory>(backend: &B) -> Duration {
     backend.tick() * RETENTION_TICKS
 }
 
@@ -1434,7 +1434,7 @@ async fn list_all_pending(store: &dyn Backend, prefix: &str, page_size: usize) -
     let mut out = Vec::new();
     let mut cursor: Option<PageCursor> = None;
     loop {
-        let page = store.list_pending(prefix, cursor.as_ref(), page_size).await.unwrap();
+        let page = store.list_pending(&prefix.into(), cursor.as_ref(), page_size).await.unwrap();
         assert!(page.items.len() <= page_size);
         out.extend(page.items.into_iter().map(|m| m.id));
         match page.next {
@@ -1470,7 +1470,7 @@ pub async fn s6_pending_of_all_instances_by_prefix_instance_by_instance_in_deliv
         let mut everything = expected.clone();
         everything.push(other_now.id.clone());
         assert_eq!(list_all_pending(&*store, "", 2).await, everything);
-        assert!(store.list_pending("nothing/", None, PAGE).await.unwrap().items.is_empty());
+        assert!(store.list_pending(&"nothing/".into(), None, PAGE).await.unwrap().items.is_empty());
 
         // Messages being handled are still pending; ones that end leave the listing.
         let claimed = t.claim().await;
@@ -1484,7 +1484,7 @@ pub async fn s6_pending_of_all_instances_by_prefix_instance_by_instance_in_deliv
         }
         assert_eq!(list_all_pending(&*store, "", 2).await, vec![a_soon.id, a_later.id, other_now.id]);
         assert_matches!(
-            store.list_pending("", Some(&PageCursor("nonsense".into())), 2).await,
+            store.list_pending(&"".into(), Some(&PageCursor("nonsense".into())), 2).await,
             Err(StoreError::Invalid(_))
         );
     })

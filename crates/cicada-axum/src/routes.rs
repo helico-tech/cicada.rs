@@ -236,9 +236,20 @@ fn listed<'a, R: OperationOutput>(op: TransformOperation<'a>) -> TransformOperat
 
 #[allow(dead_code)]
 #[derive(JsonSchema)]
-struct ListQuery {
+struct MessagesQuery {
     /// A prefix of the address: `sync/` is one type, `sync/ac` a key prefix.
     prefix: Option<String>,
+    /// Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page
+    /// until `next` is null.
+    #[schemars(rename = "messageType", length(min = 1, max = 200))]
+    message_type: Option<String>,
+    /// Only messages with exactly this correlation id. Together with `overdue` a page may hold fewer items than `limit`,
+    /// or none, while `next` is set: page until `next` is null.
+    #[schemars(rename = "correlationId", length(min = 1, max = 1000))]
+    correlation_id: Option<String>,
+    /// `true` for only the message that each actor would run next, when it is due and neither running nor held by a
+    /// pause of that actor, the longest overdue first: what waits for capacity. All pending messages by default.
+    overdue: Option<bool>,
     /// The `next` of the previous page.
     cursor: Option<String>,
     /// Items per page, 1 to 1000; 100 by default.
@@ -307,6 +318,25 @@ struct OutcomesQuery {
     prefix: Option<String>,
     /// Only messages that finished at or after this instant.
     since: Option<String>,
+    /// Only messages that finished before this instant, which is not included.
+    until: Option<String>,
+    /// `false` for only outcomes that were neither retried nor dismissed, `true` for only those that were; all by
+    /// default.
+    handled: Option<bool>,
+    /// Only messages of this type name. A page may hold fewer items than `limit`, or none, while `next` is set: page
+    /// until `next` is null.
+    #[schemars(rename = "messageType", length(min = 1, max = 200))]
+    message_type: Option<String>,
+    /// Only outcomes whose error contains this text, compared exactly, case included. A page may hold fewer items than
+    /// `limit`, or none, while `next` is set: page until `next` is null.
+    #[schemars(rename = "errorContains", length(min = 1, max = 200))]
+    error_contains: Option<String>,
+    /// Only messages whose turn ran on this node or worker, by its id. One that failed at the claim limit names none. A
+    /// page may hold fewer items than `limit`, or none, while `next` is set: page until `next` is null.
+    node: Option<String>,
+    /// Only messages with exactly this correlation id.
+    #[schemars(rename = "correlationId", length(min = 1, max = 1000))]
+    correlation_id: Option<String>,
     /// `asc` (by default) for the oldest first, or `desc` for the newest first.
     order: Option<String>,
     /// The `next` of the previous page, read with the same filters and order.
@@ -363,9 +393,14 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .response::<200, Json<PageView<MailboxMessageView>>>()
     });
     let message = get_with(handlers::message_status, |op| {
-        described(op, &[Read], "getMessage", "A message: pending, running or finished.")
-            .input::<Path<MessagePath>>()
-            .response::<200, Json<MessageStatusView>>()
+        described(
+            op,
+            &[Read],
+            "getMessage",
+            "A message: pending, running or finished, with the retry or dismissal of a failure.",
+        )
+        .input::<Path<MessagePath>>()
+        .response::<200, Json<MessageStatusView>>()
     });
     let mut type_by_name = get_with(handlers::type_by_name, |op| {
         described(op, &[Read, Worker], "getType", "One registered type with its JSON Schemas.")
@@ -535,18 +570,30 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/messages",
             get_with(handlers::list_pending, |op| {
-                described(op, &[Read], "listMessages", "The pending messages of every actor under a prefix.")
-                    .input::<Query<ListQuery>>()
-                    .response::<200, Json<PageView<MessageView>>>()
+                described(
+                    op,
+                    &[Read],
+                    "listMessages",
+                    "The pending messages of every actor under a prefix, by message type and correlation id, or only \
+                     the overdue ones.",
+                )
+                .description("In the order of address, delivery time and sequence, unless `overdue` says otherwise.")
+                .input::<Query<MessagesQuery>>()
+                .response::<200, Json<PageView<MessageView>>>()
             }),
         )
         .api_route("/messages/{id}", message)
         .api_route(
             "/messages/{id}/caused",
             get_with(handlers::caused, |op| {
-                described(op, &[Read], "listCaused", "The messages the turn that handled a message sent, one level down.")
-                    .input::<(Path<MessagePath>, Query<PageQuery>)>()
-                    .response::<200, Json<PageView<MessageStatusView>>>()
+                described(
+                    op,
+                    &[Read],
+                    "listCaused",
+                    "The messages the turn that handled a message sent, one level down.",
+                )
+                .input::<(Path<MessagePath>, Query<PageQuery>)>()
+                .response::<200, Json<PageView<MessageStatusView>>>()
             }),
         )
         .api_route(
@@ -556,7 +603,12 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                     op,
                     &[Read],
                     "listOutcomes",
-                    "Finished messages with envelope and error, by actor and status, from old to new or the newest first.",
+                    "Finished messages with envelope and error, by actor, status, time, type, error and correlation \
+                     id, from old to new or the newest first.",
+                )
+                .description(
+                    "Open failures are `status=failed&handled=false`. A client that polls for new failures reads \
+                     those with `order=desc` and a small `limit`.",
                 )
                 .input::<Query<OutcomesQuery>>()
                 .response::<200, Json<PageView<OutcomeView>>>()
@@ -586,15 +638,22 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                      do. It reads no store, so it answers during a store outage too.",
                 )
                 .response_with::<200, Json<ServingNodeView>, _>(|r| {
-                    r.description("The node that answered. Behind a load balancer the next request may reach another one.")
+                    r.description(
+                        "The node that answered. Behind a load balancer the next request may reach another one.",
+                    )
                 })
             }),
         )
         .api_route(
             "/nodes",
             get_with(handlers::nodes, |op| {
-                described(op, &[Read], "listNodes", "Every node with its status, its settings and the number of its running turns.")
-                    .response::<200, Json<NodeListView>>()
+                described(
+                    op,
+                    &[Read],
+                    "listNodes",
+                    "Every node with its status, its settings and the number of its running turns.",
+                )
+                .response::<200, Json<NodeListView>>()
             }),
         )
         .api_route(
@@ -695,7 +754,9 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                      them when the host added them.",
                 )
                 .response_with::<200, Json<serde_json::Map<String, serde_json::Value>>, _>(|r| {
-                    r.description("The OpenAPI document. A route that the host added without a description is not in it.")
+                    r.description(
+                        "The OpenAPI document. A route that the host added without a description is not in it.",
+                    )
                 })
             }),
         );

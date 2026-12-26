@@ -42,7 +42,7 @@ pub async fn chain_caused_by_is_stored_with_the_message_and_returned_everywhere_
         let status = store.status(&child.id).await.unwrap();
         assert_eq!(expect_matches!(status, Some(MessageStatus::Pending(m)) => m).caused_by.as_ref(), Some(&root.id));
         assert_eq!(single_message(t.pending(&b).await).caused_by.as_ref(), Some(&root.id));
-        let listed = store.list_pending("", None, Page::<Message>::DEFAULT_SIZE).await.unwrap().items;
+        let listed = store.list_pending(&"".into(), None, Page::<Message>::DEFAULT_SIZE).await.unwrap().items;
         let listed: Vec<&Message> = listed.iter().filter(|m| m.id == child.id).collect();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].caused_by.as_ref(), Some(&root.id));

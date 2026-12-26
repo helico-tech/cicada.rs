@@ -477,6 +477,15 @@ Options:
           
           [default: ""]
 
+      --type <TYPE>
+          Only messages of this type
+
+      --correlation-id <CORRELATION_ID>
+          Only messages with this correlation id
+
+      --overdue
+          Only the next message of each actor, when it is due while no turn runs and the actor is not paused, the longest overdue first
+
       --limit <LIMIT>
           Items per page (1..1000)
           
@@ -616,6 +625,26 @@ Options:
 
       --since <SINCE>
           Only outcomes from this instant on (ISO-8601)
+
+      --until <UNTIL>
+          Only outcomes from before this instant (ISO-8601)
+
+      --handled <BOOL>
+          `false` for only those that were neither retried nor dismissed, `true` for only the others. The open failures are `--status failed --handled false`
+          
+          [possible values: true, false]
+
+      --type <TYPE>
+          Only messages of this type
+
+      --error-contains <TEXT>
+          Only those with this text in their error, upper and lower case told apart
+
+      --node <NODE>
+          Only messages whose turn ran on the node or worker with this id. One that failed at the claim limit names none
+
+      --correlation-id <CORRELATION_ID>
+          Only messages with this correlation id
 
       --desc
           The newest first, instead of the oldest

@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
-use crate::runtime::NodeSettings;
+use crate::runtime::{NodeSettings, limits};
 use crate::time::{self, MAX_DELAY, MAX_INSTANT, TimeError, Timestamp};
 use crate::watch::{FailureCause, WatchChange};
 
@@ -224,6 +224,121 @@ impl From<String> for ActorFilter {
     }
 }
 
+/// Which pending messages a listing returns: those of the actors whose address starts with [`Self::prefix`], of one
+/// type or one correlation id when it names them, or only the overdue ones. A `&str` or `String` converts into the filter
+/// of that prefix, so `system.list_pending("order/", None, 100)` lists as before.
+///
+/// ```
+/// use cicada::MessageFilter;
+///
+/// // What waits longest: the first message of each actor that nobody runs, although it is due.
+/// let overdue = MessageFilter::prefix("order/").overdue();
+/// // Everything of one request that has not ended.
+/// let request = MessageFilter::new().correlation_id("req-8f1c");
+/// # let _ = (overdue, request);
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MessageFilter {
+    /// A plain string prefix of the canonical address; empty for every address.
+    pub prefix: String,
+    /// Only messages of this type. There is no index for it, so a page looks at no more than 10,000 messages: it may
+    /// hold fewer than its limit, or none, while it has a `next`.
+    pub message_type: Option<String>,
+    /// Only messages with this correlation id. Together with [`Self::overdue`] a page may be short, as with
+    /// [`Self::message_type`].
+    pub correlation_id: Option<String>,
+    /// Only the first message of each actor that is due while no turn runs and the actor is not paused, the longest
+    /// overdue first: what waits because there are too few nodes, or none that hosts the type. Without it the messages
+    /// come in the order of address, delivery time and sequence.
+    pub overdue: bool,
+    /// The most messages (with `overdue` actors) that a page looks at with a filter that has no index, for tests;
+    /// `None` for [`MOST_LOOKED_AT`].
+    pub(crate) look_at: Option<usize>,
+}
+
+impl MessageFilter {
+    /// Every pending message.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The messages of the actors whose address starts with `prefix`.
+    pub fn prefix(prefix: impl Into<String>) -> Self {
+        Self { prefix: prefix.into(), ..Self::default() }
+    }
+
+    /// Only messages of the type `name`, as in the `type` of their envelope.
+    pub fn message_type(mut self, name: impl Into<String>) -> Self {
+        self.message_type = Some(name.into());
+        self
+    }
+
+    /// Only messages with the correlation id `id`.
+    pub fn correlation_id(mut self, id: impl Into<String>) -> Self {
+        self.correlation_id = Some(id.into());
+        self
+    }
+
+    /// Only the first message of each actor that is due while no turn runs, the longest overdue first.
+    pub fn overdue(mut self) -> Self {
+        self.overdue = true;
+        self
+    }
+
+    /// Checks the bounds of the filters, naming the first problem.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        check_filter("messageType", self.message_type.as_deref(), limits::MAX_TYPE_LENGTH)?;
+        check_filter("correlationId", self.correlation_id.as_deref(), limits::MAX_CORRELATION_ID_LENGTH)
+    }
+
+    /// True when `message` passes the type and the correlation id.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    pub(crate) fn matches(&self, message: &Message) -> bool {
+        self.message_type.as_ref().is_none_or(|name| message.message_type == *name)
+            && self.correlation_id.as_ref().is_none_or(|id| message.correlation_id.as_ref() == Some(id))
+    }
+
+    /// The most rows a page looks at, when a filter has no index: the type, and with [`Self::overdue`] the correlation
+    /// id too, as the listing then goes by actor.
+    pub(crate) fn bound(&self) -> Option<usize> {
+        let unindexed = self.message_type.is_some() || self.overdue && self.correlation_id.is_some();
+        unindexed.then(|| self.look_at.unwrap_or(MOST_LOOKED_AT))
+    }
+}
+
+impl From<&str> for MessageFilter {
+    fn from(prefix: &str) -> Self {
+        Self::prefix(prefix)
+    }
+}
+
+impl From<&String> for MessageFilter {
+    fn from(prefix: &String) -> Self {
+        Self::prefix(prefix.as_str())
+    }
+}
+
+impl From<String> for MessageFilter {
+    fn from(prefix: String) -> Self {
+        Self::prefix(prefix)
+    }
+}
+
+/// The most rows that one page of a listing looks at for a filter without an index (ADR 0130). A page that reaches it
+/// before it is full continues after the last row it looked at.
+pub(crate) const MOST_LOOKED_AT: usize = 10_000;
+
+/// Refuses the text filter `name` when it is empty, longer than `max` characters or holds a NUL, which no stored text
+/// has.
+fn check_filter(name: &str, value: Option<&str>, max: usize) -> Result<(), String> {
+    match value {
+        Some("") => Err(format!("{name} must not be empty")),
+        Some(value) => limits::field(name, value, max),
+        None => Ok(()),
+    }
+}
+
 /// Which outcomes a listing returns, in which order and which page: all of them, the oldest first and
 /// [`Page::DEFAULT_SIZE`] a page, until a method says otherwise. [`ActorSystem::outcomes`](crate::ActorSystem::outcomes)
 /// and the `outcomes` of `cicada_client::ActorClient` take it.
@@ -234,8 +349,15 @@ impl From<String> for ActorFilter {
 /// # fn main() -> Result<(), cicada::address::AddressError> {
 /// // The last ten outcomes of `order/7`, without those of `order/71`.
 /// let latest = OutcomesQuery::new().address(&ActorAddress::parse("order/7")?).newest_first().limit(10);
+/// // The failures that nobody retried or dismissed.
+/// let open = OutcomesQuery::new().status(cicada::store::OutcomeStatus::Failed).handled(false);
+/// # let _ = (latest, open);
 /// # Ok(()) }
 /// ```
+///
+/// There is no index for a message type, a text in an error, a node, and for `handled` but in
+/// `status(Failed).handled(false)`. With such a filter a page looks at no more than 10,000 outcomes, so it may hold fewer
+/// than its limit, or none, while it has a `next`: read on until `next` is `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OutcomesQuery {
@@ -247,12 +369,27 @@ pub struct OutcomesQuery {
     pub status: Option<OutcomeStatus>,
     /// Only messages that finished at or after this instant.
     pub since: Option<Timestamp>,
+    /// Only messages that finished before this instant, which is not included.
+    pub until: Option<Timestamp>,
+    /// `false` for the outcomes that were neither retried nor dismissed, `true` for those that were.
+    pub handled: Option<bool>,
+    /// Only messages of this type.
+    pub message_type: Option<String>,
+    /// Only messages with this correlation id.
+    pub correlation_id: Option<String>,
+    /// Only messages whose error holds this text, upper and lower case told apart.
+    pub error_contains: Option<String>,
+    /// Only messages whose turn ran on this node or worker. One that failed at the claim limit names none.
+    pub node: Option<NodeId>,
     /// The reverse order: the newest first.
     pub newest_first: bool,
     /// Where the page starts: the `next` of the page before. `None` for the first page.
     pub cursor: Option<PageCursor>,
     /// The most outcomes of a page, 1 to 1,000 over HTTP; `None` for [`Page::DEFAULT_SIZE`].
     pub limit: Option<usize>,
+    /// The most outcomes that a page looks at with a filter that has no index, for tests; `None` for
+    /// [`MOST_LOOKED_AT`].
+    pub(crate) look_at: Option<usize>,
 }
 
 impl OutcomesQuery {
@@ -286,6 +423,42 @@ impl OutcomesQuery {
         self
     }
 
+    /// Only messages that finished before `until`, which is not included.
+    pub fn until(mut self, until: Timestamp) -> Self {
+        self.until = Some(until);
+        self
+    }
+
+    /// Only the outcomes that an operator retried or dismissed, or with `false` only the others: the open ones.
+    pub fn handled(mut self, handled: bool) -> Self {
+        self.handled = Some(handled);
+        self
+    }
+
+    /// Only messages of the type `name`, as in the `type` of their envelope.
+    pub fn message_type(mut self, name: impl Into<String>) -> Self {
+        self.message_type = Some(name.into());
+        self
+    }
+
+    /// Only messages with the correlation id `id`.
+    pub fn correlation_id(mut self, id: impl Into<String>) -> Self {
+        self.correlation_id = Some(id.into());
+        self
+    }
+
+    /// Only messages whose error holds `text`, upper and lower case told apart.
+    pub fn error_contains(mut self, text: impl Into<String>) -> Self {
+        self.error_contains = Some(text.into());
+        self
+    }
+
+    /// Only messages whose turn ran on `node`, a node or a worker.
+    pub fn node(mut self, node: &NodeId) -> Self {
+        self.node = Some(node.clone());
+        self
+    }
+
     /// The newest first, so the first page has what just happened.
     pub fn newest_first(mut self) -> Self {
         self.newest_first = true;
@@ -305,7 +478,8 @@ impl OutcomesQuery {
         self
     }
 
-    /// Refuses an address together with a prefix, and a `since` that no backend stores.
+    /// Refuses an address together with a prefix, a `since` or `until` that no backend stores, and a text filter that is
+    /// empty or too long.
     pub(crate) fn check(&self) -> Result<(), String> {
         if let Some(address) = self.address.as_ref().filter(|_| !self.prefix.is_empty()) {
             return Err(format!(
@@ -314,14 +488,33 @@ impl OutcomesQuery {
                 self.prefix
             ));
         }
-        match self.since {
-            Some(since) if since > time::MAX_INSTANT => Err(format!(
-                "since must not be later than {}, was {}",
-                time::format_instant(time::MAX_INSTANT),
-                time::format_instant(since)
-            )),
-            _ => Ok(()),
+        for (name, instant) in [("since", self.since), ("until", self.until)] {
+            if let Some(instant) = instant.filter(|instant| *instant > time::MAX_INSTANT) {
+                return Err(format!(
+                    "{name} must not be later than {}, was {}",
+                    time::format_instant(time::MAX_INSTANT),
+                    time::format_instant(instant)
+                ));
+            }
         }
+        check_filter("messageType", self.message_type.as_deref(), limits::MAX_TYPE_LENGTH)?;
+        check_filter("correlationId", self.correlation_id.as_deref(), limits::MAX_CORRELATION_ID_LENGTH)?;
+        check_filter("errorContains", self.error_contains.as_deref(), MAX_ERROR_FILTER_LENGTH)?;
+        check_filter("node", self.node.as_ref().map(NodeId::as_str), limits::MAX_ID_LENGTH)
+    }
+
+    /// True for the open failures, which have an index of their own.
+    pub(crate) fn open_failures(&self) -> bool {
+        self.status == Some(OutcomeStatus::Failed) && self.handled == Some(false)
+    }
+
+    /// The most outcomes a page looks at, when a filter has no index.
+    pub(crate) fn bound(&self) -> Option<usize> {
+        let unindexed = self.message_type.is_some()
+            || self.error_contains.is_some()
+            || self.node.is_some()
+            || self.handled.is_some() && !self.open_failures();
+        unindexed.then(|| self.look_at.unwrap_or(MOST_LOOKED_AT))
     }
 
     /// [`Self::since`], or the earliest instant.
@@ -334,15 +527,30 @@ impl OutcomesQuery {
         self.limit.unwrap_or(Page::<()>::DEFAULT_SIZE)
     }
 
-    /// True when `outcome` passes the filters.
+    /// True when `outcome` passes the filters that a page does not count the rows of (see [`Self::bound`]).
     #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-    pub(crate) fn matches(&self, outcome: &OutcomeRecord) -> bool {
+    pub(crate) fn looks_at(&self, outcome: &OutcomeRecord) -> bool {
         self.address.as_ref().is_none_or(|address| outcome.actor == *address)
             && outcome.actor.has_prefix(&self.prefix)
             && self.status.is_none_or(|status| outcome.status == status)
             && outcome.finished_at >= self.earliest()
+            && self.until.is_none_or(|until| outcome.finished_at < until)
+            && self.correlation_id.as_ref().is_none_or(|id| outcome.envelope.correlation_id.as_ref() == Some(id))
+            && (!self.open_failures() || !outcome.is_handled())
+    }
+
+    /// True when `outcome` passes the filters without an index.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    pub(crate) fn matches(&self, outcome: &OutcomeRecord) -> bool {
+        self.message_type.as_ref().is_none_or(|name| outcome.envelope.message_type == *name)
+            && self.error_contains.as_ref().is_none_or(|text| outcome.error.as_ref().is_some_and(|e| e.contains(text)))
+            && self.node.as_ref().is_none_or(|node| outcome.node.as_ref() == Some(node))
+            && self.handled.is_none_or(|handled| outcome.is_handled() == handled)
     }
 }
+
+/// The longest text of [`OutcomesQuery::error_contains`], in characters.
+const MAX_ERROR_FILTER_LENGTH: usize = 200;
 
 /// A message as held by the store: the envelope plus the store-assigned `seq` and `attempt`.
 #[derive(Debug, Clone, PartialEq)]
@@ -633,6 +841,26 @@ pub struct OutcomeRecord {
     pub finished_at: Timestamp,
     /// The message as it was when it left the mailbox.
     pub envelope: Message,
+    /// The id of the latest copy that an operator's retry sent, or `None` when there was none. Only a failed or a
+    /// cancelled message has one.
+    pub retried_by: Option<MessageId>,
+    /// Store time at which an operator dismissed the failure; `None` when it was not dismissed.
+    pub dismissed_at: Option<Timestamp>,
+    /// The node or worker whose turn ended the message; `None` when no turn did (it was cancelled while it waited, or
+    /// purged, or it reached the claim limit), and for one that ended on a node older than 0.42.0.
+    pub node: Option<NodeId>,
+    /// Store time at which the turn that ended the message started, which is its claim; `None` as [`Self::node`]. While
+    /// nodes older than 0.42.0 still run, a turn that such a node claimed has `None`, or the start of an earlier turn
+    /// of that actor; from the moment that every node is on 0.42.0, each turn that starts has its own.
+    pub started_at: Option<Timestamp>,
+}
+
+impl OutcomeRecord {
+    /// True when an operator retried or dismissed it.
+    #[cfg_attr(not(feature = "testing"), allow(dead_code))]
+    pub(crate) fn is_handled(&self) -> bool {
+        self.retried_by.is_some() || self.dismissed_at.is_some()
+    }
 }
 
 /// Where a message is in its life cycle.
@@ -648,6 +876,10 @@ pub enum MessageStatus {
         node: NodeId,
         /// Lease expiry (store time).
         lease_until: Timestamp,
+        /// Store time at which the turn started: its claim. While nodes older than 0.42.0 still run, a turn that such a
+        /// node claimed has `None`, or the start of an earlier turn of that actor; from the moment that every node is
+        /// on 0.42.0, each turn that starts has its own.
+        started_at: Option<Timestamp>,
     },
     /// Left the mailbox with a retained outcome.
     Finished(OutcomeRecord),
@@ -786,6 +1018,10 @@ pub struct RunningTurn {
     pub node: NodeId,
     /// Lease expiry (store time).
     pub lease_until: Timestamp,
+    /// Store time at which the turn started: its claim. While nodes older than 0.42.0 still run, a turn that such a
+    /// node claimed has `None`, or the start of an earlier turn of that actor; from the moment that every node is on
+    /// 0.42.0, each turn that starts has its own.
+    pub started_at: Option<Timestamp>,
     /// True when an operator asked to cancel this turn ([`ActorSystem::cancel_turn`](crate::ActorSystem::cancel_turn)).
     pub cancel_requested: bool,
 }

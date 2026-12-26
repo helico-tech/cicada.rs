@@ -23,9 +23,9 @@ use super::projection::{
 };
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
-    OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
+    DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
+    OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
+    RunningTurn, SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
@@ -310,11 +310,11 @@ impl Backend for Store {
 
     async fn list_pending(
         &self,
-        prefix: &str,
+        filter: &MessageFilter,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<Page<Message>> {
-        self.backend.list_pending(prefix, cursor, limit).await
+        self.backend.list_pending(filter, cursor, limit).await
     }
 
     async fn deliver_now(&self, id: &MessageId) -> StoreResult<DeliverNowResult> {

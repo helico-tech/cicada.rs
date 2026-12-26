@@ -12,19 +12,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::actor::contract_of;
 use crate::prelude::*;
 use crate::store::{
-    Backend, CommitRequest, CommitResult, DeleteResult, EnqueueResult, MessageStatus, NodeId, OutcomeRecord,
-    OutcomeStatus, OutcomesQuery, OutgoingMessage, SetWatchResult, Store, StoreError, TurnOutcome, support,
+    Backend, CommitRequest, CommitResult, DeleteResult, EnqueueResult, MessageFilter, MessageStatus, NodeId,
+    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, SetWatchResult, Store, StoreError, TurnOutcome,
+    support,
 };
 use crate::time;
 use crate::watch::WatchTarget;
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, Execute, PgConnection};
 
+use crate::store::postgres::listing::OutcomePage;
 use crate::store::postgres::schema::{self, quote};
-use crate::store::postgres::store::{OutcomesOf, STRIP_HIDDEN, outcome_page_sql};
+use crate::store::postgres::store::STRIP_HIDDEN;
 use crate::store::postgres::{PostgresOptions, PostgresStore};
+use crate::tests::conformance::{OLD_EPOCH, older_claims_have_no_start};
 
 static SCHEMAS: AtomicU32 = AtomicU32::new(0);
 
@@ -904,22 +907,20 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
                 .unwrap();
         let pages = [("quiet", false), ("busy", false), ("busy", true)];
         for ((actor, later), newest_first) in pages.into_iter().flat_map(|page| [(page, false), (page, true)]) {
-            for of in [OutcomesOf::Actor, OutcomesOf::ActorAndLonger] {
+            for one_actor in [true, false] {
                 let prefix = format!("notes/{actor}");
-                let sql = outcome_page_sql(of, false, false, later, newest_first);
-                let explain = AssertSqlSafe(format!("EXPLAIN (ANALYZE, COSTS OFF) {sql}"));
-                let mut query = sqlx::query_scalar(explain)
-                    .bind(since)
-                    .bind(now - chrono::TimeDelta::days(7))
-                    .bind(now)
-                    .bind(&prefix);
-                if matches!(of, OutcomesOf::ActorAndLonger) {
-                    query = query.bind(format!("{prefix}{}", char::MAX)).bind(&prefix);
-                }
-                if later {
-                    query = query.bind(middle).bind("m10040");
-                }
-                let plan: Vec<String> = query.bind(11_i64).fetch_all(&mut c).await.unwrap();
+                let query = match one_actor {
+                    true => OutcomesQuery::new().address(&address(&prefix)),
+                    false => OutcomesQuery::new().prefix(&prefix),
+                };
+                let query = OutcomesQuery { newest_first, ..query };
+                let after = later.then(|| (time::to_micros(middle), "m10040".to_owned()));
+                let page = OutcomePage { query: &query, cutoff: now - chrono::TimeDelta::days(7), now, after };
+                let mut page = page.page(10);
+                let mut built = page.build();
+                let arguments = built.take_arguments().unwrap().unwrap();
+                let explain = AssertSqlSafe(format!("EXPLAIN (ANALYZE, COSTS OFF) {}", built.sql().as_str()));
+                let plan: Vec<String> = sqlx::query_scalar_with(explain, arguments).fetch_all(&mut c).await.unwrap();
                 // The busy actor's page comes from the index in order: nothing reads its other rows to sort them.
                 let rows = if actor == "busy" { "rows=11" } else { "rows=2" };
                 let read = plan.iter().find(|step| step.contains("outcomes_by_actor"));
@@ -927,7 +928,7 @@ async fn a_database_of_schema_version_14_is_opened_and_the_outcomes_of_one_actor
                 // A later page starts at its place in the index, and does not read the rows before it.
                 assert!(!plan.iter().any(|s| s.contains("Rows Removed")), "{prefix} {newest_first}: {plan:#?}");
                 // The planner may sort the two rows of the quiet one.
-                if matches!(of, OutcomesOf::Actor) && actor == "busy" {
+                if one_actor && actor == "busy" {
                     assert!(!plan.iter().any(|step| step.contains("Sort")), "{newest_first}: {plan:#?}");
                 }
             }
@@ -1094,6 +1095,80 @@ async fn a_database_of_schema_version_18_keeps_its_nodes_which_have_no_settings(
     .await;
 }
 
+/// Migrations 20 to 25 add the marks, the node and the start of an outcome, the start of a turn and the indexes of the
+/// correlation id (ADR 0130). The rows of a node of schema version 19 have no value in the new columns: their failures
+/// are open, but the retried one, and the statements of such a node keep working. The indexes find what was there.
+#[tokio::test]
+async fn a_database_of_schema_version_19_is_opened_and_its_outcomes_are_found_by_the_new_filters() {
+    // As a node of version 19 ends a message, and claims an actor.
+    const V19_OUTCOME: &str = r#"INSERT INTO {s}.outcomes
+        (message_id, actor_address, status, error, finished_at, envelope, retried_by)
+        VALUES ('ID', 'notes/a', 'failed', 'boom', now(),
+            '{"id": "ID", "to": "notes/a", "type": "Note", "payload": {}, "correlationId": "req-1",
+              "deliverAt": "2026-01-01T00:00:00Z", "seq": 1}', RETRIED)
+        ON CONFLICT (message_id) DO UPDATE SET status = excluded.status, error = excluded.error,
+          finished_at = excluded.finished_at, envelope = excluded.envelope, retried_by = NULL"#;
+    const V19_CLAIM: &str = "UPDATE {s}.actors SET epoch = epoch + 1, lease_owner = 'old', lease_message = 'p1',
+        lease_until = now() + interval '1 hour' WHERE address = 'notes/a'";
+    let outcome = |id: &str, retried: &str| V19_OUTCOME.replace("ID", id).replace("RETRIED", retried);
+    Old::run(19, async |db| {
+        db.exec(
+            r#"INSERT INTO {s}.actors (address, type, state, created_at, next_due_at)
+                VALUES ('notes/a', 'notes', '{}', now(), now());
+               INSERT INTO {s}.messages (id, actor_address, seq, type, payload, headers, correlation_id, deliver_at)
+                VALUES ('p1', 'notes/a', 1, 'Note', '{}', '{}', 'req-1', now())"#,
+        )
+        .await
+        .unwrap();
+        db.exec(&outcome("m1", "NULL")).await.unwrap();
+        db.exec(&outcome("m2", "'copy'")).await.unwrap();
+
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        db.exec(&outcome("m3", "NULL")).await.unwrap();
+        db.exec(V19_CLAIM).await.unwrap();
+        let open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false);
+        let listed = store.outcomes(&open).await.unwrap().items;
+        assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m1", "m3"]);
+        assert!(listed.iter().all(|o| (&o.node, o.started_at, o.dismissed_at) == (&None, None, None)));
+        let request = store.outcomes(&OutcomesQuery::new().correlation_id("req-1")).await.unwrap().items;
+        assert_eq!(request.len(), 3);
+        let pending = store.list_pending(&MessageFilter::new().correlation_id("req-1"), None, 10).await.unwrap().items;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(store.running_turn(&address("notes/a")).await.unwrap().expect("it runs").started_at, None);
+        store.close().await;
+    })
+    .await;
+}
+
+/// Nodes of 0.41.0 claim turns beside new ones, with the statement of that version.
+#[tokio::test]
+async fn a_turn_that_a_node_of_schema_version_19_claims_has_no_start_of_an_earlier_one() {
+    const V19_CLAIM: &str = "UPDATE {s}.actors SET epoch = EPOCH, lease_owner = 'old',
+        lease_until = now() + interval '1 hour', lease_message =
+            (SELECT id FROM {s}.messages WHERE actor_address = address ORDER BY deliver_at, seq LIMIT 1)
+        WHERE address = 'ADDRESS'";
+    Old::run(19, async |db| {
+        let store = db.open().await;
+        older_claims_have_no_start(&store, async |actor| {
+            let claim = V19_CLAIM.replace("EPOCH", &OLD_EPOCH.to_string()).replace("ADDRESS", actor.as_str());
+            db.exec(&claim).await.unwrap();
+        })
+        .await;
+        store.close().await;
+    })
+    .await;
+}
+
+/// The one migration that holds up the reads of `outcomes` is over before an index on that table builds.
+#[test]
+fn a_migration_that_builds_an_index_of_adr_0130_changes_no_table() {
+    for (version, statements) in (1..).zip(schema::MIGRATIONS).skip(19) {
+        let builds = statements.iter().any(|sql| sql.starts_with("CREATE INDEX"));
+        assert!(!builds || statements.len() == 1, "migration {version} does more than build one index");
+    }
+}
+
 /// An upgrade from schema version 14 (0.40.2) while a node of it commits a turn: the commit holds `actors` and then
 /// reads `outcomes`. Migrations 15 to 17 lock `outcomes` and migration 18 locks `actors`, so they run in two
 /// transactions: in one, the upgrade and the commit would wait for each other.
@@ -1121,6 +1196,35 @@ async fn an_upgrade_from_schema_version_14_does_not_deadlock_with_a_commit_under
         commit.close().await.unwrap();
         assert_eq!(committed, Ok(()));
         opened.expect("the upgrade waits for the commit").close().await;
+        assert_eq!(db.version().await, schema::VERSION);
+    })
+    .await;
+}
+
+/// An upgrade beside a read that takes `outcomes` and then `actors`, as the listing of what a message caused does. A
+/// migration that locks both tables would hold `actors` while it waits for `outcomes`, so migrations 22 and 23 have one
+/// each.
+#[tokio::test]
+async fn the_columns_of_adr_0130_do_not_deadlock_with_a_read_under_way() {
+    Old::run(21, async |db| {
+        let mut read = Old::connect(&db.url).await;
+        let run = |sql: &str| AssertSqlSafe(sql.replace("{s}", &quote(&db.name)));
+        sqlx::raw_sql(run("BEGIN; SELECT count(*) FROM {s}.outcomes")).execute(&mut read).await.unwrap();
+        let waiting = format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = '{}.outcomes'::regclass",
+            quote(&db.name)
+        );
+        let under_way = async {
+            while db.texts(&waiting).await == ["0"] {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let rest = sqlx::raw_sql(run("SELECT count(*) FROM {s}.actors; COMMIT")).execute(&mut read).await;
+            rest.map(drop).map_err(|e| e.to_string())
+        };
+        let (opened, done) = tokio::join!(db.try_open(), under_way);
+        read.close().await.unwrap();
+        assert_eq!(done, Ok(()));
+        opened.expect("the upgrade waits for the read").close().await;
         assert_eq!(db.version().await, schema::VERSION);
     })
     .await;

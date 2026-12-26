@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::address::ActorAddress;
-use crate::store::Backend;
+use crate::store::{Backend, MessageId};
 use crate::time::Timestamp;
 use async_trait::async_trait;
 
@@ -58,6 +58,9 @@ pub trait StoreFixture: Send + Sync + 'static {
     /// Sets the creation time of the instance `address` by hand, past the store. A new life can then have the creation
     /// time of an earlier one on every backend, also where the clock cannot be held (PostgreSQL).
     async fn set_created_at(&self, address: &ActorAddress, at: Timestamp);
+
+    /// Sets the time at which an operator dismissed the outcome of `id` by hand, past the store, which has no call for it.
+    async fn set_dismissed_at(&self, id: &MessageId, at: Timestamp);
 
     /// True when the backend stores a negative zero as a zero (PostgreSQL JSONB keeps numbers as `numeric`, which has no
     /// negative zero). Every other number of a state or a payload is read back as it was written.

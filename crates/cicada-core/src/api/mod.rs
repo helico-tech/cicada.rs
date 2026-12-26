@@ -391,13 +391,28 @@ pub struct MessageStatusView {
     #[schemars(with = "Option<Timestamp>")]
     #[serde(default, with = "serde_instant::option")]
     pub finished_at: Option<Timestamp>,
-    /// Node holding the lease, for running messages.
+    /// The node or worker that holds the lease of a running message, or whose turn ended a finished one. Null for a
+    /// message that failed at the claim limit: no turn ended it.
     #[serde(default)]
     pub node: Option<String>,
     /// Lease expiry (store time), for running messages.
     #[schemars(with = "Option<Timestamp>")]
     #[serde(default, with = "serde_instant::option")]
     pub lease_until: Option<Timestamp>,
+    /// Store time at which the turn that runs or ended the message started: its claim. Null when no turn did. While
+    /// nodes older than 0.42.0 still run, a turn that such a node claimed has null, or the start of an earlier turn of
+    /// that actor; from the moment that every node is on 0.42.0, each turn that starts has its own.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub started_at: Option<Timestamp>,
+    /// The id of the latest copy that an operator's retry sent, or null when there was none. Set on failed and cancelled
+    /// messages.
+    #[serde(default)]
+    pub retried_by: Option<MessageId>,
+    /// Store time at which an operator dismissed the failure; null when it was not dismissed.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub dismissed_at: Option<Timestamp>,
     /// The envelope; for finished messages as it left the mailbox.
     pub message: MessageView,
 }
@@ -416,6 +431,12 @@ pub struct RunningTurnView {
     #[schemars(with = "Timestamp")]
     #[serde(with = "serde_instant")]
     pub lease_until: Timestamp,
+    /// Store time at which the turn that runs now started: its claim. While nodes older than 0.42.0 still run, a turn
+    /// that such a node claimed has null, or the start of an earlier turn of that actor; from the moment that every
+    /// node is on 0.42.0, each turn that starts has its own.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub started_at: Option<Timestamp>,
     /// True when an operator asked to cancel this turn.
     pub cancel_requested: bool,
 }
@@ -639,6 +660,25 @@ pub struct OutcomeView {
     #[schemars(with = "Timestamp")]
     #[serde(with = "serde_instant")]
     pub finished_at: Timestamp,
+    /// The id of the latest copy that an operator's retry sent, or null when there was none. Set on failed and cancelled
+    /// messages.
+    #[serde(default)]
+    pub retried_by: Option<MessageId>,
+    /// Store time at which an operator dismissed the failure; null when it was not dismissed.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub dismissed_at: Option<Timestamp>,
+    /// The node or worker whose turn ended the message; null for one cancelled while pending, for a purged one, for one
+    /// that failed at the claim limit, and for one of a node before this field.
+    #[serde(default)]
+    pub node: Option<String>,
+    /// Store time at which the turn that ended the message started: its claim. Null when no turn did. While nodes older
+    /// than 0.42.0 still run, a turn that such a node claimed has null, or the start of an earlier turn of that actor;
+    /// from the moment that every node is on 0.42.0, each turn that starts has its own. The turn took `finishedAt`
+    /// minus `startedAt`.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub started_at: Option<Timestamp>,
     /// The envelope as it left the mailbox.
     pub message: MessageView,
 }

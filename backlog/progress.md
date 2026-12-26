@@ -749,3 +749,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M10. The permits and the placement say since when a request waits and since when it holds,
   `DiscardAll` clears the dead letters, all or those before a time, and `@helico-tech/cicada/actors` holds the
   references and types of the ready-made actors. Two review rounds.
+- 2026-12-26, M11. `GET /outcomes` and `GET /messages` find failures that nobody retried, by error text, node, type
+  and correlation id, and messages that are overdue; an outcome and a running turn say which node or worker ran it
+  and since when. Three review rounds, one at 1,000,000 outcomes, and a check of the last text.

@@ -10,8 +10,8 @@ use crate::prelude::*;
 use crate::retry::{Backoff, RetryPolicy};
 use crate::runtime::{RetryResult, SendResult};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, DeleteResult, MessageStatus, OutcomeStatus, OutcomesQuery, OutgoingMessage,
-    SetWatchResult, Store, StoreError, TurnOutcome, support,
+    Backend, CommitRequest, CommitResult, DeleteResult, MessageFilter, MessageStatus, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, SetWatchResult, Store, StoreError, TurnOutcome, support,
 };
 use crate::time;
 use crate::watch::WatchTarget;
@@ -22,6 +22,7 @@ use sqlx::{AssertSqlSafe, Connection, Row, SqliteConnection};
 
 use crate::store::sqlite::store::STRIP_HIDDEN;
 use crate::store::sqlite::{SqliteOptions, SqliteStore, schema};
+use crate::tests::conformance::{OLD_EPOCH, older_claims_have_no_start};
 
 /// type `maintenance.cleanup`, key `_`: stateless in version 1, `NoState` now.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1367,4 +1368,75 @@ async fn a_database_of_schema_version_18_keeps_its_nodes_which_have_no_settings(
         nodes.into_iter().map(|n| (n.id.to_string(), n.settings)).collect::<Vec<_>>(),
         [("new".into(), Some(settings)), ("old".into(), None), ("other".into(), None), ("text".into(), None)]
     );
+}
+
+/// Migrations 20 to 25 add the marks, the node and the start of an outcome, the start of a turn and the indexes of the
+/// correlation id (ADR 0130). The rows of a node of schema version 19 have no value in the new columns: their failures
+/// are open, but the retried one, and the statements of such a node keep working. The indexes find what was there.
+#[tokio::test]
+async fn a_database_of_schema_version_19_is_opened_and_its_outcomes_are_found_by_the_new_filters() {
+    // As a node of version 19 ends a message, and claims an actor.
+    const V19_OUTCOME: &str = "INSERT INTO outcomes
+        (message_id, actor_address, status, error, finished_at, envelope, retried_by)
+        VALUES (?, 'notes/a', 'failed', 'boom', ?, ?, nullif(?, ''))
+        ON CONFLICT (message_id) DO UPDATE SET status = excluded.status, error = excluded.error,
+          finished_at = excluded.finished_at, envelope = excluded.envelope, retried_by = NULL";
+    const V19_CLAIM: &str = "UPDATE actors SET epoch = epoch + 1, lease_owner = 'old', lease_message = 'p1',
+        lease_until = CAST(? AS INTEGER) + 3600000000 WHERE address = 'notes/a'";
+    let db = Db::at_version(19).await;
+    let outcome = async |id: &str, retried: &str| {
+        let message = OutgoingMessage {
+            id: crate::store::MessageId::new(id).unwrap(),
+            correlation_id: Some("req-1".into()),
+            ..OutgoingMessage::new(address("notes/a"), "Note", json!({}))
+        };
+        let envelope = support::envelope_to_json(&message.into_message(time::from_micros(0), 1, false));
+        db.exec(V19_OUTCOME, &[id, &now_micros(), &envelope.to_string(), retried]).await.unwrap();
+    };
+    db.exec(
+        "INSERT INTO actors (address, type, state, created_at, next_due_at) VALUES ('notes/a', 'notes', '{}', 1, 1)",
+        &[],
+    )
+    .await
+    .unwrap();
+    db.exec(
+        "INSERT INTO messages (id, actor_address, seq, type, payload, headers, correlation_id, deliver_at)
+            VALUES ('p1', 'notes/a', 1, 'Note', '{}', '{}', 'req-1', 1)",
+        &[],
+    )
+    .await
+    .unwrap();
+    outcome("m1", "").await;
+    outcome("m2", "copy").await;
+
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    outcome("m3", "").await;
+    db.exec(V19_CLAIM, &[&now_micros()]).await.unwrap();
+    let open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false);
+    let listed = store.outcomes(&open).await.unwrap().items;
+    assert_eq!(listed.iter().map(|o| o.message_id.as_str()).collect::<Vec<_>>(), ["m1", "m3"]);
+    assert!(listed.iter().all(|o| (&o.node, o.started_at, o.dismissed_at) == (&None, None, None)));
+    let request = store.outcomes(&OutcomesQuery::new().correlation_id("req-1")).await.unwrap().items;
+    assert_eq!(request.len(), 3);
+    let pending = MessageFilter::new().correlation_id("req-1");
+    assert_eq!(store.list_pending(&pending, None, 10).await.unwrap().items.len(), 1);
+    assert_eq!(store.running_turn(&address("notes/a")).await.unwrap().expect("it runs").started_at, None);
+    store.close().await;
+}
+
+/// Nodes of 0.41.0 claim turns beside new ones, with the statement of that version.
+#[tokio::test]
+async fn a_turn_that_a_node_of_schema_version_19_claims_has_no_start_of_an_earlier_one() {
+    const V19_CLAIM: &str = "UPDATE actors SET epoch = CAST(? AS INTEGER), lease_owner = 'old',
+        lease_until = CAST(? AS INTEGER) + 3600000000, lease_message =
+            (SELECT id FROM messages WHERE actor_address = address ORDER BY deliver_at, seq LIMIT 1)
+        WHERE address = ?";
+    let db = Db::at_version(19).await;
+    let store = db.open().await;
+    older_claims_have_no_start(&*store, async |actor| {
+        db.exec(V19_CLAIM, &[&OLD_EPOCH.to_string(), &now_micros(), actor.as_str()]).await.unwrap();
+    })
+    .await;
+    store.close().await;
 }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::address::ActorAddress;
-use crate::store::Backend;
 use crate::store::postgres::{PostgresOptions, PostgresStore};
+use crate::store::{Backend, MessageId};
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
 use crate::tests::postgres::common::TestDb;
 use crate::time::Timestamp;
@@ -85,6 +85,11 @@ impl StoreFixture for PostgresFixture {
         let schema = &self.db.schema;
         let at = at.to_rfc3339();
         self.db.sql(&format!("UPDATE \"{schema}\".actors SET created_at = '{at}' WHERE address = '{address}'")).await;
+    }
+
+    async fn set_dismissed_at(&self, id: &MessageId, at: Timestamp) {
+        let (schema, at) = (&self.db.schema, at.to_rfc3339());
+        self.db.sql(&format!("UPDATE \"{schema}\".outcomes SET dismissed_at = '{at}' WHERE message_id = '{id}'")).await;
     }
 
     fn normalizes_negative_zero(&self) -> bool {

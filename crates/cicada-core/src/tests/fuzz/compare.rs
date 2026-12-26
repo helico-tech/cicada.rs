@@ -36,9 +36,10 @@ use crate::retry::{Backoff, RetryPolicy};
 use crate::store::sqlite::{SqliteOptions, SqliteStore};
 use crate::store::{
     ActorCreate, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, Control, ControlEffect,
-    CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageId, MessageStatus, NodeId,
-    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, TurnOutcome, TypeDef,
+    CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageFilter, MessageId,
+    MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, RegisterResult,
+    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, TurnOutcome,
+    TypeDef,
 };
 use crate::testing::{InMemoryStore, VirtualClock};
 use crate::time::{self, Timestamp};
@@ -244,6 +245,8 @@ pub enum Op {
     },
     ListPending {
         prefix: usize,
+        /// One of [`pending_filter`].
+        filter: usize,
         limit: usize,
     },
     DeliverNow {
@@ -269,6 +272,9 @@ pub enum Op {
         of: Option<usize>,
         prefix: usize,
         since_back: Option<Duration>,
+        until_back: Option<Duration>,
+        /// One of [`outcomes_filter`].
+        filter: usize,
         limit: usize,
     },
     CausedBy {
@@ -404,6 +410,46 @@ fn prefix() -> impl Strategy<Value = usize> {
 
 fn limit() -> impl Strategy<Value = usize> {
     prop_oneof![1 => Just(0usize), 3 => Just(1usize), 3 => Just(2usize), 1 => Just(100usize)]
+}
+
+/// The filter of a listing of messages or outcomes; every second one has none.
+fn filter() -> impl Strategy<Value = usize> {
+    prop_oneof![Just(0usize), 1..FILTERS]
+}
+
+/// How many filters [`pending_filter`] and [`outcomes_filter`] tell apart.
+const FILTERS: usize = 9;
+
+/// The rows a page looks at with a filter without an index: few, so that pages reach it.
+const LOOK_AT: Option<usize> = Some(2);
+
+fn pending_filter(prefix: &str, filter: usize) -> MessageFilter {
+    let all = MessageFilter { look_at: LOOK_AT, ..MessageFilter::prefix(prefix) };
+    match filter {
+        1 => all.message_type("M"),
+        2 => all.message_type("Failed"),
+        3 => all.correlation_id("corr"),
+        4 => all.correlation_id("corr").message_type("M"),
+        5 | 6 => all.overdue(),
+        7 => all.overdue().message_type("Failed"),
+        8 => all.overdue().correlation_id("corr"),
+        _ => all,
+    }
+}
+
+fn outcomes_filter(all: OutcomesQuery, filter: usize) -> OutcomesQuery {
+    let all = OutcomesQuery { look_at: LOOK_AT, ..all };
+    match filter {
+        1 => all.message_type("Failed"),
+        2 => all.correlation_id("corr"),
+        3 => all.correlation_id("corr").handled(false),
+        4 => all.error_contains("oo"),
+        5 => all.node(&NodeId::new(NODES[0]).unwrap()),
+        6 => all.handled(true),
+        7 => all.handled(false),
+        8 => all.message_type("M").error_contains("boom"),
+        _ => all,
+    }
 }
 
 fn states() -> impl Strategy<Value = usize> {
@@ -575,7 +621,8 @@ pub fn op() -> BoxedStrategy<Op> {
         2 => (recent(), epoch_delta()).prop_map(|(claim, epoch_delta)| Op::Release { claim, epoch_delta }),
         1 => (type_set(), 0..NODES.len()).prop_map(|(types, node)| Op::NextDueAt { types, node }),
         2 => (address(), limit()).prop_map(|(to, limit)| Op::Pending { to, limit }),
-        2 => (prefix(), limit()).prop_map(|(prefix, limit)| Op::ListPending { prefix, limit }),
+        2 => (prefix(), filter(), limit())
+            .prop_map(|(prefix, filter, limit)| Op::ListPending { prefix, filter, limit }),
         2 => recent().prop_map(|id| Op::DeliverNow { id }),
         2 => recent().prop_map(|id| Op::Cancel { id }),
         2 => (address(), any::<bool>()).prop_map(|(to, paused)| Op::SetPaused { to, paused }),
@@ -592,14 +639,18 @@ pub fn op() -> BoxedStrategy<Op> {
             prop::option::of(address()),
             prefix(),
             prop::option::of(step()),
+            prop::option::weighted(0.2, step()),
+            filter(),
             limit(),
         )
-            .prop_map(|(newest_first, status, of, prefix, since_back, limit)| Op::Outcomes {
+            .prop_map(|(newest_first, status, of, prefix, since_back, until_back, filter, limit)| Op::Outcomes {
                 newest_first,
                 status,
                 of,
                 prefix,
                 since_back,
+                until_back,
+                filter,
                 limit,
             }),
         1 => (recent(), limit()).prop_map(|(id, limit)| Op::CausedBy { id, limit }),
@@ -869,15 +920,22 @@ impl Side {
             "error": o.error,
             "finishedAt": instant(o.finished_at),
             "envelope": self.message(&o.envelope),
+            "retriedBy": o.retried_by.as_ref().map(MessageId::as_str),
+            "dismissedAt": o.dismissed_at.map(instant),
+            "node": o.node.as_ref().map(NodeId::as_str),
+            "startedAt": o.started_at.map(instant),
         })
     }
 
     fn status(&mut self, s: &MessageStatus) -> Value {
         match s {
             MessageStatus::Pending(m) => json!({"pending": self.message(m)}),
-            MessageStatus::Running { message, node, lease_until } => {
-                json!({"running": self.message(message), "node": node.as_str(), "leaseUntil": instant(*lease_until)})
-            }
+            MessageStatus::Running { message, node, lease_until, started_at } => json!({
+                "running": self.message(message),
+                "node": node.as_str(),
+                "leaseUntil": instant(*lease_until),
+                "startedAt": started_at.map(instant),
+            }),
             MessageStatus::Finished(o) => json!({"finished": self.outcome(o)}),
         }
     }
@@ -904,6 +962,7 @@ impl Side {
             "message": t.message_id.as_str(),
             "node": t.node.as_str(),
             "leaseUntil": instant(t.lease_until),
+            "startedAt": t.started_at.map(instant),
             "cancelRequested": t.cancel_requested,
         })
     }
@@ -1006,7 +1065,7 @@ impl Side {
             2 => paged!(
                 this,
                 cursor,
-                |c: Option<PageCursor>| async move { store.list_pending(prefix, c.as_ref(), limit).await },
+                |c: Option<PageCursor>| async move { store.list_pending(&prefix.into(), c.as_ref(), limit).await },
                 |s: &mut Side, m: &Message| s.message(m)
             ),
             3 => paged!(
@@ -1183,7 +1242,17 @@ impl Side {
                     |s: &mut Side, m: &Message| s.message(m)
                 )
             }
-            Op::ListPending { prefix, limit } => self.listing(2, None, PREFIXES[*prefix], *limit).await,
+            Op::ListPending { prefix, filter, limit } => {
+                let store_ref = store;
+                let filter = &pending_filter(PREFIXES[*prefix], *filter);
+                let this = &mut *self;
+                paged!(
+                    this,
+                    None,
+                    |c: Option<PageCursor>| async move { store_ref.list_pending(filter, c.as_ref(), *limit).await },
+                    |s: &mut Side, m: &Message| s.message(m)
+                )
+            }
             Op::DeliverNow { id } => match store.deliver_now(&self.recent_id(*id)).await {
                 Ok(DeliverNowResult::Delivered(m)) => json!({"delivered": self.message(&m)}),
                 Ok(DeliverNowResult::Running) => json!("running"),
@@ -1205,7 +1274,7 @@ impl Side {
                 Ok(None) => Value::Null,
                 Err(error) => json!({"error": error_kind(&error)}),
             },
-            Op::Outcomes { newest_first, status, of, prefix, since_back, limit } => {
+            Op::Outcomes { newest_first, status, of, prefix, since_back, until_back, filter, limit } => {
                 let store_ref = store;
                 let since = since_back.map_or(time::from_micros(0), |back| time::sub(now, back));
                 let query = match of {
@@ -1213,7 +1282,8 @@ impl Side {
                     None => OutcomesQuery::new().prefix(PREFIXES[*prefix]),
                 };
                 let query = OutcomesQuery { status: *status, newest_first: *newest_first, ..query };
-                let query = &query.since(since).limit(*limit);
+                let until = until_back.map(|back| time::sub(now, back));
+                let query = &OutcomesQuery { until, ..outcomes_filter(query, *filter) }.since(since).limit(*limit);
                 let this = &mut *self;
                 paged!(
                     this,
@@ -1351,10 +1421,19 @@ impl Side {
         let steps: Vec<(&str, Op)> = vec![
             ("types", Op::ListTypes),
             ("actors", Op::List { prefix: 0, limit: 2 }),
-            ("pending", Op::ListPending { prefix: 0, limit: 2 }),
+            ("pending", Op::ListPending { prefix: 0, filter: 0, limit: 2 }),
             (
                 "outcomes",
-                Op::Outcomes { newest_first: false, status: None, of: None, prefix: 0, since_back: None, limit: 2 },
+                Op::Outcomes {
+                    newest_first: false,
+                    status: None,
+                    of: None,
+                    prefix: 0,
+                    since_back: None,
+                    until_back: None,
+                    filter: 0,
+                    limit: 2,
+                },
             ),
             ("stats", Op::Stats { prefix: 0 }),
             ("nextDue", Op::NextDueAt { types: vec![0, 1, 2], node: 0 }),

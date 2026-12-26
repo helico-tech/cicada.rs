@@ -176,8 +176,9 @@ and GitHub Release. Pushes and tags start no automatic Actions; Linux CI is avai
 
 ## On call
 
-Start with `health`, `get nodes`, `get workers`, `get turns`, `get outcomes --status failed --desc` for the latest
-failures, and `stats --prefix TYPE/`.
+Start with `health`, `get nodes`, `get workers`, `get turns`, `get outcomes --status failed --handled false --desc` for
+the latest [open failures](#open-failures), `get messages --overdue` for [what waits](#what-waits-for-a-node), and
+`stats --prefix TYPE/`.
 Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores. The ready-made actors' own
 timers leave no outcome when they end `done` ([timers without outcomes](#timers-without-outcomes)).
 
@@ -189,11 +190,11 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Symptom | Check | Action |
 | --- | --- | --- |
 | Every node unready, HTTP 503 | Store connectivity/pool | Restore the store; nodes retry automatically. One broken new connection to PostgreSQL is no outage: the call tries again by itself |
-| Mailbox grows | Hosted types, paused flag, pin, turn duration, concurrency | Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
+| Mailbox grows | [What waits](#what-waits-for-a-node), hosted types, paused flag, pin, turn duration, concurrency | Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
 | Process run shows `NeedsReconciliation` | Old host process, restart or another live host sharing the node id | [Check and clean up the outside process](#process-runs-needing-reconciliation), then explicitly replace the run if needed |
 | Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |
 | `claim limit: N lost claims` | Node crashes, pauses, blocked handlers, uncertain commits | Fix cause, then retry selected messages |
-| Failures under a type | `cicada stats --prefix TYPE/` for the count still visible (`-` or `null` when an older server omits it); `cicada get outcomes --status failed --prefix TYPE/` for each one | Fix the cause, then retry or redrive the failed messages; the count drops as outcomes expire |
+| Failures under a type | `cicada stats --prefix TYPE/` for the count still visible (`-` or `null` when an older server omits it); `cicada get outcomes --status failed --handled false --prefix TYPE/` for each one that is [open](#open-failures) | Fix the cause, then retry or redrive the failed messages; the count drops as outcomes expire |
 | Failed send at commit | Target exists, or its type has [`create_on_send`](guide/core.md#create-an-actor); child-parent/control conflicts | Repair the target/configuration before retrying |
 | Timer chain stopped | Cancelled/purged/exhausted timer | Scheduler: Start; debounce/batcher: Flush; flow: Continue to recover, or `FlowMsg::Cancel` to end the run |
 | Heartbeat watch stays alive without an alarm | `armed` timer missing/failed, target type/instance and outcomes | Fix the cause; send `HeartbeatWatchMsg::Rearm` at the original deadline. Retry/redrive copies are ignored; Beat claims new activity. See [heartbeat recovery](guide/actors.md#heartbeat-watch) |
@@ -209,6 +210,56 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 
 For failures beyond outcome retention, host [dead letters](guide/actors.md#dead-letters) and explicitly set a watch.
 Watch their mailbox too: notifications can queue up. A notification that fails does not notify another watcher.
+
+### Open failures
+
+A failure is open until somebody retries it. This lists the open ones, the newest first, with the error, the node that
+ran the message and its start:
+
+```sh
+cicada get outcomes --status failed --handled false --desc -o wide
+```
+
+Add filters to find one cause among many. After a database was away for ten minutes, for example:
+
+```sh
+cicada get outcomes --status failed --handled false \
+  --since 2026-01-07T09:00:00Z --until 2026-01-07T09:10:00Z --error-contains "connection refused"
+```
+
+| Flag | Only messages |
+| --- | --- |
+| `--prefix TYPE/`, `--address ADDR` | of the actors of one type, of one actor |
+| `--type TYPE` | of this message type |
+| `--node ID` | that this node or worker ran: is it always the same machine? Not for `claim limit` failures |
+| `--correlation-id ID` | of one request, also those that ended well when you leave out `--status` |
+| `--since`, `--until` | that ended in this time |
+| `--handled true` | that were retried already; `RETRIED-BY` in `-o wide` is the id of the copy |
+
+**A failure with the error `claim limit: N lost claims` names no node.** Its turns were lost, each on the node that ran
+it, and the node that wrote the failure only counted them. Look in the logs of all your nodes for one that crashed or
+hung at those times.
+
+A retry takes a failure off the list, whatever becomes of the copy. When the copy fails too, the copy is an open failure
+of its own. [Retry after an incident](#retry-after-an-incident) sends them all again.
+
+**Some filters have no index**: `--type`, `--error-contains`, `--node`, and `--handled` without `--status failed
+--handled false`. The server then looks at 10,000 messages per request. The command asks on until it has `--limit` items,
+which can take a while in a long history. Add a time, an actor or `--status failed --handled false`: the open failures
+have an index of their own, so this stays fast however much is stored. A client that reads `GET /outcomes` itself must
+[read until `next` is null](guide/http.md#list-outcomes).
+
+### What waits for a node
+
+This lists the next message of each actor that is due while nobody runs it, the longest overdue first:
+
+```sh
+cicada get messages --overdue --limit 10
+```
+
+A message that is seconds late waits for its turn. A list that stays full, or messages that are minutes late, mean too
+few nodes, too low a concurrency, or a type that no node hosts. Paused actors are not in it. An actor that is
+[pinned](#pinned-actors-that-wait) to a node that is away is.
 
 ### Timers without outcomes
 

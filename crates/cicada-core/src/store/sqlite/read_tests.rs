@@ -11,15 +11,15 @@ use std::time::Duration;
 use serde_json::json;
 use sqlx::{Connection, Execute, QueryBuilder, Row, Sqlite};
 
-use super::{
-    HANDLED_TYPE, SORTED_OUTCOMES, SqliteStore, count_rows_query, lists_by_actor, outcome_page_sql, read_rows_query,
-};
+use super::{HANDLED_TYPE, SqliteStore, count_rows_query, read_rows_query};
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::projection::{CountRows, ReadRows, RowsFilter};
+use crate::store::sqlite::listing::{OutcomePage, PendingPage, SORTED_OUTCOMES, lists_by_actor};
+use crate::store::support::PendingAfter;
 use crate::store::{
-    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, NodeId, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, SqliteOptions, TurnOutcome,
+    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, MessageFilter, NodeId, OutcomeStatus,
+    OutcomesQuery, OutgoingMessage, SqliteOptions, TurnOutcome,
 };
 use crate::tests::conformance::type_def;
 use crate::tests::sqlite::common::TempDb;
@@ -89,26 +89,50 @@ async fn plan(store: &SqliteStore, prefix: &str, status: Option<OutcomeStatus>) 
 
 /// [`plan`], or with `one_actor` that for a page of the outcomes of the actor at the address `prefix`.
 async fn plan_of(store: &SqliteStore, one_actor: bool, prefix: &str, status: Option<OutcomeStatus>) -> Vec<String> {
-    let mut tx = store.read().await.unwrap();
-    let by_actor = lists_by_actor(tx.conn(), one_actor, prefix, status).await.unwrap();
-    let unretried = status == Some(OutcomeStatus::Failed);
-    let mut plans = Vec::new();
-    for newest_first in [false, true] {
-        let sql = outcome_page_sql(one_actor, by_actor, status.is_some(), unretried, newest_first);
-        let explain = sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}"));
-        let rows = sqlx::query(explain).fetch_all(tx.conn()).await.unwrap();
-        let steps: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
-        let sorts = steps.iter().filter(|step| step.contains("TEMP B-TREE")).count();
-        assert_eq!(sorts, usize::from(by_actor && !one_actor), "only the longer addresses are sorted: {steps:?}");
-        plans.push(steps.into_iter().filter(|s| s.starts_with("SEARCH") || s.starts_with("SCAN")).collect::<Vec<_>>());
-    }
-    tx.end(Ok(())).await.unwrap();
-    let [oldest, newest] = plans.try_into().unwrap();
+    let query = match one_actor {
+        true => OutcomesQuery::new().address(&ActorAddress::parse(prefix).unwrap()),
+        false => OutcomesQuery::new().prefix(prefix),
+    };
+    let query = OutcomesQuery { status, ..query };
+    let (by_actor, plans) = plans_of(store, query).await;
+    let sorts = usize::from(by_actor && !one_actor);
+    assert!(plans.iter().all(|plan| plan.sorts == sorts), "only the longer addresses are sorted: {plans:?}");
+    let [oldest, newest] = plans.map(|plan| plan.reads);
     // Newest first reads the same index, and starts a later page at its place in it.
     let bounded: Vec<String> =
         oldest.iter().map(|step| step.replace("finished_at>?", "finished_at>? AND finished_at<?")).collect();
     assert_eq!(newest, bounded);
     oldest
+}
+
+/// What the plan of a page does: the steps that read a table, and how often it sorts.
+#[derive(Debug)]
+struct Plan {
+    reads: Vec<String>,
+    sorts: usize,
+}
+
+impl Plan {
+    fn of(steps: Vec<String>) -> Self {
+        Self {
+            sorts: steps.iter().filter(|step| step.contains("TEMP B-TREE")).count(),
+            reads: steps.into_iter().filter(|s| s.starts_with("SEARCH") || s.starts_with("SCAN")).collect(),
+        }
+    }
+}
+
+/// Whether a page of `query` goes by actor, and its plans: from old to new, and the newest first.
+async fn plans_of(store: &SqliteStore, query: OutcomesQuery) -> (bool, [Plan; 2]) {
+    let mut tx = store.read().await.unwrap();
+    let by_actor = lists_by_actor(tx.conn(), &query).await.unwrap();
+    tx.end(Ok(())).await.unwrap();
+    let mut plans = Vec::new();
+    for newest_first in [false, true] {
+        let query = OutcomesQuery { newest_first, ..query.clone() };
+        let page = OutcomePage { query: &query, by_actor, cutoff: 0, now: 0, after: None };
+        plans.push(Plan::of(plan_of_rows(store, page.page(10)).await));
+    }
+    (by_actor, plans.try_into().unwrap())
 }
 
 const BY_ACTOR: [&str; 2] = [
@@ -117,6 +141,60 @@ const BY_ACTOR: [&str; 2] = [
 ];
 const BY_TIME: [&str; 1] = ["SEARCH outcomes USING INDEX outcomes_finished (finished_at>?)"];
 const BY_STATUS: [&str; 1] = ["SEARCH outcomes USING INDEX outcomes_failures (status=? AND finished_at>?)"];
+
+/// The open failures come from their own index in order, also a later page and the page of one actor; an outcome or a
+/// message is found by its correlation id through the index of that; the messages under a prefix are read from the
+/// mailboxes under it alone; the overdue messages come from the index of the due actors.
+#[tokio::test]
+async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_index() {
+    const OPEN: &str = "SEARCH outcomes USING INDEX outcomes_open (finished_at>?)";
+    const CORRELATION_ID: &str = "SEARCH outcomes USING INDEX outcomes_correlation_id (<expr>=?)";
+    let db = TempDb::new();
+    let (store, actor) = open(&db).await;
+    let open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false);
+    let one = OutcomesQuery::new().correlation_id("c");
+    let queries = [
+        (open.clone(), OPEN, 0),
+        (open.clone().prefix("x/a"), OPEN, 0),
+        (open.clone().address(&actor), OPEN, 0),
+        (open.error_contains("boom"), OPEN, 0),
+        (one.clone(), CORRELATION_ID, 1),
+        (one.clone().address(&actor), CORRELATION_ID, 1),
+        (one.clone().status(OutcomeStatus::Failed).handled(false), CORRELATION_ID, 1),
+        (one.message_type("M").prefix("x/"), CORRELATION_ID, 1),
+    ];
+    for (query, read, sorts) in queries {
+        let (_, plans) = plans_of(&store, query.clone()).await;
+        for plan in plans {
+            let steps: Vec<_> = plan.reads.iter().filter(|step| step.contains(" outcomes ")).collect();
+            let expected = read.replace("finished_at>?", "finished_at>? AND finished_at<?");
+            assert!(steps == [read] || steps == [&expected], "{query:?}: {plan:?}");
+            assert_eq!(plan.sorts, sorts, "{query:?}: {plan:?}");
+        }
+    }
+
+    let pending = async |filter: &MessageFilter, after| {
+        Plan::of(plan_of_rows(&store, PendingPage { filter, now: 0, after }.page(10)).await)
+    };
+    let plan = pending(&MessageFilter::new().correlation_id("c"), None).await;
+    assert_eq!(plan.reads, ["SEARCH messages USING INDEX messages_correlation_id (correlation_id=?)"]);
+    // Only the mailboxes under the prefix are read, and not those after them.
+    for after in [None, Some(PendingAfter::Mailbox("x/a".into(), 5, 1))] {
+        for filter in [MessageFilter::prefix("x/"), MessageFilter::prefix("x/").message_type("M")] {
+            let plan = pending(&filter, after.clone()).await;
+            let read = "SEARCH messages USING INDEX messages_mailbox (actor_address>? AND actor_address<?)";
+            assert_eq!((plan.reads[0].as_str(), plan.sorts), (read, 0), "{filter:?}: {plan:?}");
+        }
+    }
+    for after in [None, Some(PendingAfter::Overdue(5, "x/a".into()))] {
+        let plan = pending(&MessageFilter::new().overdue(), after).await;
+        // All of the partial index, which holds only the actors with a pending message.
+        assert_eq!(plan.reads[0], "SCAN actors USING INDEX actors_due", "{plan:?}");
+        let mailbox = plan.reads.iter().filter(|step| step.contains("messages_"));
+        assert!(mailbox.clone().count() == 2 && mailbox.clone().all(|s| s.starts_with("SEARCH")), "{plan:?}");
+    }
+    store.close().await;
+}
 
 /// The listing for one actor reads that actor's rows; no listing sorts more than `SORTED_OUTCOMES` rows, and failures
 /// always come from their own index.
@@ -191,20 +269,14 @@ async fn a_page_in_the_middle_of_the_outcomes_reads_a_page_of_the_index() {
                 true
             });
             drop(handle);
-            let sql = outcome_page_sql(true, by_actor, status, false, newest_first);
-            let mut page = sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(0_i64)
-                .bind(0_i64)
-                .bind(middle + ROWS)
-                .bind(middle)
-                .bind(format!("busy-{}", ROWS / 2))
-                .bind(6_i64)
-                .bind("x/busy")
-                .bind(11_i64);
-            if status {
-                page = page.bind("done");
-            }
-            let rows = page.fetch_all(tx.conn()).await.unwrap();
+            let query = OutcomesQuery {
+                status: status.then_some(OutcomeStatus::Done),
+                newest_first,
+                ..OutcomesQuery::new().address(&ActorAddress::parse("x/busy").unwrap())
+            };
+            let after = Some((middle, format!("busy-{}", ROWS / 2)));
+            let page = OutcomePage { query: &query, by_actor, cutoff: 0, now: middle + ROWS, after };
+            let rows = page.page(10).build().fetch_all(tx.conn()).await.unwrap();
             tx.conn().lock_handle().await.unwrap().remove_progress_handler();
             let next = if newest_first { ROWS / 2 - 1 } else { ROWS / 2 + 1 };
             assert_eq!(rows.len(), 11);

@@ -294,7 +294,7 @@ impl Columns for MailboxMessageView {
 
 impl Columns for MessageStatusView {
     fn headers(wide: bool) -> Vec<&'static str> {
-        let extra = ["NODE", "LEASE-UNTIL", "NOTIFICATION"];
+        let extra = ["NODE", "STARTED", "LEASE-UNTIL", "RETRIED-BY", "DISMISSED", "NOTIFICATION"];
         wide_cols(vec!["ID", "TO", "TYPE", "STATUS", "FAILURES", "FINISHED", "ERROR"], &extra, wide)
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
@@ -310,7 +310,10 @@ impl Columns for MessageStatusView {
         if wide {
             cells.extend([
                 dash(self.node.as_ref()),
+                maybe_when(self.started_at, true, now),
                 maybe_when(self.lease_until, true, now),
+                dash(self.retried_by.as_ref()),
+                maybe_when(self.dismissed_at, true, now),
                 self.message.notification.to_string(),
             ]);
         }
@@ -319,30 +322,41 @@ impl Columns for MessageStatusView {
 }
 
 impl Columns for OutcomeView {
-    fn headers(_: bool) -> Vec<&'static str> {
-        vec!["ID", "ACTOR", "TYPE", "STATUS", "FINISHED", "ERROR"]
+    fn headers(wide: bool) -> Vec<&'static str> {
+        let extra = ["NODE", "STARTED", "RETRIED-BY", "DISMISSED"];
+        wide_cols(vec!["ID", "ACTOR", "TYPE", "STATUS", "FINISHED", "ERROR"], &extra, wide)
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
-        vec![
+        let mut cells = vec![
             self.id.to_string(),
             self.actor.to_string(),
             self.message.message_type.clone(),
             wire(&self.status),
             when(self.finished_at, wide, now),
             brief(self.error.as_deref(), wide),
-        ]
+        ];
+        if wide {
+            cells.extend([
+                dash(self.node.as_ref()),
+                maybe_when(self.started_at, true, now),
+                dash(self.retried_by.as_ref()),
+                maybe_when(self.dismissed_at, true, now),
+            ]);
+        }
+        cells
     }
 }
 
 impl Columns for RunningTurnView {
     fn headers(_: bool) -> Vec<&'static str> {
-        vec!["ACTOR", "MESSAGE", "NODE", "LEASE", "CANCEL-REQUESTED"]
+        vec!["ACTOR", "MESSAGE", "NODE", "STARTED", "LEASE", "CANCEL-REQUESTED"]
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         vec![
             self.actor.to_string(),
             self.message_id.to_string(),
             self.node.to_string(),
+            maybe_when(self.started_at, wide, now),
             when(self.lease_until, wide, now),
             self.cancel_requested.to_string(),
         ]

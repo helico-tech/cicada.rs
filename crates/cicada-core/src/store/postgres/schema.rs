@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 19.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 25.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences: `message_seq` for the store-wide `seq` of a message, and `epoch_seq` for the epoch of a claim and the number
@@ -55,15 +55,22 @@
 //! with a number of their own, by the default of the column, but its restart of an actor in one commit keeps the number
 //! of the old life, and it tells two lives apart by the creation time only when it writes projection rows. It adds no
 //! table and no sequence, so a user without `CREATE` needs no new grant. Migration 19 is additive: it adds the nullable
-//! settings of a node (ADR 0127), as migration 7 adds its details, and locks only `nodes`, for a moment. Start the new
-//! nodes before stopping the old ones.
+//! settings of a node (ADR 0127), as migration 7 adds its details, and locks only `nodes`, for a moment. Migrations 20
+//! to 25 are additive (ADR 0130): 20 adds the mark of a dismissed failure, 21 the index of the open failures, 22 the
+//! start of a turn, 23 the node that ran a message and since when, and 24 and 25 the indexes of the correlation id, on
+//! `messages` and on `outcomes`. Migrations 20, 22 and 23 rewrite nothing and lock their one table (`ACCESS EXCLUSIVE`)
+//! for a moment. The others hold the writes to their table, not its reads, until the index has read it once; a write of
+//! a running node that waits longer than its socket timeout fails as unavailable, as at migration 15. A node of version
+//! 19 that keeps running writes its outcomes without a node and a start. While nodes older than 0.42.0 still run, a
+//! turn that such a node claimed has no start, or the start of an earlier turn of that actor; from the moment that
+//! every node is on 0.42.0, each turn that starts has its own. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
 //! PostgreSQL's message: trying again cannot help. Every other error keeps its mapping: a lost connection, a deadlock
 //! and a missing privilege (`42501`) stay [`StoreError::Unavailable`], so a node without `CREATE` privileges that
 //! starts before the one that migrates gets through once the schema is migrated. Either way the transaction is rolled
-//! back: the schema stays at its version, or at 17 when a later migration fails, and the next start goes on from there.
+//! back: the schema stays at its version, or at the last one that was applied, and the next start goes on from there.
 
 use crate::store::StoreError;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -71,7 +78,7 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use crate::store::postgres::error::{map_error, sql_state};
 
 /// Ordered migrations; index + 1 is the version. `{s}` is replaced by the quoted schema name. Never edit one.
-const MIGRATIONS: &[&[&str]] = &[
+pub(super) const MIGRATIONS: &[&[&str]] = &[
     // 1: the schema. A message records its failures (it is rescheduled in place), the sender's retry and retention
     // policies (null for none) and the message whose turn sent it (`caused_by`, indexed; an outcome keeps it in its own
     // column). An outcome is visible until
@@ -312,21 +319,52 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // 19: node settings (ADR 0127). `nodes.settings` is the object that a node's heartbeat writes; existing rows and the
     // rows of a node of version 18 have none. Additive (see the module docs).
     &["ALTER TABLE {s}.nodes ADD COLUMN settings jsonb"],
+    // 20: the mark of a dismissed failure (ADR 0130). `outcomes.dismissed_at` is the time at which an operator dismissed
+    // a failure, null for none. It locks `outcomes` for a moment. Additive (see the module docs).
+    &["ALTER TABLE {s}.outcomes ADD COLUMN dismissed_at timestamptz"],
+    // 21: the open failures (ADR 0130). `outcomes_open` holds the failures that were neither retried nor dismissed, in
+    // the order of the listing. A statement states the status as a literal, as the planner cannot prove a parameter. It
+    // holds writes to `outcomes` while it builds; in a migration of its own, as one that also adds the column would lock
+    // out the reads for as long. Additive (see the module docs).
+    &["CREATE INDEX outcomes_open ON {s}.outcomes (finished_at, message_id)
+        WHERE status = 'failed' AND retried_by IS NULL AND dismissed_at IS NULL"],
+    // 22 and 23: which node ran a message, and since when (ADR 0130). A claim writes `actors.claimed_at`, which goes
+    // with the lease; the commit writes it and the owner of the lease to the outcome of the turn's message. Null for an
+    // outcome that no turn ended, and for every row before. Each locks its table for a moment; a migration that locks
+    // both can deadlock with a read that takes them in the other order. Additive (see the module docs).
+    &["ALTER TABLE {s}.actors ADD COLUMN claimed_at timestamptz"],
+    &[
+        r#"ALTER TABLE {s}.outcomes ADD COLUMN node text COLLATE "C""#,
+        "ALTER TABLE {s}.outcomes ADD COLUMN started_at timestamptz",
+    ],
+    // 24 and 25: the messages of one correlation id (ADR 0130), by a digest of the id: a B-tree refuses an entry of
+    // more than about 2700 bytes, and with it the send or the commit, and an id may have 1000 characters of 4 bytes. A
+    // statement compares the digest and the id, as two ids can share a digest. No hash index: it takes quadratic time
+    // in the rows of one id, and a chain of messages shares one. A stripped outcome has no correlation id, so it is not
+    // in the index. Each holds writes to its table while it builds. Additive (see the module docs).
+    &["CREATE INDEX messages_correlation_id ON {s}.messages (hashtextextended(correlation_id, 0))
+        WHERE correlation_id IS NOT NULL"],
+    &["CREATE INDEX outcomes_correlation_id ON {s}.outcomes (hashtextextended(envelope->>'correlationId', 0))
+        WHERE envelope->>'correlationId' IS NOT NULL"],
 ];
 
 /// The schema version this code writes.
 pub const VERSION: i32 = MIGRATIONS.len() as i32;
 
 /// Creates `schema` if needed and applies every missing migration on `c`, those up to version 17 in one
-/// transaction and the later ones in another: 15 to 17 lock `outcomes` and 18 locks `actors`, so in one transaction they
-/// and a commit of a running node, which goes from `actors` to `outcomes`, would wait for each other. Fails with
-/// [`StoreError::Invalid`] when the database was migrated by a newer version.
+/// transaction and each later one in its own: 15 to 17, 20 and 23 lock `outcomes`, and 18 and 22 lock `actors`, so in
+/// one transaction they and a commit of a running node, which goes from `actors` to `outcomes`, would wait for each
+/// other.
+/// And a lock that keeps out the reads (`ALTER TABLE`) then ends before the next index builds.
+/// Fails with [`StoreError::Invalid`] when the database was migrated by a newer version.
 pub(crate) async fn migrate(c: &mut PgConnection, schema: &str) -> Result<(), StoreError> {
     if current_version(c, schema).await? == Some(VERSION) {
         return Ok(());
     }
-    migrate_up_to(c, schema, 17).await?;
-    migrate_up_to(c, schema, VERSION).await
+    for target in 17..=VERSION {
+        migrate_up_to(c, schema, target).await?;
+    }
+    Ok(())
 }
 
 /// Applies the missing migrations up to `target`, in one transaction.
@@ -450,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_19() {
-        assert_eq!(VERSION, 19);
+    fn the_schema_is_at_version_25() {
+        assert_eq!(VERSION, 25);
     }
 }

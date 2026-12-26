@@ -122,13 +122,14 @@ pub(crate) fn worker_record(row: &SqliteRow) -> StoreResult<WorkerRecord> {
     })
 }
 
-/// A row of the columns `address, lease_message, lease_owner, lease_until, cancel_requested`.
+/// A row of the columns `address, lease_message, lease_owner, lease_until, claimed_at, cancel_requested`.
 pub(crate) fn running_turn(row: &SqliteRow) -> StoreResult<RunningTurn> {
     Ok(RunningTurn {
         actor: address(&col::<String>(row, "address")?)?,
         message_id: message_id(col(row, "lease_message")?)?,
         node: node_id(col(row, "lease_owner")?)?,
         lease_until: instant(col(row, "lease_until")?),
+        started_at: col::<Option<i64>>(row, "claimed_at")?.map(instant),
         cancel_requested: col::<i64>(row, "cancel_requested")? != 0,
     })
 }
@@ -170,5 +171,9 @@ pub(crate) fn outcome(row: &SqliteRow) -> StoreResult<OutcomeRecord> {
         error: col(row, "error")?,
         finished_at: instant(col(row, "finished_at")?),
         envelope: support::envelope_from_json(&parse_json(&col::<String>(row, "envelope")?, "envelope")?)?,
+        retried_by: col::<Option<String>>(row, "retried_by")?.map(message_id).transpose()?,
+        dismissed_at: col::<Option<i64>>(row, "dismissed_at")?.map(instant),
+        node: col::<Option<String>>(row, "node")?.map(node_id).transpose()?,
+        started_at: col::<Option<i64>>(row, "started_at")?.map(instant),
     })
 }

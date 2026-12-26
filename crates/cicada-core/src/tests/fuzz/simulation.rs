@@ -503,7 +503,7 @@ impl Runner {
         let mut all = Vec::new();
         let mut cursor: Option<PageCursor> = None;
         loop {
-            let page = self.memory.list_pending("", cursor.as_ref(), PAGE).await.expect("the store is up");
+            let page = self.memory.list_pending(&"".into(), cursor.as_ref(), PAGE).await.expect("the store is up");
             all.extend(page.items);
             cursor = page.next;
             if cursor.is_none() {

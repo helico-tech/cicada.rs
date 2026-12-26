@@ -60,7 +60,9 @@ use cicada::runtime::ActorApiError;
 use cicada::runtime::wait::{self, Wait};
 use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::{Timestamp, format_instant};
-use cicada::{ActorAddress, ActorFilter, ActorRef, CreateOptions, OutcomesQuery, SendOptions, WatchTarget, message};
+use cicada::{
+    ActorAddress, ActorFilter, ActorRef, CreateOptions, MessageFilter, OutcomesQuery, SendOptions, WatchTarget, message,
+};
 use reqwest::{Method, StatusCode, Url};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -541,16 +543,36 @@ impl ActorClient {
         }
     }
 
-    /// The pending messages of every instance whose URI starts with `prefix` (`GET /messages`): instance by instance in
-    /// URI order, each mailbox in delivery order. Pages are not a snapshot; deduplicate by id.
+    /// The pending messages that `filter` takes (`GET /messages`): instance by instance in URI order, each mailbox in
+    /// delivery order, or with [`overdue`](MessageFilter::overdue) the longest overdue first. A prefix converts into a
+    /// filter, so `list_pending("order/", None, None)` lists by prefix alone. Pages are not a snapshot; deduplicate by
+    /// id. With a message type, or with `overdue` and a correlation id, a page may hold fewer messages than `limit`, or
+    /// none, while it has a `next`.
+    ///
+    /// A server older than 0.42.0 knows only the prefix. An answer that shows it is a [`ClientError::Body`]: a message of
+    /// another type or correlation id, and for `overdue` two messages of one actor, or not the longest overdue first.
     pub async fn list_pending(
         &self,
-        prefix: &str,
+        filter: impl Into<MessageFilter>,
         cursor: Option<&str>,
         limit: Option<usize>,
     ) -> ClientResult<PageView<MessageView>> {
-        let query = listing(prefix, None, cursor, limit);
-        self.call(Method::GET, self.url("/messages", &query)?, None).await?.ok()
+        let filter = filter.into();
+        let mut query = listing(&filter.prefix, None, cursor, limit);
+        push(&mut query, "messageType", &filter.message_type);
+        push(&mut query, "correlationId", &filter.correlation_id);
+        if filter.overdue {
+            query.push(("overdue", "true".to_owned()));
+        }
+        let page: PageView<MessageView> = self.call(Method::GET, self.url("/messages", &query)?, None).await?.ok()?;
+        let taken = |message: &MessageView| {
+            is_or_any(&filter.message_type, Some(&message.message_type))
+                && is_or_any(&filter.correlation_id, message.correlation_id.as_ref())
+        };
+        match page.items.iter().all(taken) && (!filter.overdue || is_overdue(&page.items)) {
+            true => Ok(page),
+            false => Err(ignored_filter("messages")),
+        }
     }
 
     /// Status of message `id` (`GET /messages/{id}`), or `None` when unknown or past retention.
@@ -616,6 +638,10 @@ impl ActorClient {
                         status: view.status,
                         error: view.error,
                         finished_at,
+                        retried_by: view.retried_by,
+                        dismissed_at: view.dismissed_at,
+                        node: view.node,
+                        started_at: view.started_at,
                         message: view.message,
                     })),
                     _ => {
@@ -706,8 +732,13 @@ impl ActorClient {
     /// Finished messages with envelope and error (`GET /outcomes`): one page of those `query` takes, the oldest first
     /// unless it says [`newest_first`](OutcomesQuery::newest_first). A query with an address and a prefix is a `400`.
     ///
+    /// With a filter that has no index a page may hold fewer outcomes than its limit, or none, while it has a `next`:
+    /// read on until `next` is `None`. [`OutcomesQuery`] names those filters.
+    ///
     /// A server older than 0.41.0 knows no order and no address: it answers the oldest first, and an outcome of another
-    /// actor than the one asked for is a [`ClientError::Body`].
+    /// actor than the one asked for is a [`ClientError::Body`]. One older than 0.42.0 ignores the filters `until`,
+    /// `handled`, message type, correlation id, error and node. An answer with an outcome that one of them leaves out is a
+    /// [`ClientError::Body`] too, and so is one without the marks that `handled` asks for.
     ///
     /// ```no_run
     /// # async fn example(client: cicada_client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
@@ -732,7 +763,29 @@ impl ActorClient {
         if query.newest_first {
             params.push(("order", "desc".to_owned()));
         }
-        let page: PageView<OutcomeView> = self.call(Method::GET, self.url("/outcomes", &params)?, None).await?.ok()?;
+        push(&mut params, "until", &query.until.map(format_instant));
+        push(&mut params, "handled", &query.handled);
+        push(&mut params, "messageType", &query.message_type);
+        push(&mut params, "correlationId", &query.correlation_id);
+        push(&mut params, "errorContains", &query.error_contains);
+        push(&mut params, "node", &query.node);
+        let answer = self.call(Method::GET, self.url("/outcomes", &params)?, None).await?;
+        let page: PageView<OutcomeView> = answer.ok()?;
+        // Without the key an outcome reads as one that nobody handled.
+        let has_marks = query.handled.is_none() || answer.decode::<PageView<Marked>>().is_ok();
+        let taken = |outcome: &OutcomeView| {
+            query.until.is_none_or(|until| outcome.finished_at < until)
+                && query
+                    .handled
+                    .is_none_or(|handled| handled == (outcome.retried_by.is_some() || outcome.dismissed_at.is_some()))
+                && is_or_any(&query.message_type, Some(&outcome.message.message_type))
+                && is_or_any(&query.correlation_id, outcome.message.correlation_id.as_ref())
+                && is_or_any(&query.node.as_ref().map(NodeId::to_string), outcome.node.as_ref())
+                && query
+                    .error_contains
+                    .as_ref()
+                    .is_none_or(|text| outcome.error.as_ref().is_some_and(|error| error.contains(text)))
+        };
         match &query.address {
             Some(address) if page.items.iter().any(|outcome| outcome.actor != *address) => {
                 Err(ClientError::Body(format!(
@@ -740,6 +793,7 @@ impl ActorClient {
                      0.41.0 or later"
                 )))
             }
+            _ if !has_marks || !page.items.iter().all(taken) => Err(ignored_filter("outcomes")),
             _ => Ok(page),
         }
     }
@@ -1017,6 +1071,36 @@ fn listing(
         query.push(("limit", limit.to_string()));
     }
     query
+}
+
+/// Adds the parameter `name` when there is a value.
+fn push(query: &mut Vec<(&'static str, String)>, name: &'static str, value: &Option<impl ToString>) {
+    query.extend(value.as_ref().map(|value| (name, value.to_string())));
+}
+
+/// True when there is no `filter`, or `value` is what it asks for.
+fn is_or_any(filter: &Option<String>, value: Option<&String>) -> bool {
+    filter.is_none() || filter.as_ref() == value
+}
+
+/// An outcome of a server that writes the marks: always with the key, null for none.
+#[derive(serde::Deserialize)]
+struct Marked {
+    #[serde(rename = "retriedBy")]
+    _retried_by: serde::de::IgnoredAny,
+}
+
+/// Whether `messages` can be a page of overdue ones: one of each actor, by its time and then by the actor.
+fn is_overdue(messages: &[MessageView]) -> bool {
+    let actors: std::collections::HashSet<_> = messages.iter().map(|m| m.to.as_str()).collect();
+    actors.len() == messages.len() && messages.is_sorted_by_key(|m| (m.deliver_at, m.to.as_str()))
+}
+
+/// A page with an item that its filter leaves out.
+fn ignored_filter(what: &str) -> ClientError {
+    ClientError::Body(format!(
+        "the server ignored a filter and answered {what} that it leaves out; upgrade it to 0.42.0 or later"
+    ))
 }
 
 /// The query of an actor listing: [`listing`] with one `label=name=value` per label of `filter`.

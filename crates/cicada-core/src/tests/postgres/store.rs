@@ -8,7 +8,8 @@ use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::postgres::{PostgresOptions, PostgresStore, schema};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, Delivery, EnqueueResult, NodeId, OutgoingMessage, StoreError, TurnOutcome,
+    Backend, CommitRequest, CommitResult, Delivery, EnqueueResult, MessageFilter, NodeId, OutcomesQuery,
+    OutgoingMessage, StoreError, TurnOutcome,
 };
 use crate::time;
 use futures::StreamExt;
@@ -51,6 +52,75 @@ async fn concurrent_starts_on_a_new_schema_migrate_it_exactly_once() {
     assert_eq!(schema_versions(&db).await, (1..=schema::VERSION).collect::<Vec<_>>());
     db.open().await.close().await; // and again on an existing schema
     assert_eq!(schema_versions(&db).await, (1..=schema::VERSION).collect::<Vec<_>>());
+    db.cleanup().await;
+}
+
+/// The index of the correlation id takes every id that a message may have, also one of 4000 bytes, which a B-tree
+/// of the id itself would refuse: the send, the commit that sends it on and the commit that ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_correlation_id_of_1000_characters_of_4_bytes_commits_a_turn() {
+    let db = test_db!("s");
+    let store = db.open().await;
+    store.register(crate::tests::conformance::type_def(&type_name(), "test")).await.unwrap();
+    let actor = addr("pg/a");
+    store.create(&actor, json!({}), None).await.unwrap();
+    // Each character another one, so that the database cannot store it compressed below the limit.
+    let id: String = (0..1000).map(|n| char::from_u32(0x1F000 + n * 7 % 2000 + 0x10000 * (n % 3)).unwrap()).collect();
+    assert_eq!(id.len(), 4000);
+    let message = || OutgoingMessage {
+        correlation_id: Some(id.clone()),
+        ..OutgoingMessage::new(actor.clone(), "Msg", json!({}))
+    };
+    assert!(matches!(store.enqueue(message()).await.unwrap(), EnqueueResult::Enqueued(_)));
+    let node = NodeId::new("n").unwrap();
+    let mut ended = Vec::new();
+    for error in [None, Some("boom")] {
+        let claim = store.claim_due(&types(type_name()), &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
+        let outcome = error.map_or(TurnOutcome::Done, |error: &str| TurnOutcome::Failed(error.into()));
+        let mut request = CommitRequest::new(actor.clone(), claim.epoch, claim.message.id.clone(), outcome);
+        if error.is_none() {
+            request.sends = vec![message()];
+        }
+        let result = store.commit(request).await.unwrap();
+        assert!(matches!(result, CommitResult::Committed { .. }), "{result:?}");
+        ended.push(claim.message.id);
+        let pending = MessageFilter::new().correlation_id(&id);
+        assert_eq!(store.list_pending(&pending, None, 10).await.unwrap().items.len(), usize::from(error.is_none()));
+    }
+    let listed = store.outcomes(&OutcomesQuery::new().correlation_id(&id)).await.unwrap().items;
+    assert_eq!(listed.into_iter().map(|o| o.message_id).collect::<Vec<_>>(), ended);
+    db.cleanup().await;
+}
+
+/// The index of the correlation id holds a digest. These two ids have the same one, and each finds only its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_correlation_ids_with_one_digest_stay_apart() {
+    const IDS: [&str; 2] = ["collision-a-0123456789ab", "c00000084943ftlU_JAoG;Fp"];
+    let db = test_db!("s");
+    let store = db.open().await;
+    let same = "SELECT hashtextextended($1, 0) = hashtextextended($2, 0)";
+    let same: Result<bool, _> =
+        sqlx::query_scalar(same).bind(IDS[0]).bind(IDS[1]).fetch_one(&mut db.connect().await).await;
+    assert!(same.unwrap(), "the ids no longer have one digest, so this test shows nothing");
+    store.register(crate::tests::conformance::type_def(&type_name(), "test")).await.unwrap();
+    let actor = addr("pg/a");
+    store.create(&actor, json!({}), None).await.unwrap();
+    let mut sent = Vec::new();
+    for id in IDS {
+        let message = OutgoingMessage::new(actor.clone(), "Msg", json!({}));
+        let message = OutgoingMessage { correlation_id: Some(id.into()), ..message };
+        sent.push(message.id.clone());
+        assert!(matches!(store.enqueue(message).await.unwrap(), EnqueueResult::Enqueued(_)));
+    }
+    for (id, message) in IDS.iter().zip(&sent) {
+        let pending = store.list_pending(&MessageFilter::new().correlation_id(*id), None, 10).await.unwrap().items;
+        assert_eq!(pending.iter().map(|m| &m.id).collect::<Vec<_>>(), [message]);
+    }
+    assert_eq!(store.purge(&actor).await.unwrap(), Some(2));
+    for (id, message) in IDS.iter().zip(&sent) {
+        let ended = store.outcomes(&OutcomesQuery::new().correlation_id(*id)).await.unwrap().items;
+        assert_eq!(ended.iter().map(|o| &o.message_id).collect::<Vec<_>>(), [message]);
+    }
     db.cleanup().await;
 }
 

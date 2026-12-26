@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::address::ActorAddress;
-use crate::store::{Backend, SystemClock};
+use crate::store::{Backend, MessageId, SystemClock};
 use crate::testing::InMemoryStore;
 use crate::tests::conformance::{FixtureFactory, StoreFixture};
 use crate::time::Timestamp;
@@ -55,6 +55,10 @@ impl StoreFixture for RealTimeFixture {
 
     async fn set_created_at(&self, address: &ActorAddress, at: Timestamp) {
         self.store.set_created_at_by_hand(address, at);
+    }
+
+    async fn set_dismissed_at(&self, id: &MessageId, at: Timestamp) {
+        self.store.set_dismissed_at_by_hand(id, at);
     }
 
     async fn close(&mut self) {

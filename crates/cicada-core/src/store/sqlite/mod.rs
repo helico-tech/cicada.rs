@@ -5,6 +5,7 @@
 //! It sets up a new or empty file and refuses one that holds the tables of another program.
 
 mod conn;
+mod listing;
 mod rows;
 pub(crate) mod schema;
 mod store;
