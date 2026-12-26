@@ -719,3 +719,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   `test_an_interrupted_typescript_check_stops_its_node`, which needs `pkill`: the Mac's own services fail (see For the
   owner). No finding about the batch. The last green full checks are those of `8b9b796a`; no E2E run is green since
   0.41.0.
+- 2026-12-26, M03 in work: built and fixed after review round 1, head `2b5fe92c` on `task/M03`; its review round 2 had not
+  reported when this was written. A new session starts that review again (base `8b9b796a`, previous `2cb74ddb`), not a builder.
