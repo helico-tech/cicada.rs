@@ -208,6 +208,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   rest. C01 goes before A07, which changes the same code: A07 rebases on it when it goes on.
 - 2026-12-26, M04: an operator write whose client went away gets its audit line too, and the logged path is encoded
   and cut, as a review showed lost and forged lines on a running server.
+- 2026-12-26, M10 and M11. Built at once: they share only `ts` (see Direction).
 
 ## For the owner
 
