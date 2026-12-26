@@ -226,11 +226,10 @@ Questions, blocked tasks, and what waits for a yes.
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
   sample service. The builder of T02 had run such a node on that port 20 minutes earlier, with a throwaway store; that
   it was still up is likely, not proven. If you had a sample node of your own on that port, it now has that actor.
-- 2026-12-26: please restart the Mac. From about 09:10 its `launchd` answers no lookups (`Reentrancy avoided`):
-  `pgrep` and `pkill` fail with `sysmond service not found`, and `id -un` does not know the user. The gate cannot pass
-  so, as `scripts/ci/typescript.sh` stops its commands with `pkill`. Colima's broken port forwarding (see Machine) is
-  likely of the same cause, not proven; when it stays after the restart, `colima restart` is next. The loop lands at
-  most five tasks without a green gate, M24 and M25 being the first two, and then stops.
+- 2026-12-26: may Colima be restarted (`colima restart`)? Its port forwarding is broken for new containers of every
+  project (see Machine). The loop works around it for its own tests. The Mac's own services (`pgrep`, `pkill`, the
+  user lookup) failed too, from about 09:10 to 09:23, and came back without a restart; whether the two have one cause
+  is not known.
 
 ## Machine
 
