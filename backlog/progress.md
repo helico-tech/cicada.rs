@@ -445,6 +445,10 @@ Problems seen outside the task at hand that did not become a task.
   of its own; merged into a plain `Router` its routes need `operator` now. The changelog has the other removed names.
 - 2026-12-26, M05. For the upgrade section of 0.42.0: migration 19 is additive. A 0.41.0 node that is running goes on
   beside the new ones (tried on both stores), but one that starts again is refused.
+- 2026-12-26, M10. For the upgrade section of 0.42.0: the pools are at contract version 3 and the dead letters at 2, so
+  a node of 0.41.0 runs no turns of them once a new node that hosts them has started. The way from 0.16 straight to
+  0.42.0 does not say how to find a letter deeper than 61 levels: `export` and `convert` of the example show it as
+  `payloadJson`.
 
 ## Log
 
