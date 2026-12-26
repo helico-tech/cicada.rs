@@ -16,8 +16,9 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
     NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
+    WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -200,13 +201,6 @@ impl InMemoryStore {
     pub(crate) fn set_created_at_by_hand(&self, address: &ActorAddress, at: Timestamp) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.actors.get_mut(address.as_str()).expect("the actor exists").created_at = at;
-    }
-
-    /// Sets the dismissal of the outcome of `id`, past the rules of the store, as SQL could in a database.
-    #[cfg(test)]
-    pub(crate) fn set_dismissed_at_by_hand(&self, id: &MessageId, at: Timestamp) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.outcomes.get_mut(id).expect("the outcome exists").record.dismissed_at = Some(at);
     }
 
     /// The instances whose URIs start with `prefix`, in URI order, after `cursor` when it is given.
@@ -839,10 +833,15 @@ impl Backend for InMemoryStore {
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>> {
         self.locked(|s, now| {
-            if once && s.outcomes.get(original).is_none_or(|r| r.record.retried_by.is_some()) {
+            let marked = |r: &OutcomeRecord| match unless {
+                RetryUnless::Never => false,
+                RetryUnless::Retried => r.retried_by.is_some(),
+                RetryUnless::Handled => r.is_handled(),
+            };
+            if unless != RetryUnless::Never && s.outcomes.get(original).is_none_or(|r| marked(&r.record)) {
                 return Ok(None);
             }
             let result = self.enqueue_locked(s, copy, now)?;
@@ -852,6 +851,23 @@ impl Backend for InMemoryStore {
                 row.record.retried_by = Some(copy.id.clone());
             }
             Ok(Some(result))
+        })
+    }
+
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64> {
+        self.locked(|s, now| {
+            let mut dismissed = 0;
+            for id in ids {
+                if let Some(row) = s.outcomes.get_mut(id)
+                    && self.is_visible(row, now)
+                    && row.record.status == OutcomeStatus::Failed
+                    && row.record.dismissed_at.is_none()
+                {
+                    row.record.dismissed_at = Some(now);
+                    dismissed += 1;
+                }
+            }
+            Ok(dismissed)
         })
     }
 
@@ -1109,15 +1125,6 @@ impl Backend for InMemoryStore {
         self.outcome_page(query)
     }
 
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(&support::open_failures(prefix, cursor, limit))
-    }
-
     async fn caused_by(
         &self,
         id: &MessageId,
@@ -1351,6 +1358,11 @@ impl Backend for InMemoryStore {
             let mut sent = Vec::with_capacity(commit.sends.len());
             for send in commit.sends {
                 sent.push(self.insert(s, send, now, false)?);
+            }
+            for (original, copy) in commit.retried {
+                if let Some(row) = s.outcomes.get_mut(&original).filter(|r| r.record.status == OutcomeStatus::Failed) {
+                    row.record.retried_by = Some(copy);
+                }
             }
             // 8. state, 9. release, 10. the notifications of the event
             let stops = matches!(commit.state, StateChange::Stop);

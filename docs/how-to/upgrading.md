@@ -423,6 +423,18 @@ worker over HTTP hosts the dead letters, upgrade the nodes first: an older node 
 **Retry no messages of `cicada.supervisor` until every node and worker that hosts it is upgraded**, not in a bulk retry
 either. A retried old `Escalate` can restart a healthy supervisor when a host of 0.41.0 handles it.
 
+**A bulk retry in Rust takes the filters of the list** ([ADR 0135](../adr/0135-dismiss-failures-and-retry-by-the-list.md)).
+Over HTTP and on the command line a retry by ids, prefix or type works as before.
+
+- `ActorClient::bulk_retry` takes a `BulkFailuresRequest`: write `BulkFailuresRequest::ids(…)` for `BulkRequest::ids(…)`
+  and `BulkFailuresRequest::prefix("order/")` for `BulkRequest::filter("order/", None)`; its `message_type` is a field.
+- `ActorSystem::bulk_retry` takes a `FailureSelection`: write `FailureSelection::Ids(…)` for `BulkSelection::Ids(…)`, and
+  `FailureSelection::Matching(OutcomesQuery::new().prefix("order/").message_type("Pay"))` for `BulkSelection::Filter`.
+- `bulk_cancel` keeps its types.
+
+**Dismiss failures only once every node is on 0.42.0.** A bulk retry through an older node sends a dismissed message
+again, and an older node refuses the new filters with `400`.
+
 **Add the new fields where you build one of these structs yourself**, most often in a test:
 
 - `OutcomeRecord`, `OutcomeView` and `MessageStatusView`: `retried_by: None`, `dismissed_at: None`, `node: None` and

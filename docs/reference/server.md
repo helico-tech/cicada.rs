@@ -27,6 +27,7 @@ Commands:
   signal       Send a flow run a signal
   cancel       Cancel a message, messages, a running turn, or a flow run
   retry        Send failed or cancelled messages again, or run a failed flow run again
+  dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
   deliver-now  Make a pending message due now
   pause        Pause an actor's mailbox: messages queue up, no turn starts
   resume       Resume a paused actor

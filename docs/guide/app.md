@@ -700,7 +700,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR` |
 | [Container jobs](containers.md#see-container-jobs-over-http) | `get containers --status failed`, `get container ADDR` |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
-| Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
+| Recover | `retry message ID`, `retry messages` with [filters](../operations.md#retry-after-an-incident), `dismiss message ID`, `dismiss messages`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
 | Diagnose | `get outcomes --status failed --handled false` for the open failures, `--address ADDR` for one actor, `--desc` for the newest first ([more filters](../operations.md#open-failures)); `get messages --overdue` for what waits; `get turns`, `get nodes`, `get workers`, `get worker ID`, `stats`, `health` |
 

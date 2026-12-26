@@ -69,6 +69,17 @@ moves: a correction is a new version.
   `cicada get outcomes --status failed --handled false --error-contains "refused"`. An outcome shows `retriedBy`, the
   copy that a retry sent ([open failures](docs/operations.md#open-failures),
   [ADR 0130](docs/adr/0130-find-open-failures-and-what-ran-where.md)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Retry what the list shows. A bulk retry
+  takes the filters of `GET /outcomes`: an actor, a prefix, a type, a text in the error and a time. List the failures
+  first, then send exactly those again: `cicada retry messages --prefix order/ --error-contains "refused"`
+  ([retry after an incident](docs/operations.md#retry-after-an-incident),
+  [ADR 0135](docs/adr/0135-dismiss-failures-and-retry-by-the-list.md)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Dismiss a failure that nobody will
+  retry: `cicada dismiss message ID` or `cicada dismiss messages` with a filter, `POST /messages/bulk-dismiss`,
+  `bulk_dismiss` in Rust and `bulkDismiss` in TypeScript. It leaves the open failures, and a bulk retry skips it.
+  Nothing is deleted, and its id still sends it again ([dismiss a failure](docs/operations.md#dismiss-a-failure)).
+- `@helico-tech/cicada` — `bulkCancel`, `bulkRetry` and `bulkDismiss` throw a `TypeError` for a filter that is
+  `undefined` or `null` and for a field that they do not take, as the call would act on more messages than you meant.
 - `cicada`, `cicada-axum` — What ran where, and how long: an outcome and `GET /messages/{id}` have `node` and `startedAt`,
   and a running turn has `startedAt`. `cicada get turns` shows it. A failure of the claim limit names no node, as none
   ran it.
@@ -141,6 +152,12 @@ moves: a correction is a new version.
   `dismissed_at`, `node` and `started_at`, and `RunningTurn`, `RunningTurnView` and `MessageStatus::Running` have
   `started_at`. If you build one yourself, or match `Running` without `..`, add them
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- **BREAKING** `cicada`, `cicada-client` — `bulk_retry` has a type of its own for what it takes. With `ActorClient` write
+  `BulkFailuresRequest::ids(…)` or `::prefix(…)` in place of `BulkRequest::ids(…)` or `::filter(…)`; with `ActorSystem`
+  write `FailureSelection::Ids(…)` or `::Matching(OutcomesQuery::new().prefix(…))` in place of `BulkSelection`.
+  `bulk_cancel` is as before ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada-actors` — A redrive of the dead letters marks the failed message as retried. It leaves the open failures, and a
+  bulk retry no longer sends it a second time.
 - `cicada-app` — `cicada get turns` has the column `STARTED`, before `LEASE`.
 
 - **BREAKING** `cicada-server` — A token with a comma or a colon in it no longer works: these characters now separate

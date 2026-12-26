@@ -267,6 +267,13 @@ test("a worker written with the package runs a counter; a completion whose answe
   const retry = { maxAttempts: 3, backoff: { kind: "fixed", delay: "1s" } } as const;
   const full = await cicada.sendAndWait(actor, "Add", { amount: Number.MAX_SAFE_INTEGER }, { retry, timeoutMs: 10_000 });
   assert.deepEqual([full?.status, full?.error], ["failed", "the counter is full"]);
+  const which = { actor, errorContains: "is full" };
+  const open = () => Array.fromAsync(cicada.outcomes({ ...which, status: "failed", handled: false }));
+  assert.equal((await cicada.bulkRetry({ ...which, until: new Date(0) })).affected, 0);
+  assert.equal((await open()).length, 1);
+  assert.deepEqual(await cicada.bulkDismiss(which), { affected: 1, more: false });
+  assert.deepEqual(await open(), []);
+  assert.equal((await cicada.bulkRetry(which)).affected, 0, "a filter leaves out what was dismissed");
   assert.deepEqual(await cicada.state(actor), { count: 25 });
 
   stop.abort();

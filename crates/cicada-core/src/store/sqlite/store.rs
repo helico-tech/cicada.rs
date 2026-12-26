@@ -20,8 +20,8 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn,
     NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
-    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError,
-    StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StateChange,
+    StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -1634,6 +1634,7 @@ impl SqliteStore {
             state,
             mut creates,
             sends,
+            retried,
             cancels,
             watches,
             controls,
@@ -1807,6 +1808,10 @@ impl SqliteStore {
         let mut sent = Vec::with_capacity(sends.len());
         for send in sends {
             sent.push(self.insert(c, send, now, false).await?);
+        }
+        for (original, copy) in &retried {
+            let mark = sqlx::query("UPDATE outcomes SET retried_by = ? WHERE message_id = ? AND status = 'failed'");
+            execute(c, mark.bind(copy.as_str()).bind(original.as_str())).await?;
         }
         // 8. state, 9. release, 10. the notifications of the event
         let stop = matches!(state, StateChange::Stop);
@@ -2154,17 +2159,23 @@ impl Backend for SqliteStore {
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>> {
+        let unmarked = match unless {
+            RetryUnless::Never => None,
+            RetryUnless::Retried => Some("SELECT 1 FROM outcomes WHERE message_id = ? AND retried_by IS NULL"),
+            RetryUnless::Handled => {
+                Some("SELECT 1 FROM outcomes WHERE message_id = ? AND retried_by IS NULL AND dismissed_at IS NULL")
+            }
+        };
         let mut tx = self.write().await?;
         let now = tx.now;
         let result = async {
             let (c, changes) = tx.parts();
-            if once {
-                let unmarked = sqlx::query("SELECT 1 FROM outcomes WHERE message_id = ? AND retried_by IS NULL");
-                if fetch_optional(c, unmarked.bind(original.as_str())).await?.is_none() {
-                    return Ok(None);
-                }
+            if let Some(unmarked) = unmarked
+                && fetch_optional(c, sqlx::query(unmarked).bind(original.as_str())).await?.is_none()
+            {
+                return Ok(None);
             }
             let result = self.enqueue_in(c, changes, copy, now).await?;
             if let EnqueueResult::Enqueued(copy) = &result {
@@ -2174,6 +2185,19 @@ impl Backend for SqliteStore {
             Ok(Some(result))
         }
         .await;
+        tx.end(result).await
+    }
+
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64> {
+        let ids = json_list(ids.iter().map(MessageId::as_str));
+        let mut tx = self.write().await?;
+        let (cutoff, now) = (self.cutoff(tx.now), micros(tx.now));
+        let dismiss = sqlx::query(
+            "UPDATE outcomes SET dismissed_at = ?2
+             WHERE message_id IN (SELECT value FROM json_each(?1)) AND status = 'failed' AND dismissed_at IS NULL
+               AND (CASE WHEN visible_until IS NULL THEN finished_at > ?3 ELSE visible_until > ?2 END)",
+        );
+        let result = execute(tx.conn(), dismiss.bind(ids).bind(now).bind(cutoff)).await;
         tx.end(result).await
     }
 
@@ -2339,15 +2363,6 @@ impl Backend for SqliteStore {
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         self.outcome_page(query).await
-    }
-
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(&support::open_failures(prefix, cursor, limit)).await
     }
 
     async fn caused_by(

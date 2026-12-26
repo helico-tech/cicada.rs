@@ -24,11 +24,11 @@ use cicada::api::leases::{
     RenewTurnRequest, RenewTurnResponse,
 };
 use cicada::api::{
-    ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
-    MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, ProjectionListView,
-    ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest, RemoveProjectionResponse,
-    RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest,
-    WatchView, WorkerListView, problem_types,
+    ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView,
+    MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem,
+    ProjectionListView, ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest,
+    RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView,
+    TypeView, WatchRequest, WatchView, WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
@@ -852,10 +852,37 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                     op,
                     &[Operator],
                     "bulkRetryMessages",
-                    "Retries messages by ids or by filter, at most 1000 per call.",
+                    "Retries messages by ids or by filter, at most 1000 per call. A filter takes only failures that \
+                     were neither retried nor dismissed.",
                 )
-                .input::<Json<BulkRequest>>()
+                .description(
+                    "The filter fields mean what they mean on `GET /outcomes`, so a listing with \
+                     `status=failed&handled=false` shows what goes. Give `until` the time of that listing to leave out \
+                     failures that came after it. Ids also take cancelled, retried and dismissed messages. Not one \
+                     transaction: a call that fails half way keeps what it did, and repeating it with the filter sends \
+                     nothing twice.",
+                )
+                .input::<Json<BulkFailuresRequest>>()
                 .response::<200, Json<BulkResponse>>()
+            }),
+        )
+        .api_route(
+            "/messages/bulk-dismiss",
+            post_with(handlers::bulk_dismiss, |op| {
+                described(
+                    op,
+                    &[Operator],
+                    "bulkDismissMessages",
+                    "Marks failures as handled without a retry, by ids or by filter, at most 1000 per call. A \
+                     dismissed failure leaves the open failures of `GET /outcomes` and a bulk retry by filter.",
+                )
+                .description(
+                    "The outcome stays until its retention removes it, so its id still catches duplicates. Ids that \
+                     are unknown, not failed or dismissed already are skipped and not counted. There is no undo; a \
+                     dismissed message can still be retried by id.",
+                )
+                .input::<Json<BulkFailuresRequest>>()
+                .response_with::<200, Json<BulkResponse>, _>(|r| r.description("How many were dismissed."))
             }),
         )
         .api_route(

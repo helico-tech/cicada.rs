@@ -13,7 +13,7 @@ use crate::change::{ActorChange, ActorChanges};
 use crate::store::projection::ReplaceResult;
 use crate::store::{
     ActorCreate, Backend, CommitRequest, CommitResult, Control, ControlEffect, CreateResult, Delivery, EnqueueResult,
-    MessageId, OutcomeStatus, OutgoingMessage, StateChange, TurnOutcome, TypeDef,
+    MessageId, OutcomeStatus, OutgoingMessage, RetryUnless, StateChange, TurnOutcome, TypeDef,
 };
 use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
@@ -269,7 +269,7 @@ pub async fn create_on_send_a_retry_creates_the_absent_instance<B: FixtureFactor
     store_test(backend, async |t| {
         let store = t.store();
         let a = absent_counter(t).await;
-        for once in [true, false] {
+        for unless in [RetryUnless::Handled, RetryUnless::Retried, RetryUnless::Never] {
             let original = t.send(&a).await;
             let claim = single(t.claim_with(&[&COUNTER], &NODE_A, LONG_LEASE, 10).await);
             t.commit_ok(ending(&claim, TurnOutcome::Failed("boom".into()))).await;
@@ -277,15 +277,19 @@ pub async fn create_on_send_a_retry_creates_the_absent_instance<B: FixtureFactor
             let answers = t
                 .concurrently(4, |_, peer| {
                     let (id, copy) = (original.id.clone(), message(&a));
-                    async move { peer.enqueue_retry(&id, copy, once).await.unwrap() }
+                    async move { peer.enqueue_retry(&id, copy, unless).await.unwrap() }
                 })
                 .await;
             let copies = answers.iter().filter(|r| matches!(r, Some(EnqueueResult::Enqueued(_)))).count();
-            assert_eq!(copies, if once { 1 } else { 4 }, "{answers:?}");
+            assert_eq!(copies, if unless == RetryUnless::Never { 4 } else { 1 }, "{answers:?}");
             assert_eq!(t.pending(&a).await.len(), copies);
 
             store.delete(&a, &MessageId::random()).await.unwrap();
-            assert_eq!(store.enqueue_retry(&original.id, message(&a), true).await.unwrap(), None, "marked");
+            assert_eq!(
+                store.enqueue_retry(&original.id, message(&a), RetryUnless::Handled).await.unwrap(),
+                None,
+                "marked"
+            );
             assert_eq!(store.get(&a).await.unwrap(), None, "a retry that sends nothing creates nothing");
         }
     })

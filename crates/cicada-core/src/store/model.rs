@@ -863,6 +863,17 @@ impl OutcomeRecord {
     }
 }
 
+/// Which marks of a failed message keep [`Backend::enqueue_retry`](super::Backend::enqueue_retry) from sending a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryUnless {
+    /// None: each retry by id sends another copy.
+    Never,
+    /// A retry sent a copy already: a retry that names the actor, such as that of a flow run.
+    Retried,
+    /// A retry sent a copy already, or an operator dismissed the failure: a retry by filter.
+    Handled,
+}
+
 /// Where a message is in its life cycle.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MessageStatus {
@@ -1189,6 +1200,9 @@ pub struct CommitRequest {
     pub creates: Vec<ActorCreate>,
     /// Messages to enqueue, in order.
     pub sends: Vec<OutgoingMessage>,
+    /// The failed messages that some of the sends send again, each with the id of its copy: the commit marks their
+    /// outcomes as retried, as [`super::Backend::enqueue_retry`] does. One without a kept failure is skipped.
+    pub retried: BTreeMap<MessageId, MessageId>,
     /// Pending messages of this instance to cancel.
     pub cancels: Vec<MessageId>,
     /// The watches the turn set and removed, with the committing instance as watcher, in the order of its calls;
@@ -1212,6 +1226,7 @@ impl CommitRequest {
             state: StateChange::Unchanged,
             creates: Vec::new(),
             sends: Vec::new(),
+            retried: BTreeMap::new(),
             cancels: Vec::new(),
             watches: Vec::new(),
             controls: Vec::new(),

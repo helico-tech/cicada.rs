@@ -9,8 +9,8 @@ use serde_json::Value;
 use serde_json::{Map, json};
 
 use super::model::{
-    ActorCreate, Control, ControlEffect, Delivery, Message, MessageId, NodeId, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, TypeDef,
+    ActorCreate, Control, ControlEffect, Delivery, Message, MessageId, NodeId, OutcomeStatus, OutgoingMessage, Page,
+    PageCursor, TypeDef,
 };
 use super::results::RegisterResult;
 use super::{StoreError, StoreResult};
@@ -665,12 +665,6 @@ pub fn decode_overdue_cursor(cursor: &PageCursor) -> StoreResult<(i64, String)> 
     let (at, address) = cursor.0.split_once(':').ok_or_else(invalid)?;
     let address = ActorAddress::parse(address).map_err(|_| invalid())?;
     Ok((at.parse().map_err(|_| invalid())?, address.to_string()))
-}
-
-/// The query of the failed outcomes under `prefix` that nobody retried or dismissed, the oldest first.
-pub(crate) fn open_failures(prefix: &str, cursor: Option<&PageCursor>, limit: usize) -> OutcomesQuery {
-    let query = OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed).handled(false).limit(limit);
-    OutcomesQuery { cursor: cursor.cloned(), ..query }
 }
 
 /// The cursor after an outcome in an outcomes listing: `micros:messageId`.

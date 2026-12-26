@@ -644,6 +644,20 @@ async fn failed_messages_are_listed_and_retried() {
     let bulk = json(&s, &["retry", "messages", "--id", "e2", "--id", "e3"]).await;
     assert_eq!((bulk["affected"].as_u64(), bulk["more"].as_bool()), (Some(2), Some(false)));
 
+    // The copies fail too. A listing shows what the same filter takes; one is dismissed, and only its id sends it.
+    let open = ["--type", "Explode", "--error-contains", "boom", "--address", "account/acme:2"];
+    let listing = [&["get", "outcomes", "--status", "failed", "--handled", "false"][..], &open].concat();
+    common::eventually("the copies to fail", async || json(&s, &listing).await.as_array().unwrap().len() == 3).await;
+    let shown = json(&s, &listing).await;
+    let (first, last) = (shown[0]["id"].as_str().unwrap(), shown[2]["finishedAt"].as_str().unwrap());
+    assert_eq!(cicada(&s, &["dismiss", "message", first]).await, format!("message {first} dismissed\n"));
+    let again = cicada_fails(&s, &["dismiss", "message", first]).await;
+    assert!(again.contains("was dismissed before"), "{again}");
+    let one = cicada(&s, &[&["dismiss", "messages", "--until", last][..], &open].concat()).await;
+    assert_eq!(one, "1 messages dismissed\n");
+    assert_eq!(cicada(&s, &[&["retry", "messages"][..], &open].concat()).await, "1 messages retried\n");
+    assert_eq!(cicada(&s, &["retry", "messages", "--id", first]).await, "1 messages retried\n");
+
     for id in ["d1", "d2"] {
         cicada(
             &s,

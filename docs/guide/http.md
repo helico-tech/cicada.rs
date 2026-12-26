@@ -214,7 +214,7 @@ canonical address, preserving its percent-encoded key.
 | List [messages](#list-pending-messages), [outcomes](#list-outcomes) or turns | `GET /messages`, `GET /outcomes`, `GET /turns` |
 | Inspect message/cause chain | `GET /messages/{id}`, `GET /messages/{id}/caused` |
 | Control a message | `POST /messages/{id}/cancel`, `retry`, `deliver-now` |
-| Bulk cancel/retry | `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` |
+| Cancel, [retry](../operations.md#retry-after-an-incident) or [dismiss](../operations.md#dismiss-a-failure) many messages | `POST /messages/bulk-cancel`, `bulk-retry`, `bulk-dismiss` |
 | [Ask a node what it is](#ask-a-node-what-it-is) | `GET /node` |
 | Inspect nodes/counts | `GET /nodes`, `GET /nodes/{node}`, `GET /stats` |
 | Inspect workers | `GET /workers` |
@@ -285,7 +285,7 @@ curl http://localhost:8080/node -H "authorization: Bearer $TOKEN"
   "appVersion": "shop 1.4",
   "label": null,
   "dev": false,
-  "operations": ["bulkCancelMessages", "bulkRetryMessages", "cancelMessage"],
+  "operations": ["bulkCancelMessages", "bulkDismissMessages", "bulkRetryMessages"],
   "projections": ["cicada.flow-runs"],
   "maxRequestBodyBytes": 1048576,
   "settings": {
@@ -600,8 +600,8 @@ curl 'http://localhost:8080/outcomes?address=counter/a&order=desc&limit=10'
   `counter/ab`. With `address` and `prefix` together the answer is a `400`.
 - **`status`** is `done`, `failed`, `cancelled` or `purged`.
 - **`since`** and **`until`** are instants. `until` itself is not included.
-- **`handled=false`** leaves out what was retried; `handled=true` gives only that. The failures that still need work are
-  `status=failed&handled=false`.
+- **`handled=false`** leaves out what was retried or dismissed; `handled=true` gives only that. The failures that still
+  need work are `status=failed&handled=false`.
 - **`correlationId`** is the id of one request, compared exactly. It finds everything that ran for it.
 - **`messageType`** is the type of the message.
 - **`errorContains`** is a text in the error. Upper and lower case count, and no character is special.
@@ -620,8 +620,28 @@ messages. So it can hold fewer items than `limit`, or none, while there are more
 Each outcome tells what happened to it: `node` and `startedAt`, the turn that ended it, so it took `finishedAt` minus
 `startedAt`. A message that no turn ended has neither: a cancelled or purged one, and one that failed at the
 [claim limit](core.md#claim-limit), as the node that found the limit did not run it. `retriedBy` is the id of the latest
-copy that a retry sent. `GET /messages/{id}` shows the same. The field `dismissedAt` is for a failure that is set aside
-without a retry; no call does that yet, so it is `null`.
+copy that a retry sent, and `dismissedAt` the time at which somebody
+[dismissed](../operations.md#dismiss-a-failure) the failure. `GET /messages/{id}` shows the same.
+
+**What you list you can retry or dismiss.** `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss` take `address`,
+`prefix`, `messageType`, `errorContains`, `since` and `until` in their body, with the same meaning, and act on the open
+failures that match, at most 1000 per call. In place of filters they take `ids`. In Rust:
+
+```rust,no_run
+use cicada::api::BulkFailuresRequest;
+use cicada::client::ActorClient;
+
+# async fn example(actors: ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+let gone = BulkFailuresRequest {
+    message_type: Some("SendMail".into()),
+    error_contains: Some("no such mailbox".into()),
+    ..BulkFailuresRequest::prefix("customer/")
+};
+println!("{} dismissed", actors.bulk_dismiss(&gone).await?.affected);
+println!("{} sent again", actors.bulk_retry(&BulkFailuresRequest::prefix("customer/")).await?.affected);
+# Ok(())
+# }
+```
 
 `next` in the answer is the `cursor` of the page after it. Send the same `order` and filters with it: a cursor is only a
 place in the list, so without `order=desc` the next page goes back to newer outcomes.
@@ -734,7 +754,7 @@ can appear twice in a mailbox traversal, so deduplicate by id. Bulk calls affect
 Cancelling a pending message is distinct from cancelling a running turn. Running cancellation takes up to a heartbeat,
 only wins before the handler ends, and produces no effects. A retry of a failed/cancelled message is a **new id**;
 it can repeat external work. To an actor that is gone it does what [a send](core.md#create-an-actor) does. A bulk retry
-with a filter skips a message that was [already retried](../operations.md#retry-after-an-incident). A purge leaves the
+with a filter skips a message that was [already retried](../operations.md#retry-after-an-incident) or dismissed. A purge leaves the
 running message; a delete removes the entire actor tree. See [operations](../operations.md#on-call) before using
 destructive controls.
 

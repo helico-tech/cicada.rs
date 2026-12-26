@@ -1197,7 +1197,11 @@ async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_
     assert_eq!(kept.len(), 5, "every visible outcome is kept: {kept:?}");
     let marks = "SELECT message_id || '=' || retried_by FROM outcomes WHERE retried_by IS NOT NULL ORDER BY 1";
     assert_eq!(Db::texts(&db.file, marks).await, ["hidden=hidden-copy", "waiting=waiting-copy"]);
-    let left = store.unretried_failures("notes/", None, 10).await.unwrap().items;
+    let left = store
+        .outcomes(&OutcomesQuery::new().prefix("notes/").status(OutcomeStatus::Failed).handled(false))
+        .await
+        .unwrap()
+        .items;
     let mut left: Vec<_> = left.iter().map(|o| o.message_id.as_str()).collect();
     left.sort();
     assert_eq!(left, ["open", "sent"]);

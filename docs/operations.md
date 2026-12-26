@@ -194,7 +194,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Process run shows `NeedsReconciliation` | Old host process, restart or another live host sharing the node id | [Check and clean up the outside process](#process-runs-needing-reconciliation), then explicitly replace the run if needed |
 | Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |
 | `claim limit: N lost claims` | Node crashes, pauses, blocked handlers, uncertain commits | Fix cause, then retry selected messages |
-| Failures under a type | `cicada stats --prefix TYPE/` for the count still visible (`-` or `null` when an older server omits it); `cicada get outcomes --status failed --handled false --prefix TYPE/` for each one that is [open](#open-failures) | Fix the cause, then retry or redrive the failed messages; the count drops as outcomes expire |
+| Failures under a type | `cicada stats --prefix TYPE/` for the count still visible (`-` or `null` when an older server omits it); `cicada get outcomes --status failed --handled false --prefix TYPE/` for each one that is [open](#open-failures) | Fix the cause, then retry or redrive the failed messages, and [dismiss](#dismiss-a-failure) the others; the count drops as outcomes expire |
 | Failed send at commit | Target exists, or its type has [`create_on_send`](guide/core.md#create-an-actor); child-parent/control conflicts | Repair the target/configuration before retrying |
 | Timer chain stopped | Cancelled/purged/exhausted timer | Scheduler: Start; debounce/batcher: Flush; flow: Continue to recover, or `FlowMsg::Cancel` to end the run |
 | Heartbeat watch stays alive without an alarm | `armed` timer missing/failed, target type/instance and outcomes | Fix the cause; send `HeartbeatWatchMsg::Rearm` at the original deadline. Retry/redrive copies are ignored; Beat claims new activity. See [heartbeat recovery](guide/actors.md#heartbeat-watch) |
@@ -214,8 +214,8 @@ Watch their mailbox too: notifications can queue up. A notification that fails d
 
 ### Open failures
 
-A failure is open until somebody retries it. This lists the open ones, the newest first, with the error, the node that
-ran the message and its start:
+A failure is open until somebody retries or [dismisses](#dismiss-a-failure) it. This lists the open ones, the newest
+first, with the error, the node that ran the message and its start:
 
 ```sh
 cicada get outcomes --status failed --handled false --desc -o wide
@@ -235,14 +235,14 @@ cicada get outcomes --status failed --handled false \
 | `--node ID` | that this node or worker ran: is it always the same machine? Not for `claim limit` failures |
 | `--correlation-id ID` | of one request, also those that ended well when you leave out `--status` |
 | `--since`, `--until` | that ended in this time |
-| `--handled true` | that were retried already; `RETRIED-BY` in `-o wide` is the id of the copy |
+| `--handled true` | that were retried or dismissed; `RETRIED-BY` in `-o wide` is the id of the copy |
 
 **A failure with the error `claim limit: N lost claims` names no node.** Its turns were lost, each on the node that ran
 it, and the node that wrote the failure only counted them. Look in the logs of all your nodes for one that crashed or
 hung at those times.
 
 A retry takes a failure off the list, whatever becomes of the copy. When the copy fails too, the copy is an open failure
-of its own. [Retry after an incident](#retry-after-an-incident) sends them all again.
+of its own. [Retry after an incident](#retry-after-an-incident) sends what this list shows again.
 
 **Some filters have no index**: `--type`, `--error-contains`, `--node`, and `--handled` without `--status failed
 --handled false`. The server then looks at 10,000 messages per request. The command asks on until it has `--limit` items,
@@ -467,6 +467,7 @@ runs without the projection.
 | Cancel running turn | Request cancellation at heartbeat; only wins before the handler ends |
 | Delete | Remove actor and descendants; purge all their pending/running messages |
 | Operator retry | Create a new message/id; may repeat external work |
+| Dismiss | Take a failure off the open ones for good; the message can still be retried by its id |
 
 For a flow, [FlowMsg::Cancel](guide/actors.md#cancelling-a-run) starts cleanup and keeps main progress. Cancelling its pending
 Continue or running turn only stalls it; deleting a run runs no cleanup.
@@ -478,13 +479,30 @@ if the removal cannot finish. Long removals can also block watchers’ renewals.
 
 ### Retry after an incident
 
-`cicada retry messages --prefix TYPE/` (`POST /messages/bulk-retry` with a `prefix` or a `messageType`) sends every
-failed message under the prefix again, at most 1000 per call. Call it until `more` is false.
+List the failures first, and then retry with the same filters. The list shows exactly what goes:
 
-It skips a message that was **already retried**: one for which a copy was accepted, by an earlier bulk retry or by
-`retry message ID`. The store records that on the failed outcome when it accepts the copy, and keeps it as long as the
-outcome. What happens to the copy does not matter: it may be waiting, done, or gone because its retention removed it. So
-you can call it again, or from two places at once, and no message is sent twice.
+```sh
+cicada get outcomes --status failed --handled false \
+  --prefix order/ --until 2026-01-07T09:10:00Z --error-contains "connection refused"
+cicada retry messages \
+  --prefix order/ --until 2026-01-07T09:10:00Z --error-contains "connection refused"
+```
+
+The filters are `--address`, `--prefix`, `--type`, `--error-contains`, `--since` and `--until`; `--prefix ""` is every
+open failure. **Give `--until` the time of your list**, or a message that fails in between goes too. One call sends at
+most 1000 messages: run it again while it says that more remain. Without `--until` that may never end while the cause is
+not fixed, as the copies that fail again match too. Over HTTP it is `POST /messages/bulk-retry`:
+
+```sh
+curl -X POST http://localhost:8080/messages/bulk-retry -H 'Content-Type: application/json' \
+  -d '{"prefix": "order/", "until": "2026-01-07T09:10:00Z", "errorContains": "connection refused"}'
+```
+
+A filter skips a message that was **already retried**: one for which a copy was accepted, by an earlier bulk retry, by
+`retry message ID` or by a redrive of the [dead letters](guide/actors.md#dead-letters). The store records that on the
+failed outcome when it accepts the copy, and keeps it as long as the outcome. What happens to the copy does not matter:
+it may be waiting, done, or gone because its retention removed it. So you can call it again, or from two places at once,
+and no message is sent twice. A filter also skips what was [dismissed](#dismiss-a-failure).
 
 - The copy is the message as it was: the same actor, type, payload, sender, correlation id, headers, retry policy and
   retention. Its id is new, and its `causedBy` is the id of the failed message. An actor that looks at the sender takes
@@ -493,13 +511,35 @@ you can call it again, or from two places at once, and no message is sent twice.
   first and then [retry the parent](guide/actors.md#retry-a-run-whose-child-failed), not the child. If the child was
   retried first, the old `Reply` fails the parent, even when the child ends well. `retry run` on the parent repairs
   that.
-- A message that the dead letters redrove is not marked as retried, so a later bulk retry sends it once more, and a
-  topic then delivers it twice.
+- A redrive marks the failed message only while its outcome is kept, 7 days by default. After that there is nothing left
+  that a bulk retry could send.
 - A copy that fails again is a new failed message. The next call retries the copy, once.
-- A retry by id (`retry message ID`, or `--id`) does not look at the mark. Each call sends another copy.
+- A retry by id (`retry message ID`, or `--id`) does not look at the marks. Each call sends another copy.
 - Cancelled messages are not matched by a filter. Retry them by id.
 - A retry to an actor that is gone is refused, unless its type has [`create_on_send`](guide/core.md#create-an-actor):
   then the retry creates the actor, with its first state.
+
+### Dismiss a failure
+
+Some failures need no retry: the order was cancelled, or you did the work by hand. Dismiss them, and they leave the
+[open failures](#open-failures). A bulk retry with a filter then skips them:
+
+```sh
+cicada dismiss message 0b9c0d1e
+cicada dismiss messages --type SendMail --until 2026-01-07T09:10:00Z --error-contains "no such mailbox"
+```
+
+`dismiss messages` takes the filters of `retry messages`, so `get outcomes --status failed --handled false` with them
+shows what goes. Over HTTP it is `POST /messages/bulk-dismiss`, with the body of a bulk retry; one message is one id in
+`ids`. It answers how many it dismissed: `affected` leaves out what is unknown, did not fail or was dismissed before.
+
+- **Nothing is deleted.** The outcome stays until its retention ends, and `get outcomes --handled true` still shows it.
+  So a client that sends the id again still gets its duplicate, and nothing runs twice.
+- **There is no undo.** A dismissed message can still be sent again by its id: `retry message ID`.
+- The count of failures in `cicada stats` stays: it counts every failure that is kept.
+- A flow run whose failed message you dismissed is still [stuck](guide/actors.md#find-a-stuck-run-and-move-it-on), and
+  `retry run ADDR` still moves it on.
+- A letter in the [dead letters](guide/actors.md#dead-letters) stays: `Discard` forgets it.
 
 ### The claim limit
 

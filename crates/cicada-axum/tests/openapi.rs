@@ -329,7 +329,7 @@ async fn the_read_router_has_no_route_that_changes_anything() {
         assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.text);
     }
     // Not routes of the read router: `/messages/{id}` serves GET and nothing else.
-    for path in ["/messages/bulk-cancel", "/messages/bulk-retry"] {
+    for path in ["/messages/bulk-cancel", "/messages/bulk-retry", "/messages/bulk-dismiss"] {
         assert_eq!(call(&app, Method::POST, path, "{}").await.status, StatusCode::METHOD_NOT_ALLOWED);
     }
     assert!(system.get_actor(&format!("counter/{id}").parse().unwrap()).await.unwrap().is_some());

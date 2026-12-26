@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 use cicada::api::flows::StartFlowRunRequest;
-use cicada::api::{BulkRequest, MessageState, MessageStatusView, PageView, ProjectedRowView, problem_types};
+use cicada::api::{
+    BulkFailuresRequest, BulkRequest, BulkResponse, MessageState, MessageStatusView, PageView, ProjectedRowView,
+    problem_types,
+};
 use cicada::projection::RemoveProjectionResult;
 use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::format_instant;
@@ -19,8 +22,8 @@ mod flow_runs;
 
 use crate::Env;
 use crate::cli::{
-    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Get, Page, Retry, Selection, SendArgs, Signal,
-    WatchArgs,
+    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, Retry, Selection,
+    SendArgs, Signal, WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
 use crate::output::{self, Format, WorkerDetail, list, one, settings_table, structured};
@@ -180,9 +183,7 @@ async fn run_on(
             CancelOutcome::NotFound => bail!("message {id} not found"),
         },
         Command::Cancel(Cancel::Messages(selection)) => {
-            let response = client.bulk_cancel(&bulk(selection)).await?;
-            let more = if response.more { "; more remain, run it again" } else { "" };
-            done(out, format, &format!("{} messages cancelled{more}", response.affected), json!(response))
+            bulk_done(out, format, "cancelled", client.bulk_cancel(&bulk(selection)).await?)
         }
         Command::Cancel(Cancel::Turn { actor }) => {
             if !client.cancel_turn(&actor).await? {
@@ -201,9 +202,16 @@ async fn run_on(
             )
         }
         Command::Retry(Retry::Messages(selection)) => {
-            let response = client.bulk_retry(&bulk(selection)).await?;
-            let more = if response.more { "; more remain, run it again" } else { "" };
-            done(out, format, &format!("{} messages retried{more}", response.affected), json!(response))
+            bulk_done(out, format, "retried", client.bulk_retry(&failures(selection)).await?)
+        }
+        Command::Dismiss(Dismiss::Message { id }) => {
+            if client.bulk_dismiss(&BulkFailuresRequest::ids(vec![id.clone()])).await?.affected == 0 {
+                bail!("message {id} is not dismissed: it is unknown, did not fail, or was dismissed before");
+            }
+            say(out, &format!("message {id} dismissed"))
+        }
+        Command::Dismiss(Dismiss::Messages(selection)) => {
+            bulk_done(out, format, "dismissed", client.bulk_dismiss(&failures(selection)).await?)
         }
         Command::DeliverNow { id } => {
             let message = found(client.deliver_now(&id).await?, || format!("message {id}"))?;
@@ -730,6 +738,25 @@ fn done(out: &mut (dyn Write + Send), format: Format, text: &str, value: serde_j
     match format {
         Format::Table | Format::Wide => say(out, text),
         Format::Json | Format::Yaml => structured(out, format, &value),
+    }
+}
+
+/// The result of a bulk action, whose messages are now `what`.
+fn bulk_done(out: &mut (dyn Write + Send), format: Format, what: &str, response: BulkResponse) -> anyhow::Result<()> {
+    let more = if response.more { "; more remain, run it again" } else { "" };
+    done(out, format, &format!("{} messages {what}{more}", response.affected), json!(response))
+}
+
+fn failures(selection: Failures) -> BulkFailuresRequest {
+    let Failures { ids, address, prefix, message_type, error_contains, since, until } = selection;
+    BulkFailuresRequest {
+        ids: (!ids.is_empty()).then_some(ids),
+        address,
+        prefix,
+        message_type,
+        error_contains,
+        since,
+        until,
     }
 }
 

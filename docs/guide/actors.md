@@ -173,6 +173,9 @@ retention](core.md#configuration): after that the sender is the dead-letters act
 An invalid message/type or unreadable payload records `redriveError`; a missing target rejects the commit and leaves
 the letter unchanged. A redriven failure becomes a new letter.
 
+A redrive also marks the failed message as retried, while its outcome is kept. It then leaves the
+[open failures](../operations.md#open-failures), and a bulk retry does not send it once more.
+
 To clear the list after an incident, send `DiscardAll` from the command line. `before` is a store time, as in the
 `recordedAt` of a letter; a letter recorded at that very time stays:
 
@@ -184,7 +187,7 @@ cicada send cicada.dead-letters/_ --type DiscardAll --payload '{"before": "2026-
 is `undefined` in TypeScript, clears every letter.
 
 It forgets the letters only. The failed messages keep their outcomes, so you can still send those again with a
-[bulk retry](../operations.md#retry-after-an-incident).
+[bulk retry](../operations.md#retry-after-an-incident), or [dismiss them](../operations.md#dismiss-a-failure) too.
 
 Payloads up to 61 levels deep stay in `payload`; deeper accepted payloads use compact JSON in `payloadJson`.
 Exactly one field is present. In Rust, `LetterPayload::value()` decodes it on demand with exact numeric rounding.

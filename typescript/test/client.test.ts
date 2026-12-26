@@ -303,6 +303,28 @@ const calls: {
     reply: json({ affected: 1000, more: true }),
     gives: { affected: 1000, more: true },
   },
+  {
+    name: "bulkRetry by ids",
+    call: c => c.bulkRetry({ ids: ["m1"] }),
+    request: "POST /messages/bulk-retry",
+    body: { ids: ["m1"] },
+    reply: json({ affected: 1, more: false }),
+    gives: { affected: 1, more: false },
+  },
+  {
+    name: "bulkDismiss by the filters of outcomes",
+    call: c =>
+      c.bulkDismiss({ actor: counter, errorContains: "refused", since: new Date(0), until: "2026-01-02T00:00:00Z" }),
+    request: "POST /messages/bulk-dismiss",
+    body: {
+      address: "counter/a",
+      errorContains: "refused",
+      since: "1970-01-01T00:00:00.000Z",
+      until: "2026-01-02T00:00:00Z",
+    },
+    reply: json({ affected: 3, more: false }),
+    gives: { affected: 3, more: false },
+  },
   { name: "removeType", call: c => c.removeType("counter"), request: "DELETE /types/counter", reply: empty(), gives: true },
   { name: "projections.list", call: c => c.projections.list(), request: "GET /projections", reply: json({ items: [projection] }), gives: [projection] },
   {
@@ -490,6 +512,37 @@ test("an empty text in a filter is refused, as it would list everything", () => 
   }
   assert.throws(() => cicada.messages({ messageType: "" }), TypeError);
   assert.throws(() => cicada.messages({ correlationId: "" }), TypeError);
+  assert.equal(seen.length, 0);
+});
+
+test("a bulk call refuses a filter that it would lose, before it sends anything", async () => {
+  const { cicada, seen } = fake(json({ affected: 0, more: false }));
+  const failures: [selection: object, field: string][] = [
+    [{ prefix: "order/", node: "node-3" }, "node"],
+    [{ prefix: "order/", errorContain: "refused" }, "errorContain"],
+    [{ address: "order/7", messageType: "Pay" }, "address"],
+    [{ ids: ["m1"], node: "node-3" }, "node"],
+    [{ prefix: "order/", errorContains: undefined }, "errorContains"],
+    [{ prefix: "order/", until: null }, "until"],
+    [{ prefix: "order/", ids: undefined }, "ids"],
+    [{ messageType: "Pay", actor: undefined }, "actor"],
+    [{ prefix: "order/", messageType: () => "Pay" }, "messageType"],
+  ];
+  // Each selection is a variable, as in a program: `any` stands for one that comes from outside.
+  const refuses = async (method: "bulkRetry" | "bulkDismiss" | "bulkCancel", selection: any, field: string) =>
+    assert.rejects(
+      cicada[method](selection),
+      (e: unknown) => e instanceof TypeError && e.message.includes(`${method}: `) && e.message.includes(`"${field}"`),
+      `${method} ${inspect(selection)}`,
+    );
+  for (const [selection, field] of failures) {
+    await refuses("bulkRetry", selection, field);
+    await refuses("bulkDismiss", selection, field);
+  }
+  await refuses("bulkCancel", { prefix: "order/", messageType: undefined }, "messageType");
+  await refuses("bulkCancel", { prefix: "order/", messageType: null }, "messageType");
+  await refuses("bulkCancel", { prefix: "order/", ids: undefined }, "ids");
+  await refuses("bulkCancel", { prefix: "order/", errorContains: "refused" }, "errorContains");
   assert.equal(seen.length, 0);
 });
 

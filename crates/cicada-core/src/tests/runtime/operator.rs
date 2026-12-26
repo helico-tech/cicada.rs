@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::common::*;
-use crate::runtime::{BulkSelection, NodeConfig, NodeHealth, RetryResult};
+use crate::runtime::{BulkSelection, FailureSelection, NodeConfig, NodeHealth, RetryResult};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, DeliverNowResult, MessageStatus, OutcomeStatus, Store, StoreResult,
+    Backend, CommitRequest, CommitResult, DeliverNowResult, MessageStatus, OutcomeStatus, OutcomesQuery, Store,
+    StoreResult,
 };
 use crate::{ActorSystem, SendOptions};
 use async_trait::async_trait;
@@ -408,7 +409,7 @@ async fn bulk_retry_by_filter_skips_already_retried_messages() {
     system.run_due_turns(1).await.unwrap();
     system.run_due_turns(1).await.unwrap();
     system.run_due_turns(1).await.unwrap();
-    let everything = || BulkSelection::Filter { prefix: "counter/".to_owned(), message_type: None };
+    let everything = || FailureSelection::Matching(OutcomesQuery::new().prefix("counter/"));
 
     let first = system.bulk_retry(everything()).await.unwrap();
     assert_eq!((first.affected, first.more), (3, false));
@@ -420,10 +421,8 @@ async fn bulk_retry_by_filter_skips_already_retried_messages() {
     assert_eq!(memory.pending(&a().address(), None, 10).await.unwrap().items.len(), 3);
 
     // A failed message of another type is not matched; a filter of its type retries it.
-    let result = system
-        .bulk_retry(BulkSelection::Filter { prefix: "".to_owned(), message_type: Some("Nope".to_owned()) })
-        .await
-        .unwrap();
+    let result =
+        system.bulk_retry(FailureSelection::Matching(OutcomesQuery::new().message_type("Nope"))).await.unwrap();
     assert_eq!((result.affected, result.more), (0, false));
 }
 
@@ -466,7 +465,7 @@ async fn bulk_retry_by_filter_caps_at_a_thousand_and_does_not_repeat_on_the_next
         system.send(&a(), CounterMsg::Boom { reason: "no".into() }).await.unwrap();
     }
     while system.run_due_turns(1).await.unwrap() > 0 {}
-    let all = || BulkSelection::Filter { prefix: "counter/".to_owned(), message_type: Some("Boom".to_owned()) };
+    let all = || FailureSelection::Matching(OutcomesQuery::new().prefix("counter/").message_type("Boom"));
     let first = system.bulk_retry(all()).await.unwrap();
     assert_eq!((first.affected, first.more), (1000, true));
     let second = system.bulk_retry(all()).await.unwrap();

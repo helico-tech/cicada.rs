@@ -330,8 +330,10 @@ pub struct TurnSendView via TurnSendViewWire = "TurnSendView" {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "policy")]
     pub retention: Option<Retention>,
     /// Optional id of the failed message that this one sends again. When that message ended `failed` and has this
-    /// target, type and payload, the new one gets its sender, or none when it had none. Otherwise, also when it is no
-    /// longer kept, the sender is the leased actor. Left out when none.
+    /// target, type and payload, the new one gets its sender, or none when it had none, and the failed message is marked
+    /// as retried: its `retriedBy` becomes the id of the new one, so it is no open failure any more and a bulk retry by
+    /// filter skips it. Otherwise, also when it is no longer kept, the sender is the leased actor and nothing is marked.
+    /// Left out when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<MessageId>,
 }

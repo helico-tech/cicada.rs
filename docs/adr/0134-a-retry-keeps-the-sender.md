@@ -62,4 +62,5 @@ themselves in the same way, such as a topic's `Deliver`.
 - The sender from the letter: it is in the state of an actor, which a client may write when it creates the actor.
 - A redrive that marks the outcome of the failed message with `retriedBy`: it needs a change of the commit in every
   store. The failure stays among the open failures, as before.
+  [ADR 0135](0135-dismiss-failures-and-retry-by-the-list.md) adds it.
 - `retryOf` for hosts: an own actor that sends failed messages again has not been asked for.

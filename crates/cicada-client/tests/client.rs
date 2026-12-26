@@ -14,7 +14,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use cicada::address::TypeName;
-use cicada::api::{BulkRequest, MessageState, problem_types as pt};
+use cicada::api::{BulkFailuresRequest, BulkRequest, MessageState, problem_types as pt};
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::store::{Delivery, MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
@@ -1443,7 +1443,21 @@ async fn nodes_turns_mailbox_actions_retry_and_bulk() {
     let delayed = actors.send_with(&acme(), AccountMsg::Deposit { amount: 3 }, hour()).await.unwrap();
     let result = actors.bulk_cancel(&BulkRequest::ids(vec![delayed.id.clone(), held.id.clone()])).await.unwrap();
     assert_eq!((result.affected, result.more), (1, false));
-    assert_eq!(actors.bulk_retry(&BulkRequest::ids(vec![delayed.id.clone()])).await.unwrap().affected, 1);
+    assert_eq!(actors.bulk_retry(&BulkFailuresRequest::ids(vec![delayed.id.clone()])).await.unwrap().affected, 1);
+
+    // The filter of a listing, in a bulk retry and a dismissal.
+    let mut booms = Vec::new();
+    for _ in 0..2 {
+        booms.push(actors.send_and_wait(&acme(), AccountMsg::Explode, LONG).await.unwrap().id);
+    }
+    let filter = || BulkFailuresRequest { error_contains: Some("boom".into()), ..BulkFailuresRequest::prefix("") };
+    let until = actors.status(&booms[1]).await.unwrap().unwrap().finished_at;
+    let first = BulkFailuresRequest { until, ..filter() };
+    assert_eq!(actors.bulk_dismiss(&first).await.unwrap().affected, 1);
+    assert!(actors.status(&booms[0]).await.unwrap().unwrap().dismissed_at.is_some());
+    assert_eq!(actors.bulk_retry(&filter()).await.unwrap().affected, 1);
+    assert!(actors.status(&booms[1]).await.unwrap().unwrap().retried_by.is_some());
+    assert_problem(actors.bulk_dismiss(&BulkFailuresRequest::default()).await, 400, pt::BAD_REQUEST);
 
     assert_problem(
         actors.bulk_cancel(&BulkRequest { ids: Some(vec![]), prefix: Some("a".into()), message_type: None }).await,
@@ -1488,6 +1502,7 @@ fn the_client_only_calls_documented_routes() {
         ("post", "/messages/{id}/deliver-now"),
         ("post", "/messages/bulk-cancel"),
         ("post", "/messages/bulk-retry"),
+        ("post", "/messages/bulk-dismiss"),
         ("get", "/node"),
         ("get", "/nodes"),
         ("get", "/nodes/{node}"),

@@ -17,9 +17,9 @@ pub use actor_api::{ActorApi, ActorApiError, ActorCalls, SendReceipt};
 pub use completion::{CompleteTurnResult, StateReport, TurnCompletion, TurnEffects, TurnFailure, TurnReport, TurnSend};
 pub use resolver::RegisteredType;
 pub use results::{
-    ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
-    NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult,
-    WorkerInfo,
+    ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, FailureSelection, LeaseTurnsResult, MailboxEntry,
+    NodeHealth, NodeInfo, NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult,
+    TurnLease, WatchResult, WorkerInfo,
 };
 pub use source::{SourceError, SourceTypes, TurnSource};
 #[cfg(feature = "testing")]

@@ -25,7 +25,8 @@ use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf,
     NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
+    RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StoreResult, StoreStats, TypeDef,
+    WorkerRecord,
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
@@ -280,9 +281,13 @@ impl Backend for Store {
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>> {
-        self.backend.enqueue_retry(original, copy, once).await
+        self.backend.enqueue_retry(original, copy, unless).await
+    }
+
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64> {
+        self.backend.dismiss(ids).await
     }
 
     async fn claim_due(
@@ -347,15 +352,6 @@ impl Backend for Store {
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         self.backend.outcomes(query).await
-    }
-
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.backend.unretried_failures(prefix, cursor, limit).await
     }
 
     async fn caused_by(

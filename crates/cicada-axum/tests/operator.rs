@@ -351,10 +351,27 @@ async fn bulk_bodies_need_exactly_ids_or_a_filter() {
     {
         assert_problem(&post(&app, "/messages/bulk-cancel", bad).await, 400, pt::BAD_REQUEST);
         assert_problem(&post(&app, "/messages/bulk-retry", bad).await, 400, pt::BAD_REQUEST);
+        assert_problem(&post(&app, "/messages/bulk-dismiss", bad).await, 400, pt::BAD_REQUEST);
+    }
+    // What `GET /outcomes` refuses, these refuse: no filter is left out.
+    for bad in [
+        r#"{"address": "counter/a", "prefix": "counter/"}"#,
+        r#"{"address": "no-address"}"#,
+        r#"{"messageType": ""}"#,
+        r#"{"errorContains": ""}"#,
+        r#"{"since": "yesterday"}"#,
+        r#"{"ids": ["x"], "address": "counter/a"}"#,
+        r#"{"ids": ["x"], "errorContains": "e"}"#,
+        r#"{"ids": ["x"], "since": "2026-01-01T00:00:00Z"}"#,
+        r#"{"ids": ["x"], "until": "2026-01-01T00:00:00Z"}"#,
+    ] {
+        assert_problem(&post(&app, "/messages/bulk-retry", bad).await, 400, pt::BAD_REQUEST);
+        assert_problem(&post(&app, "/messages/bulk-dismiss", bad).await, 400, pt::BAD_REQUEST);
     }
     let ids: Vec<String> = (0..1001).map(|i| format!("m{i}")).collect();
-    let too_many = post(&app, "/messages/bulk-cancel", &json!({"ids": ids}).to_string()).await;
-    assert_problem(&too_many, 400, pt::BAD_REQUEST);
+    for path in ["/messages/bulk-cancel", "/messages/bulk-retry", "/messages/bulk-dismiss"] {
+        assert_problem(&post(&app, path, &json!({"ids": ids}).to_string()).await, 400, pt::BAD_REQUEST);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -369,6 +386,45 @@ async fn bulk_retry_skips_ineligible_messages_without_counting_them() {
     assert_eq!(reply.json(), json!({"affected": 1, "more": false}));
     let by_filter = post(&app, "/messages/bulk-retry", r#"{"prefix": "counter/"}"#).await;
     assert_eq!(by_filter.json(), json!({"affected": 0, "more": false}), "already retried");
+}
+
+/// The filters of `GET /outcomes` in the body, one by one: the list with them is the dry run. A dismissal takes the
+/// failure from the open ones, and only its id sends it again.
+#[tokio::test(start_paused = true)]
+async fn bulk_retry_and_dismiss_take_the_filters_of_the_list_and_what_it_shows() {
+    let (_, app) = system_and_app().await;
+    let mut ids = Vec::new();
+    for (actor, reason) in [("a", "card refused"), ("ab", "card refused"), ("ab", "timeout"), ("b", "timeout")] {
+        put(&app, &format!("/actors/counter/{actor}"), r#"{"state": {}}"#).await;
+        let fail = json!({"type": "Fail", "payload": {"reason": reason}}).to_string();
+        let id = send_id(&app, &format!("/actors/counter/{actor}/messages"), &fail).await;
+        eventually(async || get_json(&app, &format!("/messages/{id}")).await["status"] == "failed").await;
+        ids.push(id);
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    let listed = async |filter: &str| -> Vec<String> {
+        let page = get_json(&app, &format!("/outcomes?status=failed&handled=false{filter}")).await;
+        items(&page).iter().map(|o| o["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let bulk = async |action: &str, body: serde_json::Value| {
+        let reply = post(&app, &format!("/messages/bulk-{action}"), &body.to_string()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+        reply.json()["affected"].as_u64().unwrap()
+    };
+    assert_eq!(listed("&errorContains=timeout&prefix=counter/a").await, [ids[2].as_str()]);
+    assert_eq!(bulk("dismiss", json!({"errorContains": "timeout", "prefix": "counter/a"})).await, 1);
+    let dismissed = get_json(&app, &format!("/messages/{}", ids[2])).await;
+    assert!(dismissed["dismissedAt"].is_string(), "{dismissed}");
+    assert_eq!(listed("").await, [ids[0].as_str(), &ids[1], &ids[3]]);
+
+    let last = get_json(&app, &format!("/messages/{}", ids[3])).await["finishedAt"].as_str().unwrap().to_owned();
+    assert_eq!(listed(&format!("&address=counter/ab&until={last}")).await, [ids[1].as_str()]);
+    assert_eq!(bulk("dismiss", json!({"address": "counter/ab", "until": last, "messageType": "Fail"})).await, 1);
+    assert_eq!(bulk("retry", json!({"address": "counter/ab"})).await, 0, "a filter skips what was dismissed");
+    assert_eq!(bulk("retry", json!({"since": last})).await, 1);
+    assert!(get_json(&app, &format!("/messages/{}", ids[3])).await["retriedBy"].is_string());
+    assert_eq!(bulk("retry", json!({"ids": [ids[1], ids[2]]})).await, 2, "their ids send them again");
+    assert_eq!(bulk("dismiss", json!({"ids": [ids[2], ids[0], "nobody"]})).await, 1, "each once, and none unknown");
 }
 
 /// A value `levels` deep: a chain of arrays around a number, built without recursion.

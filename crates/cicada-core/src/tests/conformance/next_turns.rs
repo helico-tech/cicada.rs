@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::address::ActorAddress;
 use crate::store::{
     Backend, CancelResult, DeleteResult, Delivery, EndedWake, EnqueueResult, MessageId, NextTurn, NextTurnOf,
-    OutcomeStatus, OutgoingMessage, PendingWake, TurnOutcome,
+    OutcomeStatus, OutgoingMessage, PendingWake, RetryUnless, TurnOutcome,
 };
 use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::FixtureFactory;
@@ -106,7 +106,7 @@ pub async fn next_turns_tell_how_the_newest_message_ended<B: FixtureFactory>(bac
         t.send(&a).await;
         t.commit_ok(done(&t.claim_one_long().await)).await;
         assert_eq!(next(&*store, &a).await.unwrap().ended, Some(failed.clone()));
-        let copy = store.enqueue_retry(&first.id, go(&a), true).await.unwrap();
+        let copy = store.enqueue_retry(&first.id, go(&a), RetryUnless::Handled).await.unwrap();
         assert_matches!(copy, Some(EnqueueResult::Enqueued(_)));
         assert_eq!(next(&*store, &a).await.unwrap().ended, None, "the copy waits");
         let last = enqueue_ok(&*store, go(&a)).await;
@@ -127,7 +127,10 @@ pub async fn next_turns_tell_how_the_newest_message_ended<B: FixtureFactory>(bac
         let marked = t.new_actor(&TYPE, json!({})).await;
         let original = enqueue_ok(&*store, go(&marked)).await;
         assert_matches!(store.cancel(&original.id).await.unwrap(), CancelResult::Cancelled(_));
-        store.enqueue_retry(&original.id, OutgoingMessage::new(marked.clone(), "Stop", json!({})), true).await.unwrap();
+        store
+            .enqueue_retry(&original.id, OutgoingMessage::new(marked.clone(), "Stop", json!({})), RetryUnless::Handled)
+            .await
+            .unwrap();
         let only_go = NextTurnOf { wakes: &["Go"], ends: &["Go"], ..of(&marked) };
         let ended = store.next_turns(&[only_go]).await.unwrap()[&marked].ended.clone().unwrap();
         assert!(ended.retried && ended.message == original.id, "{ended:?}");

@@ -26,6 +26,7 @@ Commands:
   signal       Send a flow run a signal
   cancel       Cancel a message, messages, a running turn, or a flow run
   retry        Send failed or cancelled messages again, or run a failed flow run again
+  dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
   deliver-now  Make a pending message due now
   pause        Pause an actor's mailbox: messages queue up, no turn starts
   resume       Resume a paused actor
@@ -2164,7 +2165,7 @@ Usage: cicada retry [OPTIONS] <COMMAND>
 
 Commands:
   message   Send a failed or cancelled message again, as a new message
-  messages  Retry messages by ids or by filter (over failed outcomes), at most 1000 per call
+  messages  Retry messages by ids or by filter, at most 1000 per call
   run       Run a failed flow run again from where it failed, or move a stuck one on; `get runs --stuck` finds those
   help      Print this message or the help of the given subcommand(s)
 
@@ -2238,21 +2239,33 @@ Global options:
 ## `cicada retry messages`
 
 ```text
-Retry messages by ids or by filter (over failed outcomes), at most 1000 per call.
+Retry messages by ids or by filter, at most 1000 per call.
 
-A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
+A filter takes the open failures, those that were neither retried nor dismissed: `get outcomes --status failed --handled false` with the same filter lists them. A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
 
-Usage: cicada retry messages [OPTIONS] <--id <IDS>|--prefix <PREFIX>|--type <MESSAGE_TYPE>>
+Usage: cicada retry messages [OPTIONS] <--id <IDS>|--address <ADDRESS>|--prefix <PREFIX>|--type <TYPE>|--error-contains <TEXT>|--since <SINCE>|--until <UNTIL>>
 
 Options:
       --id <IDS>
           A message id; repeatable, at most 1000
 
-      --prefix <PREFIX>
-          Messages of actors under this address prefix
+      --address <ADDRESS>
+          Only those of this actor, `type/key`. A prefix also takes longer addresses: `order/71` for `order/7`
 
-      --type <MESSAGE_TYPE>
-          Messages of this type, under `--prefix`
+      --prefix <PREFIX>
+          Address prefix
+
+      --type <TYPE>
+          Only messages of this type
+
+      --error-contains <TEXT>
+          Only those with this text in their error, upper and lower case told apart
+
+      --since <SINCE>
+          Only messages that failed at this instant or later (ISO-8601)
+
+      --until <UNTIL>
+          Only messages that failed before this instant (ISO-8601)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2294,6 +2307,140 @@ Arguments:
 Options:
       --wait[=<DURATION>]
           Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada dismiss`
+
+```text
+Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
+
+Usage: cicada dismiss [OPTIONS] <COMMAND>
+
+Commands:
+  message   Dismiss one failed message
+  messages  Dismiss failed messages by ids or by filter, at most 1000 per call
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada dismiss message`
+
+```text
+Dismiss one failed message
+
+Usage: cicada dismiss message [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          The message id
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada dismiss messages`
+
+```text
+Dismiss failed messages by ids or by filter, at most 1000 per call.
+
+A filter takes the open failures: `get outcomes --status failed --handled false` with the same filter lists them. A dismissed message can still be retried by its id.
+
+Usage: cicada dismiss messages [OPTIONS] <--id <IDS>|--address <ADDRESS>|--prefix <PREFIX>|--type <TYPE>|--error-contains <TEXT>|--since <SINCE>|--until <UNTIL>>
+
+Options:
+      --id <IDS>
+          A message id; repeatable, at most 1000
+
+      --address <ADDRESS>
+          Only those of this actor, `type/key`. A prefix also takes longer addresses: `order/71` for `order/7`
+
+      --prefix <PREFIX>
+          Address prefix
+
+      --type <TYPE>
+          Only messages of this type
+
+      --error-contains <TEXT>
+          Only those with this text in their error, upper and lower case told apart
+
+      --since <SINCE>
+          Only messages that failed at this instant or later (ISO-8601)
+
+      --until <UNTIL>
+          Only messages that failed before this instant (ISO-8601)
 
   -h, --help
           Print help (see a summary with '-h')

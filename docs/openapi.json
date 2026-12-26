@@ -3040,7 +3040,7 @@
         "summary": "Cancels messages by ids or by filter, at most 1000 per call.",
         "operationId": "bulkCancelMessages",
         "requestBody": {
-          "description": "Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a\n[`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.",
+          "description": "Body of `POST /messages/bulk-cancel`: either [`Self::ids`] or a filter, a [`Self::prefix`] and/or a\n[`Self::message_type`], not both and not neither.",
           "content": {
             "application/json": {
               "schema": {
@@ -3062,7 +3062,7 @@
             }
           },
           "200": {
-            "description": "Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`.",
+            "description": "Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3103,14 +3103,15 @@
     },
     "/messages/bulk-retry": {
       "post": {
-        "summary": "Retries messages by ids or by filter, at most 1000 per call.",
+        "summary": "Retries messages by ids or by filter, at most 1000 per call. A filter takes only failures that were neither retried nor dismissed.",
+        "description": "The filter fields mean what they mean on `GET /outcomes`, so a listing with `status=failed&handled=false` shows what goes. Give `until` the time of that listing to leave out failures that came after it. Ids also take cancelled, retried and dismissed messages. Not one transaction: a call that fails half way keeps what it did, and repeating it with the filter sends nothing twice.",
         "operationId": "bulkRetryMessages",
         "requestBody": {
-          "description": "Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a\n[`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.",
+          "description": "Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open\nfailures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A\nfilter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that\nis `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BulkRequest"
+                "$ref": "#/components/schemas/BulkFailuresRequest"
               }
             }
           },
@@ -3128,7 +3129,74 @@
             }
           },
           "200": {
-            "description": "Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`.",
+            "description": "Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
+    "/messages/bulk-dismiss": {
+      "post": {
+        "summary": "Marks failures as handled without a retry, by ids or by filter, at most 1000 per call. A dismissed failure leaves the open failures of `GET /outcomes` and a bulk retry by filter.",
+        "description": "The outcome stays until its retention removes it, so its id still catches duplicates. Ids that are unknown, not failed or dismissed already are skipped and not counted. There is no undo; a dismissed message can still be retried by id.",
+        "operationId": "bulkDismissMessages",
+        "requestBody": {
+          "description": "Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open\nfailures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A\nfilter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that\nis `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkFailuresRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "How many were dismissed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6876,7 +6944,7 @@
         ]
       },
       "BulkRequest": {
-        "description": "Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a\n[`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.",
+        "description": "Body of `POST /messages/bulk-cancel`: either [`Self::ids`] or a filter, a [`Self::prefix`] and/or a\n[`Self::message_type`], not both and not neither.",
         "type": "object",
         "properties": {
           "ids": {
@@ -6908,7 +6976,7 @@
         "additionalProperties": false
       },
       "BulkResponse": {
-        "description": "Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`.",
+        "description": "Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`.",
         "type": "object",
         "properties": {
           "affected": {
@@ -6926,6 +6994,69 @@
           "affected",
           "more"
         ]
+      },
+      "BulkFailuresRequest": {
+        "description": "Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open\nfailures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A\nfilter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that\nis `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.",
+        "type": "object",
+        "properties": {
+          "ids": {
+            "description": "The messages to act on, at most 1000.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "address": {
+            "description": "Only failures of the one actor at this address. Not together with `prefix`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "prefix": {
+            "description": "Only failures of actors whose address starts with this; `order/7` also matches `order/71`. Empty for every\nopen failure.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "messageType": {
+            "description": "Only messages of this type.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "errorContains": {
+            "description": "Only messages whose error holds this text, upper and lower case told apart.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "Only messages that finished at or after this instant.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "until": {
+            "description": "Only messages that finished before this instant, which is not included.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
       },
       "LeaseTurnsRequest": {
         "description": "Body of `POST /leases`: lease up to `limit` due turns of `types` for `owner`.",
@@ -7660,7 +7791,7 @@
             ]
           },
           "retryOf": {
-            "description": "Optional id of the failed message that this one sends again. When that message ended `failed` and has this\ntarget, type and payload, the new one gets its sender, or none when it had none. Otherwise, also when it is no\nlonger kept, the sender is the leased actor. Left out when none.",
+            "description": "Optional id of the failed message that this one sends again. When that message ended `failed` and has this\ntarget, type and payload, the new one gets its sender, or none when it had none, and the failed message is marked\nas retried: its `retriedBy` becomes the id of the new one, so it is no open failure any more and a bulk retry by\nfilter skips it. Otherwise, also when it is no longer kept, the sender is the leased actor and nothing is marked.\nLeft out when none.",
             "type": [
               "string",
               "null"

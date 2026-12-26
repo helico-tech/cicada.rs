@@ -20,8 +20,8 @@ use crate::store::{
     ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
     NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -2113,17 +2113,21 @@ impl Backend for PostgresStore {
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>> {
+        let unmarked = match unless {
+            RetryUnless::Never => None,
+            RetryUnless::Retried => Some("SELECT 1 FROM outcomes WHERE message_id = $1 AND retried_by IS NULL"),
+            RetryUnless::Handled => {
+                Some("SELECT 1 FROM outcomes WHERE message_id = $1 AND retried_by IS NULL AND dismissed_at IS NULL")
+            }
+        };
         transaction!(self, Access::Write, |tx| -> Option<EnqueueResult> {
-            if once {
+            if let Some(unmarked) = unmarked {
                 // The copy goes to the actor of the original, so its row lock makes concurrent retries take turns.
                 let locked = lock_target(tx, &copy.to).await?.is_some();
                 let unmarked: Option<i32> =
-                    sqlx::query_scalar("SELECT 1 FROM outcomes WHERE message_id = $1 AND retried_by IS NULL")
-                        .bind(original.as_str())
-                        .fetch_optional(&mut *tx.c)
-                        .await?;
+                    sqlx::query_scalar(unmarked).bind(original.as_str()).fetch_optional(&mut *tx.c).await?;
                 if unmarked.is_none() {
                     return Ok(Done::Rollback(None)); // with the instance this created, if it did
                 }
@@ -2144,6 +2148,35 @@ impl Backend for PostgresStore {
                 Done::Commit(result) => Done::Commit(Some(result)),
                 Done::Rollback(result) => Done::Rollback(Some(result)),
             })
+        })
+    }
+
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64> {
+        let ids: Vec<&str> = ids.iter().map(MessageId::as_str).collect();
+        transaction!(self, Access::Write, |tx| -> u64 {
+            // The rows first, in the order of their ids, so that two dismissals cannot deadlock; then the clock.
+            let failed: Vec<String> = sqlx::query_scalar(
+                "SELECT message_id FROM outcomes
+                 WHERE message_id = ANY ($1) AND status = 'failed' AND dismissed_at IS NULL
+                 ORDER BY message_id FOR UPDATE",
+            )
+            .bind(&ids)
+            .fetch_all(&mut *tx.c)
+            .await?;
+            if failed.is_empty() {
+                return commit(0);
+            }
+            let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
+            let dismissed = sqlx::query(concat!(
+                "UPDATE outcomes SET dismissed_at = $3 WHERE message_id = ANY ($1) AND ",
+                visible!(2, 3)
+            ))
+            .bind(&failed)
+            .bind(cutoff)
+            .bind(now)
+            .execute(&mut *tx.c)
+            .await?;
+            commit(dismissed.rows_affected())
         })
     }
 
@@ -2515,15 +2548,6 @@ impl Backend for PostgresStore {
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         self.outcome_page(query).await
-    }
-
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.outcome_page(&support::open_failures(prefix, cursor, limit)).await
     }
 
     async fn caused_by(
@@ -3428,6 +3452,14 @@ impl Backend for PostgresStore {
                 };
                 tx.notify(types[send.to.as_str()].clone());
                 sent.push(stored);
+            }
+            // The marks in the order of the ids, as `dismiss` takes the rows.
+            for (original, copy) in &r.retried {
+                sqlx::query("UPDATE outcomes SET retried_by = $1 WHERE message_id = $2 AND status = 'failed'")
+                    .bind(copy.as_str())
+                    .bind(original.as_str())
+                    .execute(&mut *tx.c)
+                    .await?;
             }
             // 8. state, 9. release, 10. the notifications of the event
             let removal = Removal::of_commit(&r.address, &r.message_id, &r.controls, stopping);

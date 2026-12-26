@@ -24,12 +24,12 @@ Operations, as `openapi.json` of the design has them (`operationId`): `bulkDismi
 
 ## Done when
 
-- [ ] A test: the list with a filter, then a bulk retry with it, touches exactly those messages.
-- [ ] A test: a dismissed failure is not retried by filter, and is retried by its id.
-- [ ] Tests on every store of the new writes, a dismissal and a retry at the same moment among them.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] A test: the list with a filter, then a bulk retry with it, touches exactly those messages.
+- [x] A test: a dismissed failure is not retried by filter, and is retried by its id.
+- [x] Tests on every store of the new writes, a dismissal and a retry at the same moment among them.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/operations.md` says it, with an example.
+- [x] `docs/operations.md` says it, with an example.
 
 ## Check
 

@@ -213,15 +213,15 @@ create in one commit) removes its projection rows and handled snapshots in the s
 schema-13 node never reads or writes the tables, but it deletes actors without their projection data, so every node
 runs schema 14 before any node declares a projection. Migration 15 adds the nullable column `outcomes.retried_by`, the
 id of the latest copy an operator's retry sent (ADR 0015). The store sets it in the transaction that accepts the copy,
-so it lives as long as the outcome, and a bulk retry with a filter reads only `failed` outcomes without it. The
-migration marks the failed and cancelled outcomes whose copy the store still holds. It is additive, but a retry through
-a running schema-14 node sets no mark. Migration 16 adds the index `outcomes_by_actor` on `(actor_address, finished_at,
-message_id)`, for the listing of one actor's outcomes, from either end. Both stores read the actor at the very address
-apart from the longer addresses that a prefix matches, and in order through this index, so without a status its first
-page reads a page of rows and not all of them. A listing by address reads that actor alone. On PostgreSQL the planner
-chooses the index, and may sort the rows of an actor that has few. SQLite sorts the outcomes of the longer addresses
-when they are at most 10,000; with more it goes by time. With a status the actor's own outcomes count too, and a listing
-of the failed ones always reads the index by status. The migration is additive. Migration 17 replaces the index
+so it lives as long as the outcome. The migration marks the failed and cancelled outcomes whose copy the store still
+holds. It is additive, but a retry through a running schema-14 node sets no mark. Migration 16 adds the index
+`outcomes_by_actor` on `(actor_address, finished_at, message_id)`, for the listing of one actor's outcomes, from
+either end. Both stores read the actor at the very address apart from the longer addresses that a prefix matches, and in
+order through this index, so without a status its first page reads a page of rows and not all of them. A listing by
+address reads that actor alone. On PostgreSQL the planner chooses the index, and may sort the rows of an actor that has
+few. SQLite sorts the outcomes of the longer addresses when they are at most 10,000; with more it goes by time. With a
+status the actor's own outcomes count too, and a listing of the failed ones always reads the index by status. The
+migration is additive. Migration 17 replaces the index
 `outcomes_visible_until` by `outcomes_to_strip`, on the `visible_until` of the outcomes that have one and are not
 stripped yet, so a sweep does not read again what it stripped before. It is additive: the sweep of a running schema-14
 node uses the new index too. Migration 18 adds `actors.life` and `projection_sources.source_life`
@@ -384,6 +384,13 @@ handler that passes such an error on would otherwise look like a handler that fa
 policy and the retention. It gets a new id and names the original in `causedBy`. The core reads all of it from the
 outcome of the original: no request names a sender, and the copy of a message without one has none.
 
+**The marks of a failure** ([ADR 0135](adr/0135-dismiss-failures-and-retry-by-the-list.md)). The transaction that accepts
+a copy writes its id to `retriedBy` of the original. So does the commit of a redrive, when its send repeats a failed
+message. A dismissal writes `dismissedAt` and deletes nothing. A failure without a mark is open. `bulk_retry` and
+`bulk_dismiss` take ids or an `OutcomesQuery` over the open failures, page by page in the order of the list, at most 1000
+per call. A retry with a query checks both marks again in the transaction that sends, under the lock of the target, so
+two of them send one copy. A retry by id looks at no mark. A retry and a dismissal at the same moment can both apply.
+
 ### How the runtime maps to tokio
 
 Each claimed turn is a task. It checks the claim limit first (a message at the limit is committed `failed` and only
@@ -470,7 +477,8 @@ an event id: the serving system derives them, with the policy the local executor
   send gets the actor as sender and the message as cause and keeps the executor's id; each call draws a new event id.
   Only a send that names in `retry_of` the failed message it repeats gets the sender of that message: the serving system
   reads it before the commit, and takes its sender when it ended `failed` with the same target, type and payload
-  (ADR 0134). The local executor does the same.
+  (ADR 0134). The commit then also marks that message as retried, with the id of the new one (ADR 0135). The local
+  executor does the same.
   Reasons get NUL replaced; a reschedule's error is cut to 1,000 characters.
 - **Validation.** A returned create with an out-of-bounds pin is `OpError::Invalid` before the store, leaving the
   lease held; it is not converted to a terminal failure. Otherwise the serving system checks storage limits, not types:
@@ -716,7 +724,8 @@ that message fails again only while the child is still given up (ADR 0134).
 
 `cicada.dead-letters` is told of failures by a watch. It keeps a payload deeper than 61 levels as JSON text in
 `payloadJson` (ADR 0043). A `Redrive` sends the failed message again with its sender, as long as its outcome is kept
-(ADR 0134). `Discard` forgets one letter, `DiscardAll` those recorded before a time or all (ADR 0129).
+(ADR 0134), and marks its outcome as retried (ADR 0135). `Discard` forgets one letter, `DiscardAll` those recorded
+before a time or all (ADR 0129).
 
 #### Topic
 
@@ -1454,6 +1463,8 @@ more than 10,000 rows: `messageType`, `errorContains`, `node`, `handled` other t
 `overdue` with `correlationId`. When it reaches them before it is full, it ends there with a `next` after the last row
 it looked at, so it may be short or empty while `next` is set. The open failures and a correlation id are read through
 their own indexes. An empty text filter is `400`, and so is one that is longer than what the store keeps.
+`POST /messages/bulk-retry` and `POST /messages/bulk-dismiss` take either `ids`, or `address`, `prefix`, `messageType`,
+`errorContains`, `since` and `until` over the open failures. A field they do not know is `400`, so no filter is dropped.
 
 PostgreSQL plans the statements of every listing and count with their values each time
 ([ADR 0131](adr/0131-listings-are-planned-with-their-values.md)). A kept statement gets one plan for all values after

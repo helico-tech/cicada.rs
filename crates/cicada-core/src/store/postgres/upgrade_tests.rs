@@ -792,7 +792,11 @@ async fn a_database_of_schema_version_14_is_opened_and_its_retried_failures_are_
             .await
             .unwrap()
             .items;
-        let left = store.unretried_failures("notes/", None, 10).await.unwrap().items;
+        let left = store
+            .outcomes(&OutcomesQuery::new().prefix("notes/").status(OutcomeStatus::Failed).handled(false))
+            .await
+            .unwrap()
+            .items;
         store.close().await;
         assert_eq!(kept.len(), 5, "every visible outcome is kept: {kept:?}");
         let marks = "SELECT message_id || '=' || retried_by FROM {s}.outcomes WHERE retried_by IS NOT NULL ORDER BY 1";

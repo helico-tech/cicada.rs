@@ -13,11 +13,12 @@ use cicada::api::leases::{
     RenewTurnRequest, RenewTurnResponse,
 };
 use cicada::api::{
-    ActorView, BulkRequest, BulkResponse, CallerView, CreateActorRequest, CreateActorResponse, HealthView,
-    MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView,
-    ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse, RegisterTypeRequest,
-    RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView,
-    TypeView, WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
+    ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CallerView, CreateActorRequest, CreateActorResponse,
+    HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
+    OutcomeView, PageView, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse,
+    RegisterTypeRequest, RemoveProjectionResponse, RequestError, RunningTurnView, SendRequest, SendResponse,
+    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView,
+    problem_types,
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
@@ -25,6 +26,7 @@ use cicada::runtime::{BulkResult, RegisterContractResult, RetryResult, TurnRepor
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
 use cicada::{ActorAddress, ActorSystem, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
 use futures::FutureExt;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::Api;
@@ -526,26 +528,43 @@ pub(crate) async fn deliver_now(State(api): Shared, Path(id): Path<String>, req:
     .await
 }
 
-async fn bulk(
+/// A bulk action: `select` reads what the body `B` asks for, and `act` does it.
+async fn bulk<B: DeserializeOwned, S>(
     api: &Api,
     req: Request,
-    act: impl AsyncFnOnce(cicada::runtime::BulkSelection) -> Result<BulkResult, cicada::OpError>,
+    select: impl FnOnce(&B) -> Result<S, RequestError>,
+    act: impl AsyncFnOnce(S) -> Result<BulkResult, cicada::OpError>,
 ) -> Outcome {
-    let body: BulkRequest = request::body(req, api.config.max_request_body_bytes)
+    let body: B = request::body(req, api.config.max_request_body_bytes)
         .await?
         .ok_or_else(|| ApiProblem::bad_request("A bulk action needs a JSON body with ids or a filter"))?;
-    let selection = body.selection().map_err(|e| ApiProblem::bad_request(e.to_string()))?;
+    let selection = select(&body).map_err(|e| ApiProblem::bad_request(e.to_string()))?;
     Ok(json(StatusCode::OK, &BulkResponse::from(act(selection).await?)))
 }
 
 pub(crate) async fn bulk_cancel(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
-    run(instance, async move { bulk(&api, req, async |s| api.system.bulk_cancel(s).await).await }).await
+    run(
+        instance,
+        async move { bulk(&api, req, BulkRequest::selection, async |s| api.system.bulk_cancel(s).await).await },
+    )
+    .await
 }
 
 pub(crate) async fn bulk_retry(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
-    run(instance, async move { bulk(&api, req, async |s| api.system.bulk_retry(s).await).await }).await
+    run(instance, async move {
+        bulk(&api, req, BulkFailuresRequest::selection, async |s| api.system.bulk_retry(s).await).await
+    })
+    .await
+}
+
+pub(crate) async fn bulk_dismiss(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        bulk(&api, req, BulkFailuresRequest::selection, async |s| api.system.bulk_dismiss(s).await).await
+    })
+    .await
 }
 
 // ---- /watches ----

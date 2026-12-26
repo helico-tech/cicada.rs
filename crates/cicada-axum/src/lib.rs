@@ -24,7 +24,8 @@
 //! | `POST /messages/{id}/retry` | 202 | 404, 409 not retryable |
 //! | `POST /messages/{id}/deliver-now` | 200 | 404, 409 running or finished |
 //! | `POST /messages/bulk-cancel` body `{ids? or prefix?, messageType?}` | 200 `{affected, more}` | 400 |
-//! | `POST /messages/bulk-retry` body `{ids? or prefix?, messageType?}` | 200 `{affected, more}` | 400 |
+//! | `POST /messages/bulk-retry` body `{ids}` or `{address? or prefix?, messageType?, errorContains?, since?, until?}` over the open failures | 200 `{affected, more}` | 400 no selection or two, a filter that is empty or too long |
+//! | `POST /messages/bulk-dismiss` body as of `bulk-retry` | 200 `{affected, more}` | 400 as `bulk-retry` |
 //! | `GET /node` (the node that answers, without a read of the store; ADR 0127) | 200 | |
 //! | `GET /nodes` | 200 | |
 //! | `GET /nodes/{node}` | 200 | 404 |

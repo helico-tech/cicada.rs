@@ -286,6 +286,11 @@ async fn a_worker_sends_a_failed_message_again_with_its_sender_and_cannot_name_a
             (json!("not-kept"), own),
         ]
     );
+    // What it did send again leaves the open failures. A send that is another message, and one that is done, do not.
+    let retried_by = async |id: &MessageId| system.outcome(id).await.unwrap().unwrap().retried_by;
+    assert_eq!(retried_by(&MessageId::new("failed").unwrap()).await, MessageId::new("again").ok());
+    assert_eq!(retried_by(&outside).await, MessageId::new("from-outside").ok());
+    assert_eq!(retried_by(&MessageId::new("done").unwrap()).await, None);
 }
 
 #[tokio::test(start_paused = true)]

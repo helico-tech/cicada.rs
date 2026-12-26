@@ -176,7 +176,8 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `turns.get(actor)`, `turns.cancel(actor)` | The turn on one actor, or `null`; asks its node to stop it, `false` when none runs |
 | `purgeMailbox(actor)` | Gives the waiting messages the outcome `purged`, and tells how many; `null` for an unknown actor |
 | `caused(id)` | The messages that the turn of a message sent, as a listing |
-| `bulkCancel(selection)`, `bulkRetry(selection)` | `{ affected, more }`: the messages of these `ids`, or of a `prefix` and `messageType`; at most 1000 a call. A retry by filter takes failed messages and skips one that was sent again; one by `ids` also takes cancelled messages, and each call sends another copy |
+| `bulkCancel(selection)` | `{ affected, more }`: the waiting messages of these `ids`, or of a `prefix` and `messageType`; at most 1000 a call |
+| `bulkRetry(selection)`, `bulkDismiss(selection)` | `{ affected, more }`: sends failures again, or [marks them as seen](../operations.md#dismiss-a-failure). `selection` has `ids`, or filters of `outcomes`: `actor`, `prefix`, `messageType`, `errorContains`, `since`, `until`. A filter takes only failures that were neither retried nor dismissed; a retry by `ids` sends another copy each time |
 | `removeType(name)` | `false` when absent; a `ConflictError` while actors of the type exist |
 | `projections.list()`, `projections.schema(name)` | The projections that the node declares, and the schema of a row |
 | `projections.remove(name)` | The number of versions removed, `null` when none is stored; a `ConflictError` while the node declares it |
@@ -185,6 +186,11 @@ and no such reason. The calls about one subject sit in a group on the client:
 
 One thing that is not there is a value, as everywhere: `null` for a read, `false` for a change. A bulk call stops at 1000
 messages; call it again while `more` is true.
+
+**A bulk call refuses a filter that is `undefined` or `null`**, and a field that it does not take, such as `node`. In a
+listing `undefined` means "no filter". Here a variable that you forgot to set would select every message under the
+prefix, and a dismissal has no undo. So the call throws a `TypeError` that names the field, and sends nothing. Leave a
+filter out when you do not want it.
 
 ```ts
 const node = await cicada.node();
@@ -199,9 +205,14 @@ for await (const running of cicada.turns.list({ prefix: "counter/" })) {
   console.log(running.actor, "runs on", running.node);
 }
 
-// Send every failed message of the counters again, a thousand at a time.
-let retried = await cicada.bulkRetry({ prefix: "counter/" });
-while (retried.more) retried = await cicada.bulkRetry({ prefix: "counter/" });
+// The list is the dry run: the same filter then takes the same failures, a thousand at a time.
+const refused = { prefix: "counter/", errorContains: "connection refused", until: new Date() };
+for await (const failure of cicada.outcomes({ ...refused, status: "failed", handled: false })) console.log(failure.id);
+let retried = await cicada.bulkRetry(refused);
+while (retried.more) retried = await cicada.bulkRetry(refused);
+
+// Nobody will retry these. They leave the open failures, and nothing is deleted.
+await cicada.bulkDismiss({ prefix: "counter/", errorContains: "account closed" });
 
 for await (const hint of cicada.projections.changes("code-findings")) {
   if (hint.type === "resync") console.log("read all rows again");

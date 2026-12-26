@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use super::common::*;
 use crate::prelude::*;
 use crate::runtime::limits::MAX_DEPTH;
-use crate::runtime::{BulkSelection, RetryResult};
-use crate::store::{Backend, CreateResult, Message, MessageStatus, OutcomeStatus, OutgoingMessage};
+use crate::runtime::{FailureSelection, RetryResult};
+use crate::store::{Backend, CreateResult, Message, MessageStatus, OutcomeStatus, OutcomesQuery, OutgoingMessage};
 use crate::testing::TestActors;
 use crate::{Failed, FailureCause, Stopped, WatchTarget};
 
@@ -219,13 +219,13 @@ async fn a_bulk_retry_skips_a_deep_message_and_retries_the_others() {
     }
 
     let ids = vec![too_deep.id.clone(), at_limit.id.clone(), shallow.id.clone()];
-    let result = test.system().bulk_retry(BulkSelection::Ids(ids)).await.unwrap();
+    let result = test.system().bulk_retry(FailureSelection::Ids(ids)).await.unwrap();
     assert_eq!((result.affected, result.more), (2, false));
     let retried =
         [retries_of(&test, &too_deep).await, retries_of(&test, &at_limit).await, retries_of(&test, &shallow).await];
     assert_eq!(retried, [0, 1, 1]);
 
-    let filter = BulkSelection::Filter { prefix: "deep/".to_owned(), message_type: None };
+    let filter = FailureSelection::Matching(OutcomesQuery::new().prefix("deep/"));
     let result = test.system().bulk_retry(filter).await.unwrap();
     assert_eq!((result.affected, result.more), (0, false), "the two are retried already, the deep one is refused");
     assert_eq!(retries_of(&test, &too_deep).await, 0);

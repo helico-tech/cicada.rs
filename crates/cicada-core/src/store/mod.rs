@@ -29,7 +29,9 @@ pub use model::{
     MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor, RunningTurn,
     StoreStats, TurnOutcome, TypeDef,
 };
-pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange, WorkerRecord};
+pub(crate) use model::{
+    Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, RetryUnless, StateChange, WorkerRecord,
+};
 #[doc(hidden)]
 pub use model::{EndedWake, NextTurn, NextTurnOf, PendingWake};
 #[cfg(feature = "postgres")]
@@ -260,16 +262,21 @@ pub(crate) trait Backend: Send + Sync + 'static {
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult>;
 
     /// Enqueues `copy`, an operator's retry of the finished message `original`, as [`Self::enqueue`] does, and in the
-    /// same transaction marks the outcome of `original` with the id of the copy, which leaves it out of
-    /// [`Self::unretried_failures`]. The mark lives as long as the outcome, whatever becomes of the copy. With `once`
-    /// the answer is `None`, and nothing is written, when that outcome is marked already or gone; without it a marked
+    /// same transaction marks the outcome of `original` with the id of the copy, which leaves it out of the open
+    /// failures. The mark lives as long as the outcome, whatever becomes of the copy. When that outcome has a mark that
+    /// `unless` names, or is gone and `unless` names any, the answer is `None` and nothing is written; else a marked
     /// outcome gets the new mark.
     async fn enqueue_retry(
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>>;
+
+    /// Marks the failed messages among `ids` as dismissed at store now, in one transaction, and returns how many it
+    /// marked. A message that did not fail, has no visible outcome or was dismissed before is skipped; one that was
+    /// retried is not. The outcome stays as it was otherwise, so its id still catches duplicates (S10).
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64>;
 
     /// Claims up to `limit` instances of `types` that have a due head message and no valid lease, for `node`. `types`
     /// maps each type name to the contract hash of the claimer: an instance is claimed only when its type is registered
@@ -358,15 +365,6 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// [`OutcomesQuery::check`] was done.
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>>;
 
-    /// The `failed` outcomes [`Self::outcomes`] lists under `prefix`, without those that [`Self::enqueue_retry`] marked
-    /// or an operator dismissed.
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>>;
-
     /// The messages whose `caused_by` is `id`, one level down: pending (or running) ones and finished ones with a
     /// retained, visible outcome, in ascending message-id order, at most `limit` per page. Paging is a keyset, not a
     /// snapshot. It does not check that `id` itself exists.
@@ -432,7 +430,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// in this order (ADR 0024): the watches of the turn (set and removed in the order of the calls, the committing
     /// instance the watcher), the outcome (or the reschedule), the cancels of this instance's pending messages, the
     /// deletes, the creates (idempotent; a child create gives the new instance the committing instance as its
-    /// parent), the purges, the pauses and resumes, the sends (in order), the state change, the release of the lease,
+    /// parent), the purges, the pauses and resumes, the sends (in order) with the marks of
+    /// [`CommitRequest::retried`], the state change, the release of the lease,
     /// and last the notifications of the event, named after [`CommitRequest::event`]. A stop removes the instance and
     /// every descendant, the children this commit created included, and purges their mailboxes, this commit's sends
     /// to them included. A commit changes no [`Message::lost_claims`]: an outcome keeps the count of its message, and a

@@ -11,8 +11,8 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use cicada::prelude::*;
-use cicada::runtime::{CreateActorResult, SendResult};
-use cicada::store::MessageStatus;
+use cicada::runtime::{CreateActorResult, FailureSelection, SendResult};
+use cicada::store::{MessageStatus, OutcomesQuery};
 use cicada::time::format_instant;
 use cicada_actors::{Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowRuns, FlowState, Step, Target, flow_routes};
 use cicada_test::TestActors;
@@ -248,6 +248,21 @@ async fn a_run_whose_turn_failed_is_stuck_until_it_is_retried() {
     let done = node.run("w1").await;
     assert_eq!((&done["status"], &done["output"], &done["retries"]), (&json!("done"), &json!("abc"), &json!(0)));
     assert_eq!((&done["stuck"], &node.stuck_runs().await[..]), (&json!(null), &["other".to_owned()][..]));
+}
+
+/// A dismissed failure is left out of a bulk retry by filter, and a retry of its run still sends it.
+#[tokio::test(start_paused = true)]
+async fn a_stuck_run_whose_failure_was_dismissed_goes_on_with_a_retry() {
+    let node = Node::new().await;
+    node.start("w1", "abc").await;
+    node.fail_the_next_turn().await;
+    let every = || FailureSelection::Matching(OutcomesQuery::new());
+    assert_eq!(node.test.system().bulk_dismiss(every()).await.unwrap().affected, 1);
+    assert_eq!(node.test.system().bulk_retry(every()).await.unwrap().affected, 0);
+    assert_eq!(node.stuck_runs().await, ["w1"], "nobody moved it on");
+    assert_eq!(node.retry("w1").await.0, StatusCode::ACCEPTED);
+    node.test.run_until_idle().await;
+    assert_eq!(node.run("w1").await["output"], "abc");
 }
 
 /// The deadline of a wait counts too: a signal still moves the run, the deadline does not.

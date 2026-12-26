@@ -9,12 +9,12 @@ use crate::address::ActorAddress;
 use crate::runtime::{ActorSystem, OpError};
 use crate::store::{
     Backend, CancelResult, CommitRequest, CommitResult, Delivery, EnqueueResult, Message, MessageFilter, MessageId,
-    MessageStatus, NodeId, OutcomeStatus, OutcomesQuery, OutgoingMessage, StateChange, Store, StoreError, TurnOutcome,
+    MessageStatus, NodeId, OutcomeStatus, OutcomesQuery, OutgoingMessage, RetryUnless, StateChange, Store, StoreError,
+    TurnOutcome,
 };
 use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
 use crate::tests::conformance::s1_to_s10::{RETENTION_TICKS, tick_retention};
-use crate::time;
 use crate::watch::FailureCause;
 
 /// A message of the type `ty`, with a correlation id unless it is empty.
@@ -107,13 +107,14 @@ pub async fn outcomes_are_listed_by_each_filter_with_pages_in_both_orders<B: Fix
         // The second failure is retried, whose copy is done, and the fourth is dismissed.
         step().await;
         let copy = OutgoingMessage { caused_by: Some(ids[1].clone()), ..message(&b, "Work", "c2") };
-        let sent = store.enqueue_retry(&ids[1], copy, true).await.unwrap();
+        let sent = store.enqueue_retry(&ids[1], copy, RetryUnless::Handled).await.unwrap();
         let Some(EnqueueResult::Enqueued(copy)) = sent else { panic!("expected a copy, got {sent:?}") };
         let claim = t.claim_one_types(&[&OTHER]).await;
         t.commit_ok(done(&claim)).await;
         ids.push(copy.id.clone());
-        let dismissed_at = time::truncate(store.now().await.unwrap());
-        t.fixture.set_dismissed_at(&ids[3], dismissed_at).await;
+        assert_eq!(store.dismiss(&ids[3..4]).await.unwrap(), 1);
+        let dismissed_at = outcome_record(&*store, &ids[3]).await.unwrap().dismissed_at;
+        assert!(dismissed_at.is_some());
 
         let all = OutcomesQuery::new;
         let failed = || all().status(OutcomeStatus::Failed);
@@ -168,7 +169,7 @@ pub async fn outcomes_are_listed_by_each_filter_with_pages_in_both_orders<B: Fix
         let retried = outcome_record(&*store, &ids[1]).await.unwrap();
         assert_eq!((retried.retried_by, retried.dismissed_at), (Some(copy.id), None));
         let listed = store.outcomes(&failed().handled(true)).await.unwrap().items;
-        assert_eq!((listed[1].retried_by.as_ref(), listed[1].dismissed_at), (None, Some(dismissed_at)));
+        assert_eq!((listed[1].retried_by.as_ref(), listed[1].dismissed_at), (None, dismissed_at));
         assert_eq!(store.outcomes(&failed().handled(false).limit(1)).await.unwrap().items[0].dismissed_at, None);
     })
     .await
@@ -187,7 +188,7 @@ pub async fn outcomes_a_page_that_looked_at_its_bound_is_short_and_has_a_next<B:
             ids.push(ended(t, message(&a, ty, "c"), &NODE_A, Some(error)).await);
             t.advance(Duration::from_millis(1)).await;
         }
-        t.fixture.set_dismissed_at(&ids[0], store.now().await.unwrap()).await;
+        assert_eq!(store.dismiss(&ids[..1]).await.unwrap(), 1);
         let found = [ids[0].clone(), ids[4].clone(), ids[5].clone()];
         for filter in [
             OutcomesQuery::new().message_type("Rare"),
@@ -345,10 +346,10 @@ pub async fn outcomes_made_again_under_an_old_id_have_neither_mark<B: FixtureFac
         };
         let old = failed().await;
         let copy = OutgoingMessage { caused_by: Some(old.message_id.clone()), ..message(&a, "Msg", "") };
-        store.enqueue_retry(&old.message_id, copy, true).await.unwrap().expect("a copy");
+        store.enqueue_retry(&old.message_id, copy, RetryUnless::Handled).await.unwrap().expect("a copy");
         let claim = t.claim_one().await;
         t.commit_ok(done(&claim)).await;
-        t.fixture.set_dismissed_at(&old.message_id, old.finished_at).await;
+        assert_eq!(store.dismiss(std::slice::from_ref(&old.message_id)).await.unwrap(), 1);
         t.advance_ticks(RETENTION_TICKS + 1).await;
 
         let new = failed().await;

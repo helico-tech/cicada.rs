@@ -50,6 +50,7 @@ fn commit(claim: usize, epoch_delta: i64) -> Commit {
         state: StateOp::Unchanged,
         creates: vec![],
         sends: vec![],
+        repeats: None,
         cancels: vec![],
         watches: vec![],
         controls: vec![],
@@ -357,6 +358,8 @@ async fn generated_lists_reach_deep_states() {
         ("lists that restart an actor", 40),
         ("claims that count a lost claim", 40),
         ("lists that count a lost claim", 20),
+        ("dismissed failures", 10),
+        ("retried failures", 3),
     ];
     let mut counts = BTreeMap::<&str, usize>::new();
     let mut runner = TestRunner::deterministic();
@@ -395,6 +398,10 @@ async fn generated_lists_reach_deep_states() {
                 }
                 restarted |= restarts(commit).any(|to| before.contains_key(ADDRESSES[to]));
             }
+        }
+        let end = pair.first.final_state(crate::store::Clock::now(&*pair.clock)).await.to_string();
+        for (name, mark) in [("dismissed failures", "\"dismissedAt\":\""), ("retried failures", "\"retriedBy\":\"")] {
+            *counts.entry(name).or_default() += end.matches(mark).count();
         }
         *counts.entry("lists that restart an actor").or_default() += usize::from(restarted);
         *counts.entry("lists that count a lost claim").or_default() += usize::from(lost);

@@ -81,6 +81,9 @@ pub enum Command {
     /// Send failed or cancelled messages again, or run a failed flow run again.
     #[command(subcommand)]
     Retry(Retry),
+    /// Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted.
+    #[command(subcommand)]
+    Dismiss(Dismiss),
     /// Make a pending message due now.
     DeliverNow {
         /// The message id.
@@ -630,6 +633,53 @@ pub struct Selection {
     pub message_type: Option<String>,
 }
 
+/// Which failed messages a bulk action takes: ids, or a filter over the open failures.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = true)]
+pub struct Failures {
+    /// A message id; repeatable, at most 1000.
+    #[arg(
+        long = "id",
+        value_parser = message_id,
+        conflicts_with_all = ["address", "prefix", "message_type", "error_contains", "since", "until"]
+    )]
+    pub ids: Vec<MessageId>,
+    /// Only those of this actor, `type/key`. A prefix also takes longer addresses: `order/71` for `order/7`.
+    #[arg(long, value_parser = address, conflicts_with = "prefix")]
+    pub address: Option<ActorAddress>,
+    /// Address prefix.
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Only messages of this type.
+    #[arg(long = "type", value_name = "TYPE")]
+    pub message_type: Option<String>,
+    /// Only those with this text in their error, upper and lower case told apart.
+    #[arg(long, value_name = "TEXT")]
+    pub error_contains: Option<String>,
+    /// Only messages that failed at this instant or later (ISO-8601).
+    #[arg(long, value_parser = instant)]
+    pub since: Option<Timestamp>,
+    /// Only messages that failed before this instant (ISO-8601).
+    #[arg(long, value_parser = instant)]
+    pub until: Option<Timestamp>,
+}
+
+/// `dismiss` targets.
+#[derive(Debug, Subcommand)]
+pub enum Dismiss {
+    /// Dismiss one failed message.
+    Message {
+        /// The message id.
+        #[arg(value_parser = message_id)]
+        id: MessageId,
+    },
+    /// Dismiss failed messages by ids or by filter, at most 1000 per call.
+    ///
+    /// A filter takes the open failures: `get outcomes --status failed --handled false` with the same filter lists
+    /// them. A dismissed message can still be retried by its id.
+    Messages(Failures),
+}
+
 /// `cancel` targets.
 #[derive(Debug, Subcommand)]
 pub enum Cancel {
@@ -666,10 +716,12 @@ pub enum Retry {
         #[arg(value_parser = message_id)]
         id: MessageId,
     },
-    /// Retry messages by ids or by filter (over failed outcomes), at most 1000 per call.
+    /// Retry messages by ids or by filter, at most 1000 per call.
     ///
-    /// A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
-    Messages(Selection),
+    /// A filter takes the open failures, those that were neither retried nor dismissed: `get outcomes --status failed
+    /// --handled false` with the same filter lists them. A target that no longer exists skips its message, or is
+    /// created first when its type has `create_on_send`.
+    Messages(Failures),
     /// Run a failed flow run again from where it failed, or move a stuck one on; `get runs --stuck` finds those.
     Run {
         /// The run, `type/key`.
@@ -935,10 +987,33 @@ mod tests {
     }
 
     #[test]
-    fn a_bulk_filter_by_type_needs_a_prefix() {
-        for verb in ["cancel", "retry"] {
-            assert!(Cli::try_parse_from(["cicada", verb, "messages", "--type", "T"]).is_err(), "{verb}");
-            assert!(Cli::try_parse_from(["cicada", verb, "messages", "--prefix", "x/"]).is_ok(), "{verb}");
+    fn a_bulk_cancel_by_type_needs_a_prefix() {
+        assert!(Cli::try_parse_from(["cicada", "cancel", "messages", "--type", "T"]).is_err());
+        assert!(Cli::try_parse_from(["cicada", "cancel", "messages", "--prefix", "x/"]).is_ok());
+    }
+
+    /// Each filter of `get outcomes` that these take does alone, as there: the listing is the dry run.
+    #[test]
+    fn a_bulk_retry_or_dismissal_takes_ids_or_any_filter_not_both() {
+        let filters = [
+            ["--address", "x/a"],
+            ["--prefix", "x/"],
+            ["--type", "T"],
+            ["--error-contains", "refused"],
+            ["--since", "2026-01-01T00:00:00Z"],
+            ["--until", "2026-01-01T00:00:00Z"],
+        ];
+        for verb in ["retry", "dismiss"] {
+            let parsed = |args: &[&str]| Cli::try_parse_from([&["cicada", verb, "messages"], args].concat()).is_ok();
+            assert!(!parsed(&[]), "{verb}");
+            assert!(parsed(&["--id", "a", "--id", "b"]), "{verb}");
+            for filter in filters {
+                assert!(parsed(&filter), "{verb} {filter:?}");
+                assert!(!parsed(&[&["--id", "a"][..], &filter].concat()), "{verb} {filter:?} with an id");
+                assert!(Cli::try_parse_from([&["cicada", "get", "outcomes"][..], &filter].concat()).is_ok());
+            }
+            assert!(parsed(&[&filters[1][..], &filters[2], &filters[3], &filters[5]].concat()), "{verb}: several");
+            assert!(!parsed(&["--address", "x/a", "--prefix", "x/"]), "{verb}: one actor or a prefix");
         }
     }
 

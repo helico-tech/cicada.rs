@@ -8,8 +8,8 @@ use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::postgres::{PostgresOptions, PostgresStore, schema};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, Delivery, EnqueueResult, MessageFilter, NodeId, OutcomesQuery,
-    OutgoingMessage, StoreError, TurnOutcome,
+    Backend, CommitRequest, CommitResult, Delivery, EnqueueResult, MessageFilter, NodeId, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, RetryUnless, StoreError, TurnOutcome,
 };
 use crate::time;
 use futures::StreamExt;
@@ -679,7 +679,7 @@ async fn retries_that_found_no_actor_send_nothing_when_it_is_created_again_befor
         .map(|_| {
             let (store, original) = (store.clone(), original.clone());
             let copy = OutgoingMessage::new(a.clone(), "T", json!(1));
-            tokio::spawn(async move { store.enqueue_retry(&original, copy, true).await.unwrap() })
+            tokio::spawn(async move { store.enqueue_retry(&original, copy, RetryUnless::Handled).await.unwrap() })
         })
         .collect();
     timeout(Duration::from_secs(30), async {
@@ -696,7 +696,8 @@ async fn retries_that_found_no_actor_send_nothing_when_it_is_created_again_befor
         assert_eq!(retry.unwrap(), Some(EnqueueResult::NoSuchInstance));
     }
     assert!(store.pending(&a, None, 10).await.unwrap().items.is_empty(), "no copy was sent");
-    assert_eq!(store.unretried_failures("", None, 10).await.unwrap().items.len(), 1, "the next call retries it");
+    let open = OutcomesQuery::new().status(OutcomeStatus::Failed).handled(false);
+    assert_eq!(store.outcomes(&open).await.unwrap().items.len(), 1, "the next call retries it");
     db.cleanup().await;
 }
 

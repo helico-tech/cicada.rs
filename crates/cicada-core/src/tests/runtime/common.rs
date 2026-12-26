@@ -18,7 +18,7 @@ use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
     OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
-    RunningTurn, SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    RetryUnless, RunningTurn, SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::testing::{TokioClock, default_start};
 use crate::time::{self, Timestamp};
@@ -869,9 +869,13 @@ impl<F: Faults> Backend for Faulty<F> {
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>> {
-        self.inner.enqueue_retry(original, copy, once).await
+        self.inner.enqueue_retry(original, copy, unless).await
+    }
+
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64> {
+        self.inner.dismiss(ids).await
     }
 
     async fn claim_due(
@@ -924,15 +928,6 @@ impl<F: Faults> Backend for Faulty<F> {
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         self.inner.outcomes(query).await
-    }
-
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.inner.unretried_failures(prefix, cursor, limit).await
     }
 
     async fn caused_by(

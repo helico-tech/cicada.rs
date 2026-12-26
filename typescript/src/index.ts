@@ -5,6 +5,8 @@ export type {
   ActorView,
   CancelResult,
   CicadaOptions,
+  FailureFilter,
+  FailureSelection,
   Listing,
   MessageFilter,
   MessageSelection,

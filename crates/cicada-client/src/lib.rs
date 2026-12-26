@@ -51,10 +51,11 @@ use std::time::Duration;
 
 use cicada::address::{TypeName, percent};
 use cicada::api::{
-    ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, MailboxMessageView, MessageState,
-    MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, Problem,
-    PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView,
-    TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
+    ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse,
+    MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
+    OutcomeView, PageView, Problem, PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse,
+    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView,
+    problem_types,
 };
 use cicada::contract::Contract;
 use cicada::runtime::ActorApiError;
@@ -725,9 +726,17 @@ impl ActorClient {
         self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
     }
 
-    /// Retries messages by ids or filter, at most 1000 per call (`POST /messages/bulk-retry`).
-    pub async fn bulk_retry(&self, request: &BulkRequest) -> ClientResult<BulkResponse> {
+    /// Retries messages by ids or filter, at most 1000 per call (`POST /messages/bulk-retry`). A filter takes the open
+    /// failures only: [`Self::outcomes`] with the same filters, the status `failed` and `handled(false)` lists them.
+    pub async fn bulk_retry(&self, request: &BulkFailuresRequest) -> ClientResult<BulkResponse> {
         let url = self.url("/messages/bulk-retry", &[])?;
+        self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
+    }
+
+    /// Marks failures as seen, for those that nobody will retry, by ids or filter, at most 1000 per call (`POST
+    /// /messages/bulk-dismiss`). It deletes nothing, and a dismissed message can still be retried by its id.
+    pub async fn bulk_dismiss(&self, request: &BulkFailuresRequest) -> ClientResult<BulkResponse> {
+        let url = self.url("/messages/bulk-dismiss", &[])?;
         self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
     }
 

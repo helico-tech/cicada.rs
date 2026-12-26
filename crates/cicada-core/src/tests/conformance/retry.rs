@@ -3,10 +3,10 @@
 use crate::ActorSystem;
 use crate::address::ActorAddress;
 use crate::prelude::*;
-use crate::runtime::{BulkSelection, RetryResult};
+use crate::runtime::{FailureSelection, RetryResult};
 use crate::store::{
-    Backend, EnqueueResult, Message, MessageId, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, Store,
-    TurnOutcome,
+    Backend, CommitRequest, CommitResult, EnqueueResult, Message, MessageId, OutcomeRecord, OutcomeStatus,
+    OutcomesQuery, OutgoingMessage, RetryUnless, Store, TurnOutcome,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -26,7 +26,7 @@ fn copy_of(original: &Message) -> OutgoingMessage {
 
 /// Retries `original` once and returns the copy.
 async fn retry(store: &dyn Backend, original: &Message) -> Message {
-    match store.enqueue_retry(&original.id, copy_of(original), true).await.unwrap() {
+    match store.enqueue_retry(&original.id, copy_of(original), RetryUnless::Handled).await.unwrap() {
         Some(EnqueueResult::Enqueued(copy)) => copy,
         other => panic!("expected a copy, got {other:?}"),
     }
@@ -50,16 +50,16 @@ async fn end<F: StoreFixture>(t: &Env<F>, message: &Message, outcome: TurnOutcom
     t.commit_ok(ending(&c, outcome)).await;
 }
 
-/// The unretried failures under `prefix`, read in pages of one.
-async fn unretried(store: &dyn Backend, prefix: &str) -> Vec<MessageId> {
+/// The open failures under `prefix`, read in pages of one.
+async fn open(store: &dyn Backend, prefix: &str) -> Vec<MessageId> {
+    let mut query = OutcomesQuery::new().prefix(prefix).status(OutcomeStatus::Failed).handled(false).limit(1);
     let mut ids = Vec::new();
-    let mut cursor: Option<PageCursor> = None;
     loop {
-        let page = store.unretried_failures(prefix, cursor.as_ref(), 1).await.unwrap();
+        let page = store.outcomes(&query).await.unwrap();
         ids.extend(page.items.into_iter().map(|o| o.message_id));
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => return ids,
+        query.cursor = page.next;
+        if query.cursor.is_none() {
+            return ids;
         }
     }
 }
@@ -86,7 +86,7 @@ pub async fn retry_a_filter_does_not_send_again_what_its_copy_ended_without_a_re
     .await
 }
 
-/// retry - a marked failure leaves the listing of unretried ones for good, a copy that failed again enters it, and the
+/// retry - a marked failure leaves the listing of open ones for good, a copy that failed again enters it, and the
 /// listing of outcomes keeps both
 pub async fn retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that_failed_enters_it<B: FixtureFactory>(
     backend: &B,
@@ -97,8 +97,8 @@ pub async fn retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that
         let (first, second, third) = (failed(t, &a).await, failed(t, &a).await, failed(t, &a).await);
         let done_one = t.send(&a).await;
         end(t, &done_one, TurnOutcome::Done).await;
-        assert_eq!(unretried(&*store, "").await.len(), 3, "only failures");
-        assert!(unretried(&*store, "other/").await.is_empty(), "only under the prefix");
+        assert_eq!(open(&*store, "").await.len(), 3, "only failures");
+        assert!(open(&*store, "other/").await.is_empty(), "only under the prefix");
 
         let copy = retry(&*store, &first).await;
         assert_eq!((copy.caused_by.as_ref(), copy.attempt), (Some(&first.id), 0));
@@ -112,18 +112,18 @@ pub async fn retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that
         }
         let store = t.store();
         let mut expected = vec![third.id.clone(), copy.id.clone()];
-        let mut left = unretried(&*store, "conformance/").await;
+        let mut left = open(&*store, "conformance/").await;
         expected.sort();
         left.sort();
         assert_eq!(left, expected, "the one never retried and the copy that failed again");
 
         for original in [&first, &second] {
-            assert_eq!(store.enqueue_retry(&original.id, copy_of(original), true).await.unwrap(), None);
+            assert_eq!(store.enqueue_retry(&original.id, copy_of(original), RetryUnless::Handled).await.unwrap(), None);
         }
         assert!(t.pending(&a).await.is_empty(), "nothing was sent");
-        let again = store.enqueue_retry(&first.id, copy_of(&first), false).await.unwrap();
+        let again = store.enqueue_retry(&first.id, copy_of(&first), RetryUnless::Never).await.unwrap();
         assert_matches!(again, Some(EnqueueResult::Enqueued(_)), "without once a marked one is sent again");
-        assert_eq!(unretried(&*store, "").await.len(), 2, "and stays marked");
+        assert_eq!(open(&*store, "").await.len(), 2, "and stays marked");
         let listed = store.outcomes(&OutcomesQuery::new().status(OutcomeStatus::Failed)).await.unwrap();
         assert_eq!(listed.items.len(), 4, "the outcomes listing leaves none out");
     })
@@ -139,7 +139,7 @@ pub async fn retry_once_racing_from_many_nodes_sends_one_copy<B: FixtureFactory>
             let answers = t
                 .concurrently(4, |_, peer| {
                     let original = original.clone();
-                    async move { peer.enqueue_retry(&original.id, copy_of(&original), true).await.unwrap() }
+                    async move { peer.enqueue_retry(&original.id, copy_of(&original), RetryUnless::Handled).await.unwrap() }
                 })
                 .await;
             assert_eq!(answers.iter().flatten().count(), 1, "{answers:?}");
@@ -157,12 +157,15 @@ pub async fn retry_of_an_absent_instance_or_outcome_marks_and_sends_nothing<B: F
         let store = t.store();
         let a = t.new_actor(&TYPE, json!({})).await;
         let original = failed(t, &a).await;
-        assert_eq!(store.enqueue_retry(&MessageId::random(), copy_of(&original), true).await.unwrap(), None);
+        assert_eq!(
+            store.enqueue_retry(&MessageId::random(), copy_of(&original), RetryUnless::Handled).await.unwrap(),
+            None
+        );
         assert!(t.pending(&a).await.is_empty(), "nothing was sent");
         store.delete(&a, &MessageId::random()).await.unwrap();
-        let refused = store.enqueue_retry(&original.id, copy_of(&original), true).await.unwrap();
+        let refused = store.enqueue_retry(&original.id, copy_of(&original), RetryUnless::Handled).await.unwrap();
         assert_eq!(refused, Some(EnqueueResult::NoSuchInstance));
-        assert_eq!(unretried(&*store, "").await, [original.id], "it can be retried once the instance is back");
+        assert_eq!(open(&*store, "").await, [original.id], "it can be retried once the instance is back");
     })
     .await
 }
@@ -188,7 +191,7 @@ pub async fn retry_the_copy_keeps_the_sender_and_all_that_was_sent_with_the_orig
             let by_id = system.retry_message(&original.id).await.unwrap();
             let RetryResult::Accepted(by_id) = by_id else { panic!("not retried: {by_id:?}") };
             end(t, &by_id, TurnOutcome::Failed("again".into())).await;
-            let failures = BulkSelection::Filter { prefix: "conformance/".to_owned(), message_type: None };
+            let failures = FailureSelection::Matching(OutcomesQuery::new().prefix("conformance/"));
             assert_eq!(system.bulk_retry(failures).await.unwrap().affected, 1, "the copy that failed");
             let by_filter = t.pending(&a).await.remove(0);
             for (copy, of) in [(&by_id, &original), (&by_filter, &by_id)] {
@@ -205,6 +208,160 @@ pub async fn retry_the_copy_keeps_the_sender_and_all_that_was_sent_with_the_orig
             let ended = outcome_record(&*t.store(), &by_id.id).await.expect("the outcome is kept");
             assert_eq!(ended.envelope.from, from);
             end(t, &by_filter, TurnOutcome::Done).await;
+        }
+    })
+    .await
+}
+
+/// retry - a dismissal marks each visible failure once and nothing else; it takes the failure from the open ones, and
+/// its id still catches duplicates
+pub async fn retry_a_dismissal_marks_visible_failures_once_and_keeps_their_ids<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let (first, second, retried) = (failed(t, &a).await, failed(t, &a).await, failed(t, &a).await);
+        let copy = retry(&*store, &retried).await;
+        end(t, &copy, TurnOutcome::Cancelled).await;
+        let done = t.send(&a).await;
+        end(t, &done, TurnOutcome::Done).await;
+        let gone = OutgoingMessage {
+            retention: Some(Retention::REMOVE_ON_FAILED),
+            ..OutgoingMessage::new(a.clone(), "Msg", json!({}))
+        };
+        let gone = enqueue_ok(&*store, gone).await;
+        end(t, &gone, TurnOutcome::Failed("boom".into())).await;
+        let pending = t.send(&a).await;
+
+        assert_eq!(store.dismiss(&[]).await.unwrap(), 0);
+        let other = [&copy.id, &done.id, &gone.id, &pending.id, &MessageId::random()].map(Clone::clone);
+        assert_eq!(store.dismiss(&other).await.unwrap(), 0, "no failure, or none that can be seen");
+        assert_eq!(outcome_record(&*store, &copy.id).await.unwrap().dismissed_at, None);
+        let before = outcome_record(&*store, &first.id).await.unwrap();
+        let ids = [&first.id, &pending.id, &first.id, &retried.id].map(Clone::clone);
+        assert_eq!(store.dismiss(&ids).await.unwrap(), 2, "each once, also one that was retried");
+        if t.fixture.supports_reopen() {
+            t.reopen().await;
+        }
+        let store = t.store();
+        let marked = outcome_record(&*store, &first.id).await.unwrap();
+        let at = marked.dismissed_at.expect("marked");
+        assert!(at >= before.finished_at, "{at}");
+        assert_eq!(marked, OutcomeRecord { dismissed_at: Some(at), ..before }, "and nothing else changed");
+        assert_eq!(store.dismiss(&ids).await.unwrap(), 0, "dismissed before");
+        assert_eq!(outcome_record(&*store, &first.id).await.unwrap().dismissed_at, Some(at), "the first time stays");
+        assert_eq!(open(&*store, "").await, [second.id], "the other one stays open");
+
+        let again = OutgoingMessage { id: first.id.clone(), ..copy_of(&first) };
+        assert_matches!(store.enqueue(again).await.unwrap(), EnqueueResult::Duplicate(_));
+    })
+    .await
+}
+
+/// retry - of a dismissed failure a retry by filter sends nothing, one by id or once does
+pub async fn retry_a_dismissed_failure_is_sent_again_by_its_id_only<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        for unless in [RetryUnless::Never, RetryUnless::Retried] {
+            let original = failed(t, &a).await;
+            assert_eq!(store.dismiss(std::slice::from_ref(&original.id)).await.unwrap(), 1);
+            let refused = store.enqueue_retry(&original.id, copy_of(&original), RetryUnless::Handled).await.unwrap();
+            assert_eq!(refused, None);
+            assert!(t.pending(&a).await.is_empty(), "nothing was sent");
+            let sent = store.enqueue_retry(&original.id, copy_of(&original), unless).await.unwrap();
+            let Some(EnqueueResult::Enqueued(copy)) = sent else { panic!("{unless:?}: {sent:?}") };
+            let marked = outcome_record(&*store, &original.id).await.unwrap();
+            assert!(marked.dismissed_at.is_some(), "{unless:?}");
+            assert_eq!(marked.retried_by.as_ref(), Some(&copy.id), "{unless:?}");
+            end(t, &copy, TurnOutcome::Done).await;
+        }
+    })
+    .await
+}
+
+/// retry - a commit that sends failed messages again marks them with the copies; only failures, and only when it goes
+/// through
+pub async fn retry_a_commit_marks_the_failures_it_sends_again<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let (a, letters) = (t.new_actor(&TYPE, json!({})).await, t.new_actor(&TYPE, json!({})).await);
+        let (failure, dismissed) = (failed(t, &a).await, failed(t, &a).await);
+        assert_eq!(store.dismiss(std::slice::from_ref(&dismissed.id)).await.unwrap(), 1);
+        let cancelled = t.send(&a).await;
+        end(t, &cancelled, TurnOutcome::Cancelled).await;
+
+        t.send(&letters).await;
+        let c = t.claim_one_long().await;
+        let copies: Vec<_> = [&failure, &dismissed, &cancelled].map(copy_of).into();
+        let retried = [&failure, &dismissed, &cancelled].map(|m| m.id.clone()).into_iter();
+        let retried = retried.zip(copies.iter().map(|copy| copy.id.clone())).collect();
+        let request = CommitRequest { sends: copies.clone(), retried, ..ending(&c, TurnOutcome::Done) };
+        let late = CommitRequest { epoch: c.epoch + 1, ..request.clone() };
+        assert_eq!(store.commit(late).await.unwrap(), CommitResult::LeaseLost);
+        let absent = OutgoingMessage::new(ActorAddress::parse("conformance/nobody").unwrap(), "Msg", json!({}));
+        let sends = [&copies[..], &[absent]].concat();
+        let refused = store.commit(CommitRequest { sends, ..request.clone() }).await.unwrap();
+        assert_matches!(refused, CommitResult::Rejected(_));
+        assert_eq!(open(&*store, "").await, std::slice::from_ref(&failure.id), "a commit that fails marks nothing");
+
+        t.commit_ok(request).await;
+        for (original, copy) in [(&failure, &copies[0]), (&dismissed, &copies[1])] {
+            let marked = outcome_record(&*store, &original.id).await.unwrap();
+            assert_eq!(marked.retried_by.as_ref(), Some(&copy.id));
+        }
+        assert_eq!(outcome_record(&*store, &cancelled.id).await.unwrap().retried_by, None, "no failure");
+        assert!(open(&*store, "").await.is_empty());
+        assert_eq!(t.pending(&a).await.len(), 3);
+    })
+    .await
+}
+
+/// retry - nodes that dismiss and retry the same failures at the same time: each failure is dismissed once and sent at
+/// most once, and one that was not sent had been dismissed before
+pub async fn retry_dismissals_and_retries_racing_from_many_nodes_each_mark_once<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let a = t.new_actor(&TYPE, json!({})).await;
+        for _ in 0..10 {
+            let originals = [failed(t, &a).await, failed(t, &a).await, failed(t, &a).await];
+            let answers = t
+                .concurrently(4, |node, peer| {
+                    let mut originals = originals.clone();
+                    if node >= 2 {
+                        originals.reverse(); // the locks in another order
+                    }
+                    async move {
+                        if node % 2 == 0 {
+                            let ids = originals.map(|m| m.id);
+                            return (peer.dismiss(&ids).await.unwrap(), Vec::new());
+                        }
+                        let mut sent = Vec::new();
+                        for original in &originals {
+                            let copy = copy_of(original);
+                            let id = copy.id.clone();
+                            let answer = peer.enqueue_retry(&original.id, copy, RetryUnless::Handled).await.unwrap();
+                            if answer.is_some() {
+                                sent.push((original.id.clone(), id));
+                            }
+                        }
+                        (0, sent)
+                    }
+                })
+                .await;
+            assert_eq!(answers.iter().map(|(dismissed, _)| dismissed).sum::<u64>(), 3, "{answers:?}");
+            let sent: Vec<_> = answers.into_iter().flat_map(|(_, sent)| sent).collect();
+            let store = t.store();
+            for original in &originals {
+                let copies: Vec<_> = sent.iter().filter(|(of, _)| *of == original.id).map(|(_, copy)| copy).collect();
+                assert!(copies.len() <= 1, "{copies:?}");
+                let marked = outcome_record(&*store, &original.id).await.unwrap();
+                assert!(marked.dismissed_at.is_some());
+                assert_eq!(marked.retried_by.as_ref(), copies.first().copied());
+            }
+            assert_eq!(t.pending(&a).await.len(), sent.len(), "every copy is there once");
+            for copy in t.pending(&a).await {
+                end(t, &copy, TurnOutcome::Done).await;
+            }
+            assert!(open(&*store, "").await.is_empty());
         }
     })
     .await

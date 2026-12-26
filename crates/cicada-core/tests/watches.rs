@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::runtime::{BulkSelection, NodeConfig, RetryResult, SendResult, WatchResult};
+use cicada::runtime::{FailureSelection, NodeConfig, RetryResult, SendResult, WatchResult};
 use cicada::store::{Message, MessageStatus, OutcomeRecord, OutcomeStatus};
 use cicada::testing::{TestActors, TokioClock, default_start};
 use cicada::{Failed, FailureCause, OutcomesQuery, StopCause, Stopped, Store, WatchTarget};
@@ -583,7 +583,7 @@ async fn a_retry_by_filter_after_a_watcher_was_told_sends_the_failed_message_aga
     let failed: Message = test.send(&worker("w1"), WorkerMsg::Work { fail: true }).await;
     test.run_until_idle().await;
     assert_eq!(notes(&test, "a").await.failed.len(), 1);
-    let selection = BulkSelection::Filter { prefix: "worker/".into(), message_type: None };
+    let selection = FailureSelection::Matching(OutcomesQuery::new().prefix("worker/"));
     let retried = test.system().bulk_retry(selection).await.unwrap();
     assert_eq!(retried.affected, 1, "the notification does not make it count as retried");
     let caused = test.system().caused_by(&failed.id, None, 10).await.unwrap().unwrap();

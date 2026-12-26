@@ -297,6 +297,10 @@ macro_rules! for_each_case {
             retry_a_filter_does_not_send_again_what_its_copy_ended_without_a_record,
             retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that_failed_enters_it,
             retry_once_racing_from_many_nodes_sends_one_copy,
+            retry_a_dismissal_marks_visible_failures_once_and_keeps_their_ids,
+            retry_a_dismissed_failure_is_sent_again_by_its_id_only,
+            retry_a_commit_marks_the_failures_it_sends_again,
+            retry_dismissals_and_retries_racing_from_many_nodes_each_mark_once,
             retry_of_an_absent_instance_or_outcome_marks_and_sends_nothing,
             retry_the_copy_keeps_the_sender_and_all_that_was_sent_with_the_original,
             // children.rs

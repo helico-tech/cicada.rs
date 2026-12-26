@@ -5,9 +5,9 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::runtime::{BulkSelection, RetryResult, Worker};
+use cicada::runtime::{FailureSelection, RetryResult, Worker};
 use cicada::store::{Message, OutcomeStatus};
-use cicada::{ActorSystem, WatchTarget};
+use cicada::{ActorSystem, OutcomesQuery, WatchTarget};
 use cicada_actors::{
     DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun,
     FlowState, FlowStatus, Step, Target,
@@ -152,12 +152,17 @@ async fn a_parent_ends_with_the_reply_of_its_child_that_failed_and_was_sent_agai
             }
             "by ids" | "by filter" => {
                 let selection = match way {
-                    "by ids" => BulkSelection::Ids(vec![reply.id.clone()]),
-                    _ => BulkSelection::Filter { prefix: "test.parent/".to_owned(), message_type: None },
+                    "by ids" => FailureSelection::Ids(vec![reply.id.clone()]),
+                    _ => FailureSelection::Matching(OutcomesQuery::new().prefix("test.parent/")),
                 };
                 assert_eq!(system.bulk_retry(selection).await.unwrap().affected, 1, "{way}");
             }
-            _ => assert_eq!(redrive(&test, worker.as_ref(), &reply).await.from, reply.from, "{way}"),
+            _ => {
+                let copy = redrive(&test, worker.as_ref(), &reply).await;
+                assert_eq!(copy.from, reply.from, "{way}");
+                let failed = system.outcome(&reply.id).await.unwrap().expect("its outcome is kept");
+                assert_eq!(failed.retried_by, Some(copy.id), "{way}: no longer an open failure");
+            }
         }
         run(&test, worker.as_ref()).await;
         let ended = state(&test).await;
@@ -194,7 +199,7 @@ async fn an_outdated_reply_of_a_child_fails_the_parent_and_a_retry_of_the_parent
             test.system().pause_mailbox(&child.address().unwrap()).await.unwrap();
             child.handle(test.system()).retry().await.unwrap();
         }
-        let selection = BulkSelection::Filter { prefix: "test.parent/".to_owned(), message_type: None };
+        let selection = FailureSelection::Matching(OutcomesQuery::new().prefix("test.parent/"));
         assert_eq!(test.system().bulk_retry(selection).await.unwrap().affected, 1, "{way}: {}", reply.id);
         test.run_until_idle().await;
         let failed = state(&test).await;

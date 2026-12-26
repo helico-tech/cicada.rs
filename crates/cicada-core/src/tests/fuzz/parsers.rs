@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName, percent};
-use crate::api::{BulkRequest, CreateActorRequest, SendRequest};
+use crate::api::{BulkFailuresRequest, BulkRequest, CreateActorRequest, SendRequest};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::support::{
@@ -179,6 +179,9 @@ fn decode_all_bodies(text: &str) {
     }
     let _ = serde_json::from_str::<CreateActorRequest>(text);
     if let Ok(bulk) = serde_json::from_str::<BulkRequest>(text) {
+        let _ = bulk.selection();
+    }
+    if let Ok(bulk) = serde_json::from_str::<BulkFailuresRequest>(text) {
         let _ = bulk.selection();
     }
     if let Ok(retry) = serde_json::from_str::<RetryPolicy>(text) {

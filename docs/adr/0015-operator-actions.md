@@ -9,6 +9,8 @@ for a `causedBy` child, which is gone once the copy's retention hides its record
 (`outcomes.retried_by`, migration 15) in the transaction that accepts the copy, for a retry by id too, and the filter
 walks only `failed` outcomes without a mark. So bulk retry has two store methods of its own.
 Amended by [ADR 0134](0134-a-retry-keeps-the-sender.md): the copy of a retry has the sender of the original.
+Amended by [ADR 0135](0135-dismiss-failures-and-retry-by-the-list.md): a bulk retry takes the filters of `GET /outcomes`
+and skips dismissed failures too, and `POST /messages/bulk-dismiss` dismisses them.
 
 ## Context
 

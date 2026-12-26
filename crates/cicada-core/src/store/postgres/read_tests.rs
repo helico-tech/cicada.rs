@@ -334,7 +334,7 @@ async fn every_listing_and_count_is_planned_with_its_values() {
         "the pending messages": store.list_pending(&MessageFilter::new(), None, 100);
         "the overdue messages": store.list_pending(&MessageFilter::new().overdue(), None, 100);
         "the outcomes": store.outcomes(&OutcomesQuery::new());
-        "the open failures": store.unretried_failures("x/", None, 100);
+        "the open failures": store.outcomes(&OutcomesQuery::new().prefix("x/").status(OutcomeStatus::Failed).handled(false));
         "the messages of a cause": store.caused_by(&cause, None, 100);
         "the running turns": store.running_turns(None, "x/", None, 100);
         "the stats": store.stats("x/");

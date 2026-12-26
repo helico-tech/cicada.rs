@@ -145,10 +145,30 @@ export interface RowsFilter extends PageOptions {
   order?: "asc" | "desc";
 }
 
-/** Which messages a bulk call acts on: these ids, or the messages that match a filter. Never both, never neither. */
+/**
+ * Which messages `bulkCancel` acts on: these ids, or the messages that match a filter. Never both, never neither. As in
+ * {@link FailureSelection}, a field that is unknown, `undefined` or `null` is a `TypeError`.
+ */
 export type MessageSelection =
   | { ids: readonly string[]; prefix?: never; messageType?: never }
   | { ids?: never; prefix?: string; messageType?: string };
+
+/** Those filters of {@link OutcomeFilter} that a bulk call on failures takes. They mean the same. */
+export type FailureFilter = Pick<
+  OutcomeFilter,
+  "actor" | "prefix" | "messageType" | "errorContains" | "since" | "until"
+>;
+
+/**
+ * Which messages `bulkRetry` and `bulkDismiss` act on: these ids, or the open failures that match a filter. Never both,
+ * never neither; `{ prefix: "" }` is every open failure.
+ *
+ * Unlike in a listing, a filter that is `undefined` or `null` is a `TypeError`, and so is a field that is not one of
+ * these, such as `node`: without it the call would act on more messages than you meant. Leave a filter out to not use it.
+ */
+export type FailureSelection =
+  | ({ ids: readonly string[] } & { [name in keyof FailureFilter]?: never })
+  | ({ ids?: never } & FailureFilter);
 
 /**
  * A listing. Loop over it with `for await` to see the items of every page, or read one page with {@link page}. The
@@ -441,16 +461,27 @@ export class Cicada {
    * to give, so call again. A message that runs or ended is left alone.
    */
   async bulkCancel(selection: MessageSelection): Promise<wire.BulkResponse> {
+    refuseLost("bulkCancel", selection, ["ids", "prefix", "messageType"]);
     return decode(await this.#http.request("POST", "/messages/bulk-cancel", { body: selection }));
   }
 
   /**
-   * Sends messages again, at most 1000 per call. With a filter (`prefix`, `messageType`) it takes the failed messages
-   * only, and skips one that was sent again, so calling again while `more` is true does not send one twice. With `ids` it
-   * also takes cancelled messages, and each call sends another copy of each, whether it was sent again or not.
+   * Sends messages again, at most 1000 per call. With a filter it takes the open failures only, those that were neither
+   * retried nor dismissed: `outcomes({ ...filter, status: "failed", handled: false })` lists them, and calling again
+   * while `more` is true does not send one twice. With `ids` it also takes cancelled and dismissed messages, and each
+   * call sends another copy of each, whether it was sent again or not.
    */
-  async bulkRetry(selection: MessageSelection): Promise<wire.BulkResponse> {
-    return decode(await this.#http.request("POST", "/messages/bulk-retry", { body: selection }));
+  async bulkRetry(selection: FailureSelection): Promise<wire.BulkResponse> {
+    return decode(await this.#http.request("POST", "/messages/bulk-retry", { body: failuresRequest("bulkRetry", selection) }));
+  }
+
+  /**
+   * Marks failures as seen that nobody will retry, at most 1000 per call: they are no open failures any more, and a
+   * `bulkRetry` with a filter skips them. Nothing is deleted, and `retry` with the id still sends one again. A message
+   * that did not fail or was dismissed before is skipped and not counted in `affected`.
+   */
+  async bulkDismiss(selection: FailureSelection): Promise<wire.BulkResponse> {
+    return decode(await this.#http.request("POST", "/messages/bulk-dismiss", { body: failuresRequest("bulkDismiss", selection) }));
   }
 
   /**
@@ -637,6 +668,35 @@ function refuseEmpty(filters: Record<string, unknown>): void {
   for (const [name, value] of Object.entries(filters)) {
     if (value === "") throw new TypeError(`The filter ${name} is empty: leave it out to list all`);
   }
+}
+
+/**
+ * Refuses a selection with a field that `call` does not take, or that JSON leaves out or the node reads as none. The
+ * call would act on more messages than the caller meant, and a dismissal has no undo.
+ */
+function refuseLost(call: string, selection: object, takes: readonly string[]): void {
+  for (const [name, value] of Object.entries(selection)) {
+    if (!takes.includes(name)) throw new TypeError(`${call}: no filter "${name}"; it takes ${takes.join(", ")}`);
+    if (value === null || ["undefined", "function", "symbol"].includes(typeof value)) {
+      const what = value === null ? "null" : `of the type ${typeof value}`;
+      throw new TypeError(`${call}: "${name}" is ${what}: leave it out to act without it`);
+    }
+  }
+}
+
+/** The body of a bulk call on failures. The node refuses an empty filter. */
+function failuresRequest(call: string, selection: FailureSelection): wire.BulkFailuresRequest {
+  refuseLost(call, selection, ["ids", "actor", "prefix", "messageType", "errorContains", "since", "until"]);
+  const { ids, actor, prefix, messageType, errorContains, since, until } = selection;
+  return {
+    ids: ids && [...ids],
+    address: actor && addressOf(actor),
+    prefix,
+    messageType,
+    errorContains,
+    since: since && instant(since),
+    until: until && instant(until),
+  };
 }
 
 /** An answer with an item that its filter leaves out: an older node ignores a filter it does not know. */

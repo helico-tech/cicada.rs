@@ -20,7 +20,8 @@ id without reading everything.
 
 - **The marks.** An outcome shows `retriedBy`, the latest copy that a retry sent, and `dismissedAt`, the time at which
   an operator set the failure aside. An outcome is *handled* when it has one of the two; a failure without them is
-  *open*. Nothing sets `dismissedAt` yet: the call for it is the next step. An outcome made again under an old id, after
+  *open*. The call that sets `dismissedAt` is that of
+  [ADR 0135](0135-dismiss-failures-and-retry-by-the-list.md). An outcome made again under an old id, after
   the retention of the earlier one, starts without marks.
 - **What ran where.** A claim writes its time to `actors.claimed_at`. The commit writes that time and the owner of the
   lease to the outcome of the turn's own message, as `startedAt` and `node`. A message that no turn ended has neither:

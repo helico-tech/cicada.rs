@@ -788,3 +788,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   `a07f1479` red once. One review round.
 - 2026-12-26, gate with E2E on `c02c66b3`: green, full checks and E2E (M26, M19, M08 and M27). The run before it, on
   `a07f1479`, was red by the race that T14 mended.
+- 2026-12-26, M12. `POST /messages/bulk-dismiss` marks failures as seen, and `bulk-retry` takes the filters of the
+  list of outcomes, so the list is the dry run; a redrive marks its failure too. `cicada dismiss`, `cicada retry
+  messages` and the TypeScript methods follow. Two review rounds.

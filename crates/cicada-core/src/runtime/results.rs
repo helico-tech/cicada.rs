@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::resolver::RegisteredType;
 use crate::address::{ActorAddress, TypeName};
 use crate::api::Nullable;
-use crate::store::{ActorRecord, Message, MessageId, NodeId, RunningTurn, StoreError};
+use crate::store::{ActorRecord, Message, MessageId, NodeId, OutcomesQuery, RunningTurn, StoreError};
 use crate::time::{Timestamp, serde_duration};
 
 /// Result of creating an instance (`PUT /actors/{type}/{key}`). HTTP: `201`, `200`, `404`, `422`, `422`.
@@ -285,6 +285,19 @@ pub enum BulkSelection {
         /// Only messages of this type name.
         message_type: Option<String>,
     },
+}
+
+/// Which failed messages a bulk retry or a bulk dismissal applies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one per call: a box would only make the caller write it
+pub enum FailureSelection {
+    /// These messages, at most [`super::BULK_LIMIT`].
+    Ids(Vec<MessageId>),
+    /// The open failures that the query takes: those that were neither retried nor dismissed.
+    /// [`ActorSystem::outcomes`](super::ActorSystem::outcomes) with the same query, the status `failed` and
+    /// `handled(false)` lists them. A query without a filter takes them all; one with another status, or with
+    /// `handled(true)`, is refused. Its order, cursor and limit are not used: the oldest go first.
+    Matching(OutcomesQuery),
 }
 
 /// What a bulk action did.

@@ -22,8 +22,8 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
     NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
-    TurnOutcome, TypeDef, WorkerRecord,
+    RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult,
+    StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
@@ -51,6 +51,7 @@ pub enum Method {
     Watches,
     Enqueue,
     EnqueueRetry,
+    Dismiss,
     ClaimDue,
     Renew,
     Release,
@@ -63,7 +64,6 @@ pub enum Method {
     Purge,
     Status,
     Outcomes,
-    UnretriedFailures,
     CausedBy,
     Stats,
     SweepExpired,
@@ -96,6 +96,7 @@ impl Method {
         Method::Watches,
         Method::Enqueue,
         Method::EnqueueRetry,
+        Method::Dismiss,
         Method::ClaimDue,
         Method::Renew,
         Method::Release,
@@ -108,7 +109,6 @@ impl Method {
         Method::Purge,
         Method::Status,
         Method::Outcomes,
-        Method::UnretriedFailures,
         Method::CausedBy,
         Method::Stats,
         Method::SweepExpired,
@@ -764,9 +764,13 @@ impl Backend for FaultStore {
         &self,
         original: &MessageId,
         copy: OutgoingMessage,
-        once: bool,
+        unless: RetryUnless,
     ) -> StoreResult<Option<EnqueueResult>> {
-        self.gate(Method::EnqueueRetry, || self.inner.enqueue_retry(original, copy, once)).await
+        self.gate(Method::EnqueueRetry, || self.inner.enqueue_retry(original, copy, unless)).await
+    }
+
+    async fn dismiss(&self, ids: &[MessageId]) -> StoreResult<u64> {
+        self.gate(Method::Dismiss, || self.inner.dismiss(ids)).await
     }
 
     async fn claim_due(
@@ -831,15 +835,6 @@ impl Backend for FaultStore {
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
         self.gate(Method::Outcomes, || self.inner.outcomes(query)).await
-    }
-
-    async fn unretried_failures(
-        &self,
-        prefix: &str,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-    ) -> StoreResult<Page<OutcomeRecord>> {
-        self.gate(Method::UnretriedFailures, || self.inner.unretried_failures(prefix, cursor, limit)).await
     }
 
     async fn caused_by(

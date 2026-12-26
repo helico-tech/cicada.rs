@@ -23,9 +23,9 @@ use super::executor::{
 use super::limits;
 use super::resolver::{RegisteredType, Registry, TypeResolver};
 use super::results::{
-    ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
-    NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult,
-    WorkerInfo,
+    ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, FailureSelection, LeaseTurnsResult, MailboxEntry,
+    NodeHealth, NodeInfo, NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult,
+    TurnLease, WatchResult, WorkerInfo,
 };
 use super::wait::{self, Wait};
 use crate::actor::{Actor, ActorType, HostedActor};
@@ -44,7 +44,7 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
     EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId,
     OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RunningTurn, SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef,
+    RenewResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef,
     support as store_support,
 };
 use crate::time::{self, Timestamp};
@@ -1292,7 +1292,8 @@ impl ActorSystem {
     /// pending or running for `actor`, its retry policy, or without one the failure's `default_retry`, and its failures
     /// decide between a reschedule and `failed`, as for a local turn; a failed read is the store's error, with nothing
     /// committed. Every send gets `actor` as sender and `message_id` as cause, and keeps its id. Only a send that is a
-    /// failed message sent again ([`TurnSend::retry_of`]) keeps the sender of that message, which is read here too.
+    /// failed message sent again ([`TurnSend::retry_of`]) keeps the sender of that message, which is read here too, and
+    /// the commit marks that message as retried.
     ///
     /// Then exactly one commit attempt. [`CompleteTurnResult::Completed`] when it applied;
     /// [`CompleteTurnResult::LeaseLost`] when the epoch is no longer held, also for a report repeated after its commit
@@ -1336,8 +1337,8 @@ impl ActorSystem {
             _ => None,
         };
         let retry = snapshot.as_ref().map(|(own, failures)| (own.as_ref(), *failures));
-        let senders = completion::kept_senders(&self.inner.store, &report).await?;
-        let decision = completion::report_decision(report, actor, message_id, retry, senders);
+        let repeats = completion::repeats(&self.inner.store, &report).await?;
+        let decision = completion::report_decision(report, actor, message_id, retry, repeats);
         let terminal_failure = matches!(decision.outcome, TurnOutcome::Failed(_));
         let (request, prepared) = completion::prepare(actor, epoch, message_id, decision);
         let refused = |refusal: Refusal<'_>| {
@@ -2029,12 +2030,12 @@ impl ActorSystem {
                 status => return not_retryable(status.wire_name()),
             },
         };
-        Ok(self.send_copy(original, false).await?.unwrap_or(RetryResult::NotFound))
+        Ok(self.send_copy(original, RetryUnless::Never).await?.unwrap_or(RetryResult::NotFound))
     }
 
     /// As [`Self::retry_message`], for the message `id` of `actor` and of no other: any other is
     /// [`RetryResult::NotFound`]. It sends a purged one again too. `None` when `once` and a retry has sent a copy of it
-    /// already. For the crates of Cicada, and no part of the API.
+    /// already, whether it was dismissed or not. For the crates of Cicada, and no part of the API.
     #[doc(hidden)]
     pub async fn retry_ended(
         &self,
@@ -2042,17 +2043,18 @@ impl ActorSystem {
         id: &MessageId,
         once: bool,
     ) -> Result<Option<RetryResult>, OpError> {
+        let unless = if once { RetryUnless::Retried } else { RetryUnless::Never };
         match self.outcome(id).await? {
             Some(o) if o.actor == *actor && o.envelope.to == *actor && o.status != OutcomeStatus::Done => {
-                self.send_copy(o.envelope, once).await
+                self.send_copy(o.envelope, unless).await
             }
             _ => Ok(Some(RetryResult::NotFound)),
         }
     }
 
-    /// Sends the copy of a finished message and marks its outcome as retried; `None` when `once` and it is marked
-    /// already or gone.
-    async fn send_copy(&self, original: Message, once: bool) -> Result<Option<RetryResult>, OpError> {
+    /// Sends the copy of a finished message and marks its outcome as retried; `None` when it has a mark that `unless`
+    /// names, or is gone.
+    async fn send_copy(&self, original: Message, unless: RetryUnless) -> Result<Option<RetryResult>, OpError> {
         if let Err(why) = limits::check_depth("payload", &original.payload) {
             return Ok(Some(RetryResult::TooDeep(why)));
         }
@@ -2066,7 +2068,7 @@ impl ActorSystem {
             caused_by: Some(original.id.clone()),
             ..OutgoingMessage::new(original.to, original.message_type, original.payload)
         };
-        Ok(match self.inner.store.enqueue_retry(&original.id, copy, once).await? {
+        Ok(match self.inner.store.enqueue_retry(&original.id, copy, unless).await? {
             Some(EnqueueResult::Enqueued(message)) => {
                 self.wake_up();
                 Some(RetryResult::Accepted(message))
@@ -2119,45 +2121,88 @@ impl ActorSystem {
     }
 
     /// Retries at most [`BULK_LIMIT`] messages (`POST /messages/bulk-retry`), each as [`Self::retry_message`] does;
-    /// ones that are not eligible, also one whose payload is too deep, are skipped and not counted. With a filter it
-    /// walks the `failed` outcomes that no retry was sent for, by a filter or by id: sending the copy marks the outcome
-    /// in the same transaction, for as long as the outcome is kept and whatever becomes of the copy. So calling again
-    /// until `more` is false, or two calls at once, do not send a message twice; a copy that fails again is a failure
-    /// of its own, which the next call retries. Not one transaction: a store failure half way reports it as an error,
-    /// with the work done so far kept.
-    pub async fn bulk_retry(&self, selection: BulkSelection) -> Result<BulkResult, OpError> {
-        match selection {
-            BulkSelection::Ids(ids) => {
+    /// ones that are not eligible, also one whose payload is too deep, are skipped and not counted. With a query it
+    /// takes the open failures only: sending the copy marks the outcome in the same transaction, for as long as the
+    /// outcome is kept and whatever becomes of the copy. So calling again until `more` is false, or two calls at once,
+    /// do not send a message twice; a copy that fails again is a failure of its own, which the next call retries. Not
+    /// one transaction: a store failure half way reports it as an error, with the work done so far kept.
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem, looked_at: cicada::time::Timestamp) -> Result<(), cicada::OpError> {
+    /// use cicada::OutcomesQuery;
+    /// use cicada::runtime::FailureSelection;
+    /// use cicada::store::OutcomeStatus;
+    ///
+    /// let refused = OutcomesQuery::new().prefix("order/").error_contains("connection refused").until(looked_at);
+    /// // What the retry takes.
+    /// let page = system.outcomes(&refused.clone().status(OutcomeStatus::Failed).handled(false)).await?;
+    /// let retried = system.bulk_retry(FailureSelection::Matching(refused)).await?;
+    /// println!("{} retried, more: {}", retried.affected, retried.more);
+    /// # let _ = page;
+    /// # Ok(()) }
+    /// ```
+    pub async fn bulk_retry(&self, selection: FailureSelection) -> Result<BulkResult, OpError> {
+        let mut affected = 0;
+        let query = match selection {
+            FailureSelection::Ids(ids) => {
                 check_bulk_ids(&ids)?;
-                let mut affected = 0;
                 for id in &ids {
                     if matches!(self.retry_message(id).await?, RetryResult::Accepted(_)) {
                         affected += 1;
                     }
                 }
-                Ok(BulkResult { affected, more: false })
+                return Ok(BulkResult { affected, more: false });
             }
-            BulkSelection::Filter { prefix, message_type } => {
-                let mut affected = 0;
-                let mut cursor = None;
-                loop {
-                    let page = self.inner.store.unretried_failures(&prefix, cursor.as_ref(), BULK_LIMIT).await?;
-                    for outcome in page.items {
-                        if !of_type(&message_type, &outcome.envelope.message_type) {
-                            continue;
-                        }
-                        if affected == BULK_LIMIT as u64 {
-                            return Ok(BulkResult { affected, more: true });
-                        }
-                        if let Some(RetryResult::Accepted(_)) = self.send_copy(outcome.envelope, true).await? {
-                            affected += 1;
-                        }
-                    }
-                    match page.next {
-                        Some(next) => cursor = Some(next),
-                        None => return Ok(BulkResult { affected, more: false }),
-                    }
+            FailureSelection::Matching(query) => query,
+        };
+        let mut query = open_failures(query)?;
+        loop {
+            let page = self.outcomes(&query).await?;
+            for outcome in page.items {
+                if affected == BULK_LIMIT as u64 {
+                    return Ok(BulkResult { affected, more: true });
                 }
+                if let Some(RetryResult::Accepted(_)) = self.send_copy(outcome.envelope, RetryUnless::Handled).await? {
+                    affected += 1;
+                }
+            }
+            query.cursor = page.next;
+            if query.cursor.is_none() {
+                return Ok(BulkResult { affected, more: false });
+            }
+        }
+    }
+
+    /// Dismisses at most [`BULK_LIMIT`] failed messages (`POST /messages/bulk-dismiss`): it marks them as seen, for
+    /// failures that nobody will retry. A dismissed one is no open failure any more, so a query of [`Self::bulk_retry`]
+    /// skips it; a retry by its id still sends it. Nothing is deleted: the outcome stays until its retention removes
+    /// it, and its id still catches duplicates. By ids it also dismisses one that was retried, and with a query only
+    /// open failures; a message that did not fail, is unknown or was dismissed before is skipped and not counted. There
+    /// is no undo.
+    ///
+    /// Not one transaction with a query: a store failure half way reports it as an error, with the work done so far
+    /// kept. A retry and a dismissal of one message at the same moment can both apply: it is sent, and has both marks.
+    pub async fn bulk_dismiss(&self, selection: FailureSelection) -> Result<BulkResult, OpError> {
+        let query = match selection {
+            FailureSelection::Ids(ids) => {
+                check_bulk_ids(&ids)?;
+                return Ok(BulkResult { affected: self.inner.store.dismiss(&ids).await?, more: false });
+            }
+            FailureSelection::Matching(query) => query,
+        };
+        let mut query = open_failures(query)?;
+        let mut affected = 0;
+        loop {
+            let page = self.outcomes(&query).await?;
+            let mut ids: Vec<MessageId> = page.items.into_iter().map(|o| o.message_id).collect();
+            let more = ids.len() > BULK_LIMIT - affected;
+            ids.truncate(BULK_LIMIT - affected);
+            if !ids.is_empty() {
+                affected += self.inner.store.dismiss(&ids).await? as usize;
+            }
+            query.cursor = page.next;
+            if more || query.cursor.is_none() {
+                return Ok(BulkResult { affected: affected as u64, more });
             }
         }
     }
@@ -2567,6 +2612,17 @@ fn check_bulk_ids(ids: &[MessageId]) -> Result<(), OpError> {
         return Err(OpError::Invalid(format!("At most {BULK_LIMIT} ids per call, got {}", ids.len())));
     }
     Ok(())
+}
+
+/// The query of the open failures that `query` takes, from the oldest on, a whole bulk call at a time.
+fn open_failures(query: OutcomesQuery) -> Result<OutcomesQuery, OpError> {
+    if query.status.is_some_and(|status| status != OutcomeStatus::Failed) || query.handled == Some(true) {
+        let why =
+            "Only failures that were neither retried nor dismissed can be selected by a query; give the ids of others";
+        return Err(OpError::Invalid(why.to_owned()));
+    }
+    let query = query.status(OutcomeStatus::Failed).handled(false).limit(BULK_LIMIT);
+    Ok(OutcomesQuery { newest_first: false, cursor: None, ..query })
 }
 
 /// Checks the bounds of a [`ActorSystem::lease_turns`] request before anything reads the store.

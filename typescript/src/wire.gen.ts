@@ -570,8 +570,31 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Retries messages by ids or by filter, at most 1000 per call. */
+        /**
+         * Retries messages by ids or by filter, at most 1000 per call. A filter takes only failures that were neither retried nor dismissed.
+         * @description The filter fields mean what they mean on `GET /outcomes`, so a listing with `status=failed&handled=false` shows what goes. Give `until` the time of that listing to leave out failures that came after it. Ids also take cancelled, retried and dismissed messages. Not one transaction: a call that fails half way keeps what it did, and repeating it with the filter sends nothing twice.
+         */
         post: operations["bulkRetryMessages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/messages/bulk-dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Marks failures as handled without a retry, by ids or by filter, at most 1000 per call. A dismissed failure leaves the open failures of `GET /outcomes` and a bulk retry by filter.
+         * @description The outcome stays until its retention removes it, so its id still catches duplicates. Ids that are unknown, not failed or dismissed already are skipped and not counted. There is no undo; a dismissed message can still be retried by id.
+         */
+        post: operations["bulkDismissMessages"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1954,8 +1977,8 @@ export interface components {
             purged: number;
         };
         /**
-         * @description Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a
-         *     [`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.
+         * @description Body of `POST /messages/bulk-cancel`: either [`Self::ids`] or a filter, a [`Self::prefix`] and/or a
+         *     [`Self::message_type`], not both and not neither.
          */
         BulkRequest: {
             /** @description The messages to act on, at most 1000. */
@@ -1965,7 +1988,7 @@ export interface components {
             /** @description Only messages of this type. */
             messageType?: string | null;
         };
-        /** @description Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`. */
+        /** @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`. */
         BulkResponse: {
             /**
              * Format: uint64
@@ -1974,6 +1997,37 @@ export interface components {
             affected: number;
             /** @description True when matches remain beyond the cap of 1000 per call. */
             more: boolean;
+        };
+        /**
+         * @description Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open
+         *     failures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A
+         *     filter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that
+         *     is `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.
+         */
+        BulkFailuresRequest: {
+            /** @description The messages to act on, at most 1000. */
+            ids?: string[] | null;
+            /** @description Only failures of the one actor at this address. Not together with `prefix`. */
+            address?: string | null;
+            /**
+             * @description Only failures of actors whose address starts with this; `order/7` also matches `order/71`. Empty for every
+             *     open failure.
+             */
+            prefix?: string | null;
+            /** @description Only messages of this type. */
+            messageType?: string | null;
+            /** @description Only messages whose error holds this text, upper and lower case told apart. */
+            errorContains?: string | null;
+            /**
+             * Format: date-time
+             * @description Only messages that finished at or after this instant.
+             */
+            since?: string | null;
+            /**
+             * Format: date-time
+             * @description Only messages that finished before this instant, which is not included.
+             */
+            until?: string | null;
         };
         /** @description Body of `POST /leases`: lease up to `limit` due turns of `types` for `owner`. */
         LeaseTurnsRequest: {
@@ -2261,8 +2315,10 @@ export interface components {
             retention?: components["schemas"]["Retention"] | null;
             /**
              * @description Optional id of the failed message that this one sends again. When that message ended `failed` and has this
-             *     target, type and payload, the new one gets its sender, or none when it had none. Otherwise, also when it is no
-             *     longer kept, the sender is the leased actor. Left out when none.
+             *     target, type and payload, the new one gets its sender, or none when it had none, and the failed message is marked
+             *     as retried: its `retriedBy` becomes the id of the new one, so it is no open failure any more and a bulk retry by
+             *     filter skips it. Otherwise, also when it is no longer kept, the sender is the leased actor and nothing is marked.
+             *     Left out when none.
              */
             retryOf?: string | null;
         };
@@ -2943,6 +2999,7 @@ export type SendResponse = components['schemas']['SendResponse'];
 export type PurgeResponse = components['schemas']['PurgeResponse'];
 export type BulkRequest = components['schemas']['BulkRequest'];
 export type BulkResponse = components['schemas']['BulkResponse'];
+export type BulkFailuresRequest = components['schemas']['BulkFailuresRequest'];
 export type LeaseTurnsRequest = components['schemas']['LeaseTurnsRequest'];
 export type LeaseTurnsResponse = components['schemas']['LeaseTurnsResponse'];
 export type TurnLeaseView = components['schemas']['TurnLeaseView'];
@@ -5096,8 +5153,8 @@ export interface operations {
             cookie?: never;
         };
         /**
-         * @description Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a
-         *     [`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.
+         * @description Body of `POST /messages/bulk-cancel`: either [`Self::ids`] or a filter, a [`Self::prefix`] and/or a
+         *     [`Self::message_type`], not both and not neither.
          */
         requestBody: {
             content: {
@@ -5105,7 +5162,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`. */
+            /** @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5151,16 +5208,75 @@ export interface operations {
             cookie?: never;
         };
         /**
-         * @description Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a
-         *     [`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.
+         * @description Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open
+         *     failures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A
+         *     filter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that
+         *     is `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.
          */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BulkRequest"];
+                "application/json": components["schemas"]["BulkFailuresRequest"];
             };
         };
         responses: {
-            /** @description Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`. */
+            /** @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkDismissMessages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open
+         *     failures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A
+         *     filter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that
+         *     is `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkFailuresRequest"];
+            };
+        };
+        responses: {
+            /** @description How many were dismissed. */
             200: {
                 headers: {
                     [name: string]: unknown;

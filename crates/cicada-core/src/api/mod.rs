@@ -29,8 +29,8 @@ use serde_json::Value;
 use crate::address::ActorAddress;
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
-use crate::runtime::{BulkSelection, NodeHealth, NodeSettings};
-use crate::store::{MessageId, NodeId};
+use crate::runtime::{BulkSelection, FailureSelection, NodeHealth, NodeSettings};
+use crate::store::{MessageId, NodeId, OutcomesQuery};
 use crate::time::{Timestamp, serde_duration, serde_instant};
 use crate::watch::WatchTarget;
 
@@ -224,6 +224,42 @@ impl BulkRequest {
                 prefix: prefix.clone().unwrap_or_default(),
                 message_type: message_type.clone(),
             }),
+        }
+    }
+}
+
+impl BulkFailuresRequest {
+    /// A request for these messages.
+    pub fn ids(ids: Vec<MessageId>) -> Self {
+        Self { ids: Some(ids), ..Self::default() }
+    }
+
+    /// A request for the open failures of actors whose address starts with `prefix`; empty for all. Set the other
+    /// fields to narrow it.
+    pub fn prefix(prefix: impl Into<String>) -> Self {
+        Self { prefix: Some(prefix.into()), ..Self::default() }
+    }
+
+    /// The selection this request asks for; fails unless it gives either ids or a filter.
+    pub fn selection(&self) -> Result<FailureSelection, RequestError> {
+        const FILTERS: &str = "address, prefix, messageType, errorContains, since, until";
+        let Self { ids, address, prefix, message_type, error_contains, since, until } = self.clone();
+        let filtered = address.is_some()
+            || prefix.is_some()
+            || message_type.is_some()
+            || error_contains.is_some()
+            || since.is_some()
+            || until.is_some();
+        match ids {
+            Some(_) if filtered => Err(RequestError(format!("Give either ids or a filter ({FILTERS}), not both"))),
+            Some(ids) => Ok(FailureSelection::Ids(ids)),
+            None if !filtered => Err(RequestError(format!("Give either ids or a filter ({FILTERS})"))),
+            None => {
+                let mut query = OutcomesQuery::new().prefix(prefix.unwrap_or_default());
+                (query.address, query.message_type, query.error_contains) = (address, message_type, error_contains);
+                (query.since, query.until) = (since, until);
+                Ok(FailureSelection::Matching(query))
+            }
         }
     }
 }
@@ -621,8 +657,8 @@ pub struct PurgeResponse {
     pub purged: u64,
 }
 
-/// Body of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`: either [`Self::ids`] or a filter, a
-/// [`Self::prefix`] and/or a [`Self::message_type`], not both and not neither.
+/// Body of `POST /messages/bulk-cancel`: either [`Self::ids`] or a filter, a [`Self::prefix`] and/or a
+/// [`Self::message_type`], not both and not neither.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BulkRequest {
@@ -637,7 +673,40 @@ pub struct BulkRequest {
     pub message_type: Option<String>,
 }
 
-/// Response of `POST /messages/bulk-cancel` and `POST /messages/bulk-retry`.
+/// Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open
+/// failures, the failed messages that were neither retried nor dismissed. Not both and not neither, else `400`. A
+/// filter is any of the other fields, all of which must match. They mean what they mean on `GET /outcomes`. A field that
+/// is `null` is no filter, as if it were left out: a variable that is not set selects more messages, not fewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BulkFailuresRequest {
+    /// The messages to act on, at most 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<MessageId>>,
+    /// Only failures of the one actor at this address. Not together with `prefix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<ActorAddress>,
+    /// Only failures of actors whose address starts with this; `order/7` also matches `order/71`. Empty for every
+    /// open failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Only messages of this type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_type: Option<String>,
+    /// Only messages whose error holds this text, upper and lower case told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_contains: Option<String>,
+    /// Only messages that finished at or after this instant.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_instant::option")]
+    pub since: Option<Timestamp>,
+    /// Only messages that finished before this instant, which is not included.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_instant::option")]
+    pub until: Option<Timestamp>,
+}
+
+/// Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BulkResponse {
     /// How many messages were acted on; ones that were not eligible are not counted.

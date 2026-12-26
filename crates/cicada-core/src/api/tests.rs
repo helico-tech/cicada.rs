@@ -375,3 +375,29 @@ fn every_problem_type_is_listed_once() {
     assert_eq!(problem_types::ALL.last(), Some(&problem_types::UNHEALTHY));
     assert!(problem_types::ALL.contains(&problem_types::FORBIDDEN));
 }
+
+/// Any filter alone is a selection; ids with one, and nothing at all, are not.
+#[test]
+fn a_bulk_request_for_failures_takes_ids_or_any_filter() {
+    let selection = |body: serde_json::Value| {
+        serde_json::from_value::<BulkFailuresRequest>(body).map_err(|e| e.to_string())?.selection().map_err(|e| e.0)
+    };
+    let at = "2026-01-01T00:00:00Z";
+    let filters = [
+        ("address", "order/7", OutcomesQuery::new().address(&"order/7".parse().unwrap())),
+        ("prefix", "", OutcomesQuery::new()),
+        ("messageType", "Pay", OutcomesQuery::new().message_type("Pay")),
+        ("errorContains", "refused", OutcomesQuery::new().error_contains("refused")),
+        ("since", at, OutcomesQuery::new().since(at.parse().unwrap())),
+        ("until", at, OutcomesQuery::new().until(at.parse().unwrap())),
+    ];
+    for (name, value, query) in filters {
+        assert_eq!(selection(json!({name: value})), Ok(FailureSelection::Matching(query)), "{name}");
+        let both = selection(json!({"ids": ["m1"], name: value})).unwrap_err();
+        assert!(both.contains("not both"), "{both}");
+    }
+    let ids = vec![MessageId::new("m1").unwrap()];
+    assert_eq!(selection(json!({"ids": ["m1"]})), Ok(FailureSelection::Ids(ids)));
+    assert!(selection(json!({})).unwrap_err().contains("errorContains"));
+    assert!(selection(json!({"status": "done"})).unwrap_err().contains("unknown field"));
+}

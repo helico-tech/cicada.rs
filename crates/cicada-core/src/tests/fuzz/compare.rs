@@ -161,6 +161,8 @@ pub struct Commit {
     pub creates: Vec<(usize, usize, bool, Option<usize>)>,
     /// Messages to send.
     pub sends: Vec<Send>,
+    /// The message that the first send sends again, counted back from the latest that failed: its failure is marked.
+    pub repeats: Option<usize>,
     /// Messages to cancel, counted back from the latest message sent.
     pub cancels: Vec<usize>,
     /// Watches of the committing instance to set (`true`) or remove, as `(target, set)`; the target into [`TARGETS`].
@@ -262,6 +264,10 @@ pub enum Op {
     Purge {
         to: usize,
     },
+    /// Counted back from the latest message that failed.
+    Dismiss {
+        ids: Vec<usize>,
+    },
     Status {
         id: usize,
     },
@@ -333,6 +339,7 @@ impl Op {
             Op::Cancel { .. } => "cancel",
             Op::SetPaused { .. } => "set_paused",
             Op::Purge { .. } => "purge",
+            Op::Dismiss { .. } => "dismiss",
             Op::Status { .. } => "status",
             Op::Outcomes { .. } => "outcomes",
             Op::CausedBy { .. } => "caused_by",
@@ -347,7 +354,7 @@ impl Op {
     }
 
     /// The names of every operation the generator can produce.
-    pub const ALL: [&'static str; 34] = [
+    pub const ALL: [&'static str; 35] = [
         "advance",
         "now",
         "register",
@@ -372,6 +379,7 @@ impl Op {
         "cancel",
         "set_paused",
         "purge",
+        "dismiss",
         "status",
         "outcomes",
         "caused_by",
@@ -569,25 +577,29 @@ fn commit() -> BoxedStrategy<Commit> {
         prop::collection::vec(send(), 0..3),
         prop::collection::vec(recent(), 0..2),
         prop::collection::vec((target(), any::<bool>()), 0..2),
-        (prop::collection::vec(control(), 0..3), prop::option::weighted(0.2, create())),
+        (
+            prop::collection::vec(control(), 0..3),
+            prop::option::weighted(0.2, create()),
+            prop::option::weighted(0.3, recent()),
+        ),
     )
-        .prop_map(
-            |(claim, epoch_delta, wrong_message, end, state, creates, sends, cancels, watches, (controls, restart))| {
-                Commit {
-                    claim,
-                    epoch_delta,
-                    wrong_message,
-                    end,
-                    state,
-                    creates,
-                    sends,
-                    cancels,
-                    watches,
-                    controls,
-                    restart,
-                }
-            },
-        )
+        .prop_map(|(claim, epoch_delta, wrong_message, end, state, creates, sends, cancels, watches, more)| {
+            let (controls, restart, repeats) = more;
+            Commit {
+                claim,
+                epoch_delta,
+                wrong_message,
+                end,
+                state,
+                creates,
+                sends,
+                repeats,
+                cancels,
+                watches,
+                controls,
+                restart,
+            }
+        })
         .boxed()
 }
 
@@ -627,6 +639,7 @@ pub fn op() -> BoxedStrategy<Op> {
         2 => recent().prop_map(|id| Op::Cancel { id }),
         2 => (address(), any::<bool>()).prop_map(|(to, paused)| Op::SetPaused { to, paused }),
         1 => address().prop_map(|to| Op::Purge { to }),
+        1 => prop::collection::vec(recent(), 1..8).prop_map(|ids| Op::Dismiss { ids }),
         3 => recent().prop_map(|id| Op::Status { id }),
         2 => (
             any::<bool>(),
@@ -828,6 +841,8 @@ pub struct Side {
     /// Per address, the epochs of every claim, in the order they came.
     handed: HashMap<String, Vec<i64>>,
     sent: Vec<usize>,
+    /// The messages that a commit failed, in order.
+    failed: Vec<MessageId>,
     seq: Ranker,
     epochs: HashMap<String, Ranker>,
     /// How many events (commits and deletes) the list has sent: their ids are `e1`, `e2`, … in both backends.
@@ -874,6 +889,7 @@ impl Side {
             claims: Vec::new(),
             handed: HashMap::new(),
             sent: Vec::new(),
+            failed: Vec::new(),
             seq: Ranker::default(),
             epochs: HashMap::new(),
             events: 0,
@@ -1020,6 +1036,14 @@ impl Side {
         match self.sent.len() {
             0 => id_at(back % IDS),
             sent => id_at(self.sent[sent - 1 - back % sent]),
+        }
+    }
+
+    /// The message that a commit failed, counted back from the latest; [`Side::recent_id`] while there is none.
+    fn failed_id(&self, back: usize) -> MessageId {
+        match self.failed.len() {
+            0 => self.recent_id(back),
+            failed => self.failed[failed - 1 - back % failed].clone(),
         }
     }
 
@@ -1269,6 +1293,10 @@ impl Side {
             },
             Op::SetPaused { to, paused } => answer(store.set_paused(&address_at(*to), *paused).await, |r| json!(r)),
             Op::Purge { to } => answer(store.purge(&address_at(*to)).await, |r| json!(r)),
+            Op::Dismiss { ids } => {
+                let ids: Vec<MessageId> = ids.iter().map(|back| self.failed_id(*back)).collect();
+                answer(store.dismiss(&ids).await, |n| json!(n))
+            }
             Op::Status { id } => match store.status(&self.recent_id(*id)).await {
                 Ok(Some(status)) => self.status(&status),
                 Ok(None) => Value::Null,
@@ -1356,6 +1384,8 @@ impl Side {
             }
         };
         let sends: Vec<_> = commit.sends.iter().map(|send| self.outgoing(send, now)).collect();
+        let retried =
+            commit.repeats.iter().zip(&sends).map(|(back, send)| (self.failed_id(*back), send.id.clone())).collect();
         let cancels: Vec<_> = commit.cancels.iter().map(|back| self.recent_id(*back)).collect();
         let restart = commit.restart.iter();
         let mut controls: Vec<Control> = restart
@@ -1363,11 +1393,13 @@ impl Side {
             .map(|(to, _, _, _)| Control { effect: ControlEffect::Delete, actor: address_at(*to) })
             .collect();
         controls.extend(commit.controls.iter().map(|(effect, to)| Control { effect: *effect, actor: address_at(*to) }));
+        let message_id = commit.wrong_message.map_or(claimed, id_at);
+        let failed = matches!(outcome, TurnOutcome::Failed(_));
         let request = CommitRequest {
             event: self.event(),
             address: address.clone(),
             epoch,
-            message_id: commit.wrong_message.map_or(claimed, id_at),
+            message_id: message_id.clone(),
             outcome,
             cause: FailureCause::Timeout,
             state: match commit.state {
@@ -1388,6 +1420,7 @@ impl Side {
                 })
                 .collect(),
             sends,
+            retried,
             cancels,
             watches: commit
                 .watches
@@ -1398,6 +1431,9 @@ impl Side {
         };
         match self.store.commit(request).await {
             Ok(CommitResult::Committed { version, sent, cancelled }) => {
+                if failed {
+                    self.failed.push(message_id);
+                }
                 let mut sent_answers = Vec::new();
                 for message in &sent {
                     sent_answers.push(self.message(message));
@@ -1552,6 +1588,7 @@ impl Pair {
                     state: StateOp::Unchanged,
                     creates: vec![(child, 0, true, Some(0))],
                     sends: Vec::new(),
+                    repeats: None,
                     cancels: Vec::new(),
                     watches: Vec::new(),
                     controls: Vec::new(),
