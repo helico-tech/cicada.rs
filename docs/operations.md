@@ -20,8 +20,8 @@ raise `--max-body` (`CICADA_MAX_BODY`) on every server the workers use. A host t
 `ApiConfig::max_request_body_bytes`.
 Use `spawn_blocking` for blocking work; blocked tokio threads also stall heartbeats.
 
-SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for multiple hosts.
-[Store configuration](reference/stores.md) covers timeouts, WAL and TLS.
+SQLite has one writer and belongs on local disk, on one host. Use PostgreSQL for multiple hosts, version 12 or
+later. [Store configuration](reference/stores.md) covers timeouts, WAL and TLS.
 
 ## Deploying
 

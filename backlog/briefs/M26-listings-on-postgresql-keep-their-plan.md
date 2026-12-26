@@ -23,10 +23,10 @@ The statements of a turn (claim, commit, send) stay prepared: planning them each
 
 ## Done when
 
-- [ ] A table in ADR 0130 or a new ADR: each listing, its time on the first pages and after 20 executions, before and
+- [x] A table in ADR 0130 or a new ADR: each listing, its time on the first pages and after 20 executions, before and
       after the change.
-- [ ] A test for each changed listing that fails before the change.
-- [ ] The cost of a turn is the same as before, measured.
+- [x] A test for each changed listing that fails before the change.
+- [x] The cost of a turn is the same as before, measured.
 
 ## Check
 

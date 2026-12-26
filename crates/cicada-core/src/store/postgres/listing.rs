@@ -1,9 +1,7 @@
 //! The statements of the listings of outcomes and of pending messages. A page of either is up to three selects: the
 //! rows that an index gives in the order of the listing, the page of those that pass the filters without an index, and
-//! the edge, the last of the rows that a page looks at (ADR 0130). [`planned`] runs them.
+//! the edge, the last of the rows that a page looks at (ADR 0130).
 
-use sqlx::postgres::PgArguments;
-use sqlx::query::Query;
 use sqlx::{Postgres, QueryBuilder};
 
 use super::store::{MESSAGE_COLUMNS, OUTCOME_COLUMNS, lower_bound, upper_bound};
@@ -11,13 +9,6 @@ use crate::address::ActorAddress;
 use crate::store::support::PendingAfter;
 use crate::store::{MessageFilter, OutcomesQuery};
 use crate::time::{self, Timestamp};
-
-/// The statement `q`, which PostgreSQL plans with its values at every execution. A statement that stays prepared gets one
-/// plan for all values after some executions, and that one does not know that a limit is small: it then reads and sorts
-/// the whole table for each page (ADR 0130).
-pub(super) fn planned(q: &mut QueryBuilder<Postgres>) -> Query<'_, Postgres, PgArguments> {
-    q.build().persistent(false)
-}
 
 /// The actors whose rows one select of a listing reads.
 #[derive(Clone, Copy)]

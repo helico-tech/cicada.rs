@@ -1,29 +1,46 @@
 //! What the reads of a projection's rows, of the outcomes and of the pending messages cost on PostgreSQL: the plans, over
 //! some thousand rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, json};
-use sqlx::{AssertSqlSafe, Execute, PgConnection, Postgres, QueryBuilder};
+use sqlx::{AssertSqlSafe, Execute, Postgres, QueryBuilder};
 
-use super::{count_rows_query, read_rows_query};
-use crate::address::ActorAddress;
-use crate::store::postgres::PostgresOptions;
+use super::{Access, Tx, TxError, TxResult, commit, count_rows_query, read_rows_query};
+use crate::address::{ActorAddress, TypeName};
 use crate::store::postgres::listing::{OutcomePage, PendingPage};
+use crate::store::postgres::{PostgresOptions, PostgresStore};
 use crate::store::projection::{ProjectionRow, ReadRows, RowsFilter};
 use crate::store::support::PendingAfter;
-use crate::store::{Backend, MessageFilter, NodeId, OutcomeStatus, OutcomesQuery};
+use crate::store::{
+    ActorFilter, Backend, MessageFilter, MessageId, NodeId, OutcomeStatus, OutcomesQuery, PageCursor, StoreResult,
+};
 use crate::tests::postgres::common::test_db;
 
 /// The rows of the projection `runs`, one of each actor.
 const ROWS: usize = 10_000;
 
-/// The steps of the plan of `query`, which ran.
-async fn explain(c: &mut PgConnection, mut query: QueryBuilder<Postgres>) -> Vec<String> {
-    let mut built = query.build();
-    let arguments = built.take_arguments().unwrap().unwrap();
-    let sql = format!("EXPLAIN (ANALYZE, BUFFERS OFF) {}", built.sql().as_str());
-    sqlx::query_scalar_with(AssertSqlSafe(sql), arguments).fetch_all(c).await.unwrap()
+/// The steps of the plan that the statement of `query` has after many executions on one connection, run as `store` runs
+/// a listing. `EXPLAIN` plans with the values, so this first checks that the statement never got one plan for all of
+/// them.
+async fn explain(store: &PostgresStore, query: impl Fn() -> QueryBuilder<Postgres>) -> StoreResult<String> {
+    let steps = transaction!(store, Access::Listing, |tx| -> Vec<String> {
+        for _ in 0..8 {
+            query().build().fetch_all(&mut *tx.c).await?;
+        }
+        let mut query = query();
+        let mut built = query.build();
+        let arguments = built.take_arguments().unwrap().unwrap();
+        let sql = built.sql().as_str().to_owned();
+        let generic: i64 = sqlx::query_scalar("SELECT generic_plans FROM pg_prepared_statements WHERE statement = $1")
+            .bind(&sql)
+            .fetch_one(&mut *tx.c)
+            .await?;
+        assert_eq!(generic, 0, "planned without its values: {sql}");
+        let sql = AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS OFF) {sql}"));
+        commit(sqlx::query_scalar_with(sql, arguments).fetch_all(&mut *tx.c).await?)
+    })?;
+    Ok(steps.join("\n"))
 }
 
 /// A page without a condition, or with one that many rows pass, comes from the index in order, also a later page, which
@@ -73,7 +90,7 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         ("a parent of three", RowsFilter { parent: Some(few), ..all() }),
         ("a range", RowsFilter { min_ord: Some(50_000), max_ord: Some(60_000), ..all() }),
     ];
-    let mut plans = BTreeMap::new();
+    let mut steps = BTreeMap::new();
     for (what, filter) in &filters {
         let ReadRows::Rows(page) = store.read_rows("runs", 1, filter, true, None, 100).await.unwrap() else {
             panic!("version 1 is recorded");
@@ -81,15 +98,14 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         assert_eq!(page.items.len(), if *what == "a parent of three" { 3 } else { 100 }, "{what}");
         let last = page.items.last().unwrap();
         let after = Some((last.ord, last.source.to_string(), last.key.clone()));
-        plans.insert(format!("{what}, a page"), read_rows_query("runs", 1, filter, true, None, 100));
-        plans.insert(format!("{what}, a later page"), read_rows_query("runs", 1, filter, true, after, 100));
-        plans.insert(format!("{what}, a count"), count_rows_query("runs", 1, filter, &["type", "status"]));
+        let page = |after: Option<_>| read_rows_query("runs", 1, filter, true, after, 100);
+        steps.insert(format!("{what}, a page"), explain(&store, || page(None)).await.unwrap());
+        steps.insert(format!("{what}, a later page"), explain(&store, || page(after.clone())).await.unwrap());
+        let count = || count_rows_query("runs", 1, filter, &["type", "status"]);
+        steps.insert(format!("{what}, a count"), explain(&store, count).await.unwrap());
     }
-    let mut steps = BTreeMap::new();
-    for (what, query) in plans {
-        let plan = explain(&mut c, query).await.join("\n");
+    for (what, plan) in &steps {
         println!("{what}\n{plan}");
-        steps.insert(what, plan);
     }
     drop(c);
     for what in ["no condition", "status=done", "prefix ci.build/", "a label", "a range"] {
@@ -159,8 +175,9 @@ async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_i
     ] {
         for after in [None, middle.clone()] {
             let page = OutcomePage { query: &query, cutoff, now, after };
-            for part in [page.page(100), page.edge(10)] {
-                let plan = explain(&mut c, part).await.join("\n");
+            for plan in
+                [explain(&store, || page.page(100)).await.unwrap(), explain(&store, || page.edge(10)).await.unwrap()]
+            {
                 assert!(plan.contains(index) && !plan.contains("Seq Scan"), "{query:?}: {plan}");
                 let sorted = plan.contains("Sort");
                 assert_eq!(sorted, query.correlation_id.is_some(), "only one id's rows are sorted, {query:?}: {plan}");
@@ -178,7 +195,7 @@ async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_i
         (&overdue, later, "using actors_due"),
     ] {
         let page = PendingPage { filter, now, after };
-        let plan = explain(&mut c, page.page(100)).await.join("\n");
+        let plan = explain(&store, || page.page(100)).await.unwrap();
         assert!(plan.contains(index) && !plan.contains("Seq Scan"), "{filter:?}: {plan}");
         assert!(!filter.overdue || plan.contains("using messages_mailbox"), "{plan}");
     }
@@ -233,6 +250,67 @@ async fn a_listing_keeps_its_plan_after_many_executions_on_one_connection() {
             .unwrap();
     let listings: Vec<_> = generic.iter().filter(|sql| sql.contains("LIMIT") || sql.contains("OFFSET")).collect();
     assert!(listings.is_empty(), "planned without their values: {listings:#?}");
+    db.cleanup().await;
+}
+
+/// Every listing and every count is planned with its values, whatever PostgreSQL would choose: on connections that ask for
+/// one plan for all values, none of their statements gets it. A new listing gets its line here.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_listing_and_count_is_planned_with_its_values() {
+    let mut db = test_db!("planned");
+    let sign = if db.url.contains('?') { '&' } else { '?' };
+    db.url = format!("{}{sign}options[plan_cache_mode]=force_generic_plan", db.url);
+    let store = db.open_with(PostgresOptions { max_pool_size: 1, ..db.config() }).await;
+    let generic = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT statement FROM pg_prepared_statements WHERE generic_plans > 0 AND parameter_types <> '{}'",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    };
+    let actor = ActorAddress::parse("x/a").unwrap();
+    let cause = MessageId::random();
+    let types = BTreeSet::from([TypeName::parse("x").unwrap()]);
+    let labels = ActorFilter::new().label("team", "a");
+    let of_parent = RowsFilter { parent: Some(actor.clone()), ..RowsFilter::default() };
+    let after = PageCursor("x/a".into());
+    // Without the statements of the migration, or of a listing that failed.
+    let new_connection = async || store.pool().acquire().await.unwrap().close().await.unwrap();
+    new_connection().await;
+    let mut wrong = Vec::new();
+    macro_rules! planned {
+        ($($what:literal: $call:expr;)*) => {$(
+            $call.await.unwrap();
+            if !generic().await.is_empty() {
+                wrong.push($what);
+                new_connection().await;
+            }
+        )*};
+    }
+    planned! {
+        "the actors": store.list(&ActorFilter::new(), Some(&after), 100);
+        "the records of the actors": store.list_records(&ActorFilter::new(), None, 100);
+        "the actors with a label": store.list_records(&labels, None, 100);
+        "the children": store.children(&actor, None, 100);
+        "the watches": store.watches(Some(&actor), None, None, 100);
+        "a mailbox": store.pending(&actor, None, 100);
+        "the pending messages": store.list_pending(&MessageFilter::new(), None, 100);
+        "the overdue messages": store.list_pending(&MessageFilter::new().overdue(), None, 100);
+        "the outcomes": store.outcomes(&OutcomesQuery::new());
+        "the open failures": store.unretried_failures("x/", None, 100);
+        "the messages of a cause": store.caused_by(&cause, None, 100);
+        "the running turns": store.running_turns(None, "x/", None, 100);
+        "the stats": store.stats("x/");
+        "the rows of a projection": store.read_rows("runs", 1, &of_parent, true, None, 100);
+        "a count of rows": store.count_rows("runs", 1, &of_parent, &["status"]);
+        "the actors a projection has to read": store.projection_lag("runs", 1, &types, None, 100);
+        "the types of a projection": store.projection_types("runs", &types);
+    }
+    assert!(wrong.is_empty(), "planned without their values: {wrong:?}");
+    // The connection did ask for it: a read by key gets one plan for all values.
+    store.get(&actor).await.unwrap();
+    assert_eq!(generic().await.len(), 1);
     db.cleanup().await;
 }
 

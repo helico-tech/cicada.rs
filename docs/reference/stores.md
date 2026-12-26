@@ -1,7 +1,7 @@
 # Store configuration
 
 
-PostgreSQL (`PostgresOptions`, feature `postgres`):
+PostgreSQL 12 or later (`PostgresOptions`, feature `postgres`):
 
 | Setting | Default | Notes |
 | --- | --- | --- |
@@ -15,6 +15,10 @@ Connection parameters (`sslmode`, `sslrootcert`, `application_name`, `options`, 
 `PostgresOptions` when a host needs it. For TLS see [TLS for PostgreSQL](#tls-for-postgresql). Store time
 is the server's `clock_timestamp()`, read after each transaction's row locks, so run PostgreSQL with a disciplined
 clock (NTP).
+
+The store needs PostgreSQL 12 or later, and refuses an older server when it opens, before it changes anything. Its
+listings set `plan_cache_mode` for their transaction, so that they stay fast on a connection that has run them many
+times ([ADR 0131](../adr/0131-listings-are-planned-with-their-values.md)).
 
 Change hints (ADR 0034) ride on PostgreSQL's `NOTIFY`. A transaction that changes an actor (a create, a new state, a
 pause or resume, a removal) sends one notification of at most 7,998 bytes on the store's channel, with its wake-ups, in

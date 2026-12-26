@@ -80,6 +80,9 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada` — The store needs PostgreSQL 12 or later. A node refuses to start on an older server, with both
+  versions in the error, and leaves the database as it is. Check `SHOW server_version`, and move to 12 or later before
+  the first new node starts ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
 - **BREAKING** `cicada-actors`, `cicada-server` — `FlowRuns` finds every flow by its contract, also those of workers in
   other languages. Write `.project(FlowRuns)` in place of `FlowRuns::of::<A>().flow::<B>()` and `FlowRuns::named("…")`:
   `of`, `flow`, `named` and `flow_named` are gone. Remove `CICADA_FLOWS`, which `cicada-server` no longer reads: it always
@@ -165,6 +168,11 @@ moves: a correction is a new version.
   ([one write](docs/guide/containers.md#one-write-for-lines-and-cursor)).
 - `cicada` — The changes of a projection also name a deleted actor whose type the projection no longer takes, or whose
   type was removed right after it. Without that hint a screen kept showing its rows.
+- `cicada` — On PostgreSQL, listings and counts stay as fast as on a new connection. After some requests PostgreSQL could
+  keep one plan for all values, and then a page of the runs of one parent took 63 ms in place of 4, and a count 530 ms in
+  place of 120, at 1,000,000 rows. This holds for actors by label, the rows of a projection and their counts, and with
+  them the list of flow runs
+  ([ADR 0131](docs/adr/0131-listings-are-planned-with-their-values.md)).
 - `cicada` — A projection whose `takes` panics for a type logs one warning for each contract of the type, not one each
   minute.
 

@@ -351,13 +351,32 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
 /// The schema version this code writes.
 pub const VERSION: i32 = MIGRATIONS.len() as i32;
 
+/// The oldest major version of PostgreSQL that the store runs on: the listings set `plan_cache_mode` (ADR 0131).
+const OLDEST_SERVER: u32 = 12;
+
+/// Refuses a server older than [`OLDEST_SERVER`]. `version` is the number that the server told at the connect, such as
+/// 170005; a server that told none that can be read passes.
+fn check_server(version: Option<u32>) -> Result<(), StoreError> {
+    let Some(version) = version.filter(|version| version / 10_000 < OLDEST_SERVER) else {
+        return Ok(());
+    };
+    let (major, minor, patch) = (version / 10_000, version / 100 % 100, version % 100);
+    // Before version 10 the major version had two parts.
+    let found = if major >= 10 { format!("{major}.{patch}") } else { format!("{major}.{minor}.{patch}") };
+    Err(StoreError::Invalid(format!(
+        "The server runs PostgreSQL {found}, and the store needs PostgreSQL {OLDEST_SERVER} or later; nothing was changed"
+    )))
+}
+
 /// Creates `schema` if needed and applies every missing migration on `c`, those up to version 17 in one
 /// transaction and each later one in its own: 15 to 17, 20 and 23 lock `outcomes`, and 18 and 22 lock `actors`, so in
 /// one transaction they and a commit of a running node, which goes from `actors` to `outcomes`, would wait for each
 /// other.
 /// And a lock that keeps out the reads (`ALTER TABLE`) then ends before the next index builds.
-/// Fails with [`StoreError::Invalid`] when the database was migrated by a newer version.
+/// Fails with [`StoreError::Invalid`] when the database was migrated by a newer version, and before it reads or writes
+/// anything when the server is older than [`OLDEST_SERVER`].
 pub(crate) async fn migrate(c: &mut PgConnection, schema: &str) -> Result<(), StoreError> {
+    check_server(c.server_version_num())?;
     if current_version(c, schema).await? == Some(VERSION) {
         return Ok(());
     }
@@ -485,6 +504,20 @@ mod tests {
         assert_eq!(name_hash("public"), 0xcc90_9380);
         assert_eq!(lock_key(""), 0x4349_4341_811c_9dc5);
         assert_eq!(lock_key("public"), 0x4349_4341_cc90_9380);
+    }
+
+    #[test]
+    fn a_server_older_than_postgresql_12_is_refused_with_both_versions() {
+        for (version, found) in [(110_022, "11.22"), (110_000, "11.0"), (100_023, "10.23"), (90_624, "9.6.24")] {
+            let refused = check_server(Some(version)).unwrap_err();
+            assert!(matches!(refused, StoreError::Invalid(_)), "{refused:?}");
+            let message = refused.to_string();
+            assert!(message.contains(&format!("PostgreSQL {found},")), "{message}");
+            assert!(message.contains("PostgreSQL 12 or later"), "{message}");
+        }
+        for version in [Some(120_000), Some(120_022), Some(170_005), Some(180_000), None] {
+            assert!(check_server(version).is_ok(), "{version:?}");
+        }
     }
 
     #[test]

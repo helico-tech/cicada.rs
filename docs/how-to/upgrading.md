@@ -326,6 +326,16 @@ another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-n
 
 ## Upgrade to 0.42.0
 
+**Check the version of your PostgreSQL server first: 0.42.0 needs 12 or later.** Ask it in `psql`:
+
+```sql
+SHOW server_version;
+```
+
+If it is 11 or older, move the database to 12 or later before you start the first new node. A new node refuses an older
+server at its start, names both versions and changes nothing in the database, so the nodes of 0.41.0 go on. SQLite is
+not concerned.
+
 **Replace a token of the stock server that has a comma or a colon in it**, before you start the new version.
 `CICADA_OPERATOR_TOKEN` and `CICADA_WORKER_TOKEN` now take several tokens with commas, each with an optional name before
 a colon. An old token with one of these characters is cut in two there, and its clients get a `401`. The server tells

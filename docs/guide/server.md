@@ -65,7 +65,7 @@ docker compose -f images/server/compose.yml up -d
 ```
 
 It listens on `127.0.0.1:8080` only, or on the port of `CICADA_PORT`, and keeps its SQLite store in a volume. For
-PostgreSQL, start the second service too and point the node to it:
+PostgreSQL, start the second service too and point the node to it. A server of your own must be PostgreSQL 12 or later:
 
 ```sh
 CICADA_STORE=postgres://cicada:cicada@postgres/cicada \

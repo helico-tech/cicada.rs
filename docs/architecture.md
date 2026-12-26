@@ -1402,9 +1402,11 @@ time; its cursors are its own, and one of the other order is `400`. A page with 
 more than 10,000 rows: `messageType`, `errorContains`, `node`, `handled` other than `status=failed&handled=false`, and
 `overdue` with `correlationId`. When it reaches them before it is full, it ends there with a `next` after the last row
 it looked at, so it may be short or empty while `next` is set. The open failures and a correlation id are read through
-their own indexes. PostgreSQL plans the statements of these two listings with their values each time, not once as a
-prepared statement: one plan for all values reads the whole table for a page. An empty text filter is `400`, and so is
-one that is longer than what the store keeps.
+their own indexes. An empty text filter is `400`, and so is one that is longer than what the store keeps.
+
+PostgreSQL plans the statements of every listing and count with their values each time
+([ADR 0131](adr/0131-listings-are-planned-with-their-values.md)). A kept statement gets one plan for all values after
+some executions, which can read the whole table for a page. The statements of a turn are kept.
 
 `GET /changes?prefix=` (ADR 0035) serves the change hints below as Server-Sent Events on both routers: `changed` with
 `{"address":"<canonical>"}` and `resync` with `{}`, no `id` or `retry` field and no replay (`Last-Event-ID` is

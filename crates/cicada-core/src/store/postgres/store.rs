@@ -10,7 +10,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
-use crate::store::postgres::listing::{OutcomePage, PendingPage, planned};
+use crate::store::postgres::listing::{OutcomePage, PendingPage};
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredRow,
@@ -52,18 +52,44 @@ pub(crate) const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_AGAIN: [Duration; 3] =
     [Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(200)];
 
+/// What a transaction does, which says how PostgreSQL plans its statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    /// Writes, and what a turn reads to write. A statement stays prepared with one plan, which costs a turn no planning.
+    Write,
+    /// Reads rows by their key, a whole small table, or what a turn needs. The plans are those of [`Self::Write`].
+    Lookup,
+    /// Lists or counts: every other read. Each statement is planned with its values at every execution. With one plan
+    /// for all values, which PostgreSQL may keep after five executions on a connection, a page can read and sort the
+    /// whole table (ADR 0131).
+    Listing,
+}
+
+impl Access {
+    /// The statements that start such a transaction, sent in one round trip.
+    fn begin(self) -> &'static str {
+        match self {
+            Self::Write => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::Lookup => "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
+            Self::Listing => {
+                "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan"
+            }
+        }
+    }
+}
+
 /// Runs `body` (a block that evaluates to `TxResult<T>`, with `tx: &mut Tx` in scope) as one transaction and sends the
 /// collected wake-ups with it; evaluates to `StoreResult<T>`. Re-runs the whole body when PostgreSQL aborted it for a
 /// deadlock or serialization failure. A macro rather than a function taking a closure: futures of closures that borrow
 /// their argument cannot be proven `Send` for every lifetime, which `async_trait` requires.
 macro_rules! transaction {
-    ($store:expr, $read_only:expr, |$tx:ident| -> $t:ty $body:block) => {{
+    ($store:expr, $access:expr, |$tx:ident| -> $t:ty $body:block) => {{
         let store: &PostgresStore = $store;
         store.check_open()?;
         let mut attempt = 0u32;
         loop {
             let result: Result<$t, TxError> = async {
-                let mut owned = store.begin($read_only).await?;
+                let mut owned = store.begin($access).await?;
                 let outcome: TxResult<$t> = store
                     .timed(async {
                         let $tx: &mut Tx = &mut owned;
@@ -96,6 +122,9 @@ macro_rules! transaction {
 /// candidates with `FOR UPDATE SKIP LOCKED`, so concurrent claims from many nodes never wait for each other and never
 /// share an instance (S4). Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8
 /// times.
+///
+/// **Plans.** The statements of a turn stay prepared on their connection and get one plan for all values. A listing or a
+/// count is planned with its values at every execution (`Access::Listing`, ADR 0131).
 ///
 /// **Trees.** A removal (`delete`, or a commit that stops or deletes) locks the instance, then its children, then
 /// theirs, each level with its own statement. A child is created only in a commit that holds its parent's row lock, so
@@ -198,7 +227,7 @@ impl PostgresStore {
     /// `application_name`, `options`, …).
     ///
     /// Fails with [`StoreError::Invalid`] for invalid settings or a URL that is not a PostgreSQL URL (the message never
-    /// repeats the URL, which can hold a password), a database migrated by a newer version, or data that a migration's
+    /// repeats the URL, which can hold a password), a server older than PostgreSQL 12, a database migrated by a newer version, or data that a migration's
     /// constraint refuses (the schema stays at its version), and with [`StoreError::Unavailable`] when the database
     /// cannot be reached.
     pub async fn connect(url: &str, config: PostgresOptions) -> StoreResult<Self> {
@@ -310,7 +339,7 @@ impl PostgresStore {
     }
 
     /// A transaction at `READ COMMITTED` on a pooled connection.
-    async fn begin(&self, read_only: bool) -> Result<Tx, TxError> {
+    async fn begin(&self, access: Access) -> Result<Tx, TxError> {
         let c = self.acquire().await?;
         let mut tx = Tx {
             c,
@@ -322,12 +351,7 @@ impl PostgresStore {
             stripes: BTreeSet::new(),
             open: true,
         };
-        let begin = if read_only {
-            "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"
-        } else {
-            "BEGIN ISOLATION LEVEL READ COMMITTED"
-        };
-        self.timed(async { Ok(sqlx::raw_sql(begin).execute(&mut *tx.c).await?) }).await?;
+        self.timed(async { Ok(sqlx::raw_sql(access.begin()).execute(&mut *tx.c).await?) }).await?;
         Ok(tx)
     }
 
@@ -398,7 +422,7 @@ impl PostgresStore {
         // kept, or the index entries of removed ones that no vacuum has cleaned up.
         let (mut from, mut swept) = (time::from_micros(0), 0);
         loop {
-            let (part, last) = transaction!(self, false, |tx| -> (i64, Option<Timestamp>) {
+            let (part, last) = transaction!(self, Access::Write, |tx| -> (i64, Option<Timestamp>) {
                 // Reads a part through its index, in order. With statistics from before the backlog the planner takes
                 // the outcomes that are due for few, and reads and sorts all of them for every part.
                 sqlx::raw_sql("SET LOCAL enable_sort = off").execute(&mut *tx.c).await?;
@@ -628,6 +652,13 @@ impl Tx {
     /// statement; PostgreSQL refuses it after one.
     async fn one_snapshot(&mut self) -> Result<(), TxError> {
         sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *self.c).await?;
+        Ok(())
+    }
+
+    /// Ends the planning with values of [`Access::Listing`] for the rest of the transaction, before a listing reads many
+    /// rows by their key, one by one.
+    async fn keep_plans(&mut self) -> Result<(), TxError> {
+        sqlx::raw_sql("SET LOCAL plan_cache_mode TO DEFAULT").execute(&mut *self.c).await?;
         Ok(())
     }
 
@@ -1761,17 +1792,17 @@ impl PostgresStore {
         let limit = query.page_size();
         check_limit(limit)?;
         let after = query.cursor.as_ref().map(support::decode_outcome_cursor).transpose()?;
-        transaction!(self, true, |tx| -> Page<OutcomeRecord> {
+        transaction!(self, Access::Listing, |tx| -> Page<OutcomeRecord> {
             if query.bound().is_some() {
                 tx.one_snapshot().await?;
             }
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
             let page = OutcomePage { query, cutoff, now, after: after.clone() };
-            let rows = planned(&mut page.page(limit)).fetch_all(&mut *tx.c).await?;
+            let rows = page.page(limit).build().fetch_all(&mut *tx.c).await?;
             let items = rows.iter().map(outcome).collect::<Result<Vec<_>, _>>()?;
             let mut edge = None;
             if let Some(bound) = query.bound().filter(|_| items.len() <= limit)
-                && let Some(row) = planned(&mut page.edge(bound)).fetch_optional(&mut *tx.c).await?
+                && let Some(row) = page.edge(bound).build().fetch_optional(&mut *tx.c).await?
             {
                 let id = message_id(row.try_get("message_id")?)?;
                 edge = Some(support::outcome_cursor(row.try_get("finished_at")?, &id));
@@ -1784,32 +1815,32 @@ impl PostgresStore {
 #[async_trait]
 impl Backend for PostgresStore {
     async fn now(&self) -> StoreResult<Timestamp> {
-        transaction!(self, true, |tx| -> Timestamp { commit(tx.now().await?) })
+        transaction!(self, Access::Lookup, |tx| -> Timestamp { commit(tx.now().await?) })
     }
 
     // ---- type registry ----
 
     async fn register(&self, def: TypeDef) -> StoreResult<RegisterResult> {
-        transaction!(self, false, |tx| -> RegisterResult {
+        transaction!(self, Access::Write, |tx| -> RegisterResult {
             commit(Self::register_in(tx, &def, support::register_again).await?)
         })
     }
 
     async fn register_over(&self, def: TypeDef) -> StoreResult<RegisterResult> {
-        transaction!(self, false, |tx| -> RegisterResult {
+        transaction!(self, Access::Write, |tx| -> RegisterResult {
             commit(Self::register_in(tx, &def, support::register_over).await?)
         })
     }
 
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {
-        transaction!(self, true, |tx| -> Vec<TypeDef> { commit(list_types_in(tx).await?) })
+        transaction!(self, Access::Lookup, |tx| -> Vec<TypeDef> { commit(list_types_in(tx).await?) })
     }
 
     // ---- state store ----
 
     async fn remove_type(&self, name: &TypeName) -> StoreResult<RemoveTypeResult> {
         let prefix = format!("{name}/");
-        transaction!(self, false, |tx| -> RemoveTypeResult {
+        transaction!(self, Access::Write, |tx| -> RemoveTypeResult {
             // The row lock makes this exclusive with `create`, which takes a share lock on it: a create that started
             // first is visible to the check below (a new statement, so a new snapshot), one that starts later waits and
             // then finds the type gone.
@@ -1846,13 +1877,13 @@ impl Backend for PostgresStore {
             support::check_pin(pin)?;
         }
         support::check_labels(labels)?;
-        transaction!(self, false, |tx| -> CreateResult {
+        transaction!(self, Access::Write, |tx| -> CreateResult {
             commit(create_in(tx, address, &state, pinned_to, labels).await?)
         })
     }
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
-        transaction!(self, true, |tx| -> Option<ActorRecord> { commit(get_in(tx, address.as_str()).await?) })
+        transaction!(self, Access::Lookup, |tx| -> Option<ActorRecord> { commit(get_in(tx, address.as_str()).await?) })
     }
 
     async fn list(
@@ -1862,7 +1893,7 @@ impl Backend for PostgresStore {
         limit: usize,
     ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
-        transaction!(self, true, |tx| -> Page<ActorAddress> {
+        transaction!(self, Access::Listing, |tx| -> Page<ActorAddress> {
             let addresses =
                 prefix_page_in(tx, "address", filter, cursor, limit, |row| address(row.try_get("address")?)).await?;
             commit(support::page_of(addresses, limit, |a| PageCursor(a.to_string())))
@@ -1876,7 +1907,7 @@ impl Backend for PostgresStore {
         limit: usize,
     ) -> StoreResult<Page<ActorRecord>> {
         check_limit(limit)?;
-        transaction!(self, true, |tx| -> Page<ActorRecord> {
+        transaction!(self, Access::Listing, |tx| -> Page<ActorRecord> {
             let records = prefix_page_in(tx, actor_columns!(), filter, cursor, limit, actor_record).await?;
             commit(support::page_of(records, limit, |r: &ActorRecord| PageCursor(r.address.to_string())))
         })
@@ -1890,7 +1921,7 @@ impl Backend for PostgresStore {
     ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
         let after = cursor.map_or("", |c| c.0.as_str());
-        transaction!(self, true, |tx| -> Page<ActorAddress> {
+        transaction!(self, Access::Listing, |tx| -> Page<ActorAddress> {
             let rows: Vec<String> = sqlx::query_scalar(
                 "SELECT address FROM actors WHERE parent = $1 AND address > $2 ORDER BY address LIMIT $3",
             )
@@ -1905,7 +1936,7 @@ impl Backend for PostgresStore {
     }
 
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult> {
-        transaction!(self, false, |tx| -> DeleteResult {
+        transaction!(self, Access::Write, |tx| -> DeleteResult {
             // The watchers of the actor are read first and locked with it, in address order (see the type's docs).
             let root = vec![address.to_string()];
             let watchers = watchers_of(tx, &root).await?;
@@ -1931,7 +1962,7 @@ impl Backend for PostgresStore {
     // ---- watches ----
 
     async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> StoreResult<SetWatchResult> {
-        transaction!(self, false, |tx| -> SetWatchResult {
+        transaction!(self, Access::Write, |tx| -> SetWatchResult {
             if lock_actor(tx, watcher.as_str()).await?.is_none() {
                 return commit(SetWatchResult::NoSuchWatcher);
             }
@@ -1947,7 +1978,7 @@ impl Backend for PostgresStore {
     }
 
     async fn unwatch(&self, target: &WatchTarget, watcher: &ActorAddress) -> StoreResult<bool> {
-        transaction!(self, false, |tx| -> bool {
+        transaction!(self, Access::Write, |tx| -> bool {
             lock_actor(tx, watcher.as_str()).await?;
             let removed = sqlx::query("DELETE FROM watches WHERE target = $1 AND watcher = $2")
                 .bind(target.as_str())
@@ -1968,7 +1999,7 @@ impl Backend for PostgresStore {
         check_limit(limit)?;
         let after = cursor.map(support::decode_watch_cursor).transpose()?;
         let (after_target, after_watcher) = after.unzip();
-        transaction!(self, true, |tx| -> Page<Watch> {
+        transaction!(self, Access::Listing, |tx| -> Page<Watch> {
             let rows: Vec<(String, String)> = sqlx::query_as(
                 "SELECT target, watcher FROM watches
                  WHERE ($1::text IS NULL OR target = $1) AND ($2::text IS NULL OR watcher = $2)
@@ -1990,7 +2021,7 @@ impl Backend for PostgresStore {
     // ---- mailbox ----
 
     async fn enqueue(&self, message: OutgoingMessage) -> StoreResult<EnqueueResult> {
-        transaction!(self, false, |tx| -> EnqueueResult { enqueue_in(tx, &message).await })
+        transaction!(self, Access::Write, |tx| -> EnqueueResult { enqueue_in(tx, &message).await })
     }
 
     async fn enqueue_retry(
@@ -1999,7 +2030,7 @@ impl Backend for PostgresStore {
         copy: OutgoingMessage,
         once: bool,
     ) -> StoreResult<Option<EnqueueResult>> {
-        transaction!(self, false, |tx| -> Option<EnqueueResult> {
+        transaction!(self, Access::Write, |tx| -> Option<EnqueueResult> {
             if once {
                 // The copy goes to the actor of the original, so its row lock makes concurrent retries take turns.
                 let locked = lock_target(tx, &copy.to).await?.is_some();
@@ -2042,7 +2073,7 @@ impl Backend for PostgresStore {
             return Ok(Vec::new());
         }
         let (names, hashes) = names_and_hashes(types);
-        transaction!(self, false, |tx| -> Vec<Claim> {
+        transaction!(self, Access::Write, |tx| -> Vec<Claim> {
             // SKIP LOCKED never waits, so reading the clock first is safe here.
             let now = tx.now().await?;
             let candidates = sqlx::query(
@@ -2121,7 +2152,7 @@ impl Backend for PostgresStore {
     }
 
     async fn renew(&self, address: &ActorAddress, epoch: i64, ttl: Duration) -> StoreResult<RenewResult> {
-        transaction!(self, false, |tx| -> RenewResult {
+        transaction!(self, Access::Write, |tx| -> RenewResult {
             let held: Option<(Option<i64>, Option<Timestamp>)> = sqlx::query_as(
                 "SELECT cancel_epoch, lease_until FROM actors
                  WHERE address = $1 AND epoch = $2 AND lease_owner IS NOT NULL FOR UPDATE",
@@ -2150,7 +2181,7 @@ impl Backend for PostgresStore {
     }
 
     async fn release(&self, address: &ActorAddress, epoch: i64) -> StoreResult<()> {
-        transaction!(self, false, |tx| -> () {
+        transaction!(self, Access::Write, |tx| -> () {
             let t: Option<String> = sqlx::query_scalar(
                 "UPDATE actors SET lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
                  WHERE address = $1 AND epoch = $2 AND lease_owner IS NOT NULL
@@ -2172,7 +2203,7 @@ impl Backend for PostgresStore {
             return Ok(None);
         }
         let (names, hashes) = names_and_hashes(types);
-        transaction!(self, true, |tx| -> Option<Timestamp> {
+        transaction!(self, Access::Lookup, |tx| -> Option<Timestamp> {
             let now = tx.now().await?;
             let at: Option<Timestamp> = sqlx::query_scalar(
                 "SELECT min(CASE WHEN lease_owner IS NOT NULL AND lease_until > $1 THEN greatest(next_due_at, lease_until)
@@ -2200,7 +2231,7 @@ impl Backend for PostgresStore {
     ) -> StoreResult<Page<Message>> {
         check_limit(limit)?;
         let after = cursor.map(support::decode_mailbox_cursor).transpose()?;
-        transaction!(self, true, |tx| -> Page<Message> {
+        transaction!(self, Access::Listing, |tx| -> Page<Message> {
             let rows = match after {
                 None => {
                     sqlx::query(concat!(
@@ -2241,17 +2272,17 @@ impl Backend for PostgresStore {
     ) -> StoreResult<Page<Message>> {
         check_limit(limit)?;
         let after = cursor.map(|cursor| PendingAfter::decode(cursor, filter.overdue)).transpose()?;
-        transaction!(self, true, |tx| -> Page<Message> {
+        transaction!(self, Access::Listing, |tx| -> Page<Message> {
             if filter.bound().is_some() {
                 tx.one_snapshot().await?;
             }
             let page = PendingPage { filter, now: tx.now().await?, after: after.clone() };
-            let rows = planned(&mut page.page(limit)).fetch_all(&mut *tx.c).await?;
+            let rows = page.page(limit).build().fetch_all(&mut *tx.c).await?;
             let items = rows.iter().map(message).collect::<Result<Vec<_>, _>>()?;
             let cursor = if filter.overdue { support::overdue_cursor } else { support::pending_cursor };
             let mut edge = None;
             if let Some(bound) = filter.bound().filter(|_| items.len() <= limit)
-                && let Some(row) = planned(&mut page.edge(bound)).fetch_optional(&mut *tx.c).await?
+                && let Some(row) = page.edge(bound).build().fetch_optional(&mut *tx.c).await?
             {
                 let at = time::to_micros(row.try_get("at")?);
                 let address: String = row.try_get("address")?;
@@ -2262,7 +2293,7 @@ impl Backend for PostgresStore {
     }
 
     async fn cancel(&self, id: &MessageId) -> StoreResult<CancelResult> {
-        transaction!(self, false, |tx| -> CancelResult {
+        transaction!(self, Access::Write, |tx| -> CancelResult {
             let addr: Option<String> = sqlx::query_scalar("SELECT actor_address FROM messages WHERE id = $1")
                 .bind(id.as_str())
                 .fetch_optional(&mut *tx.c)
@@ -2319,7 +2350,7 @@ impl Backend for PostgresStore {
     }
 
     async fn deliver_now(&self, id: &MessageId) -> StoreResult<DeliverNowResult> {
-        transaction!(self, false, |tx| -> DeliverNowResult {
+        transaction!(self, Access::Write, |tx| -> DeliverNowResult {
             let addr: Option<String> = sqlx::query_scalar("SELECT actor_address FROM messages WHERE id = $1")
                 .bind(id.as_str())
                 .fetch_optional(&mut *tx.c)
@@ -2372,7 +2403,7 @@ impl Backend for PostgresStore {
     }
 
     async fn set_paused(&self, address: &ActorAddress, paused: bool) -> StoreResult<bool> {
-        transaction!(self, false, |tx| -> bool {
+        transaction!(self, Access::Write, |tx| -> bool {
             let t: Option<String> =
                 sqlx::query_scalar("UPDATE actors SET paused = $1 WHERE address = $2 RETURNING type")
                     .bind(paused)
@@ -2390,11 +2421,11 @@ impl Backend for PostgresStore {
     }
 
     async fn purge(&self, address: &ActorAddress) -> StoreResult<Option<u64>> {
-        transaction!(self, false, |tx| -> Option<u64> { commit(purge_in(tx, address.as_str(), None).await?) })
+        transaction!(self, Access::Write, |tx| -> Option<u64> { commit(purge_in(tx, address.as_str(), None).await?) })
     }
 
     async fn status(&self, id: &MessageId) -> StoreResult<Option<MessageStatus>> {
-        transaction!(self, true, |tx| -> Option<MessageStatus> { commit(status_in(tx, id).await?) })
+        transaction!(self, Access::Lookup, |tx| -> Option<MessageStatus> { commit(status_in(tx, id).await?) })
     }
 
     async fn outcomes(&self, query: &OutcomesQuery) -> StoreResult<Page<OutcomeRecord>> {
@@ -2418,7 +2449,7 @@ impl Backend for PostgresStore {
     ) -> StoreResult<Page<MessageStatus>> {
         check_limit(limit)?;
         let after = cursor.map_or("", |c| c.0.as_str());
-        transaction!(self, true, |tx| -> Page<MessageStatus> {
+        transaction!(self, Access::Listing, |tx| -> Page<MessageStatus> {
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
             // The ids first, from the pending messages and the visible outcomes; then each one's status.
             let ids: Vec<String> = sqlx::query_scalar(concat!(
@@ -2438,6 +2469,7 @@ impl Backend for PostgresStore {
             .await?;
             let ids = ids.into_iter().map(message_id).collect::<Result<Vec<_>, _>>()?;
             let page = support::page_of(ids, limit, |id| PageCursor(id.to_string()));
+            tx.keep_plans().await?;
             let mut items = Vec::with_capacity(page.items.len());
             for id in &page.items {
                 items.extend(status_in(tx, id).await?);
@@ -2447,7 +2479,7 @@ impl Backend for PostgresStore {
     }
 
     async fn stats(&self, prefix: &str) -> StoreResult<StoreStats> {
-        transaction!(self, true, |tx| -> StoreStats {
+        transaction!(self, Access::Listing, |tx| -> StoreStats {
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
             let upper = upper_bound(prefix);
             let actors: i64 = sqlx::query_scalar(
@@ -2494,7 +2526,7 @@ impl Backend for PostgresStore {
     // ---- nodes and running turns ----
 
     async fn projection_source(&self, address: &ActorAddress) -> StoreResult<Option<(ActorRecord, Life)>> {
-        transaction!(self, true, |tx| -> Option<(ActorRecord, Life)> {
+        transaction!(self, Access::Lookup, |tx| -> Option<(ActorRecord, Life)> {
             let row = sqlx::query(concat!("SELECT ", actor_columns!(), ", life FROM actors WHERE address = $1"))
                 .bind(address.as_str())
                 .fetch_optional(&mut *tx.c)
@@ -2513,7 +2545,7 @@ impl Backend for PostgresStore {
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
         let rows = &rows;
-        transaction!(self, false, |tx| -> ReplaceResult {
+        transaction!(self, Access::Write, |tx| -> ReplaceResult {
             // The name's shared lock, then the source's exclusive one, always in this order (ADR 0102). The actor's
             // row is not locked: claims skip locked rows, and a commit would wait for this write.
             tx.lock_name(name, true).await?;
@@ -2649,7 +2681,7 @@ impl Backend for PostgresStore {
         let types: Vec<&str> = types.iter().map(TypeName::as_str).collect();
         let after = cursor.map_or("", |c| c.0.as_str());
         let types = &types;
-        transaction!(self, true, |tx| -> Page<Behind> {
+        transaction!(self, Access::Listing, |tx| -> Page<Behind> {
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT a.address, a.version FROM actors a
                  LEFT JOIN projection_sources s ON s.name = $1 AND s.version = $2 AND s.source = a.address
@@ -2676,7 +2708,7 @@ impl Backend for PostgresStore {
     async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>> {
         let names: Vec<&str> = types.iter().map(TypeName::as_str).collect();
         let names = &names;
-        transaction!(self, true, |tx| -> BTreeSet<TypeName> {
+        transaction!(self, Access::Listing, |tx| -> BTreeSet<TypeName> {
             // `0` is the character after `/`. By the version and the source: a step in the primary key for each version.
             let handled: Vec<String> = sqlx::query_scalar(
                 r#"SELECT t.name FROM unnest($2::text[]) AS t (name) WHERE EXISTS (
@@ -2693,7 +2725,7 @@ impl Backend for PostgresStore {
     }
 
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
-        transaction!(self, false, |tx| -> CompleteResult {
+        transaction!(self, Access::Write, |tx| -> CompleteResult {
             tx.lock_name(name, false).await?;
             if projection_superseded(tx, name, version).await? {
                 return commit(CompleteResult::Superseded);
@@ -2722,7 +2754,7 @@ impl Backend for PostgresStore {
     }
 
     async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
-        transaction!(self, true, |tx| -> Vec<ProjectionVersion> {
+        transaction!(self, Access::Lookup, |tx| -> Vec<ProjectionVersion> {
             let rows: Vec<(i64, bool)> =
                 sqlx::query_as("SELECT version, complete FROM projections WHERE name = $1 ORDER BY version")
                     .bind(name)
@@ -2741,7 +2773,7 @@ impl Backend for PostgresStore {
     }
 
     async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult> {
-        transaction!(self, false, |tx| -> RemoveResult {
+        transaction!(self, Access::Write, |tx| -> RemoveResult {
             tx.lock_name(name, false).await?;
             // The rows, then the handled snapshots, as a completion and an actor's delete remove them; a deadlock with
             // the latter, which takes the source stripes instead, is re-run.
@@ -2767,7 +2799,7 @@ impl Backend for PostgresStore {
         check_limit(limit)?;
         let after = cursor.map(projection::decode_row_cursor).transpose()?;
         let after = &after;
-        transaction!(self, true, |tx| -> ReadRows {
+        transaction!(self, Access::Listing, |tx| -> ReadRows {
             let mut query = read_rows_query(name, version, filter, descending, after.clone(), limit);
             let rows: Vec<(Option<String>, Option<String>, Option<i64>, Option<Value>)> =
                 query.build_query_as().fetch_all(&mut *tx.c).await?;
@@ -2785,7 +2817,7 @@ impl Backend for PostgresStore {
     }
 
     async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows> {
-        transaction!(self, true, |tx| -> CountRows {
+        transaction!(self, Access::Listing, |tx| -> CountRows {
             let rows: Vec<(Option<Vec<Option<String>>>, Option<i64>)> =
                 count_rows_query(name, version, filter, by).build_query_as().fetch_all(&mut *tx.c).await?;
             if rows.is_empty() {
@@ -2798,7 +2830,7 @@ impl Backend for PostgresStore {
     }
 
     async fn heartbeat_node(&self, id: &NodeId, hosted: &BTreeSet<TypeName>, details: &NodeDetails) -> StoreResult<()> {
-        transaction!(self, false, |tx| -> () {
+        transaction!(self, Access::Write, |tx| -> () {
             let now = tx.now().await?;
             sqlx::query(
                 "INSERT INTO nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label, settings)
@@ -2825,7 +2857,7 @@ impl Backend for PostgresStore {
     }
 
     async fn list_nodes(&self) -> StoreResult<Vec<NodeRecord>> {
-        transaction!(self, true, |tx| -> Vec<NodeRecord> {
+        transaction!(self, Access::Lookup, |tx| -> Vec<NodeRecord> {
             let rows = sqlx::query(
                 "SELECT id, hosted, started_at, last_seen, hostname, cicada_version, label, settings
                  FROM nodes ORDER BY id",
@@ -2837,14 +2869,14 @@ impl Backend for PostgresStore {
     }
 
     async fn remove_node(&self, id: &NodeId) -> StoreResult<()> {
-        transaction!(self, false, |tx| -> () {
+        transaction!(self, Access::Write, |tx| -> () {
             sqlx::query("DELETE FROM nodes WHERE id = $1").bind(id.as_str()).execute(&mut *tx.c).await?;
             commit(())
         })
     }
 
     async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
-        transaction!(self, false, |tx| -> () {
+        transaction!(self, Access::Write, |tx| -> () {
             let now = tx.now().await?;
             sqlx::query(
                 "INSERT INTO workers (id, hosted, first_seen, last_seen) VALUES ($1, $2, $3, $3)
@@ -2868,7 +2900,7 @@ impl Backend for PostgresStore {
     }
 
     async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
-        transaction!(self, true, |tx| -> Vec<WorkerRecord> {
+        transaction!(self, Access::Lookup, |tx| -> Vec<WorkerRecord> {
             let rows = sqlx::query("SELECT id, hosted, first_seen, last_seen FROM workers ORDER BY id")
                 .fetch_all(&mut *tx.c)
                 .await?;
@@ -2891,7 +2923,7 @@ impl Backend for PostgresStore {
                AND starts_with(address, $2) AND address > $4 AND ($5::text IS NULL OR lease_owner = $5)
              ORDER BY address LIMIT $6"
         );
-        transaction!(self, true, |tx| -> Page<RunningTurn> {
+        transaction!(self, Access::Listing, |tx| -> Page<RunningTurn> {
             let now = tx.now().await?;
             let rows = sqlx::query(AssertSqlSafe(sql.clone()))
                 .bind(now)
@@ -2911,7 +2943,7 @@ impl Backend for PostgresStore {
         let sql = format!(
             "SELECT {RUNNING_TURN} FROM actors WHERE address = $1 AND lease_owner IS NOT NULL AND lease_until > $2"
         );
-        transaction!(self, true, |tx| -> Option<RunningTurn> {
+        transaction!(self, Access::Lookup, |tx| -> Option<RunningTurn> {
             let now = tx.now().await?;
             let row = sqlx::query(AssertSqlSafe(sql.clone()))
                 .bind(address.as_str())
@@ -2923,7 +2955,7 @@ impl Backend for PostgresStore {
     }
 
     async fn request_cancel(&self, address: &ActorAddress) -> StoreResult<bool> {
-        transaction!(self, false, |tx| -> bool {
+        transaction!(self, Access::Write, |tx| -> bool {
             if lock_actor(tx, address.as_str()).await?.is_none() {
                 return commit(false);
             }
@@ -2946,7 +2978,7 @@ impl Backend for PostgresStore {
         support::check_controls(&request.address, &request.controls)?;
         support::check_watches(&request.watches)?;
         let r = &request;
-        transaction!(self, false, |tx| -> CommitResult {
+        transaction!(self, Access::Write, |tx| -> CommitResult {
             if r.cancels.contains(&r.message_id) {
                 return Err(invalid(format!("A turn cannot cancel its own message {}", r.message_id)));
             }
@@ -3456,7 +3488,7 @@ mod tests {
         // Drop the caller after the INSERT, before the transaction macro gets to end it.
         let inserted = tokio::sync::Notify::new();
         let write = async {
-            transaction!(&store, false, |tx| -> () {
+            transaction!(&store, Access::Write, |tx| -> () {
                 sqlx::query("INSERT INTO writes VALUES (1)").execute(&mut *tx.c).await?;
                 inserted.notify_one();
                 std::future::pending().await
@@ -3469,7 +3501,7 @@ mod tests {
 
         // If the pool returned the open transaction, this COMMIT would also commit the first write.
         let pid = async {
-            transaction!(&store, false, |tx| -> i32 {
+            transaction!(&store, Access::Write, |tx| -> i32 {
                 let pid = sqlx::query_scalar("INSERT INTO writes VALUES (2) RETURNING pg_backend_pid()")
                     .fetch_one(&mut *tx.c)
                     .await?;

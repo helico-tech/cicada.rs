@@ -135,6 +135,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0128](0128-the-list-of-flow-runs.md) | `FlowRuns` finds every flow by its contract, without a list of names; `GET /flows`, `/flows/stats` and `/flows/types` list and count the runs from version 2 of `cicada.flow-runs`, and say `complete: false` until it is built. Builds on 0102, 0122 and 0124. |
 | [0129](0129-since-when-a-request-waits.md) | Holders and waiting requests of both pools have `since`, the store time of the turn that granted or queued them; the dead letters take `DiscardAll { before? }`; the npm package has typed references of the ready-made actors in `@helico-tech/cicada/actors` |
 | [0130](0130-find-open-failures-and-what-ran-where.md) | An outcome shows its retry, its dismissal, its node and its start (migrations 20 to 25); `GET /outcomes` filters by `handled`, `until`, type, error, node and correlation id, `GET /messages` by type, correlation id and `overdue`; a page with a filter that has no index looks at 10,000 rows and may be short while `next` is set. Adds to 0117. |
+| [0131](0131-listings-are-planned-with-their-values.md) | On PostgreSQL every listing and count is planned with its values at each execution, by a setting of its transaction; the statements of a turn keep one plan; needs PostgreSQL 12. Extends 0130. |
 
 ## Design questions
 
