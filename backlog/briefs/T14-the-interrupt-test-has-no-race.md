@@ -20,8 +20,8 @@ from the code, not seen.
 
 ## Done when
 
-- [ ] The wide window fails before the change and passes after it; the report shows both.
-- [ ] The test passes 100 times in a row, eight at once.
+- [x] The wide window fails before the change and passes after it; the report shows both.
+- [x] The test passes 100 times in a row, eight at once.
 
 ## Check
 

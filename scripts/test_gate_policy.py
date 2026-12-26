@@ -168,15 +168,16 @@ class PolicyTests(unittest.TestCase):
     def typescript_check(self, temp: str):
         """scripts/ci/typescript.sh in an empty repository before fake tools. FAIL names what fails: the npm
         command, `cargo`, or the node (`serve` or `dev`); SKIPPED the test that `npm test` skips; HANG the npm command
-        that does not end. `nodes` in the folder gets the process id of each node that started, `env` the
-        environment of the last."""
+        that does not end: its file `hangs` is written by the shell itself, as a process that ends after the signal
+        lets the shell go on to its next command. `nodes` in the folder gets the process id of each node that started,
+        `env` the environment of the last."""
         root, bin_dir, scratch = (Path(temp) / name for name in ("repo", "bin", "tmp"))
         for folder in (root / "typescript", bin_dir, scratch):
             folder.mkdir(parents=True)
         tools = {
             "node": "echo 26",
             "npm": """mkdir -p node_modules dist
-                [ "$1" != "$HANG" ] || { touch "$ROOT/hangs"; exec sleep 60; }
+                [ "$1" != "$HANG" ] || { : > "$ROOT/hangs"; exec sleep 60; }
                 for option; do case "$option" in --test-reporter-destination=/*)
                     if [ -n "$SKIPPED" ]; then echo "ok 1 - $SKIPPED # SKIP a reason"; echo "# skipped 1"
                     else echo "# skipped 0"; fi > "${option#*=}";;

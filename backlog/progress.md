@@ -780,3 +780,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   the start; `cicada get run` and `cicada.flow` show it. Three review rounds and a check of the last text.
 - 2026-12-26, M27. A retried or redriven message keeps its sender, so a flow takes the reply of its child after a
   retry; no route and no worker can choose a sender. Three review rounds.
+- 2026-12-26, T14. The test of an interrupted TypeScript check has no race any more; it had turned the gate on
+  `a07f1479` red once. One review round.
