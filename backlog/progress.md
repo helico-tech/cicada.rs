@@ -445,6 +445,8 @@ Problems seen outside the task at hand that did not become a task.
   `docs/guide/http.md` does not; M23 writes the guide's section on live hints and adds it there.
 - 2026-12-26, M03. For the upgrade section of 0.42.0: inside `App::routes`, `flow_routes` gets a `.routes(flow_routes)` call
   of its own; merged into a plain `Router` its routes need `operator` now. The changelog has the other removed names.
+- 2026-12-26, M05. For the upgrade section of 0.42.0: migration 19 is additive. A 0.41.0 node that is running goes on
+  beside the new ones (tried on both stores), but one that starts again is refused.
 
 ## Log
 
