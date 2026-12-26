@@ -146,6 +146,36 @@ async fn a_send_only_node_without_a_label_has_its_version_and_no_label() {
     system.stop().await;
 }
 
+/// The row holds the settings a node runs with: those set, those derived and the store's.
+#[tokio::test(start_paused = true)]
+async fn a_started_node_writes_the_settings_it_runs_with_to_its_row() {
+    let store = Store::memory_with(Arc::new(crate::store::SystemClock), Duration::from_secs(3600));
+    let config = NodeConfig {
+        lease_ttl: Duration::from_secs(60),
+        heartbeat_interval: None,
+        concurrency: 3,
+        max_lost_claims: None,
+        ..node_config("set")
+    };
+    let system = ActorSystem::builder(store).config(config.clone()).host(CounterActor).build();
+    let expected = crate::runtime::NodeSettings {
+        store: "memory".into(),
+        concurrency: 3,
+        lease_ttl: Duration::from_secs(60),
+        heartbeat_interval: Duration::from_secs(20),
+        default_max_turn: config.default_max_turn,
+        max_lost_claims: None,
+        outcome_retention: Duration::from_secs(3600),
+        shutdown_grace_period: config.shutdown_grace_period,
+    };
+    assert_eq!(system.settings(), expected, "known before the start");
+    system.start().await.unwrap();
+    settle().await;
+    let row = system.nodes().await.unwrap().remove(0);
+    assert_eq!(row.settings, Some(expected));
+    system.stop().await;
+}
+
 // ---- turn cancel ----
 
 /// turn-management, Scenario: A handler is cancelled (with an observer).

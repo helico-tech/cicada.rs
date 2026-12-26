@@ -10,6 +10,7 @@ use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
     ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView, WorkerView,
 };
+use cicada::runtime::NodeSettings;
 use cicada::time::{Timestamp, format_instant};
 use clap::ValueEnum;
 use serde::Serialize;
@@ -331,7 +332,11 @@ impl Columns for RunningTurnView {
 
 impl Columns for NodeView {
     fn headers(wide: bool) -> Vec<&'static str> {
-        wide_cols(vec!["ID", "HOSTNAME", "STATUS", "TURNS", "LAST-SEEN", "AGE"], &["HOSTED", "VERSION", "LABEL"], wide)
+        wide_cols(
+            vec!["ID", "HOSTNAME", "STATUS", "TURNS", "LAST-SEEN", "AGE"],
+            &["HOSTED", "VERSION", "LABEL", "CONCURRENCY", "MAX-LOST-CLAIMS"],
+            wide,
+        )
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         let mut cells = vec![
@@ -343,10 +348,34 @@ impl Columns for NodeView {
             when(self.started_at, wide, now),
         ];
         if wide {
-            cells.extend([self.hosted.join(","), dash(self.cicada_version.as_ref()), dash(self.label.as_ref())]);
+            let settings = self.settings.as_ref();
+            cells.extend([
+                self.hosted.join(","),
+                dash(self.cicada_version.as_ref()),
+                dash(self.label.as_ref()),
+                dash(settings.map(|s| s.concurrency.to_string()).as_ref()),
+                dash(settings.map(|s| s.max_lost_claims.map_or(NO_LIMIT.to_owned(), |n| n.to_string())).as_ref()),
+            ]);
         }
         cells
     }
+}
+
+/// A claim limit that is turned off, as `--max-lost-claims` takes it.
+const NO_LIMIT: &str = "off";
+
+/// The settings of a node, a row each, with the names and values of the JSON view.
+pub fn settings_table(settings: &NodeSettings) -> String {
+    let fields = serde_json::to_value(settings).expect("settings serialize");
+    let rows = fields.as_object().into_iter().flatten().map(|(name, value)| {
+        let value = match value {
+            Value::Null => NO_LIMIT.to_owned(),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        vec![name.clone(), value]
+    });
+    table(&["SETTING", "VALUE"], &rows.collect::<Vec<_>>())
 }
 
 /// The node's row; JSON and YAML show the whole view, with its turns.
@@ -551,8 +580,9 @@ mod tests {
             hostname: Some("web-1.östra".into()),
             cicada_version: Some("0.19.0".into()),
             label: Some(" billing\n2.4\t\r\u{7}\u{9b} 🦀".into()),
+            settings: Some(cicada::ActorSystem::builder(cicada::Store::memory()).build().settings()),
         };
-        let old = NodeView { hostname: None, cicada_version: None, label: None, ..node.clone() };
+        let old = NodeView { hostname: None, cicada_version: None, label: None, settings: None, ..node.clone() };
         (node, old)
     }
 
@@ -565,10 +595,10 @@ mod tests {
         assert_eq!(old.cells(false, now()), ["n1", "-", "alive", "3", "4s", "2h"]);
         let wide = NodeView::headers(true);
         assert_eq!(wide[..6], NodeView::headers(false)[..], "the wide columns start with the narrow ones");
-        assert_eq!(wide[6..], ["HOSTED", "VERSION", "LABEL"]);
+        assert_eq!(wide[6..], ["HOSTED", "VERSION", "LABEL", "CONCURRENCY", "MAX-LOST-CLAIMS"]);
         let cells = node.cells(true, now());
-        assert_eq!(cells[6..], ["account,ledger", "0.19.0", " billing\n2.4\t\r\u{7}\u{9b} 🦀"]);
-        assert_eq!(old.cells(true, now())[6..], ["account,ledger", "-", "-"]);
+        assert_eq!(cells[6..], ["account,ledger", "0.19.0", " billing\n2.4\t\r\u{7}\u{9b} 🦀", "16", "5"]);
+        assert_eq!(old.cells(true, now())[6..], ["account,ledger", "-", "-", "-", "-"]);
         let detail = NodeDetailView { node: node.clone(), turns: vec![] };
         assert_eq!(NodeDetailView::headers(true), wide);
         assert_eq!(detail.cells(true, now()), cells);
@@ -578,12 +608,22 @@ mod tests {
         list(&mut out, Format::Wide, &[node.clone(), old.clone()]).unwrap();
         let table = String::from_utf8(out).unwrap();
         assert_eq!(table.lines().count(), 3);
-        assert!(table.contains("  billing\\n2.4\\t\\r\\u{7}\\u{9b} 🦀\n"), "{table}");
+        assert!(table.contains("  billing\\n2.4\\t\\r\\u{7}\\u{9b} 🦀  16 "), "{table}");
         let json = serde_json::to_value(&node).unwrap();
         assert_eq!(json["label"], " billing\n2.4\t\r\u{7}\u{9b} 🦀");
         assert_eq!((json["hostname"].as_str(), json["cicadaVersion"].as_str()), (Some("web-1.östra"), Some("0.19.0")));
         let json = serde_json::to_value(&old).unwrap();
-        assert!(["hostname", "cicadaVersion", "label"].iter().all(|f| json.get(f).is_none()), "{json}");
+        assert!(["hostname", "cicadaVersion", "label", "settings"].iter().all(|f| json.get(f).is_none()), "{json}");
+    }
+
+    #[test]
+    fn a_node_without_a_claim_limit_shows_it_as_off() {
+        let (mut node, _) = nodes(now());
+        let settings = node.settings.as_mut().unwrap();
+        settings.max_lost_claims = None;
+        let table = settings_table(settings);
+        assert!(table.lines().any(|line| line.split_whitespace().eq(["maxLostClaims", "off"])), "{table}");
+        assert_eq!(node.cells(true, now()).last().unwrap(), "off");
     }
 
     #[test]

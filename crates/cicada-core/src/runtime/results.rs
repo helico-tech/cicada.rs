@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use super::resolver::RegisteredType;
 use crate::address::{ActorAddress, TypeName};
+use crate::api::Nullable;
 use crate::store::{ActorRecord, Message, MessageId, NodeId, RunningTurn, StoreError};
-use crate::time::Timestamp;
+use crate::time::{Timestamp, serde_duration};
 
 /// Result of creating an instance (`PUT /actors/{type}/{key}`). HTTP: `201`, `200`, `404`, `422`, `422`.
 #[allow(clippy::large_enum_variant)] // as the store's `CreateResult`: boxing the record would change the API
@@ -154,6 +155,43 @@ pub enum NodeHealth {
     Dead,
 }
 
+/// The settings of a node that explain what an operator sees. They are fixed when the node starts.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeSettings {
+    /// The kind of store: `sqlite`, `postgres` or `memory`.
+    #[schemars(example = &"sqlite", example = &"postgres", example = &"memory")]
+    pub store: String,
+    /// The most turns the node runs at once; compare it with `runningTurns`.
+    #[schemars(range(min = 1))]
+    pub concurrency: usize,
+    /// How long a lease lasts: a turn whose node died is claimed again after at most this long; an ISO-8601 duration.
+    #[schemars(with = "String", example = &"PT30S")]
+    #[serde(with = "serde_duration")]
+    pub lease_ttl: Duration,
+    /// How often a running turn renews its lease, and so the longest time until it sees a cancel request; an ISO-8601
+    /// duration.
+    #[schemars(with = "String", example = &"PT10S")]
+    #[serde(with = "serde_duration")]
+    pub heartbeat_interval: Duration,
+    /// The longest a turn may take when its type sets no limit; an ISO-8601 duration.
+    #[schemars(with = "String", example = &"PT15M")]
+    #[serde(with = "serde_duration")]
+    pub default_max_turn: Duration,
+    /// After this many lost claims a message ends `failed`; null for no limit. It should be the same on every node.
+    #[schemars(with = "Nullable<std::num::NonZeroU32>")]
+    pub max_lost_claims: Option<u32>,
+    /// How long the outcome of a message is kept when the message sets no retention of its own, and how long an id
+    /// deduplicates; an ISO-8601 duration.
+    #[schemars(with = "String", example = &"PT168H")]
+    #[serde(with = "serde_duration")]
+    pub outcome_retention: Duration,
+    /// How long running turns may take to finish when the node stops; an ISO-8601 duration.
+    #[schemars(with = "String", example = &"PT30S")]
+    #[serde(with = "serde_duration")]
+    pub shutdown_grace_period: Duration,
+}
+
 /// One node as `ActorSystem::nodes` reports it: its row, its health from the store's clock, its running turns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeInfo {
@@ -172,6 +210,8 @@ pub struct NodeInfo {
     pub cicada_version: Option<String>,
     /// [`NodeConfig::label`](super::NodeConfig::label) of the node.
     pub label: Option<String>,
+    /// The settings it runs with; `None` when a node before 0.42.0 wrote the row.
+    pub settings: Option<NodeSettings>,
     /// Alive, suspect or dead, from the age of [`Self::last_seen`] at store now.
     pub status: NodeHealth,
     /// Its turns running now.

@@ -46,7 +46,7 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> 
 
 /// The schema of a field that is required and may be `null`: `T` or `null`. A field typed `Option<T>` would be
 /// optional in the schema, and `#[schemars(required)]` would drop the `null`.
-struct Nullable<T>(std::marker::PhantomData<T>);
+pub(crate) struct Nullable<T>(std::marker::PhantomData<T>);
 
 impl<T: JsonSchema> JsonSchema for Nullable<T> {
     fn schema_name() -> std::borrow::Cow<'static, str> {

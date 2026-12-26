@@ -536,7 +536,7 @@ async fn an_oversized_completion_is_abandoned_without_release_or_a_hidden_failur
     let store = virtual_store();
     let s = setup(store.clone(), store, Duration::from_secs(10)).await;
     *s.balancer.complete.lock().unwrap() =
-        Some(actor_api_with(s.second.clone(), ApiConfig { max_request_body_bytes: 2_048 }));
+        Some(actor_api_with(s.second.clone(), ApiConfig { max_request_body_bytes: 2_048, ..Default::default() }));
     ledger(&s.first, "from").await;
     ledger(&s.first, "to").await;
     let big = send(&s.first, "from", LedgerMsg::Big { to: "to".into(), bytes: 4_000 }).await;

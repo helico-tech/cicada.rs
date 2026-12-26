@@ -495,6 +495,7 @@ mod tests {
             hostname: None,
             cicada_version: None,
             label: None,
+            settings: None,
             status: NodeHealth::Alive,
             running_turns: Vec::new(),
         }

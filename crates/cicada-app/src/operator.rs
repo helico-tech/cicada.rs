@@ -21,7 +21,7 @@ use crate::cli::{
     WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
-use crate::output::{self, Format, WorkerDetail, list, one, structured};
+use crate::output::{self, Format, WorkerDetail, list, one, settings_table, structured};
 
 /// `error` and its causes, each cause only when the text so far does not already hold it (a `ClientError` repeats
 /// its source in its own message).
@@ -426,7 +426,14 @@ async fn get_command(
             one(out, format, &found(client.turn(&actor).await?, || format!("running turn on actor {actor}"))?)
         }
         Get::Nodes => list(out, format, &client.nodes().await?),
-        Get::Node { id } => one(out, format, &found(client.node(&id).await?, || format!("node {id}"))?),
+        Get::Node { id } => {
+            let detail = found(client.node(&id).await?, || format!("node {id}"))?;
+            one(out, format, &detail)?;
+            if let (Format::Table | Format::Wide, Some(settings)) = (format, &detail.node.settings) {
+                write!(out, "\n{}", settings_table(settings))?;
+            }
+            Ok(())
+        }
         Get::Workers => list(out, format, &client.workers().await?),
         Get::Worker { id } => {
             let detail = worker(client, &id).await?;

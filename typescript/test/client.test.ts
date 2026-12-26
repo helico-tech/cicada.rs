@@ -22,6 +22,7 @@ const status = (status: string, more: object = {}) => json({ id: "m1", status, m
 const view = { address: "counter/a", type: "counter", state: { total: 5 }, version: 1, createdAt: "t" };
 const node = { id: "n1", hosted: ["counter"], startedAt: "t", lastSeen: "t", status: "alive", runningTurns: 1 };
 const worker = { id: "w1", hosted: ["counter"], firstSeen: "t", lastSeen: "t", status: "alive", runningTurns: 0 };
+const serving = { id: "n1", operations: ["getServingNode"], caller: { auth: "tokens", scopes: ["read"], name: "shop" } };
 const turn = { actor: "counter/a", messageId: "m1", node: "n1", leaseUntil: "t", cancelRequested: false };
 const projection = { name: "code-findings", version: 2, servedVersion: 2, filters: [], sources: [], state: "ready", behind: 0, failing: null };
 const read = async <T>(items: AsyncIterable<T>): Promise<T[]> => Array.fromAsync(items);
@@ -190,6 +191,7 @@ const calls: {
     gives: { actors: 2, pending: 3, oldestDue: null, failed: 1 },
   },
   { name: "stats of everything", call: c => c.stats(), request: "GET /stats", reply: json({ actors: 0, pending: 0 }), gives: { actors: 0, pending: 0 } },
+  { name: "node", call: c => c.node(), request: "GET /node", reply: json(serving), gives: serving },
   { name: "nodes.list", call: c => c.nodes.list(), request: "GET /nodes", reply: json({ items: [node] }), gives: [node] },
   { name: "nodes.get", call: c => c.nodes.get("host a"), request: "GET /nodes/host%20a", reply: json({ ...node, turns: [turn] }), gives: { ...node, turns: [turn] } },
   { name: "workers.list", call: c => c.workers.list(), request: "GET /workers", reply: json({ items: [worker] }), gives: [worker] },

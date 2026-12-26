@@ -510,8 +510,9 @@ impl App {
         self
     }
 
-    /// What `--version` prints; `cicada-app` and the version of this crate when it is not called, as `App` does not
-    /// know the version of the host.
+    /// What `--version` prints, and the `appVersion` of `GET /node`. When it is not called, `--version` prints
+    /// `cicada-app` and the version of this crate, and `appVersion` is null, as `App` does not know the version of the
+    /// host.
     pub fn version(mut self, text: impl Into<String>) -> Self {
         self.version = Some(text.into());
         self
@@ -656,7 +657,7 @@ impl App {
                     let parsed = settings::dev(&args, &folder, &names).map_err(AppError::usage)?;
                     let settings = self.store_settings(parsed, &settings::built_in())?;
                     let http = HttpSide {
-                        config: ApiConfig::default(),
+                        config: ApiConfig { app_version: self.version.clone(), ..ApiConfig::default() },
                         auth: Auth::Off,
                         allowed_hosts: AllowedHosts::default(),
                         dev: Some(Dev { reset: args.reset }),
@@ -670,6 +671,7 @@ impl App {
                     let parsed = settings::parse(Kind::Serve, &args.node, args.listen, &env, &names)
                         .map_err(|e| or_dev(AppError::usage(e), &name))?;
                     let config = settings::api(args.max_body, &env).map_err(AppError::usage)?;
+                    let config = ApiConfig { app_version: self.version.clone(), ..config };
                     let allowed_hosts = settings::allowed_hosts(args.allowed_hosts, &env).map_err(AppError::usage)?;
                     let auth = settings::auth(
                         self.tokens.take(),

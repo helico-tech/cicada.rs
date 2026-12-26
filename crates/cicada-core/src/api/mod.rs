@@ -27,11 +27,12 @@ use serde_json::Value;
 use crate::address::ActorAddress;
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
-use crate::runtime::{BulkSelection, NodeHealth};
+use crate::runtime::{BulkSelection, NodeHealth, NodeSettings};
 use crate::store::{MessageId, NodeId};
 use crate::time::{Timestamp, serde_duration, serde_instant};
 use crate::watch::WatchTarget;
 
+pub(crate) use leases::Nullable;
 pub use leases::{
     ActorCreateView, CompleteTurnRequest, CompleteTurnResponse, ControlEffectView, ControlView, LeaseTurnsRequest,
     LeaseTurnsResponse, ReleaseTurnRequest, RenewTurnRequest, RenewTurnResponse, StateReportView, TurnEffectsView,
@@ -449,6 +450,9 @@ pub struct NodeView {
     /// The label the node was configured with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The settings the node runs with; absent when an older version wrote the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<NodeSettings>,
 }
 
 /// Response of `GET /nodes`.
@@ -497,6 +501,94 @@ pub struct NodeDetailView {
     pub node: NodeView,
     /// Its turns running now.
     pub turns: Vec<RunningTurnView>,
+}
+
+/// Response of `GET /node`: the node that answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServingNodeView {
+    /// The node; its row is `GET /nodes/{node}`.
+    pub id: NodeId,
+    /// Life-cycle state of the node's runtime (`STARTED`, …), as in `GET /health`.
+    pub state: String,
+    /// The version of the `cicada` crate the node was built with.
+    pub cicada_version: String,
+    /// What the program calls its own version, such as `cicada-server 0.42.0`; null when it says none.
+    #[schemars(with = "Nullable<String>")]
+    pub app_version: Option<String>,
+    /// The label the node was configured with, or null.
+    #[schemars(with = "Nullable<String>")]
+    pub label: Option<String>,
+    /// True for `dev`, the node of one developer: a changed contract replaces the stored one.
+    pub dev: bool,
+    /// The `operationId` of every operation in this node's `GET /openapi.json`, sorted. Look here before showing an
+    /// optional part: `startFlowRun` is there only when the node has the routes of flow runs. It does not depend on the
+    /// caller's scope.
+    pub operations: Vec<String>,
+    /// The names of the projections this node declares, such as `cicada.flow-runs`; their status is `GET /projections`.
+    pub projections: Vec<String>,
+    /// The largest request body the routes of actors and messages take; a larger one is 413.
+    #[schemars(range(min = 1))]
+    pub max_request_body_bytes: usize,
+    /// The settings this node runs with.
+    pub settings: NodeSettings,
+    /// Who asks, as far as the node knows.
+    pub caller: CallerView,
+}
+
+/// What the node knows about the caller of a request.
+///
+/// The token check of `serve` puts it in the extensions of the request, where `GET /node` reads it. A host that
+/// authenticates by itself may put its own there; without one the answer is [`CallerView::default`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(description = "What the node knows about the caller of this request.")]
+pub struct CallerView {
+    /// How the caller was let in.
+    pub auth: CallerAuth,
+    /// The scopes of the token; `operator` on an open node, and empty with `host`, unless the host names them.
+    pub scopes: Vec<TokenScope>,
+    /// The name of the token, as the node logs it with each operator write; null when it has none.
+    #[schemars(with = "Nullable<String>")]
+    pub name: Option<String>,
+}
+
+/// Who let the caller of a request in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CallerAuth {
+    /// The node checked a bearer token.
+    Tokens,
+    /// The node runs without auth, as `dev` does.
+    Open,
+    /// The program that embeds the node authenticates, and the node does not know the caller.
+    #[default]
+    Host,
+}
+
+/// What a token may reach. A token has one or more scopes; `read` and `worker` do not include each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenScope {
+    /// The routes that read, with every state and every message: those whose security names `read`.
+    Read,
+    /// The routes that a worker or a program that starts work needs: those whose security names `worker`.
+    Worker,
+    /// Every route.
+    Operator,
+}
+
+impl TokenScope {
+    /// Every scope.
+    pub const ALL: [Self; 3] = [Self::Read, Self::Worker, Self::Operator];
+
+    /// Its name in the document, in a line of tokens and in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Worker => "worker",
+            Self::Operator => "operator",
+        }
+    }
 }
 
 /// Response of `POST /actors/{type}/{key}/mailbox/purge`.

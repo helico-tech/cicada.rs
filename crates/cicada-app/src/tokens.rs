@@ -16,7 +16,7 @@ use axum::extract::{MatchedPath, OriginalUri, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use cicada::api::{Problem, problem_types};
+use cicada::api::{CallerAuth, CallerView, Problem, problem_types};
 use cicada_axum::{ApiRoutes, RouteScopes, Scope};
 use sha2::{Digest, Sha256};
 use subtle::{ConditionallySelectable, ConstantTimeEq};
@@ -205,8 +205,10 @@ struct Guard {
 pub(crate) enum Callers {
     /// Who has one of these tokens with a scope of the route.
     Known(Arc<Tokens>),
-    /// Everyone, as `serve` checks no tokens; the text stands for the name in the log.
-    Any(&'static str),
+    /// Everyone: the node runs without auth.
+    Open,
+    /// Whom the host lets in.
+    Host,
 }
 
 /// `routes`, the API's or those of one `App::routes`, behind the check by the scopes that they state. Each part has its
@@ -239,18 +241,26 @@ fn bearer_token(request: &Request) -> Result<&str, &'static str> {
 }
 
 /// The check: `401` without a known token, `403` for a known token whose scopes lack the route. A request that writes
-/// and that only `operator` reaches gives one line in the log ([`Audited`]).
-async fn check(State(guard): State<Arc<Guard>>, request: Request, next: Next) -> Response {
+/// and that only `operator` reaches gives one line in the log ([`Audited`]). It tells the route who calls, in the
+/// extensions of the request: `GET /node` answers it.
+async fn check(State(guard): State<Arc<Guard>>, mut request: Request, next: Next) -> Response {
     let matched = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
     let Some(needed) = guard.scopes.needed(request.method(), matched) else { return next.run(request).await };
     let (caller, refusal) = match &guard.callers {
-        Callers::Any(name) => (*name, None),
+        Callers::Host => ("host", None),
+        Callers::Open => {
+            let scopes = vec![Scope::Operator];
+            request.extensions_mut().insert(CallerView { auth: CallerAuth::Open, scopes, name: None });
+            ("none", None)
+        }
         Callers::Known(tokens) => {
             match bearer_token(&request).and_then(|token| tokens.find(token).ok_or("Unknown bearer token")) {
                 Err(why) => ("unknown", Some(unauthorized(&request, why))),
                 Ok(token) => {
                     let reaches = needed.iter().any(|scope| token.scopes.contains(scope));
                     let refusal = (!reaches).then(|| forbidden(&request, &needed));
+                    let (scopes, name) = (token.scopes.clone(), token.name.clone());
+                    request.extensions_mut().insert(CallerView { auth: CallerAuth::Tokens, scopes, name });
                     (token.name.as_deref().unwrap_or("unnamed"), refusal)
                 }
             }

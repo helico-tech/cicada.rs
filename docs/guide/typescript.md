@@ -154,7 +154,8 @@ and no such reason. The calls about one subject sit in a group on the client:
 | Call | What it gives |
 | --- | --- |
 | `stats({ prefix })` | The number of actors, of pending messages (the running one included) and of failed ones under a prefix, and the oldest due message |
-| `nodes.list()`, `nodes.get(id)` | The nodes with their status, and one with its running turns; `null` for an unknown id |
+| `node()` | The [node that answers](http.md#ask-a-node-what-it-is): its versions, the operations it serves, its settings, and what your token may do |
+| `nodes.list()`, `nodes.get(id)` | The nodes with their status and settings, and one with its running turns; `null` for an unknown id |
 | `workers.list()` | The workers that lease turns over HTTP |
 | `turns.list({ node, prefix })` | The turns that run now, as a listing |
 | `turns.get(actor)`, `turns.cancel(actor)` | The turn on one actor, or `null`; asks its node to stop it, `false` when none runs |
@@ -171,6 +172,10 @@ One thing that is not there is a value, as everywhere: `null` for a read, `false
 messages; call it again while `more` is true.
 
 ```ts
+const node = await cicada.node();
+if (!node.operations.includes("startFlowRun")) console.log("this node has no routes of flow runs");
+if (node.caller.scopes.includes("operator")) console.log("this token may change everything");
+
 const overview = await cicada.stats({ prefix: "counter/" });
 console.log(`${overview.actors} actors, ${overview.pending} waiting, ${overview.failed ?? 0} failed`);
 

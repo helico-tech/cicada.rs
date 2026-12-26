@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 18 and apply any missing migrations in place when they open a database. Migrations are
+Stores write schema version 19 and apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -330,6 +330,20 @@ scopes or `read`. So change the nodes first, with the tokens they have, and the 
 The lines of `App::tokens` stay valid as they are. Tokens gain [the scope `read`](../guide/app.md#authentication) and
 names ([ADR 0126](../adr/0126-a-read-scope-and-names-on-tokens.md)); who only looks at a node no longer needs an
 operator token.
+
+**The database moves to schema version 19.** The migration is additive: nodes of 0.41.0 keep running during a rolling
+deploy, and [the node table](../operations.md#node-table) shows no settings for them. A node of 0.41.0 cannot open the
+database after it, so it cannot restart and you cannot go back.
+
+**Add the new field where you build one of these structs yourself**, most often in a test. `NodeInfo` and `NodeView` get
+`settings: None`. For `ApiConfig` end with the defaults:
+
+```rust
+use cicada::axum::ApiConfig;
+
+let config = ApiConfig { max_request_body_bytes: 1 << 16, ..ApiConfig::default() };
+# assert_eq!(config.app_version, None);
+```
 
 ## Upgrade to 0.41.0
 

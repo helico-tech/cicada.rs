@@ -106,6 +106,9 @@ pub(crate) fn node_record(row: &SqliteRow) -> StoreResult<NodeRecord> {
         hostname: col(row, "hostname")?,
         cicada_version: col(row, "cicada_version")?,
         label: col(row, "label")?,
+        settings: col::<Option<String>>(row, "settings")?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(support::node_settings_from_json),
     })
 }
 

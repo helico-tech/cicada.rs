@@ -2854,10 +2854,11 @@ impl Backend for SqliteStore {
             execute(
                 tx.conn(),
                 sqlx::query(
-                    "INSERT INTO nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)
+                    "INSERT INTO nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label, settings)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen,
-                       hostname = excluded.hostname, cicada_version = excluded.cicada_version, label = excluded.label",
+                       hostname = excluded.hostname, cicada_version = excluded.cicada_version, label = excluded.label,
+                       settings = excluded.settings",
                 )
                 .bind(id.as_str())
                 .bind(json(&support::hosted_to_json(hosted)))
@@ -2865,7 +2866,8 @@ impl Backend for SqliteStore {
                 .bind(now)
                 .bind(details.hostname.as_deref())
                 .bind(details.cicada_version.as_deref())
-                .bind(details.label.as_deref()),
+                .bind(details.label.as_deref())
+                .bind(details.settings.as_ref().map(|s| json(&support::node_settings_to_json(s)))),
             )
             .await?;
             let oldest = micros(time::sub(tx.now, support::NODE_ROW_KEPT));
@@ -2880,7 +2882,8 @@ impl Backend for SqliteStore {
         let result = fetch_all(
             tx.conn(),
             sqlx::query(
-                "SELECT id, hosted, started_at, last_seen, hostname, cicada_version, label FROM nodes ORDER BY id",
+                "SELECT id, hosted, started_at, last_seen, hostname, cicada_version, label, settings
+                 FROM nodes ORDER BY id",
             ),
             rows::node_record,
         )
@@ -3012,6 +3015,14 @@ impl Backend for SqliteStore {
 
     fn changes(&self) -> Arc<ChangeHub> {
         self.hub.clone()
+    }
+
+    fn kind(&self) -> &'static str {
+        "sqlite"
+    }
+
+    fn retention(&self) -> Duration {
+        self.retention
     }
 
     /// Every call first stops admission, before it awaits: an idempotent prefix that each caller runs, so none skips

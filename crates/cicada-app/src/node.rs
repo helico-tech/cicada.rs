@@ -431,8 +431,8 @@ pub(crate) async fn serve(
     let open = matches!(auth, Auth::Off);
     let callers = match auth {
         Auth::Tokens(tokens) => Callers::Known(Arc::new(tokens)),
-        Auth::Host => Callers::Any("host"),
-        Auth::Off => Callers::Any("none"),
+        Auth::Host => Callers::Host,
+        Auth::Off => Callers::Open,
     };
     let bound = match (&dev, &settings.store) {
         (Some(dev), StoreSpec::Sqlite(path)) => {

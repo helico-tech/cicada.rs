@@ -10,30 +10,7 @@ use crate::document::operations;
 /// The security scheme of the document, whose scopes are those of [`Scope`].
 pub(crate) const BEARER: &str = "bearer";
 
-/// What a token may reach. A token has one or more scopes; `read` and `worker` do not include each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    /// The routes that read, with every state and every message: those whose security names `read`.
-    Read,
-    /// The routes that a worker or a program that starts work needs: those whose security names `worker`.
-    Worker,
-    /// Every route.
-    Operator,
-}
-
-impl Scope {
-    /// Every scope.
-    pub const ALL: [Self; 3] = [Self::Read, Self::Worker, Self::Operator];
-
-    /// Its name in the document and in a line of tokens.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Worker => "worker",
-            Self::Operator => "operator",
-        }
-    }
-}
+pub use cicada::api::TokenScope as Scope;
 
 /// The `security` of an operation that each of `scopes` is enough for; none is an open one.
 pub(crate) fn security(scopes: &[Scope]) -> Value {

@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::runtime::NodeSettings;
 use crate::time::{self, MAX_DELAY, MAX_INSTANT, TimeError, Timestamp};
 use crate::watch::{FailureCause, WatchChange};
 
@@ -741,6 +742,9 @@ pub struct NodeRecord {
     pub cicada_version: Option<String>,
     /// The label of its configuration.
     pub label: Option<String>,
+    /// The settings of its latest heartbeat; `None` when a node of an older version wrote the row, or a newer one in a
+    /// form this one does not read.
+    pub settings: Option<NodeSettings>,
 }
 
 /// The row of one worker in the worker table (ADR 0084): written from accepted lease requests, display only, never used
@@ -757,8 +761,8 @@ pub struct WorkerRecord {
     pub last_seen: Timestamp,
 }
 
-/// What a node tells about itself at each heartbeat (ADR 0048): captured once at start, display only. Every heartbeat
-/// replaces all three fields of the row, absent ones included. Trusted internal input: the runtime bounds it.
+/// What a node tells about itself at each heartbeat (ADR 0048, ADR 0127): captured once at start, display only. Every
+/// heartbeat replaces all four fields of the row, absent ones included. Trusted internal input: the runtime bounds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeDetails {
     /// The OS host name, when its lookup gave a usable one.
@@ -767,6 +771,8 @@ pub struct NodeDetails {
     pub cicada_version: Option<String>,
     /// [`NodeConfig::label`](crate::runtime::NodeConfig::label).
     pub label: Option<String>,
+    /// The settings it runs with.
+    pub settings: Option<NodeSettings>,
 }
 
 /// A turn in progress, as a snapshot: an instance with a lease that is valid at store now.

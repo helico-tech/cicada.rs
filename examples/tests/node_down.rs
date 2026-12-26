@@ -48,6 +48,7 @@ fn web(last_seen: &str) -> NodeInfo {
         hostname: Some("web-1.internal".into()),
         cicada_version: Some("0.20.2".into()),
         label: Some("shop".into()),
+        settings: None,
         status: NodeHealth::Alive,
         running_turns: Vec::new(),
     }

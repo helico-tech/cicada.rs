@@ -4,7 +4,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cicada::address::TypeName;
@@ -13,11 +13,11 @@ use cicada::api::leases::{
     RenewTurnRequest, RenewTurnResponse,
 };
 use cicada::api::{
-    ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
-    MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, ProjectionListView,
-    ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse, RegisterTypeRequest,
-    RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView,
-    WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
+    ActorView, BulkRequest, BulkResponse, CallerView, CreateActorRequest, CreateActorResponse, HealthView,
+    MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView,
+    ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse, RegisterTypeRequest,
+    RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView,
+    TypeView, WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
@@ -120,9 +120,10 @@ pub(crate) async fn put_actor(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let address = request::address(req.uri(), "/actors/")?;
-        let body: CreateActorRequest = request::body(req, api.max_body).await?.ok_or_else(|| {
-            ApiProblem::bad_request(r#"A create needs a body with the initial state: {"state": ...}"#)
-        })?;
+        let body: CreateActorRequest =
+            request::body(req, api.config.max_request_body_bytes).await?.ok_or_else(|| {
+                ApiProblem::bad_request(r#"A create needs a body with the initial state: {"state": ...}"#)
+            })?;
         let mut options = CreateOptions::new();
         options.pinned_to = body.pinned_to;
         options.labels = body.labels;
@@ -291,7 +292,7 @@ pub(crate) async fn send_message(State(api): Shared, req: Request) -> Response {
 }
 
 async fn send(api: &Api, address: ActorAddress, req: Request) -> Outcome {
-    let body: SendRequest = request::body(req, api.max_body)
+    let body: SendRequest = request::body(req, api.config.max_request_body_bytes)
         .await?
         .ok_or_else(|| ApiProblem::bad_request("A send needs a JSON body with a type"))?;
     let delivery = body.delivery().map_err(|e| ApiProblem::bad_request(e.to_string()))?;
@@ -529,7 +530,7 @@ async fn bulk(
     req: Request,
     act: impl AsyncFnOnce(cicada::runtime::BulkSelection) -> Result<BulkResult, cicada::OpError>,
 ) -> Outcome {
-    let body: BulkRequest = request::body(req, api.max_body)
+    let body: BulkRequest = request::body(req, api.config.max_request_body_bytes)
         .await?
         .ok_or_else(|| ApiProblem::bad_request("A bulk action needs a JSON body with ids or a filter"))?;
     let selection = body.selection().map_err(|e| ApiProblem::bad_request(e.to_string()))?;
@@ -563,7 +564,7 @@ pub(crate) async fn list_watches(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn put_watch(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let body: WatchRequest = request::body(req, api.max_body)
+        let body: WatchRequest = request::body(req, api.config.max_request_body_bytes)
             .await?
             .ok_or_else(|| ApiProblem::bad_request(r#"A watch needs a body: {"target": ..., "watcher": ...}"#))?;
         let view = WatchView { target: body.target.clone(), watcher: body.watcher.clone() };
@@ -601,6 +602,27 @@ pub(crate) async fn delete_watch(State(api): Shared, req: Request) -> Response {
         Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
+}
+
+// ---- /node ----
+
+/// The node that answers. It must not read the store: a client asks it first, also while the store is away.
+pub(crate) async fn serving_node(State(api): Shared, caller: Option<Extension<CallerView>>) -> Response {
+    let system = &api.system;
+    let view = ServingNodeView {
+        id: system.node_id().clone(),
+        state: system.state().name().to_owned(),
+        cicada_version: env!("CARGO_PKG_VERSION").to_owned(),
+        app_version: api.config.app_version.clone(),
+        label: system.config().label.clone(),
+        dev: system.replaces_contracts(),
+        operations: api.operations.clone(),
+        projections: system.projection_names().into_iter().map(str::to_owned).collect(),
+        max_request_body_bytes: api.config.max_request_body_bytes,
+        settings: system.settings(),
+        caller: caller.map(|Extension(caller)| caller).unwrap_or_default(),
+    };
+    json(StatusCode::OK, &view)
 }
 
 // ---- /nodes ----
@@ -782,7 +804,7 @@ pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, 
     let instance = request::instance(&req);
     run(instance, async move {
         let type_name = TypeName::parse(&name).map_err(|e| ApiProblem::bad_request(e.to_string()))?;
-        let body: RegisterTypeRequest = request::body(req, api.max_body).await?.ok_or_else(|| {
+        let body: RegisterTypeRequest = request::body(req, api.config.max_request_body_bytes).await?.ok_or_else(|| {
             ApiProblem::bad_request(
                 r#"A registration needs a body with the schemas: {"state": ..., "messages": {...}}"#,
             )
@@ -857,7 +879,7 @@ pub(crate) async fn remove_type(State(api): Shared, Path(name): Path<String>, re
 pub(crate) async fn lease_turns(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let body: LeaseTurnsRequest = request::unique_body(req, api.max_body).await?;
+        let body: LeaseTurnsRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
         let result = api.system.lease_turns(&body.owner, &body.types, body.limit).await?;
         Ok(json(StatusCode::OK, &LeaseTurnsResponse::from(result)))
     })
@@ -867,7 +889,7 @@ pub(crate) async fn lease_turns(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn renew_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let body: RenewTurnRequest = request::unique_body(req, api.max_body).await?;
+        let body: RenewTurnRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
         let result = api.system.renew_turn(&body.actor, body.epoch).await?;
         Ok(json(StatusCode::OK, &RenewTurnResponse::from(result)))
     })
@@ -877,7 +899,7 @@ pub(crate) async fn renew_turn(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn release_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let body: ReleaseTurnRequest = request::unique_body(req, api.max_body).await?;
+        let body: ReleaseTurnRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
         api.system.release_turn(&body.actor, body.epoch).await?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
@@ -888,7 +910,7 @@ pub(crate) async fn release_turn(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn complete_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let body: CompleteTurnRequest = request::unique_body(req, api.max_body).await?;
+        let body: CompleteTurnRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
         let report = TurnReport::try_from(body.report).map_err(|e| ApiProblem::bad_request(e.to_string()))?;
         let result = api.system.complete_turn(&body.actor, body.epoch, &body.message_id, report).await?;
         Ok(json(StatusCode::OK, &CompleteTurnResponse::from(result)))

@@ -210,6 +210,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/node": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The node that answers: its version, what it offers, its settings, and what the caller's token may do. It reads no store, so it answers during a store outage too. */
+        get: operations["getServingNode"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes": {
         parameters: {
             query?: never;
@@ -217,7 +234,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every node with its status and the number of its running turns. */
+        /** Every node with its status, its settings and the number of its running turns. */
         get: operations["listNodes"];
         put?: never;
         post?: never;
@@ -234,7 +251,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One node with its status and its running turns. */
+        /** One node with its status, its settings and its running turns. */
         get: operations["getNode"];
         put?: never;
         post?: never;
@@ -1393,6 +1410,95 @@ export interface components {
              */
             failed?: number | null;
         };
+        /** @description Response of `GET /node`: the node that answers. */
+        ServingNodeView: {
+            /** @description The node; its row is `GET /nodes/{node}`. */
+            id: string;
+            /** @description Life-cycle state of the node's runtime (`STARTED`, …), as in `GET /health`. */
+            state: string;
+            /** @description The version of the `cicada` crate the node was built with. */
+            cicadaVersion: string;
+            /** @description What the program calls its own version, such as `cicada-server 0.42.0`; null when it says none. */
+            appVersion: string | null;
+            /** @description The label the node was configured with, or null. */
+            label: string | null;
+            /** @description True for `dev`, the node of one developer: a changed contract replaces the stored one. */
+            dev: boolean;
+            /**
+             * @description The `operationId` of every operation in this node's `GET /openapi.json`, sorted. Look here before showing an
+             *     optional part: `startFlowRun` is there only when the node has the routes of flow runs. It does not depend on the
+             *     caller's scope.
+             */
+            operations: string[];
+            /** @description The names of the projections this node declares, such as `cicada.flow-runs`; their status is `GET /projections`. */
+            projections: string[];
+            /**
+             * Format: uint
+             * @description The largest request body the routes of actors and messages take; a larger one is 413.
+             */
+            maxRequestBodyBytes: number;
+            /** @description The settings this node runs with. */
+            settings: components["schemas"]["NodeSettings"];
+            /** @description Who asks, as far as the node knows. */
+            caller: components["schemas"]["CallerView"];
+        };
+        /** @description The settings of a node that explain what an operator sees. They are fixed when the node starts. */
+        NodeSettings: {
+            /**
+             * @description The kind of store: `sqlite`, `postgres` or `memory`.
+             * @example sqlite
+             * @example postgres
+             * @example memory
+             */
+            store: string;
+            /**
+             * Format: uint
+             * @description The most turns the node runs at once; compare it with `runningTurns`.
+             */
+            concurrency: number;
+            /**
+             * @description How long a lease lasts: a turn whose node died is claimed again after at most this long; an ISO-8601 duration.
+             * @example PT30S
+             */
+            leaseTtl: string;
+            /**
+             * @description How often a running turn renews its lease, and so the longest time until it sees a cancel request; an ISO-8601
+             *     duration.
+             * @example PT10S
+             */
+            heartbeatInterval: string;
+            /**
+             * @description The longest a turn may take when its type sets no limit; an ISO-8601 duration.
+             * @example PT15M
+             */
+            defaultMaxTurn: string;
+            /** @description After this many lost claims a message ends `failed`; null for no limit. It should be the same on every node. */
+            maxLostClaims: number | null;
+            /**
+             * @description How long the outcome of a message is kept when the message sets no retention of its own, and how long an id
+             *     deduplicates; an ISO-8601 duration.
+             * @example PT168H
+             */
+            outcomeRetention: string;
+            /**
+             * @description How long running turns may take to finish when the node stops; an ISO-8601 duration.
+             * @example PT30S
+             */
+            shutdownGracePeriod: string;
+        };
+        /** @description What the node knows about the caller of this request. */
+        CallerView: {
+            /** @description How the caller was let in. */
+            auth: components["schemas"]["CallerAuth"];
+            /** @description The scopes of the token; `operator` on an open node, and empty with `host`, unless the host names them. */
+            scopes: components["schemas"]["TokenScope"][];
+            /** @description The name of the token, as the node logs it with each operator write; null when it has none. */
+            name: string | null;
+        };
+        /** @description Who let the caller of a request in. */
+        CallerAuth: "tokens" | "open" | "host";
+        /** @description What a token may reach. A token has one or more scopes; `read` and `worker` do not include each other. */
+        TokenScope: "read" | "worker" | "operator";
         /** @description Response of `GET /nodes`. */
         NodeListView: {
             /** @description Every node, by id. */
@@ -1430,6 +1536,8 @@ export interface components {
             cicadaVersion?: string | null;
             /** @description The label the node was configured with. */
             label?: string | null;
+            /** @description The settings the node runs with; absent when an older version wrote the row. */
+            settings?: components["schemas"]["NodeSettings"] | null;
         };
         /**
          * @description How long ago a node or a worker last reported itself, in the store's clock; display only. A worker's status has one
@@ -1468,6 +1576,8 @@ export interface components {
             cicadaVersion?: string | null;
             /** @description The label the node was configured with. */
             label?: string | null;
+            /** @description The settings the node runs with; absent when an older version wrote the row. */
+            settings?: components["schemas"]["NodeSettings"] | null;
             /** @description Its turns running now. */
             turns: components["schemas"]["RunningTurnView"][];
         };
@@ -2213,6 +2323,11 @@ export type MessageStatusViewPage = components['schemas']['MessageStatusViewPage
 export type OutcomeViewPage = components['schemas']['OutcomeViewPage'];
 export type OutcomeView = components['schemas']['OutcomeView'];
 export type StatsView = components['schemas']['StatsView'];
+export type ServingNodeView = components['schemas']['ServingNodeView'];
+export type NodeSettings = components['schemas']['NodeSettings'];
+export type CallerView = components['schemas']['CallerView'];
+export type CallerAuth = components['schemas']['CallerAuth'];
+export type TokenScope = components['schemas']['TokenScope'];
 export type NodeListView = components['schemas']['NodeListView'];
 export type NodeView = components['schemas']['NodeView'];
 export type NodeHealth = components['schemas']['NodeHealth'];
@@ -3071,6 +3186,44 @@ export interface operations {
             };
             /** @description The token's scope does not reach this route. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getServingNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The node that answered. Behind a load balancer the next request may reach another one. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServingNodeView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -370,7 +370,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// Upserts the row of node `id` with its `hosted` types and its `details`, stamped with store time (`started_at`
     /// only on the first write), and removes the rows of every node last seen more than a day ago. The details replace
-    /// all three fields of the row, absent ones included.
+    /// all four fields of the row, absent ones included.
     async fn heartbeat_node(&self, id: &NodeId, hosted: &BTreeSet<TypeName>, details: &NodeDetails) -> StoreResult<()>;
 
     /// Every node row, ordered by id.
@@ -537,6 +537,12 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn wake_ups(&self, _types: &BTreeSet<TypeName>) -> Option<BoxStream<'static, ()>> {
         None
     }
+
+    /// The kind of store, as a node shows it: `sqlite`, `postgres` or `memory`.
+    fn kind(&self) -> &'static str;
+
+    /// How long the store keeps an outcome whose message sets no retention, and how long an id deduplicates (S10).
+    fn retention(&self) -> Duration;
 
     /// The most connections the store's pool opens, which bounds the store calls that run at once; `None` when the
     /// store has no pool (SQLite, the in-memory store). A node compares it with its concurrency at start.

@@ -18,7 +18,8 @@ pub use completion::{CompleteTurnResult, StateReport, TurnCompletion, TurnEffect
 pub use resolver::RegisteredType;
 pub use results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
-    OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult, WorkerInfo,
+    NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult,
+    WorkerInfo,
 };
 pub use source::{SourceError, SourceTypes, TurnSource};
 #[cfg(feature = "testing")]

@@ -1277,6 +1277,10 @@ async fn nodes_turns_mailbox_actions_retry_and_bulk() {
     eventually(async || !actors.nodes().await.unwrap().is_empty()).await;
     assert_eq!(actors.nodes().await.unwrap()[0].id, node_id);
     assert!(actors.node(&NodeId::new("nope").unwrap()).await.unwrap().is_none());
+    let serving = actors.serving_node().await.unwrap();
+    assert_eq!((serving.id, serving.settings.clone()), (node_id.clone(), system.settings()));
+    assert_eq!(serving.caller, cicada::api::CallerView::default(), "this host has no token check");
+    assert_eq!(actors.nodes().await.unwrap()[0].settings, Some(serving.settings));
 
     let gate = MessageId::random().to_string();
     let held = actors.send(&acme(), AccountMsg::Hold { gate: gate.clone() }).await.unwrap();
@@ -1362,6 +1366,7 @@ fn the_client_only_calls_documented_routes() {
         ("post", "/messages/{id}/deliver-now"),
         ("post", "/messages/bulk-cancel"),
         ("post", "/messages/bulk-retry"),
+        ("get", "/node"),
         ("get", "/nodes"),
         ("get", "/nodes/{node}"),
         ("get", "/turns"),

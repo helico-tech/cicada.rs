@@ -22,12 +22,12 @@ Operations, as `openapi.json` of the design has them (`operationId`): `getServin
 
 ## Done when
 
-- [ ] `GET /node` answers while the store is away.
-- [ ] Tests: the caller with each scope, without a check of tokens, and with a check of the host's own.
-- [ ] The conformance suite writes and reads the settings on every store; a row of an older node has none.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] `GET /node` answers while the store is away.
+- [x] Tests: the caller with each scope, without a check of tokens, and with a check of the host's own.
+- [x] The conformance suite writes and reads the settings on every store; a row of an older node has none.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/http.md` says it, with an example.
+- [x] `docs/guide/http.md` says it, with an example.
 
 ## Check
 

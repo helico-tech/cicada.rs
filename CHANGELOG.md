@@ -38,8 +38,22 @@ moves: a correction is a new version.
 - `cicada-server` — `CICADA_READ_TOKEN`, and several tokens in each of the three variables, with names:
   `CICADA_WORKER_TOKEN=vm1:<new>,vm1:<old>`. So a token can be replaced without a break
   ([set the tokens](docs/guide/server.md#set-the-tokens)).
+- `cicada-axum`, `cicada-client`, `@helico-tech/cicada` — `GET /node` tells a client which node answers: its versions,
+  the operations it serves, whether it runs as `dev`, its settings, and the scopes and the name of the caller's token.
+  It answers during a store outage too. Call `ActorClient::serving_node` in Rust and `cicada.node()` in TypeScript
+  ([ask a node what it is](docs/guide/http.md#ask-a-node-what-it-is), [ADR 0127](docs/adr/0127-what-a-node-is.md)).
+- `cicada`, `cicada-app` — `GET /nodes` and `GET /nodes/{node}` show the settings of every node, among them the
+  concurrency, the claim limit and how long outcomes are kept. `cicada get node ID` prints them, and
+  `cicada get nodes -o wide` has the columns `CONCURRENCY` and `MAX-LOST-CLAIMS`
+  ([the node table](docs/operations.md#node-table)).
 
 ### Changed
+
+- **BREAKING** `cicada`, `cicada-axum` — `NodeInfo` and `NodeView` have the field `settings`, and `ApiConfig` has
+  `app_version`. If you build one field by field, add `settings: None`, or `..ApiConfig::default()`
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada` — The database moves to schema version 19 with an additive migration. Nodes of 0.41.0 keep running, but one
+  cannot start again on the migrated database.
 
 - **BREAKING** `cicada-server` — A token with a comma or a colon in it no longer works: these characters now separate
   tokens and names. Replace it before you upgrade; the server tells only some of them at its start

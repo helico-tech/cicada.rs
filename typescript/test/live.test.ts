@@ -149,6 +149,9 @@ test("the groups: nodes, workers, turns, projections and watches, and what a cou
   assert.ok(node, "the node lists itself");
   assert.equal((await cicada.nodes.get(node.id))?.id, node.id);
   assert.equal(await cicada.nodes.get("no-such-node"), null);
+  const serving = await cicada.node();
+  assert.equal(serving.id, node.id);
+  assert.deepEqual(serving.settings, node.settings);
   assert.ok(Array.isArray(await cicada.workers.list()));
 
   assert.equal(await cicada.turns.get(counter), null);

@@ -36,7 +36,7 @@ For complete middleware and lifecycle wiring, see [sample-service/src/main.rs](.
 | `actor_api(system)` | Full API, including writes and trusted lease operations |
 | `actor_api_read(system)` | Read routes only; still requires the host’s access policy |
 | `actor_health(system, path)` | Readiness outside the protected API |
-| `actor_api_with(system, ApiConfig { .. })` | Customize the body limit (default 1 MiB) |
+| `actor_api_with(system, ApiConfig { .. })` | Set the body limit (default 1 MiB), and the version of your program that [`GET /node`](#ask-a-node-what-it-is) shows as `appVersion` |
 | `actor_api_documenting(system, config, &others)` | As `actor_api_with`, with [the documents of other routes](#add-your-own-routes-to-the-document) in `GET /openapi.json` |
 
 On SIGTERM/Ctrl-C, stop the node **inside** axum’s shutdown future while HTTP can still answer. Close the store after
@@ -215,6 +215,7 @@ canonical address, preserving its percent-encoded key.
 | Inspect message/cause chain | `GET /messages/{id}`, `GET /messages/{id}/caused` |
 | Control a message | `POST /messages/{id}/cancel`, `retry`, `deliver-now` |
 | Bulk cancel/retry | `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` |
+| [Ask a node what it is](#ask-a-node-what-it-is) | `GET /node` |
 | Inspect nodes/counts | `GET /nodes`, `GET /nodes/{node}`, `GET /stats` |
 | Inspect workers | `GET /workers` |
 | Inspect/register/remove types | `GET /types`; `GET`, `PUT`, `DELETE /types/{name}` |
@@ -265,6 +266,73 @@ that `GET /outcomes?status=failed&prefix=counter/` would list now, without a `si
 counts across all addresses. A failure stays visible as long as its message's keep policy, by default the store's
 retention, keeps it, so the count can go down. The server includes `failed` also when it is zero; `ActorClient`
 reads a missing field from an older server as `None`.
+
+### Ask a node what it is
+
+`GET /node` tells a client which node answers, what it offers and what the client's own token may do. Ask it once when a
+client starts. It reads no store, so it answers during a store outage too. A `read` or a `worker` token reaches it.
+
+```sh
+curl http://localhost:8080/node -H "authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "id": "web-1",
+  "state": "STARTED",
+  "cicadaVersion": "0.42.0",
+  "appVersion": "shop 1.4",
+  "label": null,
+  "dev": false,
+  "operations": ["bulkCancelMessages", "bulkRetryMessages", "cancelMessage"],
+  "projections": ["cicada.flow-runs"],
+  "maxRequestBodyBytes": 1048576,
+  "settings": {
+    "store": "postgres",
+    "concurrency": 16,
+    "leaseTtl": "PT30S",
+    "heartbeatInterval": "PT10S",
+    "defaultMaxTurn": "PT15M",
+    "maxLostClaims": 5,
+    "outcomeRetention": "PT168H",
+    "shutdownGracePeriod": "PT30S"
+  },
+  "caller": { "auth": "tokens", "scopes": ["read", "worker"], "name": "shop-backend" }
+}
+```
+
+This `operations` is cut short. The real list holds the `operationId` of every operation in the node's
+`/openapi.json`, also those that your token does not reach. Look in it before you show an optional part: `startFlowRun`
+is there only when the host added the routes of [flow runs](#flow-runs-over-http).
+
+`appVersion` is the text of `App::version`, or `ApiConfig::app_version` in a server of your own, and null without one.
+`dev` is true on the node of [`dev`](app.md#start-a-node-while-you-develop).
+
+`caller.auth` says who let you in:
+
+| `auth` | Meaning | `scopes` |
+| --- | --- | --- |
+| `tokens` | The node checked your [token](app.md#authentication) | Those of the token; `name` is its name, or null |
+| `open` | The node runs without auth | `operator`: everyone may do everything |
+| `host` | The program around the node has a login of its own | Empty, as the node does not know you |
+
+A host with a login of its own can say more. Put a `CallerView` in the extensions of the request, in a layer around the
+API:
+
+```rust,no_run
+use cicada::api::{CallerView, TokenScope};
+use cicada::app::App;
+
+let caller = CallerView { scopes: vec![TokenScope::Read], name: Some("jan".into()), ..CallerView::default() };
+let app = App::new().host_auth().http(move |api, _| api.layer(axum::Extension(caller)));
+# let _ = app;
+```
+
+This names one fixed caller; a real login puts in the caller of each request.
+
+Behind a load balancer the next request may reach another node. To compare the nodes, read `GET /nodes`: every node
+writes its `settings` there. The settings are absent for a node of an older version. In Rust call
+`ActorClient::serving_node`, in TypeScript `cicada.node()`, and on the command line `cicada get node ID`.
 
 ### Flow runs over HTTP
 

@@ -9,8 +9,9 @@ use common::*;
 use serde_json::{Value, json};
 
 /// The routes a `worker` token reaches: what a worker needs, with create, send and watch.
-const WORKER_ROUTES: [(&str, &str); 11] = [
+const WORKER_ROUTES: [(&str, &str); 12] = [
     ("GET", "/openapi.json"),
+    ("GET", "/node"),
     ("GET", "/types"),
     ("GET", "/types/{name}"),
     ("PUT", "/types/{name}"),

@@ -13,13 +13,14 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use cicada::api::{MessageState, NodeView};
+use cicada::api::{CallerView, MessageState, NodeView, TokenScope};
 use cicada::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use cicada::runtime::{NodeConfig, NodeState};
 use cicada::store::{MessageStatus, NodeId, OutcomeStatus, SqliteOptions};
 use cicada::{ActorSystem, Store};
 use cicada_app::{App, AppError, Env, HttpContext, node_command};
 use cicada_client::ActorClient;
+use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 // Only `retrying`: these tests open no plain connection.
@@ -857,8 +858,9 @@ fn bearer(token: &str) -> String {
 }
 
 /// The routes a worker token reaches, with paths of this node.
-const WORKER_CALLS: [(&str, &str); 11] = [
+const WORKER_CALLS: [(&str, &str); 12] = [
     ("GET", "/openapi.json"),
+    ("GET", "/node"),
     ("GET", "/types"),
     ("GET", "/types/counter"),
     ("PUT", "/types/counter"),
@@ -955,6 +957,59 @@ async fn a_read_token_reaches_what_reads_and_gets_403_on_a_write() {
     let refused = g.call("POST", "/leases", &[&read]).await.json::<cicada::api::Problem>().await.unwrap();
     assert_eq!(refused.detail.as_deref(), Some("needs the worker or operator scope"));
     g.node.stop().await.unwrap();
+}
+
+/// `GET /node` tells a caller what its token may do and its name; without a token there is no answer.
+#[tokio::test]
+async fn the_serving_node_names_the_scopes_and_the_name_of_the_callers_token() {
+    let lines =
+        sha256_line("read", READ_TOKEN) + &sha256_line("read,worker", BOTH_TOKEN).replace('\n', " shop-backend\n");
+    let app =
+        counter_app().version("shop 1.4").node_config(NodeConfig { label: Some("web".into()), ..Default::default() });
+    let g = Guarded::start_with(app, &lines).await;
+    let node = async |token: &str| {
+        let answer = g.call("GET", "/node", &[&bearer(token)]).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{token}");
+        answer.json::<serde_json::Value>().await.unwrap()
+    };
+    for (token, scopes, name) in [
+        (READ_TOKEN, json!(["read"]), json!(null)),
+        (WORKER_TOKEN, json!(["worker"]), json!(null)),
+        (OPERATOR_TOKEN, json!(["operator"]), json!(null)),
+        (BOTH_TOKEN, json!(["read", "worker"]), json!("shop-backend")),
+    ] {
+        let caller = &node(token).await["caller"];
+        assert_eq!(caller, &json!({"auth": "tokens", "scopes": scopes, "name": name}), "{token}");
+    }
+    let view = node(READ_TOKEN).await;
+    assert_eq!((&view["appVersion"], &view["label"], &view["dev"]), (&json!("shop 1.4"), &json!("web"), &json!(false)));
+    assert_eq!(view["settings"]["store"], "sqlite");
+    assert_eq!(view["operations"], node(OPERATOR_TOKEN).await["operations"], "not only what the token reaches");
+    assert_eq!(g.call("GET", "/node", &[]).await.status(), StatusCode::UNAUTHORIZED);
+    g.node.stop().await.unwrap();
+}
+
+/// Without a check of tokens everyone is an operator; with a check of the host's own the node knows only what a layer
+/// of the host puts in the request.
+#[tokio::test]
+async fn the_serving_node_names_a_caller_without_tokens_as_open_and_one_of_the_host_as_the_host_says() {
+    let caller = async |app: App, args: &[&str]| {
+        let db = TempDb::new();
+        let (node, base) = Running::serve(app, &db.env(), args).await;
+        let view: serde_json::Value = reqwest::get(format!("{base}/node")).await.unwrap().json().await.unwrap();
+        node.stop().await.unwrap();
+        assert_eq!(view["appVersion"], json!(null), "a host without App::version says none");
+        view["caller"].clone()
+    };
+    let open = caller(counter_app(), &LOOPBACK_ANY).await;
+    assert_eq!(open, json!({"auth": "open", "scopes": ["operator"], "name": null}));
+    let host = caller(counter_app().host_auth(), &LOOPBACK_AUTH).await;
+    assert_eq!(host, json!({"auth": "host", "scopes": [], "name": null}));
+
+    let known = CallerView { scopes: vec![TokenScope::Read], name: Some("jan".into()), ..CallerView::default() };
+    let app = counter_app().host_auth().http(move |api, _| api.layer(axum::Extension(known)));
+    let named = caller(app, &LOOPBACK_AUTH).await;
+    assert_eq!(named, json!({"auth": "host", "scopes": ["read"], "name": "jan"}));
 }
 
 /// What a program that starts work and wants its end needs: `sendMessage` is a worker's, `getMessage` reads.

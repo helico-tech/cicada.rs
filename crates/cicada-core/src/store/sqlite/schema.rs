@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 18: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 19: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -39,6 +39,7 @@
 //! hidden outcomes by one without the stripped ones, which the sweep of a node of version 16 uses as well.
 //! Migration 18 is additive: it adds the number of an actor's life (ADR 0102); a node of version 17 that keeps running
 //! inserts actors with the number 0 and tells two lives apart by the creation time only when it writes projection rows.
+//! Migration 19 is additive: it adds the nullable settings of a node (ADR 0127), as migration 7 adds its details.
 //! Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
@@ -309,6 +310,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
         "ALTER TABLE actors ADD COLUMN life INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE projection_sources ADD COLUMN source_life INTEGER NOT NULL DEFAULT 0",
     ],
+    // 19: node settings (ADR 0127). `nodes.settings` is the JSON object that a node's heartbeat writes; existing rows and
+    // the rows of a node of version 18 have none. Additive (see the module docs).
+    &["ALTER TABLE nodes ADD COLUMN settings TEXT"],
 ];
 
 /// The schema version this code writes.

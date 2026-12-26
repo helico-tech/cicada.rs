@@ -489,6 +489,14 @@ export class Cicada {
     return followChanges(this.#http, search({ prefix }), signal);
   }
 
+  /**
+   * The node that answers: its version, the operations it serves, its settings, and the scopes and the name of this
+   * client's token. It answers while the store is away too. Behind a load balancer the next call may reach another node.
+   */
+  async node(): Promise<wire.ServingNodeView> {
+    return decode(await this.#http.request("GET", "/node"));
+  }
+
   /** True when the node runs and reaches its store, false when it says it does not. */
   async health(): Promise<boolean> {
     try {

@@ -645,6 +645,7 @@ mod tests {
             hostname: hostname.map(str::to_owned),
             cicada_version: hostname.map(|_| "0.19.0".to_owned()),
             label: label.map(str::to_owned),
+            settings: None,
         };
         let views = [node("n1", Some("web-1.östra"), Some("billing\nv2")), node("n2", None, None)];
         let mut app = loaded(ScreenData::Grid(Rows::default()));

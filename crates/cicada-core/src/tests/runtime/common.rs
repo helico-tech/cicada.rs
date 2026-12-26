@@ -1062,6 +1062,14 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.wake_ups(&self.inner, types)
     }
 
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+
+    fn retention(&self) -> Duration {
+        self.inner.retention()
+    }
+
     async fn close(&self) {
         self.inner.close().await
     }

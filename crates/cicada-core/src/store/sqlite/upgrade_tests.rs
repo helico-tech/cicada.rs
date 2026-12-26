@@ -574,6 +574,7 @@ async fn a_database_of_schema_version_6_keeps_its_nodes_and_its_running_old_node
         hostname: Some("new-host".into()),
         cicada_version: Some("0.19.0".into()),
         label: Some("new".into()),
+        settings: None,
     };
     store.heartbeat_node(&crate::store::NodeId::new("old").unwrap(), &Default::default(), &details).await.unwrap();
 
@@ -1338,4 +1339,32 @@ async fn a_database_of_schema_version_17_is_opened_and_its_actors_keep_their_pro
     assert_eq!(write("notes/b", old).await, ReplaceResult::Stale);
     assert_eq!(behind().await, ["notes/b"]);
     store.close().await;
+}
+
+/// Migration 19 adds the settings of a node (ADR 0127): the row of a node of schema version 18 has none, and that node's
+/// heartbeat keeps working. Settings in a form this version does not read are none too, and hide no other node.
+#[tokio::test]
+async fn a_database_of_schema_version_18_keeps_its_nodes_which_have_no_settings() {
+    const V18_HEARTBEAT: &str = "INSERT INTO nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label)
+        VALUES ('old', '[\"notes\"]', ?, ?, 'host', '0.41.0', 'old')
+        ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen,
+          hostname = excluded.hostname, cicada_version = excluded.cicada_version, label = excluded.label";
+    let db = Db::at_version(18).await;
+    db.exec(V18_HEARTBEAT, &[&now_micros(), &now_micros()]).await.unwrap();
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let settings = crate::ActorSystem::builder(crate::Store::memory()).build().settings();
+    let details = crate::store::NodeDetails { settings: Some(settings.clone()), ..Default::default() };
+    store.heartbeat_node(&crate::store::NodeId::new("new").unwrap(), &Default::default(), &details).await.unwrap();
+    db.exec(V18_HEARTBEAT, &[&now_micros(), &now_micros()]).await.unwrap();
+    let insert = "INSERT INTO nodes (id, hosted, started_at, last_seen, settings) VALUES (?, '[]', ?, ?, ?)";
+    for (id, text) in [("other", "{\"store\": 1}"), ("text", "no JSON")] {
+        db.exec(insert, &[id, &now_micros(), &now_micros(), text]).await.unwrap();
+    }
+    let nodes = store.list_nodes().await.unwrap();
+    store.close().await;
+    assert_eq!(
+        nodes.into_iter().map(|n| (n.id.to_string(), n.settings)).collect::<Vec<_>>(),
+        [("new".into(), Some(settings)), ("old".into(), None), ("other".into(), None), ("text".into(), None)]
+    );
 }

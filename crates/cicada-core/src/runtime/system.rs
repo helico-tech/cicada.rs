@@ -24,7 +24,8 @@ use super::limits;
 use super::resolver::{RegisteredType, Registry, TypeResolver};
 use super::results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, LeaseTurnsResult, MailboxEntry, NodeHealth, NodeInfo,
-    OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult, WorkerInfo,
+    NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult, TurnLease, WatchResult,
+    WorkerInfo,
 };
 use super::wait::{self, Wait};
 use crate::actor::{Actor, ActorType, HostedActor};
@@ -99,9 +100,10 @@ fn node_hostname(configured: Option<&str>) -> Option<String> {
         .ok()
 }
 
-/// The details of this node's row: `hostname`, the core crate's version and `label`.
-fn node_details(hostname: Option<String>, label: Option<String>) -> NodeDetails {
-    NodeDetails { hostname, cicada_version: Some(env!("CARGO_PKG_VERSION").to_owned()), label }
+/// The details of this node's row: `hostname`, the core crate's version, `label` and `settings`.
+fn node_details(hostname: Option<String>, label: Option<String>, settings: NodeSettings) -> NodeDetails {
+    let cicada_version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    NodeDetails { hostname, cicada_version, label, settings: Some(settings) }
 }
 
 /// The warning for a store pool smaller than a node's `concurrency` plus 4 plus one per declared projection: the
@@ -688,6 +690,23 @@ impl ActorSystem {
         &self.inner.config
     }
 
+    /// The settings this node runs with, as it writes them to its row in the node table and as `GET /node` shows them:
+    /// those of [`Self::config`] that explain what an operator sees, with the store's kind and retention. It reads no
+    /// store.
+    pub fn settings(&self) -> NodeSettings {
+        let Inner { config, store, .. } = &*self.inner;
+        NodeSettings {
+            store: store.kind().to_owned(),
+            concurrency: config.concurrency,
+            lease_ttl: config.lease_ttl,
+            heartbeat_interval: config.heartbeat(),
+            default_max_turn: config.default_max_turn,
+            max_lost_claims: config.max_lost_claims,
+            outcome_retention: store.retention(),
+            shutdown_grace_period: config.shutdown_grace_period,
+        }
+    }
+
     /// The host name this node writes to its row in the node table: [`NodeConfig::hostname`], or else the machine's
     /// own as looked up once when the node was built; `None` when that lookup gave no usable name. A machine renamed
     /// while the node runs keeps writing the old name.
@@ -810,7 +829,7 @@ impl ActorSystem {
             });
         }
         let init = self.initialized().await?.clone();
-        let details = node_details(self.inner.hostname.clone(), self.inner.config.label.clone());
+        let details = node_details(self.inner.hostname.clone(), self.inner.config.label.clone(), self.settings());
         self.inner.stopping.store(false, Ordering::SeqCst);
         let hosts_types = !init.types.is_empty();
         if hosts_types || !init.projections.is_empty() {
@@ -1667,6 +1686,11 @@ impl ActorSystem {
         RowsQuery::new(self.inner.store.clone())
     }
 
+    /// The names of the projections this node declares, in the order declared. It reads no store.
+    pub fn projection_names(&self) -> Vec<&str> {
+        self.inner.projections.iter().map(|p| p.name()).collect()
+    }
+
     /// The status of each projection this node declares, in the order declared: its version, the version reads serve,
     /// whether it is building, complete or stopped, the actors its last scan found behind, and those failing.
     pub async fn projections(&self) -> Result<Vec<ProjectionStatus>, OpError> {
@@ -2207,6 +2231,7 @@ impl ActorSystem {
                     hostname: r.hostname,
                     cicada_version: r.cicada_version,
                     label: r.label,
+                    settings: r.settings,
                     status,
                     running_turns,
                 }
@@ -2601,8 +2626,10 @@ mod tests {
     }
 
     #[test]
-    fn the_details_carry_the_core_version_and_the_label() {
-        let details = node_details(node_hostname(None), Some(" app 1.2 ".into()));
+    fn the_details_carry_the_core_version_the_label_and_the_settings() {
+        let settings = ActorSystem::builder(Store::memory()).build().settings();
+        let details = node_details(node_hostname(None), Some(" app 1.2 ".into()), settings.clone());
+        assert_eq!(details.settings, Some(settings));
         assert_eq!(details.cicada_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(details.label.as_deref(), Some(" app 1.2 "));
         assert!(details.hostname.as_ref().is_none_or(|h| usable_hostname::<()>(Ok(h.clone())).is_ok()));

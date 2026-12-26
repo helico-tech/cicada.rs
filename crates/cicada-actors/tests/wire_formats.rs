@@ -1971,6 +1971,7 @@ impl NodeSnapshotSource for FixedSample {
             hostname: None,
             cicada_version: None,
             label: Some("shop".into()),
+            settings: None,
             status: cicada::runtime::NodeHealth::Dead,
             running_turns: Vec::new(),
         };

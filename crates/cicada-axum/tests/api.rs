@@ -1392,7 +1392,7 @@ async fn a_registration_above_the_body_limit_is_a_413_and_one_after_the_close_a_
     let store = memory_store();
     let small = cicada_axum::actor_api_with(
         node_with(store.clone(), |b| b).await,
-        cicada_axum::ApiConfig { max_request_body_bytes: 100 },
+        cicada_axum::ApiConfig { max_request_body_bytes: 100, ..Default::default() },
     );
     let big = format!(r#"{{"state": {{"title": "{}"}}, "messages": {{}}}}"#, "x".repeat(200));
     assert_problem(&put(&small, "/types/counter", &big).await, 413, pt::REQUEST_TOO_LARGE);

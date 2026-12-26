@@ -259,6 +259,7 @@ macro_rules! for_each_case {
             nodes_a_heartbeat_upserts_the_row_with_store_time_and_nodes_are_listed_by_id,
             nodes_any_heartbeat_removes_rows_last_seen_more_than_a_day_ago,
             nodes_a_heartbeat_replaces_the_details_unicode_included_and_absent_ones_clear_them,
+            nodes_a_heartbeat_writes_the_settings_as_given_and_absent_ones_clear_them,
             workers_a_record_upserts_the_row_with_store_time_and_workers_are_listed_by_id_apart_from_nodes,
             workers_any_record_removes_rows_last_seen_more_than_a_day_ago_except_owners_of_a_valid_lease,
             turns_running_turns_are_valid_leases_by_node_and_prefix_in_address_order_across_pages,

@@ -529,7 +529,7 @@ async fn a_body_beyond_the_limit_is_413_with_or_without_a_length() {
     let heard = Heard::default();
     let system = server(&store, config(Duration::from_secs(30)), &heard).await;
     let id = pending_add(&system, "big", 1).await;
-    let app = actor_api_with(system.clone(), ApiConfig { max_request_body_bytes: 512 });
+    let app = actor_api_with(system.clone(), ApiConfig { max_request_body_bytes: 512, ..Default::default() });
     let big = format!(r#"{{"owner":"{}","types":{{"counter":"{}"}},"limit":1}}"#, "w".repeat(600), hash());
     assert_problem(&post(&app, "/leases", &big).await, 413, pt::REQUEST_TOO_LARGE);
     let chunks = futures::stream::iter(

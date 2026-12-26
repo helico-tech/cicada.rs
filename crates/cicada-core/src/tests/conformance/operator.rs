@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::runtime::NodeSettings;
 use crate::store::{
     ActorCreate, CommitRequest, CommitResult, CreateResult, DeliverNowResult, Delivery, MessageId, MessageStatus,
     NodeDetails, OutcomeStatus, OutgoingMessage, RemoveTypeResult, RenewResult, TurnOutcome,
@@ -195,6 +196,7 @@ pub async fn nodes_a_heartbeat_replaces_the_details_unicode_included_and_absent_
             hostname: hostname.map(str::to_owned),
             cicada_version: version.map(str::to_owned),
             label: label.map(str::to_owned),
+            settings: None,
         };
         let row = async || store.list_nodes().await.unwrap().remove(0);
         let first = details(Some("hôst-äß-東京"), Some("0.19.0"), Some("  billing 🦀 v2  "));
@@ -217,6 +219,50 @@ pub async fn nodes_a_heartbeat_replaces_the_details_unicode_included_and_absent_
         store.heartbeat_node(&a, &BTreeSet::new(), &NodeDetails::default()).await.unwrap();
         let cleared = row().await;
         assert_eq!((cleared.hostname, cleared.cicada_version, cleared.label), (None, None, None));
+    })
+    .await
+}
+
+/// nodes - a heartbeat writes the settings as given, and absent ones clear them
+pub async fn nodes_a_heartbeat_writes_the_settings_as_given_and_absent_ones_clear_them<B: FixtureFactory>(backend: &B) {
+    use std::time::Duration;
+    store_test(backend, async |t| {
+        let store = t.store();
+        let (a, b) = (node("node-a"), node("node-b"));
+        let settings = NodeSettings {
+            store: store.kind().to_owned(),
+            concurrency: 16,
+            lease_ttl: Duration::from_secs(30),
+            heartbeat_interval: Duration::from_secs(10),
+            default_max_turn: Duration::from_secs(900),
+            max_lost_claims: Some(5),
+            outcome_retention: store.retention(),
+            shutdown_grace_period: Duration::ZERO,
+        };
+        // The largest values a node can have, and no claim limit.
+        let extreme = NodeSettings {
+            concurrency: usize::MAX,
+            lease_ttl: Duration::new(1, 1),
+            default_max_turn: Duration::MAX,
+            max_lost_claims: None,
+            ..settings.clone()
+        };
+        let heartbeat = async |id, settings: Option<&NodeSettings>| {
+            let details = NodeDetails { settings: settings.cloned(), ..NodeDetails::default() };
+            store.heartbeat_node(id, &BTreeSet::new(), &details).await.unwrap();
+        };
+        let rows = async || store.list_nodes().await.unwrap().into_iter().map(|n| n.settings).collect::<Vec<_>>();
+        heartbeat(&a, Some(&settings)).await;
+        heartbeat(&b, None).await;
+        assert_eq!(
+            rows().await,
+            [Some(settings), None],
+            "a row without settings, as an older node writes it, has none"
+        );
+        heartbeat(&a, Some(&extreme)).await;
+        assert_eq!(rows().await, [Some(extreme), None]);
+        heartbeat(&a, None).await;
+        assert_eq!(rows().await, [None, None]);
     })
     .await
 }

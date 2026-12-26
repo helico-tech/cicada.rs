@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 18.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 19.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences: `message_seq` for the store-wide `seq` of a message, and `epoch_seq` for the epoch of a claim and the number
@@ -54,8 +54,9 @@
 //! `projection_sources` for a moment, as it rewrites neither. A node of version 17 that keeps running inserts actors
 //! with a number of their own, by the default of the column, but its restart of an actor in one commit keeps the number
 //! of the old life, and it tells two lives apart by the creation time only when it writes projection rows. It adds no
-//! table and no sequence, so a user without `CREATE` needs no new grant. Start the new nodes before stopping the old
-//! ones.
+//! table and no sequence, so a user without `CREATE` needs no new grant. Migration 19 is additive: it adds the nullable
+//! settings of a node (ADR 0127), as migration 7 adds its details, and locks only `nodes`, for a moment. Start the new
+//! nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -308,6 +309,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
         "ALTER TABLE {s}.actors ALTER COLUMN life SET DEFAULT nextval('{s}.epoch_seq')",
         "ALTER TABLE {s}.projection_sources ADD COLUMN source_life bigint NOT NULL DEFAULT 0",
     ],
+    // 19: node settings (ADR 0127). `nodes.settings` is the object that a node's heartbeat writes; existing rows and the
+    // rows of a node of version 18 have none. Additive (see the module docs).
+    &["ALTER TABLE {s}.nodes ADD COLUMN settings jsonb"],
 ];
 
 /// The schema version this code writes.
@@ -446,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_18() {
-        assert_eq!(VERSION, 18);
+    fn the_schema_is_at_version_19() {
+        assert_eq!(VERSION, 19);
     }
 }

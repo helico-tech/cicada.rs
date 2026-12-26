@@ -1069,6 +1069,7 @@ fn node_record(row: &PgRow) -> Result<NodeRecord, TxError> {
         hostname: row.try_get("hostname")?,
         cicada_version: row.try_get("cicada_version")?,
         label: row.try_get("label")?,
+        settings: row.try_get::<Option<Value>, _>("settings")?.and_then(support::node_settings_from_json),
     })
 }
 
@@ -2856,10 +2857,11 @@ impl Backend for PostgresStore {
         transaction!(self, false, |tx| -> () {
             let now = tx.now().await?;
             sqlx::query(
-                "INSERT INTO nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label)
-                 VALUES ($1, $2, $3, $3, $4, $5, $6)
+                "INSERT INTO nodes (id, hosted, started_at, last_seen, hostname, cicada_version, label, settings)
+                 VALUES ($1, $2, $3, $3, $4, $5, $6, $7)
                  ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen,
-                   hostname = excluded.hostname, cicada_version = excluded.cicada_version, label = excluded.label",
+                   hostname = excluded.hostname, cicada_version = excluded.cicada_version, label = excluded.label,
+                   settings = excluded.settings",
             )
             .bind(id.as_str())
             .bind(support::hosted_to_json(hosted))
@@ -2867,6 +2869,7 @@ impl Backend for PostgresStore {
             .bind(details.hostname.as_deref())
             .bind(details.cicada_version.as_deref())
             .bind(details.label.as_deref())
+            .bind(details.settings.as_ref().map(support::node_settings_to_json))
             .execute(&mut *tx.c)
             .await?;
             sqlx::query("DELETE FROM nodes WHERE last_seen < $1")
@@ -2880,7 +2883,8 @@ impl Backend for PostgresStore {
     async fn list_nodes(&self) -> StoreResult<Vec<NodeRecord>> {
         transaction!(self, true, |tx| -> Vec<NodeRecord> {
             let rows = sqlx::query(
-                "SELECT id, hosted, started_at, last_seen, hostname, cicada_version, label FROM nodes ORDER BY id",
+                "SELECT id, hosted, started_at, last_seen, hostname, cicada_version, label, settings
+                 FROM nodes ORDER BY id",
             )
             .fetch_all(&mut *tx.c)
             .await?;
@@ -3406,6 +3410,14 @@ impl Backend for PostgresStore {
             notify(tx, &r.event, notices).await?;
             commit(CommitResult::Committed { version, sent, cancelled })
         })
+    }
+
+    fn kind(&self) -> &'static str {
+        "postgres"
+    }
+
+    fn retention(&self) -> Duration {
+        self.retention
     }
 
     fn pool_size(&self) -> Option<u32> {

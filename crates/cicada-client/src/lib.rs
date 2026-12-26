@@ -52,8 +52,8 @@ use cicada::address::{TypeName, percent};
 use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, MailboxMessageView, MessageState,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView, OutcomeView, PageView, Problem,
-    PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView,
-    WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
+    PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView,
+    TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::runtime::ActorApiError;
@@ -751,6 +751,12 @@ impl ActorClient {
     }
 
     // ---- nodes and turns ----
+
+    /// The node that answers (`GET /node`): its version, the operations it serves, its settings and what the caller's
+    /// token may do. It answers during a store outage too. A server older than 0.42.0 answers `404`, an error.
+    pub async fn serving_node(&self) -> ClientResult<ServingNodeView> {
+        self.call(Method::GET, self.url("/node", &[])?, None).await?.ok()
+    }
 
     /// Every node with its status and the number of its running turns (`GET /nodes`).
     pub async fn nodes(&self) -> ClientResult<Vec<NodeView>> {

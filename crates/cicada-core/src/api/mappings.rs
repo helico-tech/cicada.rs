@@ -153,6 +153,7 @@ impl From<&NodeInfo> for NodeView {
             hostname: n.hostname.clone(),
             cicada_version: n.cicada_version.clone(),
             label: n.label.clone(),
+            settings: n.settings.clone(),
         }
     }
 }

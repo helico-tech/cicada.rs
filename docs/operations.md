@@ -446,7 +446,8 @@ The default limit is 5 lost claims. A claim is counted lost when another claiman
 Hard kills, lease expiry and uncertain commits can cause it; committed handler retries and confirmed releases do not.
 The count never decreases, and includes losses beside the work that actually crashed a node.
 
-Inspect `lostClaims` / the wide listing’s `LOST` column. Keep `max_lost_claims` identical on every node;
+Inspect `lostClaims` / the wide listing’s `LOST` column. Keep `max_lost_claims` identical on every node
+(`cicada get nodes -o wide` shows each one's as `MAX-LOST-CLAIMS`);
 `None` disables the protection. Fix the underlying problem before retrying: each operator retry starts a fresh message.
 Use the structured `Failed.cause` when available, rather than matching an error-text prefix.
 
@@ -459,7 +460,25 @@ fence turns; node status gates neither. Started systems, including send-only nod
 have rows. Initialize-only systems and workers over HTTP do not: the [worker list](#worker-list) is not a liveness
 signal for alerts.
 
-`cicada get nodes` shows `HOSTNAME`; `-o wide` adds `HOSTED`, `VERSION` and `LABEL`, as does the TUI's wide nodes view.
+`cicada get nodes` shows `HOSTNAME`; `-o wide` adds `HOSTED`, `VERSION`, `LABEL`, `CONCURRENCY` and `MAX-LOST-CLAIMS`,
+as does the TUI's wide nodes view. Compare `TURNS` with `CONCURRENCY` to see how full a node is.
+`cicada get node ID` prints below its row every setting the node runs with:
+
+```text
+SETTING              VALUE
+store                postgres
+concurrency          16
+leaseTtl             PT30S
+heartbeatInterval    PT10S
+defaultMaxTurn       PT15M
+maxLostClaims        5
+outcomeRetention     PT168H
+shutdownGracePeriod  PT30S
+```
+
+`maxLostClaims` is `off` without a limit. JSON/YAML have the same as `settings`, with null for no limit. A node of an
+older version writes no settings: the columns show `-` and the table is left out.
+
 The host name is the machine's, looked up once when the node is built, or `NodeConfig::hostname` when set. A lookup that
 is unavailable, non-UTF-8, blank, NUL-containing or over 200 characters is omitted without preventing startup; an
 invalid set value fails the start. `VERSION` is the compiled `cicada` crate's version. Set a label such as your
@@ -468,7 +487,7 @@ application and its version with `NodeConfig::label`, `--node-label` or `CICADA_
 tables show `-`. Tables and the TUI's listings [escape control characters](guide/app.md#command-line-and-terminal-ui);
 JSON/YAML keep the text.
 
-Details stay fixed while a node runs and each heartbeat replaces all three, including absent values. A dead row
+Details and settings stay fixed while a node runs and each heartbeat replaces them all, including absent values. A dead row
 keeps its last details until expiry. Container host names may change on restart. Ids remain random by default:
 set `CICADA_NODE_ID` where an id should survive restarts, for example from a StatefulSet pod name, and keep it unique
 among live nodes. Nodes sharing an id share one row: the last writer's details win, and either clean stop removes it.

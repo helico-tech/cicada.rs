@@ -27,15 +27,15 @@ use cicada::api::{
     ActorView, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView, MailboxMessageView,
     MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem, ProjectionListView,
     ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest, RemoveProjectionResponse,
-    RunningTurnView, SendRequest, SendResponse, StatsView, TypeListView, TypeView, WatchRequest, WatchView,
-    WorkerListView, problem_types,
+    RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest,
+    WatchView, WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
 
 use crate::document::{self, each_operation, settled};
 use crate::scopes::{BEARER, scopes_of};
-use crate::{Api, ApiRoutes, DocumentClash, PROBLEM_JSON, Scope, handlers};
+use crate::{Api, ApiConfig, ApiRoutes, DocumentClash, PROBLEM_JSON, Scope, handlers};
 use Scope::{Operator, Read, Worker};
 
 /// What a router allows.
@@ -576,16 +576,31 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             }),
         )
         .api_route(
+            "/node",
+            get_with(handlers::serving_node, |op| {
+                described(
+                    op,
+                    &[Read, Worker],
+                    "getServingNode",
+                    "The node that answers: its version, what it offers, its settings, and what the caller's token may \
+                     do. It reads no store, so it answers during a store outage too.",
+                )
+                .response_with::<200, Json<ServingNodeView>, _>(|r| {
+                    r.description("The node that answered. Behind a load balancer the next request may reach another one.")
+                })
+            }),
+        )
+        .api_route(
             "/nodes",
             get_with(handlers::nodes, |op| {
-                described(op, &[Read], "listNodes", "Every node with its status and the number of its running turns.")
+                described(op, &[Read], "listNodes", "Every node with its status, its settings and the number of its running turns.")
                     .response::<200, Json<NodeListView>>()
             }),
         )
         .api_route(
             "/nodes/{node}",
             get_with(handlers::node, |op| {
-                described(op, &[Read], "getNode", "One node with its status and its running turns.")
+                described(op, &[Read], "getNode", "One node with its status, its settings and its running turns.")
                     .input::<Path<NodePath>>()
                     .response::<200, Json<NodeDetailView>>()
             }),
@@ -900,14 +915,17 @@ pub fn empty_document() -> OpenApi {
 pub(crate) fn router(
     access: Access,
     system: ActorSystem,
-    max_body: usize,
+    config: ApiConfig,
     others: &[ApiRoutes],
 ) -> Result<ApiRoutes, DocumentClash> {
     let mut document = empty_document();
     let router = routes(access).finish_api(&mut document);
     let document = settled(secure(document, problem_types::ALL));
     let served = document::merged(&document, others.iter().map(ApiRoutes::document))?;
-    let api = Arc::new(Api { system, max_body, document: served });
+    let ids = document::operations(&served).filter_map(|(.., operation)| operation["operationId"].as_str());
+    let mut operations: Vec<String> = ids.map(str::to_owned).collect();
+    operations.sort();
+    let api = Arc::new(Api { system, config, document: served, operations });
     Ok(ApiRoutes::new(router.with_state(api), document))
 }
 

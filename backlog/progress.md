@@ -732,3 +732,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M04. a token may have the scope `read`, which reads everything and changes nothing, more scopes at
   once and a name; each request that needs `operator` and changes something leaves one log line with that name, also
   when its client went away. Two review rounds with several reviewers.
+- 2026-12-26, M05. `GET /node` says what the node is, which operations it serves and what the token of the caller
+  may do, without a read of the store; `GET /nodes` shows the settings of every node. In TypeScript `cicada.node()`.
+  One review round and a check of its last fix.

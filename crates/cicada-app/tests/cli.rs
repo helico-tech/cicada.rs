@@ -689,7 +689,26 @@ async fn nodes_types_and_health() {
     let table = cicada(&s, &["get", "node", &node, "-o", "wide"]).await;
     assert!(table.contains("HOSTED") && table.contains("account"), "{table}");
     assert!(table.contains("HOSTNAME") && table.contains("VERSION") && table.contains("LABEL"), "{table}");
-    assert!(cicada(&s, &["describe", "node", &node]).await.contains("turns: []"));
+    let table = cicada(&s, &["get", "node", &node]).await;
+    let (_, settings) = table.split_once("\n\n").expect("the settings below the row");
+    let settings: Vec<Vec<&str>> = settings.lines().map(|line| line.split_whitespace().collect()).collect();
+    assert_eq!(
+        settings,
+        [
+            ["SETTING", "VALUE"],
+            ["store", "memory"],
+            ["concurrency", "16"],
+            ["leaseTtl", "PT30S"],
+            ["heartbeatInterval", "PT0.200S"],
+            ["defaultMaxTurn", "PT15M"],
+            ["maxLostClaims", "5"],
+            ["outcomeRetention", "PT168H"],
+            ["shutdownGracePeriod", "PT30S"],
+        ]
+    );
+    assert_eq!(nodes[0]["settings"]["maxLostClaims"], 5);
+    let described = cicada(&s, &["describe", "node", &node]).await;
+    assert!(described.contains("turns: []") && described.contains("  concurrency: 16"), "{described}");
     assert!(rows(&cicada(&s, &["get", "turns"]).await).is_empty());
     assert!(cicada_fails(&s, &["get", "turn", "account/acme:1"]).await.contains("not found"));
 

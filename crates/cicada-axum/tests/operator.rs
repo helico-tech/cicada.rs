@@ -8,7 +8,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use cicada::api::problem_types as pt;
 use cicada::runtime::NodeConfig;
-use cicada_axum::{actor_api, actor_api_read};
+use cicada_axum::{ApiConfig, ApiRoutes, actor_api, actor_api_documenting, actor_api_read, actor_api_with};
 use common::*;
 use serde_json::json;
 
@@ -78,6 +78,7 @@ async fn both_node_routes_carry_the_details_and_leave_out_absent_ones() {
     for view in [&listed["items"][0], &detail] {
         assert_eq!(view["label"], " billing 🦀 ");
         assert_eq!(view["cicadaVersion"], cicada_version());
+        assert_eq!(view["settings"], get_json(&app, "/node").await["settings"], "what the node says of itself");
         // The OS's host name, or none when its lookup gives none.
         assert!(view["hostname"].is_string() || view.get("hostname").is_none(), "{view}");
     }
@@ -87,6 +88,70 @@ async fn both_node_routes_carry_the_details_and_leave_out_absent_ones() {
     let (_, unlabelled) = system_and_app().await;
     let listed = eventually_json(&unlabelled, "/nodes", |v| !v["items"].as_array().unwrap().is_empty()).await;
     assert!(listed["items"][0].get("label").is_none(), "{listed}");
+}
+
+/// `GET /node` reads no store: it answers while the store is away, when `GET /health` and `GET /nodes` do not.
+#[tokio::test(start_paused = true)]
+async fn the_serving_node_answers_also_while_the_store_is_away() {
+    let store = memory_store();
+    let config = NodeConfig { label: Some("web".into()), concurrency: 3, max_lost_claims: None, ..Default::default() };
+    let system = node_with(store.clone(), |b| b.config(config).host(CounterActor).replace_contracts()).await;
+    let app = actor_api_with(system.clone(), ApiConfig { app_version: Some("shop 1.4".into()), ..Default::default() });
+    let before = get_json(&app, "/node").await;
+    store.close().await;
+    assert_eq!(get(&app, "/health").await.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_problem(&get(&app, "/nodes").await, 503, pt::STORE_UNAVAILABLE);
+    let mut view = get_json(&app, "/node").await;
+    assert_eq!(view, before);
+    let operations = view.as_object_mut().unwrap().shift_remove("operations").unwrap();
+    assert_eq!(
+        view,
+        json!({
+            "id": system.node_id().as_str(),
+            "state": "STARTED",
+            "cicadaVersion": cicada_version(),
+            "appVersion": "shop 1.4",
+            "label": "web",
+            "dev": true,
+            "projections": [],
+            "maxRequestBodyBytes": 1 << 20,
+            "settings": {
+                "store": "memory",
+                "concurrency": 3,
+                "leaseTtl": "PT30S",
+                "heartbeatInterval": "PT10S",
+                "defaultMaxTurn": "PT15M",
+                "maxLostClaims": null,
+                "outcomeRetention": "PT168H",
+                "shutdownGracePeriod": "PT30S",
+            },
+            "caller": {"auth": "host", "scopes": [], "name": null},
+        })
+    );
+    let operations: Vec<&str> = operations.as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
+    assert!(operations.is_sorted(), "{operations:?}");
+    assert!(operations.contains(&"getServingNode") && operations.contains(&"sendMessage"), "{operations:?}");
+    assert!(!operations.contains(&"startFlowRun"), "this host merges no routes of flow runs");
+}
+
+/// The node lists the operations of its own document: a router that only reads has none that write, and the routes that
+/// a host merges are there with their ids.
+#[tokio::test(start_paused = true)]
+async fn the_serving_node_lists_the_operations_of_its_document() {
+    let system = node(memory_store()).await;
+    let read = get_json(&actor_api_read(system.clone()), "/node").await;
+    let read: Vec<&str> = read["operations"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()).collect();
+    assert!(read.contains(&"getServingNode") && !read.contains(&"sendMessage"), "{read:?}");
+
+    let document = json!({"paths": {"/reports": {"get": {"operationId": "aReport"}, "put": {}}}});
+    let others = [ApiRoutes::new(Router::new(), document)];
+    let app = Router::from(actor_api_documenting(system, ApiConfig::default(), &others).unwrap());
+    let (view, served) = (get_json(&app, "/node").await, get_json(&app, "/openapi.json").await);
+    let items = served["paths"].as_object().unwrap().values().flat_map(|item| item.as_object().unwrap().values());
+    let mut ids: Vec<&str> = items.filter_map(|operation| operation["operationId"].as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(view["operations"], json!(ids));
+    assert!(ids.contains(&"aReport"));
 }
 
 /// The version of the `cicada` crate, which the node reports.

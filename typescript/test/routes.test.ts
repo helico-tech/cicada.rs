@@ -36,6 +36,7 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
   listCaused: c => page(c.caused("m1", { limit: 1 })),
   listOutcomes: c => page(c.outcomes({ actor: counter, status: "done", since: "2026-01-01T00:00:00Z", order: "desc", limit: 1 })),
   getStats: c => c.stats({ prefix: "counter/" }),
+  getServingNode: c => c.node(),
   listNodes: c => c.nodes.list(),
   getNode: c => c.nodes.get("n1"),
   listWorkers: c => c.workers.list(),

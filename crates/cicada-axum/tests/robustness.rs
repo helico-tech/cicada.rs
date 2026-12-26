@@ -402,7 +402,7 @@ async fn outcomes_since_an_instant_beyond_the_supported_range_is_a_400_on_every_
 #[tokio::test(start_paused = true)]
 async fn request_bodies_above_the_limit_are_refused_with_413() {
     let system = node_with(memory_store(), |b| b.host(CounterActor)).await;
-    let app = actor_api_with(system, ApiConfig { max_request_body_bytes: 200 });
+    let app = actor_api_with(system, ApiConfig { max_request_body_bytes: 200, ..Default::default() });
     assert_eq!(put(&app, "/actors/counter/b", r#"{"state": {}}"#).await.status, StatusCode::CREATED);
     let big = format!(r#"{{"type": "Add", "payload": {{"n": 1, "padding": "{}"}}}}"#, "x".repeat(300));
     assert_status(&post(&app, "/actors/counter/b/messages", &big).await, 413, pt::REQUEST_TOO_LARGE);
@@ -435,7 +435,7 @@ async fn request_bodies_above_the_limit_are_refused_with_413() {
 #[should_panic(expected = "max_request_body_bytes must be positive")]
 fn a_zero_body_limit_is_refused() {
     let system = cicada::ActorSystem::builder(memory_store()).build();
-    let _ = actor_api_with(system, ApiConfig { max_request_body_bytes: 0 });
+    let _ = actor_api_with(system, ApiConfig { max_request_body_bytes: 0, ..Default::default() });
 }
 
 #[tokio::test(start_paused = true)]

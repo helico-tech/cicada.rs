@@ -976,6 +976,14 @@ impl Backend for FaultStore {
         self.inner.wake_ups(types)
     }
 
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+
+    fn retention(&self) -> Duration {
+        self.inner.retention()
+    }
+
     async fn close(&self) {
         self.inner.close().await
     }

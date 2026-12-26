@@ -1472,7 +1472,7 @@ impl Backend for InMemoryStore {
     async fn heartbeat_node(&self, id: &NodeId, hosted: &BTreeSet<TypeName>, details: &NodeDetails) -> StoreResult<()> {
         self.locked(|s, now| {
             let started_at = s.nodes.get(id.as_str()).map_or(now, |row| row.started_at);
-            let NodeDetails { hostname, cicada_version, label } = details.clone();
+            let NodeDetails { hostname, cicada_version, label, settings } = details.clone();
             let row = NodeRecord {
                 id: id.clone(),
                 hosted: hosted.iter().cloned().collect(),
@@ -1481,6 +1481,7 @@ impl Backend for InMemoryStore {
                 hostname,
                 cicada_version,
                 label,
+                settings,
             };
             s.nodes.insert(id.as_str().to_owned(), row);
             let oldest = time::sub(now, support::NODE_ROW_KEPT);
@@ -1564,6 +1565,14 @@ impl Backend for InMemoryStore {
 
     fn changes(&self) -> Arc<ChangeHub> {
         self.hub.clone()
+    }
+
+    fn kind(&self) -> &'static str {
+        "memory"
+    }
+
+    fn retention(&self) -> Duration {
+        self.retention
     }
 
     async fn close(&self) {

@@ -25,6 +25,7 @@
 //! | `POST /messages/{id}/deliver-now` | 200 | 404, 409 running or finished |
 //! | `POST /messages/bulk-cancel` body `{ids? or prefix?, messageType?}` | 200 `{affected, more}` | 400 |
 //! | `POST /messages/bulk-retry` body `{ids? or prefix?, messageType?}` | 200 `{affected, more}` | 400 |
+//! | `GET /node` (the node that answers, without a read of the store; ADR 0127) | 200 | |
 //! | `GET /nodes` | 200 | |
 //! | `GET /nodes/{node}` | 200 | 404 |
 //! | `GET /workers` (workers seen in lease requests, display only, ADR 0084) | 200 | |
@@ -79,6 +80,10 @@
 //! lease, a contract mismatch, a rejected commit) are `200` results tagged by `result`, never a problem status, so a
 //! proxy's `404` or `409` cannot pass for one. A completion is attempted once per request, with no retry, fallback or
 //! release; a whole report must fit [`ApiConfig::max_request_body_bytes`] and every proxy's limit.
+//!
+//! **The caller.** `GET /node` says what the node knows of the caller: the [`CallerView`](cicada::api::CallerView) in the
+//! extensions of the request, which the token check of `App` puts there. Without one it answers `"auth": "host"`. A host
+//! with a login of its own can put one in from a layer around these routes.
 //!
 //! **Paths.** The actor `sync/acme` is `/actors/sync/acme`; its key is written exactly as in the address.
 //!
@@ -152,24 +157,35 @@ pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 1 << 20;
 pub const PROBLEM_JSON: &str = "application/problem+json";
 
 /// Settings of [`actor_api_with`].
+///
+/// ```
+/// use cicada_axum::ApiConfig;
+///
+/// let config = ApiConfig { app_version: Some("shop 1.4".into()), ..ApiConfig::default() };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiConfig {
     /// The largest request body accepted; a larger one gets `413`. Positive; default
     /// [`DEFAULT_MAX_REQUEST_BODY_BYTES`].
     pub max_request_body_bytes: usize,
+    /// What the program calls its own version: the `appVersion` of `GET /node`. `App` gives the text of `App::version`.
+    /// Default `None`.
+    pub app_version: Option<String>,
 }
 
 impl Default for ApiConfig {
     fn default() -> Self {
-        Self { max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES }
+        Self { max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES, app_version: None }
     }
 }
 
 pub(crate) struct Api {
     system: ActorSystem,
-    max_body: usize,
+    config: ApiConfig,
     /// What `GET /openapi.json` answers.
     document: serde_json::Value,
+    /// The ids of the operations in `document`, sorted.
+    operations: Vec<String>,
 }
 
 /// The whole actor HTTP API, served by `system`, with the default [`ApiConfig`]. See the crate documentation.
@@ -215,13 +231,13 @@ pub fn actor_api_documenting(
     others: &[ApiRoutes],
 ) -> Result<ApiRoutes, DocumentClash> {
     assert!(config.max_request_body_bytes > 0, "max_request_body_bytes must be positive");
-    routes::router(Access::Full, system, config.max_request_body_bytes, others)
+    routes::router(Access::Full, system, config, others)
 }
 
 /// Only the routes of the actor HTTP API that read, served by `system`. It has no route that changes anything, so it is
 /// safe to expose more widely than [`actor_api`]; authentication stays the host's.
 pub fn actor_api_read(system: ActorSystem) -> Router {
-    let routes = routes::router(Access::Read, system, DEFAULT_MAX_REQUEST_BODY_BYTES, &[]);
+    let routes = routes::router(Access::Read, system, ApiConfig::default(), &[]);
     routes.expect("one document clashes with nothing").into()
 }
 
@@ -234,7 +250,7 @@ pub fn actor_api_read(system: ActorSystem) -> Router {
 /// nodes would not bring the store back.
 pub fn actor_health(system: ActorSystem, path: &str) -> Router {
     let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
-    let document = serde_json::Value::Null; // no route of this router reads it
-    let api = Arc::new(Api { system, max_body: DEFAULT_MAX_REQUEST_BODY_BYTES, document });
-    Router::new().route(&path, get(handlers::health)).with_state(api)
+    // The one route of this router reads only the system.
+    let api = Api { system, config: ApiConfig::default(), document: serde_json::Value::Null, operations: Vec::new() };
+    Router::new().route(&path, get(handlers::health)).with_state(Arc::new(api))
 }

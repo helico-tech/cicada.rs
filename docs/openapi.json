@@ -1268,9 +1268,59 @@
         ]
       }
     },
+    "/node": {
+      "get": {
+        "summary": "The node that answers: its version, what it offers, its settings, and what the caller's token may do. It reads no store, so it answers during a store outage too.",
+        "operationId": "getServingNode",
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "The node that answered. Behind a load balancer the next request may reach another one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServingNodeView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
+              "worker"
+            ]
+          }
+        ]
+      }
+    },
     "/nodes": {
       "get": {
-        "summary": "Every node with its status and the number of its running turns.",
+        "summary": "Every node with its status, its settings and the number of its running turns.",
         "operationId": "listNodes",
         "responses": {
           "default": {
@@ -1325,7 +1375,7 @@
     },
     "/nodes/{node}": {
       "get": {
-        "summary": "One node with its status and its running turns.",
+        "summary": "One node with its status, its settings and its running turns.",
         "operationId": "getNode",
         "parameters": [
           {
@@ -5173,6 +5223,256 @@
           "pending"
         ]
       },
+      "ServingNodeView": {
+        "description": "Response of `GET /node`: the node that answers.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The node; its row is `GET /nodes/{node}`.",
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "description": "Life-cycle state of the node's runtime (`STARTED`, …), as in `GET /health`.",
+            "type": "string"
+          },
+          "cicadaVersion": {
+            "description": "The version of the `cicada` crate the node was built with.",
+            "type": "string"
+          },
+          "appVersion": {
+            "description": "What the program calls its own version, such as `cicada-server 0.42.0`; null when it says none.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "description": "The label the node was configured with, or null.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dev": {
+            "description": "True for `dev`, the node of one developer: a changed contract replaces the stored one.",
+            "type": "boolean"
+          },
+          "operations": {
+            "description": "The `operationId` of every operation in this node's `GET /openapi.json`, sorted. Look here before showing an\noptional part: `startFlowRun` is there only when the node has the routes of flow runs. It does not depend on the\ncaller's scope.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "projections": {
+            "description": "The names of the projections this node declares, such as `cicada.flow-runs`; their status is `GET /projections`.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxRequestBodyBytes": {
+            "description": "The largest request body the routes of actors and messages take; a larger one is 413.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 1
+          },
+          "settings": {
+            "description": "The settings this node runs with.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NodeSettings"
+              }
+            ]
+          },
+          "caller": {
+            "description": "Who asks, as far as the node knows.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CallerView"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "cicadaVersion",
+          "appVersion",
+          "label",
+          "dev",
+          "operations",
+          "projections",
+          "maxRequestBodyBytes",
+          "settings",
+          "caller"
+        ]
+      },
+      "NodeSettings": {
+        "description": "The settings of a node that explain what an operator sees. They are fixed when the node starts.",
+        "type": "object",
+        "properties": {
+          "store": {
+            "description": "The kind of store: `sqlite`, `postgres` or `memory`.",
+            "type": "string",
+            "examples": [
+              "sqlite",
+              "postgres",
+              "memory"
+            ]
+          },
+          "concurrency": {
+            "description": "The most turns the node runs at once; compare it with `runningTurns`.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 1
+          },
+          "leaseTtl": {
+            "description": "How long a lease lasts: a turn whose node died is claimed again after at most this long; an ISO-8601 duration.",
+            "type": "string",
+            "examples": [
+              "PT30S"
+            ]
+          },
+          "heartbeatInterval": {
+            "description": "How often a running turn renews its lease, and so the longest time until it sees a cancel request; an ISO-8601\nduration.",
+            "type": "string",
+            "examples": [
+              "PT10S"
+            ]
+          },
+          "defaultMaxTurn": {
+            "description": "The longest a turn may take when its type sets no limit; an ISO-8601 duration.",
+            "type": "string",
+            "examples": [
+              "PT15M"
+            ]
+          },
+          "maxLostClaims": {
+            "description": "After this many lost claims a message ends `failed`; null for no limit. It should be the same on every node.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcomeRetention": {
+            "description": "How long the outcome of a message is kept when the message sets no retention of its own, and how long an id\ndeduplicates; an ISO-8601 duration.",
+            "type": "string",
+            "examples": [
+              "PT168H"
+            ]
+          },
+          "shutdownGracePeriod": {
+            "description": "How long running turns may take to finish when the node stops; an ISO-8601 duration.",
+            "type": "string",
+            "examples": [
+              "PT30S"
+            ]
+          }
+        },
+        "required": [
+          "store",
+          "concurrency",
+          "leaseTtl",
+          "heartbeatInterval",
+          "defaultMaxTurn",
+          "maxLostClaims",
+          "outcomeRetention",
+          "shutdownGracePeriod"
+        ]
+      },
+      "CallerView": {
+        "description": "What the node knows about the caller of this request.",
+        "type": "object",
+        "properties": {
+          "auth": {
+            "description": "How the caller was let in.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CallerAuth"
+              }
+            ]
+          },
+          "scopes": {
+            "description": "The scopes of the token; `operator` on an open node, and empty with `host`, unless the host names them.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenScope"
+            }
+          },
+          "name": {
+            "description": "The name of the token, as the node logs it with each operator write; null when it has none.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "auth",
+          "scopes",
+          "name"
+        ]
+      },
+      "CallerAuth": {
+        "description": "Who let the caller of a request in.",
+        "oneOf": [
+          {
+            "description": "The node checked a bearer token.",
+            "type": "string",
+            "const": "tokens"
+          },
+          {
+            "description": "The node runs without auth, as `dev` does.",
+            "type": "string",
+            "const": "open"
+          },
+          {
+            "description": "The program that embeds the node authenticates, and the node does not know the caller.",
+            "type": "string",
+            "const": "host"
+          }
+        ]
+      },
+      "TokenScope": {
+        "description": "What a token may reach. A token has one or more scopes; `read` and `worker` do not include each other.",
+        "oneOf": [
+          {
+            "description": "The routes that read, with every state and every message: those whose security names `read`.",
+            "type": "string",
+            "const": "read"
+          },
+          {
+            "description": "The routes that a worker or a program that starts work needs: those whose security names `worker`.",
+            "type": "string",
+            "const": "worker"
+          },
+          {
+            "description": "Every route.",
+            "type": "string",
+            "const": "operator"
+          }
+        ]
+      },
       "NodeListView": {
         "description": "Response of `GET /nodes`.",
         "type": "object",
@@ -5248,6 +5548,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "settings": {
+            "description": "The settings the node runs with; absent when an older version wrote the row.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeSettings"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
@@ -5339,6 +5650,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "settings": {
+            "description": "The settings the node runs with; absent when an older version wrote the row.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeSettings"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "turns": {

@@ -18,6 +18,8 @@ use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::retry::RetryPolicy;
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+use crate::runtime::NodeSettings;
 use crate::time::{self, MAX_INSTANT, Timestamp};
 use crate::watch::{self, Failed, FailureCause, StopCause, Stopped, Watch, WatchChange, WatchTarget};
 
@@ -240,6 +242,19 @@ pub fn hosted_from_json(value: &Value) -> StoreResult<Vec<TypeName>> {
                 .ok_or_else(|| StoreError::Corrupt(format!("stored hosted type {name} is invalid")))
         })
         .collect()
+}
+
+/// The stored JSON form of a node's settings: the one `GET /nodes` serves.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub fn node_settings_to_json(settings: &NodeSettings) -> Value {
+    serde_json::to_value(settings).expect("settings serialize")
+}
+
+/// Reads the stored JSON form of a node's settings. They are display only, so a form this version cannot read is none,
+/// and not corrupt data that would hide every node.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub fn node_settings_from_json(value: Value) -> Option<NodeSettings> {
+    serde_json::from_value(value).ok()
 }
 
 // ---- claims ----

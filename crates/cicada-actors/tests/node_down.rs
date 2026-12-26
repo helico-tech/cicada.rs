@@ -114,6 +114,7 @@ fn row(id: &str, started_at: Timestamp, last_seen: Timestamp) -> NodeInfo {
         hostname: Some("web-1".into()),
         cicada_version: None,
         label: Some("shop 1.2".into()),
+        settings: None,
         status: NodeHealth::Alive,
         running_turns: Vec::new(),
     }

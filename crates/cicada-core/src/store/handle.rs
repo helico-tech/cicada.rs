@@ -495,6 +495,14 @@ impl Backend for Store {
         self.backend.wake_ups(types)
     }
 
+    fn kind(&self) -> &'static str {
+        self.backend.kind()
+    }
+
+    fn retention(&self) -> Duration {
+        self.backend.retention()
+    }
+
     fn pool_size(&self) -> Option<u32> {
         self.backend.pool_size()
     }
