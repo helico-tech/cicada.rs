@@ -60,8 +60,10 @@ pub trait OutputStore: Send + Sync + 'static {
 
     /// Stores the lines of `page` and its `next` cursor in one write, when the stored cursor equals `after` (`None` for
     /// a container with nothing stored), and gives the number of stored lines after the write. Otherwise it fails with
-    /// [`OutputErrorKind::Conflict`] and stores nothing. An empty page stores its cursor alone. The page's
-    /// [`cut`](LogPage::cut) is stored with it: [`log_end`](Self::log_end) gives that of the last append.
+    /// [`OutputErrorKind::Conflict`] and stores nothing. An empty page stores its cursor alone: the archiver and the
+    /// container actor start each log with one, whose cursor is another for each start, so an old log's first append that
+    /// comes after a [`remove`](Self::remove) fails with `Conflict`. The page's [`cut`](LogPage::cut) is stored with it:
+    /// [`log_end`](Self::log_end) gives that of the last append.
     async fn append_logs(&self, container: &str, after: Option<&LogCursor>, page: &LogPage)
     -> Result<u64, OutputError>;
 
@@ -87,7 +89,9 @@ pub trait OutputStore: Send + Sync + 'static {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LogEnd {
-    /// The stored cursor, to read the runtime's log on from; `None` when nothing is stored.
+    /// The stored cursor, the `after` of the next [`append_logs`](OutputStore::append_logs); `None` when nothing is
+    /// stored. To read the container's log on, give the runtime [`read_from`](Self::read_from), not this: a log that was
+    /// started and has no page yet has a cursor that no runtime made.
     pub cursor: Option<LogCursor>,
     /// How many lines are stored.
     pub lines: u64,
@@ -101,6 +105,13 @@ impl LogEnd {
     /// The end at `cursor` after `lines` lines with `bytes` bytes of text, not cut.
     pub fn new(cursor: Option<LogCursor>, lines: u64, bytes: u64) -> Self {
         Self { cursor, lines, bytes, cut: false }
+    }
+
+    /// Where to read the container's log on from after what is stored: the cursor for
+    /// [`logs_since`](crate::ContainerRuntime::logs_since) and [`follow_logs`](crate::ContainerRuntime::follow_logs).
+    /// `None`, the first line, also when the log was started and has no page of the runtime yet.
+    pub fn read_from(&self) -> Option<LogCursor> {
+        self.cursor.filter(|cursor| !cursor.is_new_start())
     }
 }
 
@@ -319,6 +330,16 @@ mod tests {
             let error = clean_output_path(bad).unwrap_err();
             assert_eq!(error.kind, OutputErrorKind::Invalid, "{bad:?}");
             assert!(error.message.ends_with("has a control character"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_started_log_is_read_from_the_first_line() {
+        let from = |cursor| LogEnd::new(cursor, 0, 0).read_from();
+        assert_eq!(from(None), None);
+        assert_eq!(from(Some(LogCursor::new_start())), None);
+        for cursor in ["0:0", "0:1", "1764000000:3"].map(|text| text.parse().unwrap()) {
+            assert_eq!(from(Some(cursor)), Some(cursor), "a runtime's own");
         }
     }
 

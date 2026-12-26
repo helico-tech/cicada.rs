@@ -21,10 +21,10 @@ that, its log is lost too. With M22 the stock server runs an archiver.
 
 ## Done when
 
-- [ ] A test with `FakeRuntime` that fails before the change: a container is read to its end, removed and made again
+- [x] A test with `FakeRuntime` that fails before the change: a container is read to its end, removed and made again
       under its name within one interval; the next round copies the lines of the new one while it runs.
-- [ ] The race has a test, or the report says why it cannot happen.
-- [ ] A test: a container that ended and is still there is not read again each round.
+- [x] The race has a test, or the report says why it cannot happen.
+- [x] A test: a container that ended and is still there is not read again each round.
 
 ## Check
 

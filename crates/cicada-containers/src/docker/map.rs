@@ -414,7 +414,9 @@ pub(super) fn status_of(state: &ContainerState) -> Option<ContainerStatus> {
 pub(super) fn summary(info: &ContainerInspectResponse) -> Option<ContainerSummary> {
     let status = info.state.as_ref().and_then(status_of)?;
     let name = info.name.as_deref().unwrap_or_default().trim_start_matches('/');
-    Some(ContainerSummary::new(name, status))
+    let mut summary = ContainerSummary::new(name, status);
+    summary.id = info.id.clone();
+    Some(summary)
 }
 
 /// The mounts of an inspected, created container: its volume and bind mounts, and its tmpfs targets from `tmpfs` of
@@ -852,6 +854,7 @@ mod tests {
         assert_eq!(since("job-1", None).unwrap(), 0);
         assert_eq!(since("job-1", Some("1764000000:3".parse().unwrap())).unwrap(), 1_764_000_000);
         assert_eq!(since("job-1", Some("2147483647:0".parse().unwrap())).unwrap(), i32::MAX);
+        assert_eq!(since("job-1", Some(LogCursor::new_start())).unwrap(), 0, "the first line");
         let error = since("job-1", Some("2147483648:0".parse().unwrap())).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Other, "{error}");
     }
@@ -1041,12 +1044,15 @@ mod tests {
     #[test]
     fn list_leaves_out_a_container_without_a_state() {
         let info = |state: Option<ContainerState>| ContainerInspectResponse {
+            id: Some("3f2a".into()),
             name: Some("/job-1".into()),
             state,
             ..Default::default()
         };
         let created = info(Some(state(ContainerStateStatusEnum::CREATED)));
-        assert_eq!(summary(&created), Some(ContainerSummary::new("job-1", ContainerStatus::Created)));
+        let mut expected = ContainerSummary::new("job-1", ContainerStatus::Created);
+        expected.id = Some("3f2a".into());
+        assert_eq!(summary(&created), Some(expected));
         assert_eq!(summary(&info(None)), None, "no state");
         assert_eq!(summary(&info(Some(ContainerState::default()))), None, "no status");
         assert_eq!(summary(&info(Some(state(ContainerStateStatusEnum::EMPTY)))), None, "an empty status");

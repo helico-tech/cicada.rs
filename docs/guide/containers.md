@@ -1402,7 +1402,7 @@ as a database table, follows the rules of [one write](#one-write-for-lines-and-c
 
 | Method | What it does |
 | --- | --- |
-| `log_end(container)` | The stored cursor (`None` when nothing is stored), the number of stored `lines`, the `bytes` of their texts, and whether the log is `cut`; a writer resumes from the cursor |
+| `log_end(container)` | The stored cursor (`None` when nothing is stored), the number of stored `lines`, the `bytes` of their texts, and whether the log is `cut`; a writer appends after the cursor and reads the container on from `read_from()` |
 | `append_logs(container, after, page)` | Stores a `LogPage`'s lines, its `next` cursor and its `cut` in one write; see below |
 | `read_logs(container, from, limit)` | Up to `limit` `StoredLine`s from line number `from` (0-based, stored order); none past the end |
 | `put_file(container, file)` | Stores a `CopyFile`, as `copy_out` gives them, replacing one at the same path |
@@ -1431,7 +1431,7 @@ runtime.set_logs("job-1", "hello\nworld");
 
 let store = MemoryOutputStore::new();
 let end = store.log_end("job-1").await?;
-let page = runtime.logs_since("job-1", end.cursor, 500).await?;
+let page = runtime.logs_since("job-1", end.read_from(), 500).await?;
 assert_eq!(store.append_logs("job-1", end.cursor.as_ref(), &page).await?, 2);
 let again = store.append_logs("job-1", end.cursor.as_ref(), &page).await.unwrap_err();
 assert_eq!(again.kind, OutputErrorKind::Conflict);
@@ -1550,9 +1550,9 @@ file under the SHA-256 of its path.
   it; `append_logs` 6 (5 for the first), 3 with a remembered end; `read_logs` 3, one per page it reads and one list per
   block of 1000 pages crossed; `put_file` 2 (3 for a container's first write); `files` 2 and one per file (more for a
   header over 4 KiB); `read_file` 2; `remove` 3 and the deletes (2 when nothing is stored), once before each new
-  container too. A running container costs
-  2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a round that stores a page, and 3 for each
-  further page in that round; the first round of a new value that stores a page costs 7.
+  container too. A running container costs 2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a
+  round that stores a page, and 3 for each further page in that round. The first round of a new value that stores a page
+  costs 7. The first round of a new container costs 9, as its log starts with an empty page.
 - **Expire.** Give the store a retention with `with_retention_days(days)` and call `expire()` from an app
   task, as for [`FolderOutputStore`](#retention). It removes, as `remove` does, each container under
   `<prefix>/containers/` whose newest object, by the `last_modified` the object store lists, is at least that many
@@ -1718,6 +1718,11 @@ assert_eq!(store.read_logs("ci-1", 0, 10).await?[1].line.text, "world");
 - **Which containers.** The container actor labels every container it creates with `cicada.container.prefix`
   (`PREFIX_LABEL`) and its prefix. The archiver lists the containers with that label, so give it the same prefix as
   the job's `ContainerSettings`.
+- **A container made again.** When a job is made again under its key, the archiver reads the new container from its
+  first line while it runs, also when it was done with the old one a moment before. A late write of the old log stores
+  nothing once the actor [emptied the store](#a-new-container-starts-with-an-empty-store), unless the new log has
+  reached the same second and the same count of lines in it that this write goes on from. With a `ContainerRuntime` of
+  your own, set `id` on each `ContainerSummary` that `list` gives, or the archiver sees only the name.
 - **Rounds that never wait.** Every `interval` (2 s) a round lists the containers and starts a read for each one that
   is neither drained nor still being read, up to `max_parallel` (16) at once, without waiting for them: a slow log
   holds up only itself. A read appends each page of `logs_since` (`page_lines`, 500 lines) from the stored cursor. A
@@ -1746,11 +1751,14 @@ outside 1 to `LOG_PAGE_MAX`, a zero `interval` and a zero `max_parallel` with `I
 `append_logs` stores the lines and the cursor together or not at all, and only when the stored cursor equals `after`
 (`None` for a container with nothing stored). Otherwise it fails with `Conflict` and stores nothing. So a writer that
 crashed after a write reads `log_end` again and goes on without a repeated or lost line, and two writers of one
-container cannot interleave: the second gets `Conflict`. An empty page stores its cursor alone. `log_end` gives the
-`cut` of the last page, and runs before each read of a log: keep the counts of lines and bytes beside the cursor, so
-it need not read the lines. Implement it as one
-transaction (a database) or one atomic replace (a folder). No test can prove atomicity across a crash or the guard
-under writers in parallel on several nodes: your store must promise both.
+container cannot interleave: the second gets `Conflict`. An empty page stores its cursor alone. The archiver and the
+container actor start each log with one, so a container without output has a cursor and no lines. That cursor is not the
+runtime's: read a container's log on from `LogEnd::read_from()`, which is `None` then, and append after `cursor`.
+
+`log_end` gives the `cut` of the last page, and runs before each read of a log: keep the counts of lines and bytes beside
+the cursor, so it need not read the lines. Implement `append_logs` as one transaction (a database) or one atomic replace
+(a folder). No test can prove atomicity across a crash or the guard under writers in parallel on several nodes: your
+store must promise both.
 
 ### Names and paths
 

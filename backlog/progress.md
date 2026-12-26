@@ -695,3 +695,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M06. a projection may find its types by their contract (`takes`), also types that only a worker over
   HTTP hosts; rows can be filtered by several values and by label or parent, and counted per group. One review
   round.
+- 2026-12-26, M24. the log archiver copies the log of a container that was made again under its name while it runs,
+  and late lines of the old container do not get into the new log. Two review rounds.

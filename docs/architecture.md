@@ -1031,7 +1031,11 @@ write per page, with its input rules. Per log it gives the lines, the bytes and 
 #### Log archiver and orphan watch
 
 `LogArchiver` follows the log of every container labelled with a job's prefix in rounds that never wait and keeps each
-page in the output store once and in order, up to a cap in lines and bytes (ADR 0110).
+page in the output store once and in order, up to a cap in lines and bytes (ADR 0110). It knows a container by its name
+and the id the runtime gives (`ContainerSummary::id`), so it reads one that was made again under its name afresh. The
+archiver and the container actor start each stored log with an empty page at a cursor of its own, and append lines only
+after it: a late append of the old container gets `Conflict` once the store was emptied for a new one, but for the case
+that ADR 0066 names. A runtime never gets that first cursor: whoever reads on from the store passes `LogEnd::read_from`.
 
 `OrphanWatch` reports once a labelled container whose actor is missing in two rounds and removes nothing.
 

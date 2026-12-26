@@ -260,7 +260,7 @@ pub trait ContainerRuntime: Send + Sync + 'static {
     /// Removes the container `name`, forced: a running one is killed first. A missing one is `Ok`.
     async fn remove(&self, name: &str) -> Result<(), ContainerError>;
 
-    /// The containers that carry `label`, with their status, in name order.
+    /// The containers that carry `label`, with their status and their [`id`](ContainerSummary::id), in name order.
     async fn list(&self, label: &Label) -> Result<Vec<ContainerSummary>, ContainerError>;
 
     /// Creates the network `spec.name`, or finds it. If its `internal` or `isolated` flag differs, fails with
@@ -430,12 +430,16 @@ pub struct ContainerSummary {
     pub name: String,
     /// Its status.
     pub status: ContainerStatus,
+    /// What tells it from an earlier or a later container of the same name, such as Docker's container id. `None` from
+    /// a runtime that does not say: then a [`LogArchiver`](crate::LogArchiver) takes a container that is made again
+    /// under its name between two rounds for the old one, and does not read it again when it was done with that one.
+    pub id: Option<String>,
 }
 
 impl ContainerSummary {
-    /// The container `name` with `status`.
+    /// The container `name` with `status`, without an [`id`](Self::id): a runtime sets that field after.
     pub fn new(name: impl Into<String>, status: ContainerStatus) -> Self {
-        Self { name: name.into(), status }
+        Self { name: name.into(), status, id: None }
     }
 }
 

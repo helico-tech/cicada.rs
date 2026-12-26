@@ -47,6 +47,15 @@ moves: a correction is a new version.
 - `cicada-containers` — A container job that is deleted and made again under its key shows only its new log and files. It
   showed those of the old job too, and when the old log was cut, the new one was never stored.
   A job that is stopped before it has a container shows nothing of the old one.
+- `cicada-containers` — The `LogArchiver` reads a container that was removed and made again under its name between two
+  rounds. It took the new one for the old one and did not read it while it ran, so its log was lost when the container
+  was. A late write of the old container no longer puts old lines into the log of the new one either. For this,
+  `ContainerSummary` has an `id`. **BREAKING** if a test of yours compares `FakeRuntime::list` with
+  `ContainerSummary::new(…)`: compare the `name` and the `status`. If you have a `ContainerRuntime` of your own, set `id`
+  in its `list` ([archive the logs](docs/guide/containers.md#archive-the-logs)).
+  A stored log now starts with a cursor before it has lines. If your code reads a container on from the store, pass
+  `end.read_from()` to `logs_since` and `follow_logs` in place of `end.cursor`
+  ([one write](docs/guide/containers.md#one-write-for-lines-and-cursor)).
 
 ## 0.41.0 — 2026-12-25
 

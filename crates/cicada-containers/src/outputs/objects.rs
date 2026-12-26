@@ -98,7 +98,7 @@ const REMEMBERED: usize = 1024;
 /// `read_file` 2, `remove` 3 and the deletes (2 for nothing stored). A list costs one request per 1000 keys. With a
 /// remembered end an idle container followed by the [`LogArchiver`](crate::LogArchiver) costs 2 requests per round and
 /// no list, and a round that stores a page 5; a round of a new value that stores a page costs 7, as its `log_end`
-/// remembers the end.
+/// remembers the end. The first round of a new container costs 9, as its log starts with an empty page.
 ///
 /// **Expiry.** With [`with_retention_days`](Self::with_retention_days), [`expire`](Self::expire) removes the
 /// containers whose newest object, as the object store lists it, is that many days old, as

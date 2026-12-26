@@ -28,7 +28,7 @@ use crate::{CopyFile, LogCursor, LogLine, LogPage};
 ///
 /// let store = MemoryOutputStore::new();
 /// let end = store.log_end("job-1").await?;
-/// let page = runtime.logs_since("job-1", end.cursor, 500).await?;
+/// let page = runtime.logs_since("job-1", end.read_from(), 500).await?;
 /// assert_eq!(store.append_logs("job-1", end.cursor.as_ref(), &page).await?, 2);
 /// let again = store.append_logs("job-1", end.cursor.as_ref(), &page).await.unwrap_err();
 /// assert_eq!(again.kind, OutputErrorKind::Conflict);

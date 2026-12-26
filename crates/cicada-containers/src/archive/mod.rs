@@ -15,7 +15,8 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::store_log::{Copied, CopyError, LogCap, LogCopy};
 use crate::{
-    ContainerRuntime, ContainerStatus, ErrorKind, LOG_PAGE_MAX, Label, OutputErrorKind, OutputStore, PREFIX_LABEL,
+    ContainerRuntime, ContainerStatus, ContainerSummary, ErrorKind, LOG_PAGE_MAX, Label, OutputErrorKind, OutputStore,
+    PREFIX_LABEL,
 };
 
 /// Failed reads of a container, or failed lists, in a row before the wait between tries grows.
@@ -93,8 +94,10 @@ pub struct InvalidArchive(String);
 /// each line once between the two.
 ///
 /// **Which containers.** The containers [`list`](ContainerRuntime::list) gives for the label [`PREFIX_LABEL`] with the
-/// job's prefix, which the container actor puts on every container it creates. Only existing containers are followed,
-/// so nothing is written for a removed one.
+/// job's prefix, which the container actor puts on every container it creates. Only existing containers are followed:
+/// one that is removed between a round's list and its first read leaves at most the empty start of a log. A container
+/// that is removed and made again under its name is another one, also between two rounds: the archiver tells them apart
+/// by [`ContainerSummary::id`].
 ///
 /// **Rounds that never wait.** Each [`interval`](ArchiveSettings::interval), a round lists the containers and starts a
 /// read for each one that is neither drained nor still being read, up to
@@ -104,8 +107,10 @@ pub struct InvalidArchive(String);
 /// short page. A running container is read again in later rounds; an ended one is drained once and then skipped, and so
 /// is one whose stored log reached the [cap](ArchiveSettings::stored_log_lines), also while it runs. So
 /// every line is stored once and in order, also after a restart and with two archivers on one store, as the second
-/// writer of a page fails with `Conflict` and reads the cursor again. Each archiver repeats every log scan of its
-/// daemon: run one per Docker daemon.
+/// writer of a page fails with `Conflict` and reads the cursor again. An append of a container that is gone, still on
+/// its way when a [`remove`](OutputStore::remove) made room for a new one of its name, fails with `Conflict` too. One
+/// case is left: the new log has reached the very cursor that append follows, the same second and the same count of
+/// lines in it. Each archiver repeats every log scan of its daemon: run one per Docker daemon.
 ///
 /// **Errors.** Nothing ends `run` but `stop`. A failed `list` is tried again next round. A container whose log is
 /// `Unsupported` is drained, and logged once; one that is gone (`Conflict`) is dropped; every other error, of the
@@ -203,26 +208,27 @@ impl LogArchiver {
             }
         };
         rounds.list_failures = 0;
-        let names: HashSet<&str> = listed.iter().map(|c| c.name.as_str()).collect();
-        rounds.done.retain(|name| names.contains(name.as_str()));
-        rounds.failures.retain(|name, _| names.contains(name.as_str()));
+        let containers: HashSet<Container> = listed.iter().map(Container::of).collect();
+        rounds.done.retain(|container| containers.contains(container));
+        rounds.failures.retain(|container, _| containers.contains(container));
         // From after the last container started, so that more containers than `max_parallel` take turns.
         let split = rounds.last.as_ref().map_or(0, |last| listed.partition_point(|c| c.name <= *last));
         let now = Instant::now();
-        for container in listed[split..].iter().chain(&listed[..split]) {
+        for summary in listed[split..].iter().chain(&listed[..split]) {
             if reads.len() >= self.settings.max_parallel {
                 break;
             }
-            let name = &container.name;
-            let waiting = rounds.failures.get(name).is_some_and(|failure| failure.not_before > now);
-            if rounds.done.contains(name) || rounds.reading.values().any(|r| r == name) || waiting {
+            let container = Container::of(summary);
+            let waiting = rounds.failures.get(&container).is_some_and(|failure| failure.not_before > now);
+            if rounds.done.contains(&container) || rounds.reading.values().any(|r| *r == container) || waiting {
                 continue;
             }
-            let ended = matches!(container.status, ContainerStatus::Exited { .. } | ContainerStatus::Failed { .. });
+            let name = &summary.name;
+            let ended = matches!(summary.status, ContainerStatus::Exited { .. } | ContainerStatus::Failed { .. });
             let cap = LogCap { lines: self.settings.stored_log_lines, bytes: self.settings.stored_log_bytes };
             let read = read(self.runtime.clone(), self.store.clone(), name.clone(), self.settings.page_lines, cap);
             let id = reads.spawn(async move { read.await.map(|cut| ended || cut) }).id();
-            rounds.reading.insert(id, name.clone());
+            rounds.reading.insert(id, container);
             rounds.last = Some(name.clone());
         }
         self.settings.interval
@@ -233,19 +239,33 @@ impl LogArchiver {
 /// the container had ended before it, or the stored log is cut.
 type Outcome = Result<bool, CopyError>;
 
+/// A container as the archiver knows it between rounds: by its name and by the id the runtime gives, so one that was
+/// made again under its name is another.
+#[derive(PartialEq, Eq, Hash)]
+struct Container {
+    name: String,
+    id: Option<String>,
+}
+
+impl Container {
+    fn of(summary: &ContainerSummary) -> Self {
+        Self { name: summary.name.clone(), id: summary.id.clone() }
+    }
+}
+
 /// The archiver's memory between rounds.
 #[derive(Default)]
 struct Rounds {
     /// The containers being read, by the id of their read.
-    reading: HashMap<Id, String>,
+    reading: HashMap<Id, Container>,
     /// The containers not to read again: drained after their end, cut at the cap, with an `Unsupported` log, or
-    /// `Invalid` for the store. Pruned to the listed names each round.
-    done: HashSet<String>,
-    /// Failed reads in a row, by container. Pruned to the listed names each round.
-    failures: HashMap<String, Failures>,
+    /// `Invalid` for the store. Pruned to the listed containers each round.
+    done: HashSet<Container>,
+    /// Failed reads in a row, by container. Pruned to the listed containers each round.
+    failures: HashMap<Container, Failures>,
     /// Failed lists in a row.
     list_failures: u32,
-    /// The last container a round started a read for.
+    /// The name of the last container a round started a read for.
     last: Option<String>,
 }
 
@@ -262,54 +282,54 @@ impl Rounds {
             Ok((id, outcome)) => (id, outcome),
             Err(e) => {
                 let id = e.id();
-                let Some(name) = self.reading.remove(&id) else { return };
-                tracing::warn!(container = %name, "container logs: the read panicked: {e}");
-                self.failed(settings, name);
+                let Some(container) = self.reading.remove(&id) else { return };
+                tracing::warn!(container = %container.name, "container logs: the read panicked: {e}");
+                self.failed(settings, container);
                 return;
             }
         };
-        let Some(name) = self.reading.remove(&id) else { return };
+        let Some(container) = self.reading.remove(&id) else { return };
         match outcome {
             Ok(finished) => {
-                self.failures.remove(&name);
+                self.failures.remove(&container);
                 if finished {
-                    self.done.insert(name);
+                    self.done.insert(container);
                 }
             }
             Err(CopyError::Runtime(e)) => match e.kind {
                 ErrorKind::Unsupported => {
-                    tracing::warn!(container = %name, "container logs: not archived, the log cannot be read: {e}");
-                    self.failures.remove(&name);
-                    self.done.insert(name);
+                    tracing::warn!(container = %container.name, "container logs: not archived, the log cannot be read: {e}");
+                    self.failures.remove(&container);
+                    self.done.insert(container);
                 }
                 // Gone: the next list no longer has it.
                 ErrorKind::Conflict => {
-                    self.failures.remove(&name);
+                    self.failures.remove(&container);
                 }
                 _ => {
-                    tracing::warn!(container = %name, "container logs: the read failed: {e}");
-                    self.failed(settings, name);
+                    tracing::warn!(container = %container.name, "container logs: the read failed: {e}");
+                    self.failed(settings, container);
                 }
             },
             Err(CopyError::Store(e)) => match e.kind {
                 // Another writer moved the cursor: the next round reads it again.
                 OutputErrorKind::Conflict => {}
                 OutputErrorKind::Invalid => {
-                    tracing::warn!(container = %name, "container logs: not archived, the store refuses it: {e}");
-                    self.failures.remove(&name);
-                    self.done.insert(name);
+                    tracing::warn!(container = %container.name, "container logs: not archived, the store refuses it: {e}");
+                    self.failures.remove(&container);
+                    self.done.insert(container);
                 }
                 _ => {
-                    tracing::warn!(container = %name, "container logs: the store failed: {e}");
-                    self.failed(settings, name);
+                    tracing::warn!(container = %container.name, "container logs: the store failed: {e}");
+                    self.failed(settings, container);
                 }
             },
         }
     }
 
-    /// Counts a failed read of `name`, and from the fifth in a row sets when it may be read again.
-    fn failed(&mut self, settings: &ArchiveSettings, name: String) {
-        let failures = self.failures.entry(name).or_insert(Failures { count: 0, not_before: Instant::now() });
+    /// Counts a failed read of `container`, and from the fifth in a row sets when it may be read again.
+    fn failed(&mut self, settings: &ArchiveSettings, container: Container) {
+        let failures = self.failures.entry(container).or_insert(Failures { count: 0, not_before: Instant::now() });
         failures.count += 1;
         if failures.count >= FAILURES_BEFORE_BACKOFF {
             failures.not_before = Instant::now() + settings.backoff(failures.count);

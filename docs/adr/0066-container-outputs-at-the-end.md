@@ -9,6 +9,12 @@ Amended 2026-12-26 (task `M18`): before the create step makes a new container it
 container's name, and so does a stop of a job that has made no container yet, so a job made again under its key does not
 mix with the old one. An adopted container keeps what is stored, and a job whose host writes under the name before the
 start turns it off (`ContainerJob::CLEAR_STORE`).
+Amended 2026-12-26 (task `M24`): every writer, the actor and the `LogArchiver`, starts a stored log with an empty page at
+a random cursor before the first line, and then appends after that. An append of the old container's lines that comes
+after the store was emptied then gets `Conflict`; after no cursor it would have stored them in the new log. The random
+cursor is `<second>:0` with a second before 1970. A runtime never gets it: a reader goes on from `LogEnd::read_from`,
+`None` for it. One case is left: the new log has reached the very cursor that the late append follows, the same second and
+the same count of lines in it.
 
 ## Context
 

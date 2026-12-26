@@ -101,11 +101,15 @@ impl<'a> LogCopy<'a> {
         Ok(())
     }
 
-    /// Reads the next page and stores it. Of a page that goes past the cap it stores the lines that fit and marks the
-    /// log as cut. A bounded copy past the cap in what it read reads nothing: it only marks the log.
+    /// Reads the next page and stores it, after [`mark_start`](Self::mark_start) when nothing is stored yet. Of a page
+    /// that goes past the cap it stores the lines that fit and marks the log as cut. A bounded copy past the cap in what
+    /// it read reads nothing: it only marks the log.
     pub(crate) async fn page(&mut self) -> Result<Copied, CopyError> {
         if self.end.cut {
             return Ok(Copied::Cut);
+        }
+        if self.end.cursor.is_none() {
+            self.mark_start().await.map_err(CopyError::Store)?;
         }
         if self.is_read_out() {
             return self.mark_cut().await;
@@ -158,6 +162,18 @@ impl<'a> LogCopy<'a> {
         Ok(if drained { Copied::Drained } else { Copied::More })
     }
 
+    /// Starts the stored log with a page without lines at a cursor of this copy's own, before the first read. A job
+    /// that makes the container again empties the store under its name first, and an append of the old container's lines
+    /// can still be on its way then. After no cursor it would put them into the log of the new container; after this
+    /// mark it gets a `Conflict`, as the mark is gone. The mark itself may land that late too: the read after it gives
+    /// the lines of the new container then.
+    async fn mark_start(&mut self) -> Result<(), OutputError> {
+        let mark = LogPage::new(Vec::new(), LogCursor::new_start());
+        self.store.append_logs(self.name, None, &mark).await?;
+        self.end.cursor = Some(mark.next);
+        Ok(())
+    }
+
     /// Marks the stored log as cut where it ends, without a read of the container's log. Another writer may move the
     /// end on before each mark: after [`MARK_TRIES`] this copy leaves the rest of the log, and its mark, to that one.
     async fn mark_cut(&mut self) -> Result<Copied, CopyError> {
@@ -206,6 +222,6 @@ impl<'a> LogCopy<'a> {
     }
 
     async fn read(&self, max_lines: u32) -> Result<LogPage, CopyError> {
-        self.runtime.logs_since(self.name, self.end.cursor, max_lines).await.map_err(CopyError::Runtime)
+        self.runtime.logs_since(self.name, self.end.read_from(), max_lines).await.map_err(CopyError::Runtime)
     }
 }

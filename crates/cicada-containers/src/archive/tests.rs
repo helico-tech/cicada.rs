@@ -107,6 +107,29 @@ async fn a_running_containers_lines_arrive_across_rounds_once_and_in_order() {
     running.stop().await;
 }
 
+/// A runtime gets only the cursors of its own pages: while the stored log has no more than its start, each read is from
+/// the first line, with `None`.
+#[tokio::test(start_paused = true)]
+async fn the_runtime_never_gets_the_start_of_a_stored_log_as_a_cursor() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    labelled(&fake, "ci-1").await;
+    let running = start(&fake, &store);
+    sleep(3 * SECOND).await; // two silent rounds
+    assert!(store.log_end("ci-1").await.unwrap().cursor.is_some(), "the log was started");
+    push(&fake, "ci-1", 100, &["a"]);
+    sleep(2 * SECOND).await;
+    let after = store.log_end("ci-1").await.unwrap().cursor;
+    sleep(2 * SECOND).await;
+    let cursors: Vec<_> = (fake.calls().into_iter())
+        .filter_map(|call| match call {
+            Call::LogsSince { cursor, .. } => Some(cursor),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cursors, [None, None, None, after]);
+    running.stop().await;
+}
+
 /// An ended container is drained once and then skipped; a container without the label is not followed.
 #[tokio::test(start_paused = true)]
 async fn an_ended_container_is_drained_once_and_then_skipped() {
@@ -212,6 +235,105 @@ async fn a_container_removed_between_rounds_keeps_the_lines_up_to_the_last_read(
     running.stop().await;
 }
 
+/// What the container actor does for a job made again under its key: the old container is gone, the store under its
+/// name is emptied, and a new container takes the name.
+async fn made_again(fake: &FakeRuntime, store: &dyn OutputStore, name: &str) {
+    fake.remove(name).await.unwrap();
+    store.remove(name).await.unwrap();
+    labelled(fake, name).await;
+}
+
+/// Scenario: A container read to its end, then removed and made again under its name within one interval. The next
+/// round reads the new one while it runs, though the round before was done with the name: also when the old log was
+/// cut at the cap, could not be read, or its reads failed so often that the next one waits a minute.
+#[tokio::test(start_paused = true)]
+async fn a_container_made_again_between_two_rounds_is_read_while_it_runs() {
+    #[derive(Debug, PartialEq)]
+    enum Old {
+        Ended,
+        Cut,
+        Unsupported,
+        Failing,
+    }
+    for old in [Old::Ended, Old::Cut, Old::Unsupported, Old::Failing] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        labelled(&fake, "ci-1").await;
+        push(&fake, "ci-1", 100, &["old 1", "old 2", "old 3"]);
+        let mut settings = ArchiveSettings::new();
+        match old {
+            Old::Ended => fake.exit_with("ci-1", ContainerStatus::Exited { code: 0 }),
+            Old::Cut => settings.stored_log_lines = 2,
+            Old::Unsupported => fake.fail_next(Method::LogsSince, ErrorKind::Unsupported),
+            Old::Failing => fake.fail_always(Method::LogsSince, ErrorKind::DaemonUnavailable),
+        }
+        let running = start_on(Arc::new(fake.clone()), Arc::new(store.clone()), settings);
+        // Eight failed reads by then: the ninth would come at 38 s.
+        sleep(if old == Old::Failing { 23 * SECOND } else { SECOND }).await;
+
+        fake.clear_failures();
+        made_again(&fake, &store, "ci-1").await;
+        push(&fake, "ci-1", 200, &["new 1"]);
+        sleep(2 * SECOND).await;
+        assert_eq!(stored(&store, "ci-1").await, ["new 1"], "{old:?}: the next round reads the new one");
+        push(&fake, "ci-1", 201, &["new 2"]);
+        sleep(2 * SECOND).await;
+        assert_eq!(stored(&store, "ci-1").await, ["new 1", "new 2"], "{old:?}: and goes on");
+        running.stop().await;
+    }
+}
+
+/// Scenario: The first read of a container hangs, and the container is made again meanwhile. The new one does not wait
+/// for that read, and what the read then gives as done is the old one.
+#[tokio::test(start_paused = true)]
+async fn a_read_of_the_old_container_neither_holds_up_nor_finishes_the_new_one() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    labelled(&fake, "ci-1").await;
+    push(&fake, "ci-1", 100, &["old"]);
+    fake.exit_with("ci-1", ContainerStatus::Exited { code: 0 });
+    let gate = Arc::new(Semaphore::new(0));
+    let hanging = Arc::new(Hanging::new(&fake, "ci-1", &gate));
+    let running = start_on(hanging.clone(), Arc::new(store.clone()), ArchiveSettings::new());
+    sleep(SECOND).await;
+
+    made_again(&fake, &store, "ci-1").await;
+    push(&fake, "ci-1", 200, &["new 1"]);
+    sleep(2 * SECOND).await;
+    assert_eq!(hanging.started.load(Ordering::SeqCst), 2, "read next to the hanging read of the old one");
+    gate.add_permits(100);
+    sleep(2 * SECOND).await;
+    push(&fake, "ci-1", 201, &["new 2"]);
+    sleep(2 * SECOND).await;
+    assert_eq!(stored(&store, "ci-1").await, ["new 1", "new 2"]);
+    running.stop().await;
+}
+
+/// Scenario: The first append of the old container's lines is still on its way to the store when a job empties the
+/// store and makes the container again. Whichever append of that read is late, no old line is stored after that.
+#[tokio::test(start_paused = true)]
+async fn a_late_append_of_the_old_container_stores_no_old_line_after_the_new_start() {
+    for late in [0, 1] {
+        let (fake, memory) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let mut scripted = Scripted::new(&memory);
+        scripted.late_append = late;
+        let store = Arc::new(scripted);
+        labelled(&fake, "ci-1").await;
+        push(&fake, "ci-1", 100, &["old"]);
+        fake.exit_with("ci-1", ContainerStatus::Exited { code: 0 });
+        let running = start_on(Arc::new(fake.clone()), store.clone(), ArchiveSettings::new());
+        sleep(SECOND).await;
+        assert!(stored(&memory, "ci-1").await.is_empty(), "append {late} is under way");
+
+        made_again(&fake, &memory, "ci-1").await;
+        store.gate.add_permits(1);
+        sleep(SECOND / 2).await;
+        assert!(stored(&memory, "ci-1").await.is_empty(), "append {late}: the old line came late");
+        push(&fake, "ci-1", 200, &["new"]);
+        sleep(4 * SECOND).await;
+        assert_eq!(stored(&memory, "ci-1").await, ["new"], "append {late}");
+        running.stop().await;
+    }
+}
+
 /// A runtime whose `logs_since` of one container waits for a permit of `gate`; every other call goes to the fake.
 struct Hanging {
     fake: FakeRuntime,
@@ -221,6 +343,19 @@ struct Hanging {
     started: AtomicUsize,
     now: AtomicUsize,
     most: AtomicUsize,
+}
+
+impl Hanging {
+    fn new(fake: &FakeRuntime, name: &str, gate: &Arc<Semaphore>) -> Self {
+        Self {
+            fake: fake.clone(),
+            name: name.into(),
+            gate: gate.clone(),
+            started: AtomicUsize::new(0),
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+        }
+    }
 }
 
 #[async_trait]
@@ -286,14 +421,7 @@ async fn a_hanging_read_holds_up_only_itself_and_is_not_read_twice_at_once() {
     labelled(&fake, "ci-a").await;
     labelled(&fake, "ci-b").await;
     let gate = Arc::new(Semaphore::new(0));
-    let hanging = Arc::new(Hanging {
-        fake: fake.clone(),
-        name: "ci-a".into(),
-        gate: gate.clone(),
-        started: AtomicUsize::new(0),
-        now: AtomicUsize::new(0),
-        most: AtomicUsize::new(0),
-    });
+    let hanging = Arc::new(Hanging::new(&fake, "ci-a", &gate));
     push(&fake, "ci-a", 100, &["a1"]);
     let running = start_on(hanging.clone(), Arc::new(store.clone()), ArchiveSettings::new());
 
@@ -390,6 +518,11 @@ struct Scripted {
     fail_next: Mutex<Vec<(String, bool, OutputErrorKind)>>,
     log_ends: AtomicUsize,
     conflicts: AtomicUsize,
+    /// How many `append_logs` calls came in, and the number of the one that waits for a permit of `gate`; none by
+    /// default.
+    appends: AtomicUsize,
+    late_append: usize,
+    gate: Semaphore,
 }
 
 impl Scripted {
@@ -399,6 +532,9 @@ impl Scripted {
             fail_next: Mutex::new(Vec::new()),
             log_ends: AtomicUsize::new(0),
             conflicts: AtomicUsize::new(0),
+            appends: AtomicUsize::new(0),
+            late_append: usize::MAX,
+            gate: Semaphore::new(0),
         }
     }
 
@@ -430,6 +566,9 @@ impl OutputStore for Scripted {
         page: &LogPage,
     ) -> Result<u64, OutputError> {
         self.enter(container, true).await?;
+        if self.appends.fetch_add(1, Ordering::SeqCst) == self.late_append {
+            self.gate.acquire().await.unwrap().forget();
+        }
         let appended = self.memory.append_logs(container, after, page).await;
         if appended.as_ref().is_err_and(|e| e.kind == OutputErrorKind::Conflict) {
             self.conflicts.fetch_add(1, Ordering::SeqCst);

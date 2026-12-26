@@ -1045,7 +1045,7 @@ async fn archiver_rounds_cost_fewer_requests_with_a_remembered_end() {
     let (wrapped, store) = wrapped();
     let (stop, handle) = archiver(&fake, &store);
     sleep(SECOND).await;
-    assert_eq!(wrapped.count(), 1 + 5, "nothing stored, then a first append");
+    assert_eq!(wrapped.count(), 1 + 5 + 3, "nothing stored, then the start of the log and its first page");
     sleep(2 * SECOND).await;
     assert_eq!(ops(&wrapped), [Op::Get, Op::Get], "an idle round: no list");
     push(&fake, "ci-1", 101, &strings(&["c"]));

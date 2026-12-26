@@ -581,6 +581,25 @@ async fn a_viewer_on_the_runs_node_follows_the_container() {
     assert!(viewer.ended && viewer.error.is_none());
 }
 
+/// Scenario: Live on the run's node, before the container's first line: the archiver has started the stored log, which
+/// holds no line yet, and the follow is from the first line, with `None`.
+#[tokio::test(start_paused = true)]
+async fn a_viewer_of_a_silent_container_follows_it_from_the_first_line() {
+    let mut node = Node::new(true).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.test.advance_time_by(secs(3)).await;
+    let end = node.store.store.log_end(&name).await.unwrap();
+    assert!(end.cursor.is_some() && end.lines == 0, "the log was started: {end:?}");
+
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    assert!(viewer.seen().await.is_empty());
+    assert_eq!(node.follows(), [None]);
+    node.write(&name, &[event(1, "thought")]);
+    assert_eq!(viewer.seen().await, [1]);
+}
+
 /// Scenario: A host without placement: an unpinned container is followed, as on the run's node.
 #[tokio::test(start_paused = true)]
 async fn a_host_without_placement_follows_the_container() {

@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::str::FromStr;
 
@@ -113,10 +114,23 @@ impl LogCursor {
     /// The cursor of the first line.
     pub(crate) const START: Self = Self { second: 0, skip: 0 };
 
-    /// The Unix second a read from this cursor starts from: Docker's `since`.
+    /// A cursor of the first line that differs from every other, for the start of a stored log: its second is a random
+    /// one before 1970, which no line has. A runtime never gets it: [`LogEnd::read_from`](crate::LogEnd::read_from).
+    pub(crate) fn new_start() -> Self {
+        let random = RandomState::new().hash_one(());
+        Self { second: -1 - (random >> 33) as i64, skip: 0 }
+    }
+
+    /// Whether [`new_start`](Self::new_start) made it.
+    pub(crate) fn is_new_start(self) -> bool {
+        self.second < 0
+    }
+
+    /// The Unix second a read from this cursor starts from: Docker's `since`. 0 for a [`new_start`](Self::new_start),
+    /// which a host's own code can still pass on from [`LogEnd::cursor`](crate::LogEnd::cursor).
     #[cfg(any(test, feature = "docker"))]
     pub(crate) fn second(self) -> i64 {
-        self.second
+        self.second.max(0)
     }
 }
 
@@ -304,6 +318,15 @@ mod tests {
                 return texts;
             }
         }
+    }
+
+    #[test]
+    fn every_new_start_is_another_cursor_of_the_first_line() {
+        let (one, two) = (LogCursor::new_start(), LogCursor::new_start());
+        assert_ne!(one, two);
+        assert_eq!(cursor(&one.to_string()), one, "it is kept as a string");
+        let log = [out(0, "a"), out(100, "b")];
+        assert_eq!(page(log.clone(), Some(one), 10), page(log, None, 10));
     }
 
     #[test]

@@ -407,7 +407,7 @@ impl<R: Runs> Reader<R> {
             // The store first, to its cursor, then the follow from that cursor, so no line falls between the two.
             None => {
                 let end = self.readers.store.log_end(&name).await.map_err(Failure::outputs)?;
-                self.state = State::Stored { until: Some(end.lines), then: Then::Follow(end.cursor) };
+                self.state = State::Stored { until: Some(end.lines), then: Then::Follow(end.read_from()) };
             }
             Some(cursor) => match self.readers.runtime.inspect(&name).await.map_err(Failure::runtime)? {
                 ContainerStatus::Running => self.open(cursor).await?,

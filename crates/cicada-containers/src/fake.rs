@@ -63,6 +63,8 @@ struct State {
     follows: BTreeMap<u64, OpenFollow>,
     /// The id of the next follow.
     next_follow: u64,
+    /// How many containers were made, for their ids.
+    made: u64,
 }
 
 /// An open follow: the lines it has still to give, and how it ends.
@@ -141,6 +143,8 @@ impl Drop for FakeFollow {
 
 #[derive(Debug)]
 struct FakeContainer {
+    /// Its id, which no other container of the runtime has.
+    id: String,
     spec: ContainerSpec,
     status: ContainerStatus,
     /// Its log lines in log order, which `logs` and `logs_since` both read.
@@ -525,7 +529,9 @@ impl ContainerRuntime for FakeRuntime {
         if let Some(found) = state.containers.get(&spec.name) {
             return spec.check_owner(found.spec.labels.get(PREFIX_LABEL));
         }
+        state.made += 1;
         let container = FakeContainer {
+            id: format!("fake-{}", state.made),
             spec: spec.clone(),
             status: ContainerStatus::Created,
             logs: Vec::new(),
@@ -715,7 +721,11 @@ impl ContainerRuntime for FakeRuntime {
             .containers
             .iter()
             .filter(|(_, container)| has(&container.spec.labels, label))
-            .map(|(name, container)| ContainerSummary::new(name.clone(), container.status.clone()))
+            .map(|(name, container)| {
+                let mut summary = ContainerSummary::new(name.clone(), container.status.clone());
+                summary.id = Some(container.id.clone());
+                summary
+            })
             .collect())
     }
 
@@ -874,10 +884,26 @@ mod tests {
         now(runtime.start("job-1")).unwrap();
         assert_eq!(now(runtime.inspect("job-1")).unwrap(), ContainerStatus::Running);
         assert_eq!(now(runtime.logs("job-1", 10)).unwrap(), "");
-        assert_eq!(now(runtime.list(&run)).unwrap(), [ContainerSummary::new("job-1", ContainerStatus::Running)]);
+        let mut listed = ContainerSummary::new("job-1", ContainerStatus::Running);
+        listed.id = Some("fake-1".into());
+        assert_eq!(now(runtime.list(&run)).unwrap(), [listed]);
         now(runtime.stop("job-1", Duration::from_secs(1))).unwrap();
         now(runtime.remove("job-1")).unwrap();
         assert_eq!(now(runtime.sweep(&run)).unwrap(), Swept::default());
+    }
+
+    #[test]
+    fn a_container_made_again_under_its_name_has_another_id() {
+        let fake = FakeRuntime::new();
+        let id = || now(fake.list(&Label::new("run", "r1"))).unwrap().remove(0).id.unwrap();
+        now(fake.create(&labelled("job-1", "r1"))).unwrap();
+        let first = id();
+        now(fake.create(&labelled("job-1", "r1"))).unwrap();
+        now(fake.start("job-1")).unwrap();
+        assert_eq!(id(), first, "the same container");
+        now(fake.remove("job-1")).unwrap();
+        now(fake.create(&labelled("job-1", "r1"))).unwrap();
+        assert_ne!(id(), first);
     }
 
     #[test]
