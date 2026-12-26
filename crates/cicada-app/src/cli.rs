@@ -271,7 +271,7 @@ pub enum Get {
     },
     /// The turns running now.
     Turns {
-        /// Only turns of this node.
+        /// Only turns of the node or worker with this id.
         #[arg(long, value_parser = node_id)]
         node: Option<NodeId>,
         /// Address prefix.
@@ -292,6 +292,17 @@ pub enum Get {
     /// One node.
     Node {
         /// The node id.
+        #[arg(value_parser = node_id)]
+        id: NodeId,
+    },
+    /// Every worker over HTTP, also one that finds no work.
+    ///
+    /// A worker is listed from its first request for work until a day after its last one. Its status is `alive`,
+    /// `suspect` 30 seconds after its last request and `dead` after 2 minutes; one that runs a turn is `alive`.
+    Workers,
+    /// One worker over HTTP with its running turns.
+    Worker {
+        /// The worker id.
         #[arg(value_parser = node_id)]
         id: NodeId,
     },

@@ -407,7 +407,8 @@ A stored state that does not fit the new schema fails its turn: make a new field
 
 The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. A worker has a random id.
 Set `owner` when you [pin](core.md#pin-an-actor-to-an-executor) actors to it: an id that stays the same when the worker
-starts again, and that no other worker has.
+starts again, and that no other worker has. To see which workers are up and what they run, use
+[`cicada-server get workers`](../operations.md#worker-list).
 
 `tally.ref(key)` is a reference for the [client](#typed-actors) that knows the state and the messages. To create actors
 when the program starts, call `worker.register()` first. The node knows the type from then on:

@@ -33,6 +33,8 @@ pub enum Kind {
     Turns,
     /// `GET /nodes`.
     Nodes,
+    /// `GET /workers`.
+    Workers,
     /// `GET /types`.
     Types,
     /// `GET /watches`.
@@ -48,6 +50,7 @@ impl Kind {
             Kind::Outcomes => "outcomes",
             Kind::Turns => "turns",
             Kind::Nodes => "nodes",
+            Kind::Workers => "workers",
             Kind::Types => "types",
             Kind::Watches => "watches",
         }
@@ -55,9 +58,9 @@ impl Kind {
 }
 
 /// The `:` commands, for completion.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 16] = [
     "actors", "actor", "mailbox", "messages", "message", "outcomes", "turns", "nodes", "node", "types", "type",
-    "watches", "help", "quit",
+    "watches", "workers", "worker", "help", "quit",
 ];
 const STATUSES: [&str; 4] = ["done", "failed", "cancelled", "purged"];
 
@@ -72,6 +75,8 @@ pub enum Item {
     Turn(ActorAddress),
     /// A node.
     Node(NodeId),
+    /// A worker over HTTP.
+    Worker(NodeId),
     /// A registered type.
     Type(TypeName),
     /// The state schema (`state`) or a message schema of a type.
@@ -85,6 +90,7 @@ pub fn label(item: &Item) -> String {
         Item::Message(id) => format!("message {id}"),
         Item::Turn(a) => format!("turn on actor {a}"),
         Item::Node(id) => format!("node {id}"),
+        Item::Worker(id) => format!("worker {id}"),
         Item::Type(name) => format!("type {name}"),
         Item::Schema(name) => format!("schema {name}"),
     }
@@ -110,6 +116,8 @@ pub enum Target {
     Message(MessageId),
     /// A node: facts and its turns.
     Node(NodeId),
+    /// A worker over HTTP: facts and its turns.
+    Worker(NodeId),
     /// A type: facts and its schemas.
     Type(TypeName),
     /// One item as YAML or JSON.
@@ -129,7 +137,7 @@ impl Target {
             Target::Mailbox(_) => "mailbox".to_owned(),
             Target::Actor(a) => a.to_string(),
             Target::Message(id) => id.to_string(),
-            Target::Node(id) => id.to_string(),
+            Target::Node(id) | Target::Worker(id) => id.to_string(),
             Target::Type(name) => name.to_string(),
             Target::Describe(_) => "describe".to_owned(),
         }
@@ -234,7 +242,7 @@ impl Screen {
             Target::List { .. } | Target::Mailbox(_) => &[""],
             Target::Actor(_) => &["mailbox", "outcomes", "children"],
             Target::Message(_) => &["caused"],
-            Target::Node(_) => &["turns"],
+            Target::Node(_) | Target::Worker(_) => &["turns"],
             Target::Type(_) => &["schemas"],
             Target::Describe(_) => &[],
         };
@@ -599,6 +607,7 @@ impl App {
             "messages" | "msgs" | "m" => list(Kind::Messages),
             "turns" | "t" => list(Kind::Turns),
             "nodes" | "no" => list(Kind::Nodes),
+            "workers" | "wo" => list(Kind::Workers),
             "types" | "ty" => list(Kind::Types),
             "watches" | "wa" => list(Kind::Watches),
             "outcomes" | "o" => match OutcomeStatus::from_wire_name(arg) {
@@ -618,8 +627,9 @@ impl App {
                 Ok(id) => Target::Message(id),
                 Err(e) => return self.refuse(e.to_string()),
             },
-            "node" => match NodeId::new(arg) {
-                Ok(id) => Target::Node(id),
+            "node" | "worker" => match NodeId::new(arg) {
+                Ok(id) if command == "node" => Target::Node(id),
+                Ok(id) => Target::Worker(id),
                 Err(e) => return self.refuse(e.to_string()),
             },
             "type" => match TypeName::parse(arg) {
@@ -801,6 +811,7 @@ impl App {
             Some(Item::Actor(a) | Item::Turn(a)) => Target::Actor(a),
             Some(Item::Message(id)) => Target::Message(id),
             Some(Item::Node(id)) => Target::Node(id),
+            Some(Item::Worker(id)) => Target::Worker(id),
             Some(Item::Type(name)) => Target::Type(name),
             Some(Item::Schema(_)) | None => return vec![],
         };

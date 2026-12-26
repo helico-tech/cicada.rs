@@ -136,7 +136,7 @@ fn hints_for(app: &App) -> Vec<(&'static str, &'static str)> {
         Target::List { kind: Kind::Messages, .. } => &[("c", "cancel"), ("n", "deliver now")],
         Target::Mailbox(_) => &[("c", "cancel"), ("n", "deliver now"), ("p", "pause"), ("u", "resume"), ("x", "purge")],
         Target::List { kind: Kind::Outcomes, .. } => &[("r", "retry")],
-        Target::List { kind: Kind::Turns, .. } | Target::Node(_) => &[("ctrl-k", "stop turn")],
+        Target::List { kind: Kind::Turns, .. } | Target::Node(_) | Target::Worker(_) => &[("ctrl-k", "stop turn")],
         Target::List { kind: Kind::Types, .. } | Target::Type(_) => &[("ctrl-d", "remove")],
         Target::Actor(_) => &[
             ("tab", "switch tab"),
@@ -152,7 +152,7 @@ fn hints_for(app: &App) -> Vec<(&'static str, &'static str)> {
             ("ctrl-d", "delete"),
         ],
         Target::Message(_) => &[("a", "actor"), ("b", "cause"), ("c", "cancel"), ("r", "retry"), ("n", "deliver now")],
-        Target::List { kind: Kind::Nodes | Kind::Watches, .. } | Target::Describe(_) => &[],
+        Target::List { kind: Kind::Nodes | Kind::Workers | Kind::Watches, .. } | Target::Describe(_) => &[],
     };
     hints.extend(specific);
     hints.extend([("< >", "sort"), ("w", "wide")]);
@@ -468,12 +468,14 @@ const HELP: [Section; 4] = [
             (":outcomes [status] [prefix]", "finished messages"),
             (":turns [prefix]", "running turns"),
             (":nodes", "nodes"),
+            (":workers", "workers over HTTP"),
             (":types", "registered types"),
             (":watches [prefix]", "watches; enter opens the watcher"),
             (":actor ADDRESS", "one actor"),
             (":mailbox ADDRESS", "one mailbox"),
             (":message ID", "one message"),
             (":node ID", "one node"),
+            (":worker ID", "one worker"),
             (":type NAME", "one type"),
             (":q  ctrl-c", "quit"),
         ],
@@ -679,6 +681,49 @@ mod tests {
     }
 
     #[test]
+    fn the_workers_screen_shows_their_status_and_types_and_opens_a_worker() {
+        let now = chrono::Utc::now();
+        let worker = |id: &str, age: i64, status, running_turns| cicada::api::WorkerView {
+            id: cicada::store::NodeId::new(id).unwrap(),
+            hosted: vec!["account".into(), "order".into()],
+            first_seen: now - chrono::Duration::hours(3),
+            last_seen: now - chrono::Duration::minutes(age),
+            status,
+            running_turns,
+        };
+        use cicada::runtime::NodeHealth::{Alive, Dead};
+        let views = [worker("w1", 0, Alive, 2), worker("w2", 5, Dead, 0)];
+        let mut app = loaded(ScreenData::Grid(Rows::default()));
+        for c in ":workers".chars() {
+            app.on_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let effects = app.on_key(KeyEvent::from(KeyCode::Enter));
+        let Some(Effect::Fetch { seq, target }) = effects.first() else { panic!("{effects:?}") };
+        assert_eq!(target, &Target::list(Kind::Workers));
+        let rows = fetch::rows(&views, false, |w| Item::Worker(w.id.clone()));
+        app.on_result(Fetched::Screen { seq: *seq, data: ScreenData::Grid(rows) });
+
+        let text = screen(&mut app, 180, 24);
+        assert!(text.contains("workers(all)[2]"), "{text}");
+        let cells = |id: &str| -> Vec<&str> {
+            let line = text.lines().find(|l| l.contains(id)).unwrap_or_else(|| panic!("{id} missing:\n{text}"));
+            line.split(['│', ' ']).filter(|c| !c.is_empty()).collect()
+        };
+        assert_eq!(cells("LAST-SEEN")[1..], ["STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"]);
+        assert_eq!(cells("w1 "), ["w1", "●", "alive", "2", "0s", "3h", "account,order"]);
+        assert_eq!(cells("w2 "), ["w2", "●", "dead", "0", "5m", "3h", "account,order"]);
+
+        let effects = app.on_key(KeyEvent::from(KeyCode::Enter));
+        let w1 = Target::Worker(cicada::store::NodeId::new("w1").unwrap());
+        assert!(matches!(&effects[..], [Effect::Fetch { target, .. }] if *target == w1), "{effects:?}");
+        for c in ":worker w1".chars() {
+            app.on_key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        let effects = app.on_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(&effects[..], [Effect::Fetch { target, .. }] if *target == w1), "{effects:?}");
+    }
+
+    #[test]
     fn filter_prompt_confirm_and_help_draw() {
         let mut app = loaded(ScreenData::Grid(outcome_rows()));
         for c in "/f1".chars() {
@@ -694,6 +739,7 @@ mod tests {
         app.mode = Mode::Help;
         let text = screen(&mut app, 140, 30);
         assert!(text.contains("RESOURCES") && text.contains(":outcomes [status] [prefix]"), "{text}");
+        assert!(text.contains(":worker ID") && text.contains(":q  ctrl-c"), "the longest column fits: {text}");
     }
 
     #[test]

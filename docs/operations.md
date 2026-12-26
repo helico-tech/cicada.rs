@@ -175,8 +175,8 @@ and GitHub Release. Pushes and tags start no automatic Actions; Linux CI is avai
 
 ## On call
 
-Start with `health`, `get nodes`, `get turns`, `get outcomes --status failed --desc` for the latest failures,
-and `stats --prefix TYPE/`.
+Start with `health`, `get nodes`, `get workers`, `get turns`, `get outcomes --status failed --desc` for the latest
+failures, and `stats --prefix TYPE/`.
 Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores. The ready-made actors' own
 timers leave no outcome when they end `done` ([timers without outcomes](#timers-without-outcomes)).
 
@@ -235,13 +235,14 @@ actor=reports/host-a
 cicada get actor "$actor" -o wide
 cicada get mailbox "$actor"
 cicada get nodes
+cicada get workers
 ```
 
 The chosen owner must poll that type. A node row can help find it, but a live heartbeat proves neither eligibility nor
-polling. Workers over HTTP have no node row, but `GET /workers` shows when each last asked for work, which tells an
-owner that is away from one that finds no work; it does not prove eligibility either. Other owners leave the work
-pending without new attempts, lost claims, failures or automatic reassignment. Start the owner with its original id and
-the needed type. The owner must also hold the type's registered contract: after a newer
+polling. Workers over HTTP have no node row, but [`cicada get workers`](#worker-list) shows when each last asked for
+work, which tells an owner that is away from one that finds no work; it does not prove eligibility either. Other owners
+leave the work pending without new attempts, lost claims, failures or automatic reassignment. Start the owner with its
+original id and the needed type. The owner must also hold the type's registered contract: after a newer
 [version](#changing-a-contract) replaced it, compare `cicada get types` with the owner's code and restart the owner
 with the new code.
 
@@ -454,7 +455,7 @@ Nodes heartbeat every 10 s. Display status is alive below 30 s, suspect below 2 
 A clean stop removes its row; rows over a day old are cleaned by node heartbeats.
 The table feeds displays and sampled [node-down alerts](#node-down-alerts): pins select eligible owners and leases
 fence turns; node status gates neither. Started systems, including send-only nodes and App workers on the store,
-have rows. Initialize-only systems and workers over HTTP do not: the worker list (`GET /workers`) is not a liveness
+have rows. Initialize-only systems and workers over HTTP do not: the [worker list](#worker-list) is not a liveness
 signal for alerts.
 
 `cicada get nodes` shows `HOSTNAME`; `-o wide` adds `HOSTED`, `VERSION` and `LABEL`, as does the TUI's wide nodes view.
@@ -472,6 +473,27 @@ set `CICADA_NODE_ID` where an id should survive restarts, for example from a Sta
 among live nodes. Nodes sharing an id share one row: the last writer's details win, and either clean stop removes it.
 Host names and labels are not unique or authenticated identities; host names may identify machines, and the API's access
 control covers them.
+
+### Worker list
+
+`cicada get workers` lists the workers over HTTP, in Rust and in TypeScript, also those that find no work:
+
+```text
+ID      STATUS  TURNS  LAST-SEEN  FIRST-SEEN  TYPES
+busy-1  alive   1      4s         2h          reports
+idle-1  dead    0      5m         3h          counter,registry
+```
+
+`cicada get worker ID` shows one worker and, below it, its running turns. With `-o json` or `-o yaml` they are in
+`turns`. The terminal UI has the same as `:workers` and `:worker ID`.
+
+- A worker is `alive` for 30 s after its last request for work and while it runs a turn, then `suspect`, and `dead`
+  after 2 min. The times may lag by 10 s.
+- A worker that was killed during a turn stays `alive` until its lease ends.
+- A stopped worker stays in the list for a day. A worker with a random id gets a new row at each start.
+- A worker on the store (`worker --store`) is a node: look for it in `cicada get nodes`.
+
+[The HTTP guide](guide/http.md#run-a-worker-over-http) describes the route behind it.
 
 ### Node-down alerts
 

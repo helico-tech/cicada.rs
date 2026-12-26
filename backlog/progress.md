@@ -677,3 +677,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   and the tunnel was free at once, without a restart of Colima. A new Rust project with the one line builds from the tag,
   and the npm package of the release installs. The pins of the guides name 0.41.0 now.
 - 2026-12-26, P03. version 0.42.0 is open in every place that holds a version. One review round.
+- 2026-12-26, M02. `cicada get workers` and `cicada get worker ID` show the workers over HTTP with their types and
+  running turns, and the terminal UI has a table and a screen for them. One review round.

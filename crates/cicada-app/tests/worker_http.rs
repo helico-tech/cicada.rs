@@ -427,6 +427,69 @@ async fn a_stop_during_running_work_completes_the_turn() {
     assert_eq!(server.behaviour.count("POST", "/leases/release"), 0, "a finished handler is completed, not released");
 }
 
+/// `get workers` lists a worker that finds no work beside one that runs a turn, and `get worker` adds the turns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_workers_shows_an_idle_worker_and_one_with_its_running_turn() {
+    let server = Server::start().await;
+    let get = async |list: &[&str]| {
+        run(App::new(), &no_config(), &[&["cicada", "--server", &server.base, "get"], list].concat()).await
+    };
+    let json = async |list: &[&str]| -> serde_json::Value {
+        serde_json::from_str(&get(&[list, &["-o", "json"]].concat()).await.unwrap()).unwrap()
+    };
+    assert_eq!(get(&["workers"]).await.unwrap().lines().count(), 1, "only the header without a worker");
+    assert_eq!(json(&["workers"]).await, serde_json::json!([]));
+
+    let gate = Gate { began: Arc::new(Notify::new()), open: watch::channel(false).0 };
+    let line = |id: &'static str| ["myapp", "worker", "--server", &server.base, "--node-id", id];
+    let idle = App::new().host(CounterActor).host(RegistryActor);
+    let idle = Running::spawn(idle, &http_env(), &line("idle-1"));
+    let busy = Running::spawn(App::new().host(GatedActor(gate.clone())), &http_env(), &line("busy-1"));
+    server.registers("gated").await;
+    let client = server.client();
+    let gated = Gated { name: "g".into() };
+    client.create(&gated, &NoState {}).await.unwrap();
+    let message = client.send(&gated, GatedMsg::Wait).await.unwrap().id.to_string();
+    gate.began.notified().await;
+    // A row is written beside the answer to a lease request.
+    eventually("both rows", || async { client.workers().await.unwrap().len() == 2 }).await;
+
+    let workers = json(&["workers"]).await;
+    let shown =
+        |worker: &serde_json::Value| (worker["id"].clone(), worker["status"].clone(), worker["runningTurns"].clone());
+    assert_eq!(shown(&workers[0]), ("busy-1".into(), "alive".into(), 1.into()));
+    assert_eq!(shown(&workers[1]), ("idle-1".into(), "alive".into(), 0.into()));
+    assert_eq!(workers[1]["hosted"], serde_json::json!(["counter", "registry"]));
+    assert!(workers[1]["firstSeen"].is_string() && workers[1]["lastSeen"].is_string(), "{workers}");
+
+    let table = get(&["workers"]).await.unwrap();
+    let cells: Vec<Vec<&str>> = table.lines().map(|line| line.split_whitespace().collect()).collect();
+    assert_eq!(cells[0], ["ID", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"], "{table}");
+    assert_eq!((&cells[1][..3], cells[1][5]), (&["busy-1", "alive", "1"][..], "gated"), "{table}");
+    assert_eq!((&cells[2][..3], cells[2][5]), (&["idle-1", "alive", "0"][..], "counter,registry"), "{table}");
+
+    let one = json(&["worker", "busy-1"]).await;
+    assert_eq!(shown(&one), shown(&workers[0]), "the fields of the list");
+    let turns = one["turns"].as_array().unwrap();
+    assert_eq!((turns.len(), &turns[0]["messageId"], &turns[0]["actor"]), (1, &message.into(), &"gated/g".into()));
+    let table = get(&["worker", "busy-1"]).await.unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 5, "the worker, an empty line and its turn: {table}");
+    assert!(
+        lines[1].starts_with("busy-1 ") && lines[3].starts_with("ACTOR") && lines[4].starts_with("gated/g "),
+        "{table}"
+    );
+
+    assert_eq!(json(&["worker", "idle-1"]).await["turns"], serde_json::json!([]));
+    assert_eq!(get(&["worker", "idle-1"]).await.unwrap().lines().count(), 2, "no table of turns without one");
+    let absent = get(&["worker", "ghost"]).await.unwrap_err().to_string();
+    assert_eq!(absent, "worker ghost not found");
+
+    gate.open.send_replace(true);
+    busy.stop().await.expect("exit code 0");
+    idle.stop().await.expect("exit code 0");
+}
+
 /// Scenario: Uncooperative or finished work: without a grace period the stop cancels a turn whose handler has not
 /// ended, and its lease is released with the token: the message is not done and waits for another worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

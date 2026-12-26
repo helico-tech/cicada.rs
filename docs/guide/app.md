@@ -592,8 +592,8 @@ For HTTP mode, resolve server/context/token as for [operator commands](#command-
 The server owns TTL, heartbeat, claim limit, retention and store configuration: their flags are rejected and their
 variables ignored. Worker id, concurrency, poll interval, maximum turn and grace period still apply.
 An HTTP worker has no node row: `--node-label` is refused, while `CICADA_NODE_LABEL` and the host's label are ignored.
-It does appear by its worker id in `GET /workers` on its server from its first lease request, which has
-no label either.
+It does appear by its worker id in [`cicada get workers`](../operations.md#worker-list) from its first request for work,
+without a label.
 
 Hooks and tasks run over HTTP too ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)). The worker waits for
 the server, registers its contracts and starts leasing, then runs each `on_start` in order and then the tasks, with a
@@ -650,7 +650,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
-| Diagnose | `get outcomes --status failed`, `--address ADDR` for one actor, `--desc` for the newest first; `get turns`, `get nodes`, `stats`, `health` |
+| Diagnose | `get outcomes --status failed`, `--address ADDR` for one actor, `--desc` for the newest first; `get turns`, `get nodes`, `get workers`, `get worker ID`, `stats`, `health` |
 
 Create an actor, send it a message and see what its handler did, in one command:
 
@@ -850,8 +850,8 @@ comments, preserve symlinks and set Unix permissions to 0600.
 
 | Keys | What |
 | --- | --- |
-| `:actors`, `:messages`, `:outcomes [status]`, `:turns`, `:watches`, each with an optional prefix; `:nodes`, `:types` | A listing; Tab completes; Enter on a watch opens its watcher |
-| `:actor ADDR`, `:mailbox ADDR`, `:message ID`, `:node ID`, `:type NAME` | One item |
+| `:actors`, `:messages`, `:outcomes [status]`, `:turns`, `:watches`, each with an optional prefix; `:nodes`, `:workers`, `:types` | A listing; Tab completes; Enter on a watch opens its watcher |
+| `:actor ADDR`, `:mailbox ADDR`, `:message ID`, `:node ID`, `:worker ID`, `:type NAME` | One item |
 | `enter`, `esc`, `q` | Open the selected row; clear the filter or go back; `q` on the first screen and `ctrl-c` quit |
 | `j` `k` `↑` `↓`, `g` `G`, `pgup` `pgdn` | Move |
 | `/`, `<` `>`, `s`, `w` | Filter rows as you type; sort column; sort order; wide columns |

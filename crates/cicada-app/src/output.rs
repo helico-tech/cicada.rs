@@ -8,7 +8,7 @@ use cicada::ActorAddress;
 use cicada::api::flows::FlowRunView;
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
-    ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView,
+    ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView, WorkerView,
 };
 use cicada::time::{Timestamp, format_instant};
 use clap::ValueEnum;
@@ -357,6 +357,32 @@ impl Columns for NodeDetailView {
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         self.node.cells(wide, now)
     }
+}
+
+impl Columns for WorkerView {
+    fn headers(_: bool) -> Vec<&'static str> {
+        vec!["ID", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"]
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        vec![
+            self.id.to_string(),
+            wire(&self.status),
+            self.running_turns.to_string(),
+            when(self.last_seen, wide, now),
+            when(self.first_seen, wide, now),
+            self.hosted.join(","),
+        ]
+    }
+}
+
+/// A worker with its turns, in the form of a [`NodeDetailView`].
+#[derive(Debug, Serialize)]
+pub struct WorkerDetail {
+    /// The worker.
+    #[serde(flatten)]
+    pub worker: WorkerView,
+    /// Its turns running now.
+    pub turns: Vec<RunningTurnView>,
 }
 
 /// The version of a type (ADR 0100): `2`, or `2+1` with a base version.

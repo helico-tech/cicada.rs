@@ -85,6 +85,8 @@ Commands:
   turn         The turn running now on one actor
   nodes        Every node
   node         One node
+  workers      Every worker over HTTP, also one that finds no work
+  worker       One worker over HTTP with its running turns
   types        Every registered type
   type         One registered type
   projections  The projections the server declares, with their state on that server
@@ -587,7 +589,7 @@ Usage: cicada get turns [OPTIONS]
 
 Options:
       --node <NODE>
-          Only turns of this node
+          Only turns of the node or worker with this id
 
       --prefix <PREFIX>
           Address prefix
@@ -710,6 +712,80 @@ Usage: cicada get node [OPTIONS] <ID>
 Arguments:
   <ID>
           The node id
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get workers`
+
+```text
+Every worker over HTTP, also one that finds no work.
+
+A worker is listed from its first request for work until a day after its last one. Its status is `alive`, `suspect` 30 seconds after its last request and `dead` after 2 minutes; one that runs a turn is `alive`.
+
+Usage: cicada get workers [OPTIONS]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get worker`
+
+```text
+One worker over HTTP with its running turns
+
+Usage: cicada get worker [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          The worker id
 
 Options:
   -h, --help

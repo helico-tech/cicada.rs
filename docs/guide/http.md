@@ -479,10 +479,10 @@ report asks for a second run after five seconds, unless the message has a policy
 
 A `Worker` does this by itself. In a worker of your own, leave `defaultRetry` out for a type without a policy.
 
-A worker leaves a row in `GET /workers` (`ActorClient::workers()`) from its first lease request on, also
-when it finds no work, so an operator can tell a worker that is down from one that polls and finds nothing. Each row
-has the types of its latest request, `firstSeen`, `lastSeen`, `runningTurns` and a status: `alive` under 30 s since
-`lastSeen` or while it holds a lease, `suspect` under 2 min, else `dead`. A server writes a worker's row at most once
+A worker leaves a row in `GET /workers` (`ActorClient::workers()`, [`cicada get workers`](../operations.md#worker-list))
+from its first lease request on, also when it finds no work, so an operator can tell a worker that is down from one that
+polls and finds nothing. Each row has the types of its latest request, `firstSeen`, `lastSeen`, `runningTurns` and a
+status: `alive` under 30 s since `lastSeen` or while it holds a lease, `suspect` under 2 min, else `dead`. A server writes a worker's row at most once
 per 10 s, so `lastSeen` lags by up to 10 s. The list is for display only: it grants nothing, and nothing reads it to
 decide who runs what. A worker never deregisters; rows last seen more than a day ago go.
 

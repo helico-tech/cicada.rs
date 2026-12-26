@@ -17,9 +17,9 @@ runs.
 
 ## Done when
 
-- [ ] Tests of both commands against a node with a worker over HTTP, one of them idle and one with a running turn.
-- [ ] A test of the terminal UI's table.
-- [ ] `docs/reference/cli.md` and `docs/reference/server.md` are regenerated, and `docs/operations.md` names the
+- [x] Tests of both commands against a node with a worker over HTTP, one of them idle and one with a running turn.
+- [x] A test of the terminal UI's table.
+- [x] `docs/reference/cli.md` and `docs/reference/server.md` are regenerated, and `docs/operations.md` names the
       command.
 
 ## Check

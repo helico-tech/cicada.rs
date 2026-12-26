@@ -11,6 +11,10 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada-app` — `cicada get workers` lists the workers over HTTP, in Rust and in TypeScript, with their status, types,
+  running turns and first and last time seen. `cicada get worker ID` shows one with its running turns. The terminal UI
+  has both as `:workers` and `:worker ID` ([the worker list](docs/operations.md#worker-list)).
+
 ### Changed
 
 ### Fixed

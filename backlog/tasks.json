@@ -88,7 +88,7 @@
     {"id": "A29", "status": "done", "phase": 1, "touches": ["scripts"], "after": [], "title": "Small leftovers: the documents and the scripts", "brief": "A29-leftovers-documents-and-scripts.md"},
     {"id": "P03", "status": "done", "phase": 8, "touches": ["*"], "after": [], "title": "Open version 0.42.0", "brief": "P03-open-0.42.0.md"},
     {"id": "M01", "status": "doing", "phase": 8, "touches": ["ts"], "after": ["P03"], "title": "The TypeScript client has a method for every route", "brief": "M01-typescript-methods-for-every-route.md"},
-    {"id": "M02", "status": "doing", "phase": 8, "touches": ["cicada-app"], "after": ["P03"], "title": "Workers in the command line and the terminal UI", "brief": "M02-workers-in-the-command-line.md"},
+    {"id": "M02", "status": "done", "phase": 8, "touches": ["cicada-app"], "after": ["P03"], "title": "Workers in the command line and the terminal UI", "brief": "M02-workers-in-the-command-line.md"},
     {"id": "M03", "status": "todo", "phase": 8, "touches": ["cicada-axum", "cicada-app", "cicada-actors", "cicada-client", "ts"], "after": ["M01", "M02"], "title": "A node serves one OpenAPI document of all its routes", "brief": "M03-one-openapi-document.md"},
     {"id": "M04", "status": "todo", "phase": 8, "touches": ["cicada-axum", "cicada-app", "cicada-server", "ts"], "after": ["M03"], "title": "A token that only reads, and names on tokens", "brief": "M04-read-scope-and-token-names.md"},
     {"id": "M05", "status": "todo", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M04"], "title": "What a node is and how it is set", "brief": "M05-what-a-node-is.md"},

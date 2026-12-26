@@ -5,6 +5,7 @@ use chrono::Utc;
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, OutcomeView, PageView, RunningTurnView, WatchView,
 };
+use cicada::runtime::NodeHealth;
 use cicada::store::RemoveTypeResult;
 use cicada::time::{Timestamp, format_instant};
 use cicada::{ActorAddress, OutcomesQuery};
@@ -14,7 +15,8 @@ use serde_json::{Value, json};
 use super::app::{Action, Fact, Item, Kind, Overview, ScreenData, Summary, Target};
 use super::grid::{GridRow, Rows};
 use super::theme::{self, Tone};
-use crate::output::{Columns, age, escaped, wire};
+use crate::operator;
+use crate::output::{Columns, WorkerDetail, age, escaped, wire};
 
 /// Rows per listing.
 const LIMIT: usize = 1000;
@@ -61,6 +63,15 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
                     client.nodes().await?.into_iter().filter(|n| n.id.as_str().starts_with(prefix.as_str())).collect();
                 rows(&nodes, false, |n| Item::Node(n.id.clone()))
             }
+            Kind::Workers => {
+                let workers: Vec<_> = client
+                    .workers()
+                    .await?
+                    .into_iter()
+                    .filter(|w| w.id.as_str().starts_with(prefix.as_str()))
+                    .collect();
+                rows(&workers, false, |w| Item::Worker(w.id.clone()))
+            }
             Kind::Types => {
                 let types: Vec<_> =
                     client.types().await?.into_iter().filter(|t| t.name.starts_with(prefix.as_str())).collect();
@@ -92,23 +103,14 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
         Target::Node(id) => {
             let detail = client.node(id).await?.ok_or_else(|| anyhow!("node {id} not found"))?;
             let node = &detail.node;
-            let health = wire(&node.status);
-            let overview = Overview {
-                subject: Item::Node(id.clone()),
-                facts: vec![
-                    Fact { label: "Status", value: format!("● {health}"), tone: theme::status(&health) },
-                    fact("Started", when(node.started_at)),
-                    fact("Last seen", when(node.last_seen)),
-                    fact("Turns", node.running_turns.to_string()),
-                    fact("Hosted", format!("{} types", node.hosted.len())),
-                ],
-                panes: vec![("hosted types".to_owned(), json!(node.hosted))],
-                pane_follows_selection: false,
-                caused_by: None,
-                actor: None,
-                parent: None,
-            };
-            ScreenData::Overview(overview, vec![rows(&detail.turns, false, |t| Item::Turn(t.actor.clone()))])
+            let started = fact("Started", when(node.started_at));
+            host_screen(Item::Node(id.clone()), node.status, started, node.last_seen, &node.hosted, &detail.turns)
+        }
+        Target::Worker(id) => {
+            let WorkerDetail { worker, turns } = operator::worker(client, id).await?;
+            let first_seen = fact("First seen", when(worker.first_seen));
+            let subject = Item::Worker(id.clone());
+            host_screen(subject, worker.status, first_seen, worker.last_seen, &worker.hosted, &turns)
         }
         Target::Type(name) => {
             let view = client.get_type(name).await?.ok_or_else(|| anyhow!("type {name} not found"))?;
@@ -149,6 +151,34 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
         }
         Target::Describe(item) => ScreenData::Describe(describe(client, item).await?),
     })
+}
+
+/// The screen of a node or a worker: its facts, the types it hosts and its turns.
+fn host_screen(
+    subject: Item,
+    status: NodeHealth,
+    since: Fact,
+    last_seen: Timestamp,
+    hosted: &[String],
+    turns: &[RunningTurnView],
+) -> ScreenData {
+    let health = wire(&status);
+    let overview = Overview {
+        subject,
+        facts: vec![
+            Fact { label: "Status", value: format!("● {health}"), tone: theme::status(&health) },
+            since,
+            fact("Last seen", when(last_seen)),
+            fact("Turns", turns.len().to_string()),
+            fact("Hosted", format!("{} types", hosted.len())),
+        ],
+        panes: vec![("hosted types".to_owned(), json!(hosted))],
+        pane_follows_selection: false,
+        caused_by: None,
+        actor: None,
+        parent: None,
+    };
+    ScreenData::Overview(overview, vec![rows(turns, false, |t| Item::Turn(t.actor.clone()))])
 }
 
 /// The page of a listing whose actor or message went away after the screen's first read.
@@ -284,6 +314,7 @@ async fn describe(client: &ActorClient, item: &Item) -> anyhow::Result<Value> {
         Item::Message(id) => client.status(id).await?.map(serde_json::to_value),
         Item::Turn(a) => client.turn(a).await?.map(serde_json::to_value),
         Item::Node(id) => client.node(id).await?.map(serde_json::to_value),
+        Item::Worker(id) => Some(serde_json::to_value(operator::worker(client, id).await?)),
         Item::Type(name) => client.get_type(name).await?.map(serde_json::to_value),
         Item::Schema(_) => bail!("a schema is shown on its type's screen"),
     };
@@ -357,7 +388,7 @@ mod tests {
     use axum::middleware::{self, Next};
     use cicada::contract::Contract;
     use cicada::runtime::{CreateActorResult, RegisterContractResult, SendResult};
-    use cicada::store::MessageId;
+    use cicada::store::{MessageId, NodeId};
     use cicada::{ActorSystem, SendOptions, Store};
 
     use super::*;
@@ -499,6 +530,46 @@ mod tests {
         assert_eq!(shown.rows.iter().map(|row| &row.item).collect::<Vec<_>>(), [&second, &first]);
         assert!(!shown.more);
         assert_eq!(reads.lock().unwrap().len(), 1, "{reads:?}");
+    }
+
+    /// The workers beside the nodes: the list, narrowed by a prefix, and the screen of one with its turn, and as YAML.
+    #[tokio::test]
+    async fn the_workers_are_listed_and_one_opens_with_its_turn() {
+        let (system, client, _) = node().await;
+        let message = send(&system, &order(&system, "7").await).await;
+        let hash = system.types().await.unwrap()[0].definition.contract_hash.clone();
+        let types = [("order".parse().unwrap(), hash)].into();
+        let (busy, idle) = (NodeId::new("busy-1").unwrap(), NodeId::new("idle-1").unwrap());
+        for owner in [&busy, &idle] {
+            system.lease_turns(owner, &types, 1).await.unwrap();
+        }
+        // The rows are written beside the answers.
+        while client.workers().await.unwrap().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        let list = async |prefix: &str| {
+            let target = Target::List { kind: Kind::Workers, prefix: prefix.into(), status: None };
+            let ScreenData::Grid(rows) = screen(&client, &target).await.unwrap() else { panic!("a list") };
+            rows.rows.into_iter().map(|row| (row.item, row.cells[1..3].join(" "))).collect::<Vec<_>>()
+        };
+        let row = |id: &NodeId, cells: &str| (Item::Worker(id.clone()), cells.to_owned());
+        assert_eq!(list("").await, [row(&busy, "alive 1"), row(&idle, "alive 0")]);
+        assert_eq!(list("idle").await, [row(&idle, "alive 0")]);
+
+        let ScreenData::Overview(overview, tabs) = screen(&client, &Target::Worker(busy.clone())).await.unwrap() else {
+            panic!("an overview")
+        };
+        assert_eq!(overview.subject, Item::Worker(busy.clone()));
+        assert_eq!(overview.facts[0].value, "● alive");
+        assert_eq!(overview.panes, [("hosted types".to_owned(), json!(["order"]))]);
+        assert_eq!(tabs[0].rows.len(), 1);
+        assert_eq!(tabs[0].rows[0].item, Item::Turn(ActorAddress::parse("order/7").unwrap()));
+
+        let described = describe(&client, &Item::Worker(busy)).await.unwrap();
+        assert_eq!((&described["id"], &described["turns"][0]["messageId"]), (&json!("busy-1"), &json!(message)));
+        let absent = screen(&client, &Target::Worker(NodeId::new("ghost").unwrap())).await.unwrap_err();
+        assert_eq!(absent.to_string(), "worker ghost not found");
     }
 
     /// A server before 0.41.0 knows neither `address` nor `order`. The screen still opens, with the actor's outcomes
