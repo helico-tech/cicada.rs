@@ -78,8 +78,6 @@ Options:
   -V, --version           Print version
 
 Variables of this server, which have no flag:
-  CICADA_FLOWS             The type names of flows, with commas, whose runs `get rows cicada.flow-runs` lists
-                           [default: none, and no list]
   CICADA_CONTAINER_IMAGES  The images that may run, with commas: alpine:3, any tag of one (rust:*), everything below a
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
@@ -91,7 +89,7 @@ Variables of this server, which have no flag:
 A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
 have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
-Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.
+Docker is found as the docker command finds it. dev reads the first two and none of the other CICADA_ variables.
 ```
 
 ## `cicada-server serve`
@@ -140,8 +138,6 @@ Node:
           Whether the log has a line for each failed turn, with the actor, the message and the reason: on or off. At debug (RUST_LOG=info,cicada::turns=debug) it has every turn [env: CICADA_TURN_LOG] [default: on]
 
 Variables of this server, which have no flag:
-  CICADA_FLOWS             The type names of flows, with commas, whose runs `get rows cicada.flow-runs` lists
-                           [default: none, and no list]
   CICADA_CONTAINER_IMAGES  The images that may run, with commas: alpine:3, any tag of one (rust:*), everything below a
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
@@ -153,7 +149,7 @@ Variables of this server, which have no flag:
 A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
 have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
-Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.
+Docker is found as the docker command finds it. dev reads the first two and none of the other CICADA_ variables.
 ```
 
 ## `cicada-server worker`
@@ -211,8 +207,6 @@ Over HTTP the server owns the store and the leases: --store-schema, --store-pool
 and the headers come as for the operator commands.
 
 Variables of this server, which have no flag:
-  CICADA_FLOWS             The type names of flows, with commas, whose runs `get rows cicada.flow-runs` lists
-                           [default: none, and no list]
   CICADA_CONTAINER_IMAGES  The images that may run, with commas: alpine:3, any tag of one (rust:*), everything below a
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
@@ -224,5 +218,5 @@ Variables of this server, which have no flag:
 A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
 have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
-Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.
+Docker is found as the docker command finds it. dev reads the first two and none of the other CICADA_ variables.
 ```

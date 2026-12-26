@@ -13,14 +13,14 @@ use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use cicada::api::flows::FlowRunStatus;
 use cicada::prelude::*;
-use cicada::runtime::{NodeConfig, Worker, WorkerConfig};
+use cicada::runtime::{CreateActorResult, NodeConfig, Worker, WorkerConfig};
 use cicada::store::{MessageId, SqliteOptions};
-use cicada::{ActorApiError, Store};
+use cicada::{ActorApiError, CreateOptions, Store};
 use cicada_actors::{
-    Flow, FlowActor, FlowOutcome, FlowRun, FlowStatus, Permits, PermitsActor, PermitsState, Step, flow_routes,
+    Flow, FlowActor, FlowOutcome, FlowRun, FlowRuns, FlowStatus, Permits, PermitsActor, PermitsState, Step, flow_routes,
 };
 use cicada_axum::{ApiConfig, ApiRoutes, Scope, actor_api, actor_api_documenting};
-use cicada_client::ActorClient;
+use cicada_client::{ActorClient, FlowRunsQuery};
 use common::*;
 use serde_json::json;
 
@@ -222,6 +222,40 @@ async fn a_flow_that_only_a_worker_over_http_hosts_has_the_five_routes() {
 
     assert_eq!(client.get_run(&address("count/nobody")).await.unwrap(), None);
     worker.stop().await;
+}
+
+/// Every condition of the query reaches the server.
+#[tokio::test]
+async fn the_runs_of_every_flow_are_listed_by_the_conditions_of_a_query() {
+    let system = node_with(|node| node.host(FlowActor::new(Count)).project(FlowRuns)).await;
+    let client = ActorClient::new(serve(flow_routes(system.clone()).into()).await);
+    let labelled = CreateOptions::new().label("team", "core");
+    let initial = serde_json::to_value(FlowRun::<Count>::initial("ask".to_owned())).unwrap();
+    let created = system.create_actor_with(&address("count/a"), initial, labelled).await.unwrap();
+    assert_eq!(created, CreateActorResult::Created);
+    client.start_run(&address("count/b"), json!("abc")).await.unwrap();
+    let done = FlowRunsQuery::new().status(FlowRunStatus::Done);
+    eventually(async || client.list_runs(&done).await.unwrap().items.len() == 1).await;
+
+    let started = client.get_run(&address("count/b")).await.unwrap().unwrap().started_at;
+    let found = async |query: FlowRunsQuery| {
+        let page = client.list_runs(&query).await.unwrap();
+        assert!(page.complete);
+        page.items.into_iter().map(|run| run.key).collect::<Vec<_>>()
+    };
+    let all = FlowRunsQuery::new;
+    let long = Duration::from_secs(60);
+    assert_eq!(found(all().flow_type("count").flow_type("other").oldest_first()).await, ["a", "b"]);
+    assert_eq!(found(all().status(FlowRunStatus::Running).status(FlowRunStatus::Failed)).await, ["a"]);
+    assert_eq!(found(all().prefix("count/b")).await, ["b"]);
+    assert_eq!(found(all().label("team", "core")).await, ["a"]);
+    assert!(found(all().parent(&address("count/a"))).await.is_empty());
+    assert_eq!(found(all().started_since(started - long).started_until(started + long)).await.len(), 2);
+    assert!(found(all().started_since(started + long)).await.is_empty());
+    assert!(found(all().started_until(started - long)).await.is_empty());
+    assert_eq!(found(all().ended_since(started)).await, ["b"]);
+    let first = client.list_runs(&all().oldest_first().limit(1)).await.unwrap();
+    assert_eq!(found(all().oldest_first().limit(1).after(first.next.unwrap())).await, ["b"]);
 }
 
 /// Many waits at once hold no connection of a store that has few, and one whose client goes away ends with it.

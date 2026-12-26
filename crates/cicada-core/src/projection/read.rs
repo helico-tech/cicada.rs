@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::Projection;
 use crate::address::ActorAddress;
-use crate::store::projection::{CountRows, ReadRows, RowsFilter, check_rows_filter, check_version};
+use crate::store::projection::{CountRows, ReadRows, RowsFilter, check_rows_filter, check_version, cursor_at};
 use crate::store::{Backend, PageCursor, Store, StoreError};
 
 /// The most rows of one page.
@@ -46,6 +46,14 @@ pub struct RowsPage<R> {
     pub items: Vec<ProjectedRow<R>>,
     /// The cursor of the next page, for [`RowsQuery::after`]; `None` on the last page.
     pub next: Option<PageCursor>,
+}
+
+impl<R> RowsPage<R> {
+    /// The cursor of the rows after `row`, one of this page: for a reader that stops inside a page, as it takes only
+    /// some of its rows. Read on with the same filters and order.
+    pub fn cursor_after(&self, row: &ProjectedRow<R>) -> PageCursor {
+        encode_cursor(self.version, &cursor_at(row.ord, &row.source, &row.key))
+    }
 }
 
 /// The answer of [`RowsQuery::count_by`].

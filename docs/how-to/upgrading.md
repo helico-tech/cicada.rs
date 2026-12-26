@@ -331,6 +331,22 @@ The lines of `App::tokens` stay valid as they are. Tokens gain [the scope `read`
 names ([ADR 0126](../adr/0126-a-read-scope-and-names-on-tokens.md)); who only looks at a node no longer needs an
 operator token.
 
+**`FlowRuns` finds the flows itself.** If your host lists its flow runs, write one line in place of the names:
+
+```diff
+-    .project(FlowRuns::of::<Onboarding>().flow::<Offboarding>().flow_named("flows.billing"))
++    .project(FlowRuns)
+```
+
+`of`, `flow`, `named` and `flow_named` are gone. Remove `CICADA_FLOWS` from the settings of `cicada-server` too: it is no
+longer read. The list then has the runs of every registered flow, also of those that you did not name. If your code reads
+the list for some flows only, add `.filter("type", …)`.
+
+If your host has `flow_routes` and no list, add that line as well: without it `GET /flows` answers a `404`, and the node
+logs a warning. **The first node of 0.42.0 builds the list again**, beside the one it has. Until that is done `GET /flows` says
+`complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new fields. In Rust their
+`phase` is `None`.
+
 **The database moves to schema version 19.** The migration is additive: nodes of 0.41.0 keep running during a rolling
 deploy, and [the node table](../operations.md#node-table) shows no settings for them. A node of 0.41.0 cannot open the
 database after it, so it cannot restart and you cannot go back.

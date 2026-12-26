@@ -194,15 +194,16 @@ async fn dev_leaves_only_its_store_in_the_folder_it_runs_in() {
 }
 
 #[tokio::test]
-async fn a_flow_given_by_name_shows_in_the_list_of_runs() {
+async fn the_runs_of_a_flow_that_a_worker_registers_are_in_the_list() {
     let folder = tempfile::tempdir().unwrap();
-    let node = Node::start(folder.path(), &[("CICADA_FLOWS", "flows.onboarding, flows.offboarding")], &["dev"]);
-    let get_rows = ["get", "rows", "cicada.flow-runs", "--server", &node.base, "-o", "json"];
-    let (text, code) = run(folder.path(), &[], &get_rows);
+    let node = Node::start(folder.path(), &[], &["dev"]);
+    let get_runs = ["get", "runs", "--server", &node.base, "-o", "json"];
+    let (text, code) = run(folder.path(), &[], &get_runs);
     assert!(code == 0 && !text.contains("flows."), "no run yet: {text}");
 
     // As a worker in another language does: its type by contract, and a run of it.
-    let contract = json!({"version": 1, "state": {"type": "object"}, "messages": {"Continue": {"type": "object"}}});
+    let state = json!({"type": "object", "properties": {"input": {}, "journal": {"type": "array"}}});
+    let contract = json!({"version": 1, "state": state, "messages": {"Continue": {"type": "object"}}});
     let (status, answer) = node.ask(Method::PUT, "/types/flows.onboarding", None, contract).await;
     assert!(status.is_success(), "{status}: {answer}");
     let run_of = json!({"state": {"input": null, "status": "running"}});
@@ -210,7 +211,7 @@ async fn a_flow_given_by_name_shows_in_the_list_of_runs() {
     assert_eq!(status, StatusCode::CREATED, "{answer}");
 
     let rows = eventually("the row of the run", &node, async || {
-        let (text, _) = run(folder.path(), &[], &get_rows);
+        let (text, _) = run(folder.path(), &[], &get_runs);
         text.contains("user-42").then_some(text)
     })
     .await;

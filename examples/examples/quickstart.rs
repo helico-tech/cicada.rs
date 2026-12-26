@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cicada::actors::{Flow, FlowActor, Step};
+use cicada::actors::{Flow, FlowActor, FlowRuns, Step};
 use cicada::app::App;
 use cicada::containers::{ContainerActor, ContainerSettings, ContainerSteps, DockerRuntime, Run};
 use cicada::prelude::*;
@@ -104,6 +104,7 @@ fn main() -> std::process::ExitCode {
         .host(GreeterActor)
         .host(FlowActor::new(Welcome::default()))
         .host(ContainerActor::generic(DockerRuntime::new(), settings))
+        .project(FlowRuns)
         .routes(cicada::actors::flow_routes)
         .run()
 }

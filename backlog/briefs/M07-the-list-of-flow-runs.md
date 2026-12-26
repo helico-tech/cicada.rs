@@ -29,15 +29,15 @@ Operations, as `openapi.json` of the design has them (`operationId`): `listFlowR
 
 ## Done when
 
-- [ ] Tests over HTTP: runs of three flows, one of them registered by a TypeScript-like contract only, with each
+- [x] Tests over HTTP: runs of three flows, one of them registered by a TypeScript-like contract only, with each
       filter, the order, pages and counts.
-- [ ] A test: a store with one undecodable run and one actor that only looks like a flow completes version 2 and lists
+- [x] A test: a store with one undecodable run and one actor that only looks like a flow completes version 2 and lists
       the others.
-- [ ] A test: while version 2 is built from a store with version 1, the answer is `complete: false`.
-- [ ] `docs/how-to/upgrading.md` shows the one line that replaces `FlowRuns::of`.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] A test: while version 2 is built from a store with version 1, the answer is `complete: false`.
+- [x] `docs/how-to/upgrading.md` shows the one line that replaces `FlowRuns::of`.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/actors.md` and `docs/guide/typescript.md` say it, with an example.
+- [x] `docs/guide/actors.md` and `docs/guide/typescript.md` say it, with an example.
 
 ## Check
 

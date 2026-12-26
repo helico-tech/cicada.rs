@@ -1,12 +1,12 @@
 //! Example 23 — the list of flow runs.
 //!
 //! A run that fails for good tells no watcher and leaves no dead letter: only its own state says it. The ready-made
-//! projection [`FlowRuns`](cicada::actors::FlowRuns), `cicada.flow-runs`, lists the runs of the flows a host names, one
-//! row per run with its type, status, failure, start, end, open wait, parent and labels, so failed builds are one read
-//! away and the host writes no code for it. Here a build flow, `ci.build`, compiles a commit; a commit that does not
+//! projection [`FlowRuns`](cicada::actors::FlowRuns), `cicada.flow-runs`, lists the runs of every flow, one row
+//! per run with its type, status, failure, start, end, open wait, parent and labels, so failed builds are one read away
+//! and the host writes no code for it. Here a build flow, `ci.build`, compiles a commit; a commit that does not
 //! compile fails the run for good. The host reads the failed runs, newest first, with
 //! [`ActorSystem::rows`](cicada::ActorSystem::rows) (see `tests/flow_runs.rs`); an operator reads them with
-//! `cicada get rows cicada.flow-runs --filter status=failed`.
+//! `cicada get runs --status failed`, and a client with `GET /flows?status=failed`.
 //!
 //! A binary of the app layer hosts the flow and declares the list of its runs:
 //!
@@ -16,7 +16,7 @@
 //! # fn app<C: Compiler>(compiler: C) -> cicada::app::App {
 //! cicada::app::App::new()
 //!     .host(FlowActor::new(BuildFlow { compiler }))
-//!     .project(FlowRuns::of::<BuildFlow<C>>())
+//!     .project(FlowRuns)
 //! # }
 //! ```
 

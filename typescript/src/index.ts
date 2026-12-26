@@ -33,7 +33,20 @@ export {
 } from "./errors.ts";
 export type { Change, ProjectionChange } from "./events.ts";
 export type { Nodes, Projections, TurnFilter, Turns, WatchFilter, Watches, Workers } from "./groups.ts";
-export type { FlowResult, FlowRun, FlowRunView, ResultOptions, Retried, Sent, Started } from "./flows.ts";
+export type {
+  FlowResult,
+  FlowRun,
+  FlowRunFilter,
+  FlowRunsPage,
+  FlowRunView,
+  Flows,
+  FlowStatsFilter,
+  ListedRun,
+  ResultOptions,
+  Retried,
+  Sent,
+  Started,
+} from "./flows.ts";
 export type { CreateOptions, Keep, PayloadAnd, Retention, RetryPolicy, SendOptions } from "./send.ts";
 export { version } from "./version.ts";
 /** The wire types of a node's HTTP API: `wire.ActorView` is the JSON of an actor, `wire.paths` every route, `wire.FlowRunView` a flow run. */

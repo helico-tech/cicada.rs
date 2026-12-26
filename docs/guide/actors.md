@@ -2657,46 +2657,26 @@ if let Some(wait) = state.open_wait() {
 
 A run that fails for good tells no watcher and leaves no dead letter: its state says it, and a warning in the log. The
 ready-made projection `FlowRuns`, `cicada.flow-runs` ([projections](core.md#projections-lists-for-a-screen)), lists the
-runs of the flows the host names, so failed runs are one read away without code of the host's. Declare it next to the
-flows, here the build flow of [flow_runs.rs](../../examples/src/flow_runs.rs) (example 23):
+runs of every flow, so failed runs are one read away without code of the host's. Declare it once, next to the flows, here
+the build flow of [flow_runs.rs](../../examples/src/flow_runs.rs) (example 23):
 
 <!-- doctest
-# use cicada::actors::{FlowActor, FlowRuns};
+# use cicada::actors::{FlowActor, FlowRuns, flow_routes};
 # use cicada_examples::flow_runs::{BuildFlow, Compiler};
 # fn app<C: Compiler>(compiler: C) -> cicada::app::App {
-@@3
+@@4
 # }
 -->
 ```rust,no_run
 cicada::app::App::new()
     .host(FlowActor::new(BuildFlow { compiler }))
-    .project(FlowRuns::of::<BuildFlow<C>>())
+    .project(FlowRuns) // the list
+    .routes(flow_routes) // GET /flows, and the routes of one run
 ```
 
-`FlowRuns::of::<F>()` takes the first flow, so a list without a flow cannot be built; add more with `.flow::<G>()`,
-and a flow added twice counts once. `ActorSystemBuilder::project` declares it on a node without an `App`. Nothing
-declares it on its own.
-
-A flow that runs on a worker in another language has no Rust type in your host. Give its type name instead, with
-`FlowRuns::named` for the first flow and `.flow_named` for more. Both forms mix in one list:
-
-<!-- doctest
-# use cicada::actors::{Flow, FlowRuns};
-# fn list<BuildFlow: Flow>() {
-@@2
-# }
--->
-```rust
-let by_name = FlowRuns::named("flows.onboarding").flow_named("flows.offboarding");
-let mixed = FlowRuns::of::<BuildFlow>().flow_named("flows.onboarding");
-```
-
-The names can come from your settings: a `String` works too. A name that is no type name stops the node at its start.
-An `App` does not have to host a flow given by name; it must host one given by type, or by both.
-
-A type that no worker has registered yet is fine: its runs appear once there are some. So a typo in a name gives an
-empty list and no error. Look in the node's log: at its start it says `no type flows.onbording is registered yet` for
-each name without a registered type. A node that hosts no types itself, as with `--types none`, does not say it.
+You name no flow. The list takes every registered type whose contract is a flow's, also one of a worker in another
+language. A flow that is registered later comes in with its first run. `ActorSystemBuilder::project` declares the list on
+a node without an `App`. Nothing declares it on its own; `flow_routes` logs a warning when it is missing.
 
 The host reads the failed runs, newest first:
 
@@ -2713,32 +2693,39 @@ for item in &failed.items {
 }
 ```
 
-and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. One row per run, keyed `run`, its
-`ord` the run's creation time in milliseconds, so a descending read is newest first. The filters are `type` and
-`status`. The row (`FlowRunRow`), with times as RFC 3339 strings and absent values as `null`:
+An operator reads them with `cicada get runs --status failed`, and a client in any language with
+[`GET /flows?status=failed`](http.md#list-and-count-runs).
+
+There is one row per run, keyed `run`. Its `ord` is the run's creation time in milliseconds, so a descending read is
+newest first. The filters are `type`, `status` and `phase`. The row (`FlowRunRow`), with times as RFC 3339 strings and
+absent values as `null`:
 
 | Field | Value |
 | --- | --- |
 | `type` | The flow's type name, `Flow::TYPE` in Rust |
 | `status` | `running`, `cancelling`, `done`, `cancelled` or `failed` (`FlowRunStatus`) |
+| `phase` | `ended` for a run that is `done`, `cancelled` or `failed`, else `active` |
 | `failure` | The state's failure, at most 1000 characters; also on a cancelling run whose main code failed |
 | `startedAt` | The run's creation time |
 | `endedAt` | `FlowState::ended_at`; null while running or cancelling, and for a run that ended before flows recorded it |
 | `waiting` | The id of `FlowState::open_wait()`, for a signal its name; null in a sleep, also one that ended while the next step retries |
 | `parent` | The run's parent, for a child run |
 | `labels` | The run's labels |
+| `armed` | The id of the message that runs the next turn, `FlowState::armed`; null when the run waits for another message, or has ended |
+| `retries` | How often the run was retried after a failure |
+| `tries` | How often the unfinished step was tried, for a step with a retry policy of its own |
+| `notRetryable` | Why a failed run [cannot be retried](#retry-a-failed-run) |
 
 - One `FlowRuns` per node: a second is refused at start as a name declared twice.
-- A read in Rust filters the runs by [label, parent, address and start time](core.md#filter-and-count-rows), and counts
-  them. HTTP and the command line filter by the declared filters only. A host that shows a run's input, output or
-  journal writes its own projection.
-- A state that is not a flow run's JSON is that actor's error: no row, listed among the projection's failing actors
-  and tried again later.
-- `VERSION` is Cicada's, 1, pinned with the row's schema in
-  [`tests/contracts/cicada.flow-runs.json`](../../crates/cicada-actors/tests/contracts/cicada.flow-runs.json): a host
-  cannot raise it to rebuild the list. A flow type added later fills in its runs while reads still say
-  `complete: true`. A type no longer added keeps its rows: deploy once without `FlowRuns`, run
-  `cicada delete projection cicada.flow-runs`, then declare it again.
+- A read filters the runs by [label, parent, address and start time](core.md#filter-and-count-rows) too, and counts
+  them. A host that shows a run's input, output or journal writes its own projection.
+- An actor whose state is not a flow run's has no row, and the log has a warning with its address. This is an actor that
+  only looks like a flow, or a run that a newer release wrote.
+- `VERSION` is Cicada's, pinned with the row's schema in
+  [`tests/contracts/cicada.flow-runs.json`](../../crates/cicada-actors/tests/contracts/cicada.flow-runs.json). When an
+  upgrade raises it, the list is built again. Until that is done a read in Rust can serve rows of the version before,
+  whose `phase` is `None`, and `GET /flows` says `complete: false`. To build the list again yourself, deploy once without
+  `FlowRuns`, run `cicada delete projection cicada.flow-runs`, then declare it again.
 - Rows lag the commit a little, as in every projection. A run's row goes when the run is deleted, a run that removes
   itself through [`Flow::keep`](#removing-ended-runs) included: a failed run of a flow with a keep is listed only until
   its removal time (`removesAt`). A host that must keep failed runs longer gives the flow no keep, or a longer one.

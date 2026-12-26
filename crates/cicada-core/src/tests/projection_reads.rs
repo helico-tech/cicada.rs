@@ -43,6 +43,8 @@ async fn reads_on(store: Store) {
     assert_eq!((first.items[0].key.as_str(), first.items[0].ord), ("total", 2));
     let second = even().after(first.next.clone().unwrap()).page().await.unwrap();
     assert_eq!(keys(&second), ["b", "d"]);
+    let inside = even().after(first.cursor_after(&first.items[0])).page().await.unwrap();
+    assert_eq!(keys(&inside), ["c", "b"], "on from inside the first page");
     let third = even().after(second.next.clone().unwrap()).page().await.unwrap();
     assert_eq!((keys(&third), third.next), (vec!["e".to_owned()], None));
     let down = even().descending().page().await.unwrap();

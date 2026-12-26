@@ -760,6 +760,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/flows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Runs of every flow, newest first by their start, without their output. The list is the projection cicada.flow-runs, so a run can be a moment behind; a page can be short, or empty, while next is not null. 404 no-such-projection when the serving node does not keep the list. 409 projection-version-changed for a cursor from before an upgrade that built the list anew: read again from the first page. 409 projection-version-removed when a newer node replaced the list that this one reads.
+         * @description Live. GET /projections/cicada.flow-runs/changes says when to read again, and GET /changes?prefix=<run> for one run.
+         */
+        get: operations["listFlowRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts of flow runs per flow and status, over every run that matches the filters. It reads each run it counts. 404 no-such-projection when the serving node does not keep the list. */
+        get: operations["getFlowStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The registered types that are flows, each with the JSON Schema of its input: what a form to start a run needs. */
+        get: operations["listFlowTypes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -788,6 +842,7 @@ export interface components {
              * @example urn:cicada:problem:projection-declared
              * @example urn:cicada:problem:contract-conflict
              * @example urn:cicada:problem:projection-version-changed
+             * @example urn:cicada:problem:projection-version-removed
              * @example urn:cicada:problem:invalid-address
              * @example urn:cicada:problem:request-too-large
              * @example urn:cicada:problem:internal-error
@@ -2206,15 +2261,25 @@ export interface components {
             reason: string;
         };
         /**
-         * @description Response of `GET /flows/{type}/{key}`: a run without its input and its journal, which `GET /actors/{type}/{key}`
-         *     has.
+         * @description A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,
+         *     which `GET /actors/{type}/{key}` has.
          */
         FlowRunView: {
             /** @description The run's canonical address. */
             run: string;
+            /**
+             * @description The flow type. A view from a server before 0.42.0, which does not write it, reads as empty.
+             * @default
+             */
+            type?: string;
+            /**
+             * @description The run's key, decoded. A view from a server before 0.42.0 reads as empty.
+             * @default
+             */
+            key?: string;
             /** @description The run's status. */
             status: components["schemas"]["FlowRunStatus"];
-            /** @description What the flow returned, `null` included; absent on a run that is not done. */
+            /** @description What the flow returned, `null` included; absent on a run that is not done, and in a list. */
             output?: unknown;
             /**
              * @description Why the run failed, or why the main code of a cancelling run failed, at most 1000 characters; null on every
@@ -2240,6 +2305,18 @@ export interface components {
             retries: number;
             /** @description Why this failed run cannot be retried; absent on every other run and on one that can. */
             notRetryable?: string | null;
+            /**
+             * @description The run's labels, name to value, fixed since its start; `{}` for none.
+             * @default {}
+             */
+            labels?: {
+                [key: string]: string;
+            };
+            /**
+             * @description The actor whose turn created the run as a child; null for an independent run.
+             * @default null
+             */
+            parent?: string | null;
         };
         /** @description The status of a flow run, as [`FlowRunView`] and a row of the projection `cicada.flow-runs` have it. */
         FlowRunStatus: "running" | "cancelling" | "done" | "cancelled" | "failed";
@@ -2286,6 +2363,79 @@ export interface components {
              *     new end, and not for the failure that is there now.
              */
             retries: number;
+        };
+        /**
+         * @description One page of `GET /flows`.
+         *
+         *     Paging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade
+         *     that rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.
+         */
+        FlowRunViewPage: {
+            /** @description The runs, by their start; without `output`. */
+            items: components["schemas"]["FlowRunView"][];
+            /** @description Opaque cursor of the next page, or null when this is the last one. */
+            next?: string | null;
+            /** @description False while the list is still being built for the first time, or again after an upgrade, so runs can be missing. */
+            complete: boolean;
+        };
+        /** @description Response of `GET /flows/stats`. The counts stand on the same list as `GET /flows`. */
+        FlowStatsView: {
+            /** @description The counts of all matching runs. */
+            total: components["schemas"]["FlowStatusCounts"];
+            /** @description The counts per flow type, by name; a type without a matching run is left out. */
+            types: components["schemas"]["FlowTypeStatsView"][];
+            /**
+             * @description False while the list is still being built for the first time, or again after an upgrade, so the counts are too
+             *     low.
+             */
+            complete: boolean;
+        };
+        /** @description Flow runs by status. */
+        FlowStatusCounts: {
+            /**
+             * Format: uint64
+             * @description Runs that have not ended and are not cancelling.
+             */
+            running: number;
+            /**
+             * Format: uint64
+             * @description Runs that are cleaning up after a cancel or a failure of their main code.
+             */
+            cancelling: number;
+            /**
+             * Format: uint64
+             * @description Runs that ended well.
+             */
+            done: number;
+            /**
+             * Format: uint64
+             * @description Runs that were cancelled.
+             */
+            cancelled: number;
+            /**
+             * Format: uint64
+             * @description Runs that ended with a failure.
+             */
+            failed: number;
+        };
+        /** @description The runs of one flow type. */
+        FlowTypeStatsView: {
+            /** @description The flow type. */
+            type: string;
+            /** @description Its runs by status. */
+            counts: components["schemas"]["FlowStatusCounts"];
+        };
+        /** @description Response of `GET /flows/types`. */
+        FlowTypeListView: {
+            /** @description Every registered type that is a flow, by name. */
+            items: components["schemas"]["FlowTypeView"][];
+        };
+        /** @description A registered type that is a flow. */
+        FlowTypeView: {
+            /** @description The flow's type name, e.g. `flows.onboarding`; `GET /types/{name}` has its whole contract. */
+            type: string;
+            /** @description The JSON Schema (draft 2020-12) of the input of a run, a standalone document. */
+            input: unknown;
         };
     };
     responses: never;
@@ -2372,6 +2522,12 @@ export type StartFlowRunRequest = components['schemas']['StartFlowRunRequest'];
 export type StartFlowRunResponse = components['schemas']['StartFlowRunResponse'];
 export type SignalFlowRunRequest = components['schemas']['SignalFlowRunRequest'];
 export type RetryFlowRunResponse = components['schemas']['RetryFlowRunResponse'];
+export type FlowRunViewPage = components['schemas']['FlowRunViewPage'];
+export type FlowStatsView = components['schemas']['FlowStatsView'];
+export type FlowStatusCounts = components['schemas']['FlowStatusCounts'];
+export type FlowTypeStatsView = components['schemas']['FlowTypeStatsView'];
+export type FlowTypeListView = components['schemas']['FlowTypeListView'];
+export type FlowTypeView = components['schemas']['FlowTypeView'];
 export type $defs = Record<string, never>;
 export interface operations {
     listActors: {
@@ -4918,8 +5074,8 @@ export interface operations {
         requestBody?: never;
         responses: {
             /**
-             * @description Response of `GET /flows/{type}/{key}`: a run without its input and its journal, which `GET /actors/{type}/{key}`
-             *     has.
+             * @description A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,
+             *     which `GET /actors/{type}/{key}` has.
              */
             200: {
                 headers: {
@@ -5167,6 +5323,189 @@ export interface operations {
             };
             /** @description The token's scope does not reach this route. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listFlowRuns: {
+        parameters: {
+            query?: {
+                /** @description Only runs of this flow type. Repeat it for more, at most 100: a run of any of them. */
+                type?: string[];
+                /**
+                 * @description A prefix of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a key prefix. Every
+                 *     flow by default.
+                 */
+                prefix?: string;
+                /**
+                 * @description A label the run must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:
+                 *     the run must have all of them. At most 16, each name once.
+                 */
+                label?: string[];
+                /** @description Only runs that a turn of this actor created as children, by its address, such as a parent run. */
+                parent?: string;
+                /** @description Only runs of this status. Repeat it for more: a run of any of them. All by default. */
+                status?: components["schemas"]["FlowRunStatus"][];
+                /** @description Only runs that started at or after this instant, in whole milliseconds. */
+                startedSince?: string;
+                /** @description Only runs that started before this instant, in whole milliseconds. */
+                startedUntil?: string;
+                /** @description Only runs that ended at or after this instant: the recent failures, also of runs that started long ago. */
+                endedSince?: string;
+                /** @description `desc` (by default) for the runs that started last first, or `asc` for the oldest first. */
+                order?: string;
+                /** @description The `next` of the previous page, read with the same filters and order. */
+                cursor?: string;
+                /** @description Items per page, 1 to 1000; 100 by default. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /**
+             * @description One page of `GET /flows`.
+             *
+             *     Paging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade
+             *     that rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowRunViewPage"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getFlowStats: {
+        parameters: {
+            query?: {
+                /** @description Only runs of this flow type. Repeat it for more, at most 100: a run of any of them. */
+                type?: string[];
+                /**
+                 * @description A prefix of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a key prefix. Every
+                 *     flow by default.
+                 */
+                prefix?: string;
+                /**
+                 * @description A label the run must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:
+                 *     the run must have all of them. At most 16, each name once.
+                 */
+                label?: string[];
+                /** @description Only runs that started at or after this instant, in whole milliseconds. */
+                startedSince?: string;
+                /** @description Only runs that started before this instant, in whole milliseconds. */
+                startedUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Response of `GET /flows/stats`. The counts stand on the same list as `GET /flows`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowStatsView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listFlowTypes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Response of `GET /flows/types`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowTypeListView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

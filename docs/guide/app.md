@@ -164,9 +164,9 @@ under `--types none` or a `--types` that leaves the source types to other nodes;
 runs the projections. A worker over HTTP has no store and runs none. Every source a projection names must be a type of
 some `App::host`, or `serve` and `worker` refuse to start with exit code 2, before they open the store:
 `projection code-findings: its source x is a type that no App::host names`. A source that another program hosts, such
-as a worker in another language, is not refused when the projection also names it in `Projection::external_sources`;
-`FlowRuns` does that for [flows given by name](actors.md#list-the-runs). A type that a projection
-[takes by its contract](core.md#types-found-by-their-contract) may be hosted anywhere. Each node of the app repeats the
+as a worker in another language, is not refused when the projection also names it in `Projection::external_sources`. A type
+that a projection [takes by its contract](core.md#types-found-by-their-contract) may be hosted anywhere, as the flows of
+[`FlowRuns`](actors.md#list-the-runs). Each node of the app repeats the
 work of each projection, the price of having no lease (ADR 0102). Example:
 [`crates/cicada-app/tests/projections.rs`](../../crates/cicada-app/tests/projections.rs).
 
@@ -366,7 +366,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
 | `read` | Every `GET` in the [OpenAPI document](http.md#http-api) of the node, that document included |
-| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
+| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
 | `operator` | Every route, routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
 
 `HEAD` needs what `GET` needs.
@@ -380,7 +380,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   included, so on a server that hosts the container actor it starts containers. A send alone creates an actor too, when
   its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin
   routes (delete, cancel, purge) and off the listings and `/changes`, not off the data.
-  The five routes of flow runs give it nothing new: with the routes above it can already create a run, send it any
+  The routes of flow runs give it nothing new: with the routes above it can already create a run, send it any
   message and lease its turns with their state. `GET /actors/{type}/{key}` needs `read`.
 - **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
   (`urn:cicada:problem:unauthorized`); a token without a scope of the route is `403` (`urn:cicada:problem:forbidden`),
@@ -695,7 +695,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | --- | --- |
 | Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
-| [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR` |
+| [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR` |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |
@@ -803,7 +803,7 @@ in passwords, as URLs require.
 
 ### Flow runs on the command line
 
-Five commands start and steer the [flow](actors.md#flows) runs of a server, by `TYPE/KEY`: the flow's type name and a
+Six commands list, start and steer the [flow](actors.md#flows) runs of a server, by `TYPE/KEY`: the flow's type name and a
 key of your choice. The server must have the [routes of flow runs](http.md#flow-runs-over-http); one without them gives
 an error that names the line to add.
 
@@ -814,6 +814,7 @@ myapp signal run flows.onboarding/user-42 approval --value '{"ok":true}'
 myapp get run flows.onboarding/user-42 --wait=5m
 myapp cancel run flows.onboarding/user-42
 myapp retry run flows.onboarding/user-42 --wait
+myapp get runs --type flows.onboarding --status failed
 ```
 
 - **`--input` and `--value`** are JSON, and `null` when you leave them out. A text needs its quotes: `--input '"ann"'`.
@@ -823,8 +824,11 @@ myapp retry run flows.onboarding/user-42 --wait
   or has not ended in time; the run then goes on. After a retry it waits for the new end.
 - **`-o json`** prints one object at the end: with `--wait`, and for `get run`, the run as [the
   route](http.md#flow-runs-over-http) gives it.
-- **A list of runs** is the projection `cicada.flow-runs`: `myapp get rows cicada.flow-runs --filter status=failed`
-  ([list the runs](actors.md#list-the-runs)).
+- **`get runs`** lists the runs of every flow, newest first; `--asc` turns it around. `--type`, `--status` and
+  `--label` repeat. `--prefix`, `--parent`, `--started-since`, `--started-until` and `--ended-since` narrow the list
+  further. It gives 100 runs; `--limit` changes that and `--all` gives every one. The server must
+  [keep the list](actors.md#list-the-runs). While it still builds the list, a line on standard error says that runs may
+  be missing.
 
 ### Projections on the command line
 

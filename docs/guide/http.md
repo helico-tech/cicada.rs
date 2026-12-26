@@ -224,7 +224,7 @@ canonical address, preserving its percent-encoded key.
 | [Read projections](#read-projections-over-http) | `GET /projections`, `GET /projections/{name}`, `GET /projections/{name}/schema` |
 | [Follow a projection](#follow-a-projection) | `GET /projections/{name}/changes` (SSE) |
 | [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
-| [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry` |
+| [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry`; `GET /flows`, `/flows/stats`, `/flows/types` |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
 
@@ -338,7 +338,7 @@ writes its `settings` there. The settings are absent for a node of an older vers
 
 A caller in any language starts a [flow](actors.md#flows) run, waits for its result, signals it, cancels it and retries
 it, by the flow's type name and a key of its own. It needs to know nothing of how a flow keeps its state. A host adds
-the routes with one line. They come with the feature `actors` together with `app` or `axum`:
+the routes with one line, and [the list of runs](#list-and-count-runs) with another. They come with the feature `actors` together with `app` or `axum`:
 
 <!-- doctest
 # struct Onboarding;
@@ -350,15 +350,16 @@ the routes with one line. They come with the feature `actors` together with `app
 #         Ok(user)
 #     }
 # }
-@@9
+@@10
 -->
 ```rust,no_run
-use cicada::actors::FlowActor;
+use cicada::actors::{FlowActor, FlowRuns};
 use cicada::app::App;
 
 fn main() -> std::process::ExitCode {
     App::new()
         .host(FlowActor::new(Onboarding))
+        .project(FlowRuns) // keeps the list of runs
         .routes(cicada::actors::flow_routes)
         .run()
 }
@@ -374,8 +375,9 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 ```
 
 ```json
-{"run": "flows.onboarding/user-42", "status": "done", "output": {"account": "a1"}, "failure": null, "waiting": null,
- "startedAt": "2026-01-05T09:00:00Z", "endedAt": "2026-01-05T09:00:02Z", "retries": 0}
+{"run": "flows.onboarding/user-42", "type": "flows.onboarding", "key": "user-42", "status": "done",
+ "output": {"account": "a1"}, "failure": null, "waiting": null, "startedAt": "2026-01-05T09:00:00Z",
+ "endedAt": "2026-01-05T09:00:02Z", "retries": 0, "labels": {}, "parent": null}
 ```
 
 | Route | Body | Answer |
@@ -385,6 +387,8 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 | `POST /flows/{type}/{key}/signals` | `{"name": "approval", "value": …}`, and an `id` of your own if you like | `202`; `200` for an `id` it had |
 | `POST /flows/{type}/{key}/cancel` | | `202`; a run that has ended keeps its end |
 | `POST /flows/{type}/{key}/retry` | | `202` with the new number of `retries` |
+
+To find runs, [list and count them](#list-and-count-runs).
 
 - **A second start does not use its input.** `PUT` on a run that exists leaves it as it is, with the input of the first
   start, and answers `200` with `"created": false`. So a `PUT` without an answer is safe to repeat. To start again with
@@ -403,7 +407,7 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
   exist is a `404` of the type `no-such-instance`. A signal to a run that has ended, and a retry of a run that has not
   failed or [cannot be retried](actors.md#retry-a-failed-run), is a `409` of the type `flow-run-conflict`, with the
   reason in `detail`.
-- **Tokens.** With `App::tokens` the five routes take a [`worker` token](app.md#authentication), and the read a `read`
+- **Tokens.** With `App::tokens` these routes take a [`worker` token](app.md#authentication), and the read a `read`
   token too.
 - **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
 
@@ -412,6 +416,75 @@ The routes are in the node's [OpenAPI document](#http-api) when the host added t
 flow's type uses [its handle](actors.md#start-a-run-and-await-its-result). In TypeScript,
 [`cicada.flow`](typescript.md#run-a-flow-from-a-client) starts, signals and awaits a run. On the command line there are
 [`run` and `get run`](app.md#flow-runs-on-the-command-line).
+
+### List and count runs
+
+`GET /flows` lists the runs of every flow, the ones that started last first. The host adds the list beside the routes,
+with `.project(cicada::actors::FlowRuns)` ([list the runs](actors.md#list-the-runs)); `cicada-server` has both. These are
+the failed runs of one flow, and the counts of all:
+
+```sh
+curl 'http://localhost:8080/flows?type=flows.onboarding&status=failed&limit=20'
+curl 'http://localhost:8080/flows/stats'
+```
+
+```json
+{"items": [{"run": "flows.onboarding/user-42", "type": "flows.onboarding", "key": "user-42", "status": "failed",
+            "failure": "no mail server", "waiting": null, "startedAt": "2026-01-05T09:00:00Z",
+            "endedAt": "2026-01-05T09:00:02Z", "retries": 0, "labels": {}, "parent": null}],
+ "next": null, "complete": true}
+{"total": {"running": 3, "cancelling": 0, "done": 120, "cancelled": 1, "failed": 1},
+ "types": [{"type": "flows.onboarding", "counts": {"running": 3, "cancelling": 0, "done": 120, "cancelled": 1, "failed": 1}}],
+ "complete": true}
+```
+
+| Parameter | Only runs | `/flows/stats` too |
+| --- | --- | --- |
+| `type` | of this flow; repeat it for more, a run of any of them | yes |
+| `prefix` | whose address starts with it, such as `flows.onboarding/user-4` | yes |
+| `label` | with this label, `name=value`; repeat it for more, all of which must match | yes |
+| `startedSince`, `startedUntil` | that started at or after the first, and before the second | yes |
+| `status` | of this status; repeat it for more, a run of any of them | |
+| `parent` | that a turn of this actor created as children, `type/key` | |
+| `endedSince` | that ended at or after this instant, also those that started long before it | |
+
+`order=asc` gives the oldest first. `limit` is 1 to 1000, 100 by default.
+
+- **The next page.** Pass `next` back as `cursor`, with the same filters and order, until it is `null`. With
+  `endedSince` a page can be short, or empty, while there is a next one.
+- **`complete: false`** says that the node still builds the list, after its first start or an upgrade, so runs are
+  missing and counts are too low. A list that is complete can be a moment behind the runs.
+- **A run in the list has no `output`.** Read the run itself for it.
+- **When to read again.** `GET /projections/cicada.flow-runs/changes` [sends a hint](#follow-a-projection) for each run
+  that changed.
+- **Start times** count in whole milliseconds.
+- **Refusals.** A node without the list answers `404 no-such-projection`, with the line to add. A cursor from before an
+  upgrade is `409 projection-version-changed`: read again from the first page. `409 projection-version-removed` comes
+  from a node of an older release whose list a newer one replaced: ask a newer node, or upgrade this one.
+- **Tokens.** Both take a `read` token.
+
+`GET /flows/types` gives every registered flow with the JSON Schema of its `input`: what a form to start a run needs. It
+works without the list, and takes a `read` or a `worker` token.
+
+In Rust, `ActorClient::list_runs` takes the same filters:
+
+<!-- doctest
+# async fn example(actors: cicada::client::ActorClient) -> cicada::client::ClientResult<()> {
+@@7
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::api::flows::FlowRunStatus;
+use cicada::client::FlowRunsQuery;
+
+let failed = FlowRunsQuery::new().flow_type("flows.onboarding").status(FlowRunStatus::Failed);
+for run in actors.list_runs(&failed).await?.items {
+    println!("{}: {}", run.key, run.failure.unwrap_or_default());
+}
+```
+
+In TypeScript there is [`cicada.flows`](typescript.md#list-and-count-the-runs), and on the command line
+[`get runs`](app.md#flow-runs-on-the-command-line).
 
 ### Add your own routes to the document
 

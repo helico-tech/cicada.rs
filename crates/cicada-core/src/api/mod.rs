@@ -927,6 +927,9 @@ pub mod problem_types {
         /// 409: the `cursor` of a projection read is of a version that is no longer read, as a newer one completed, or
         /// as nodes with different versions serve their own while none is complete: read again from the first page.
         PROJECTION_VERSION_CHANGED = "urn:cicada:problem:projection-version-changed";
+        /// 409: the serving node reads one version of the projection only, and a node of a newer version of the code has
+        /// replaced it: ask a newer node, or upgrade this one. To read again does not help.
+        PROJECTION_VERSION_REMOVED = "urn:cicada:problem:projection-version-removed";
         /// 422: the address cannot be an instance of its type: its ref does not accept the name (hosting node).
         INVALID_ADDRESS = "urn:cicada:problem:invalid-address";
         /// 413: the request body is larger than the node accepts.

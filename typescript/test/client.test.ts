@@ -25,6 +25,7 @@ const worker = { id: "w1", hosted: ["counter"], firstSeen: "t", lastSeen: "t", s
 const serving = { id: "n1", operations: ["getServingNode"], caller: { auth: "tokens", scopes: ["read"], name: "shop" } };
 const turn = { actor: "counter/a", messageId: "m1", node: "n1", leaseUntil: "t", cancelRequested: false };
 const projection = { name: "code-findings", version: 2, servedVersion: 2, filters: [], sources: [], state: "ready", behind: 0, failing: null };
+const listed = { run: "flows.a/k", type: "flows.a", key: "k", status: "failed", failure: "why", waiting: null, startedAt: "t", endedAt: "t", retries: 0, labels: {}, parent: null };
 const read = async <T>(items: AsyncIterable<T>): Promise<T[]> => Array.fromAsync(items);
 
 /** Every call: what it sends, and what it makes of the answer. */
@@ -181,6 +182,28 @@ const calls: {
     request: "GET /projections/code-findings?filter=repo%3Dmono&filter=state%3Dnew&order=desc&limit=50",
     reply: json({ version: 1, complete: true, items: [{ source: "a/b", key: "k", ord: 3, row: {} }] }),
     gives: { version: 1, complete: true, items: [{ source: "a/b", key: "k", ord: 3, row: {} }], next: null },
+  },
+  {
+    name: "flows.list",
+    call: c => c.flows.list({ type: ["flows.a", "flows.b"], status: "failed", parent: counter, labels: { team: "core" }, endedSince: new Date(0), limit: 9 }).page(),
+    request:
+      "GET /flows?type=flows.a&type=flows.b&label=team%3Dcore&status=failed&parent=counter%2Fa&endedSince=1970-01-01T00%3A00%3A00.000Z&limit=9",
+    reply: json({ items: [listed], next: "c", complete: false }),
+    gives: { items: [listed], next: "c", complete: false },
+  },
+  {
+    name: "flows.stats",
+    call: c => c.flows.stats({ type: "flows.a", startedSince: new Date(0) }),
+    request: "GET /flows/stats?type=flows.a&startedSince=1970-01-01T00%3A00%3A00.000Z",
+    reply: json({ total: { failed: 1 }, types: [], complete: true }),
+    gives: { total: { failed: 1 }, types: [], complete: true },
+  },
+  {
+    name: "flows.types",
+    call: c => c.flows.types(),
+    request: "GET /flows/types",
+    reply: json({ items: [{ type: "flows.a", input: { type: "string" } }] }),
+    gives: [{ type: "flows.a", input: { type: "string" } }],
   },
   { name: "health", call: c => c.health(), request: "GET /health", reply: json({ status: "up" }), gives: true },
   {

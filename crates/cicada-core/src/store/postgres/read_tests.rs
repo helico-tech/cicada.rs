@@ -23,8 +23,8 @@ async fn explain(c: &mut PgConnection, mut query: QueryBuilder<Postgres>) -> Vec
 }
 
 /// A page without a condition, or with one that many rows pass, comes from the index in order, also a later page, which
-/// starts at its place; a rare value, or a few, comes from the index of the filter fields. With `--nocapture` it prints
-/// each plan with its times.
+/// starts at its place; a rare value, or a few, comes from the index of the filter fields, and the few children of a
+/// parent from the index of the sources. With `--nocapture` it prints each plan with its times.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
     let db = test_db!("row_plans");
@@ -34,7 +34,7 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         "SET search_path TO \"{}\";
          INSERT INTO actors (address, type, state, version, created_at, labels, parent)
              SELECT a, split_part(a, '/', 1), '{{}}', 0, now(), jsonb_build_object('team', 't' || n % 10),
-                 CASE WHEN n % 20 = 1 THEN 'ci.build/00000' END
+                 CASE WHEN n % 20 = 1 THEN 'ci.build/00000' WHEN n % 3 = 0 THEN 'ci.build/' || lpad((n / 9)::text, 5, '0') END
              FROM (SELECT n, (CASE WHEN n % 100 = 7 THEN 'ci.scan' ELSE 'ci.build' END) || '/' || lpad(n::text, 5, '0') AS a
                  FROM generate_series(0, {ROWS} - 1) AS n) AS s;
          INSERT INTO projections VALUES ('runs', 1, true, now());
@@ -56,6 +56,7 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         ..all()
     };
     let parent = ActorAddress::parse("ci.build/00000").unwrap();
+    let few = ActorAddress::parse("ci.build/00050").unwrap();
     let filters = [
         ("no condition", all()),
         ("status=failed", of("status", &["failed"])),
@@ -65,6 +66,7 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         ("prefix ci.build/", RowsFilter { prefix: "ci.build/".into(), ..all() }),
         ("a label", RowsFilter { labels: BTreeMap::from([("team".to_owned(), "t3".to_owned())]), ..all() }),
         ("the parent", RowsFilter { parent: Some(parent), ..all() }),
+        ("a parent of three", RowsFilter { parent: Some(few), ..all() }),
         ("a range", RowsFilter { min_ord: Some(50_000), max_ord: Some(60_000), ..all() }),
     ];
     let mut plans = BTreeMap::new();
@@ -72,7 +74,7 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         let ReadRows::Rows(page) = store.read_rows("runs", 1, filter, true, None, 100).await.unwrap() else {
             panic!("version 1 is recorded");
         };
-        assert_eq!(page.items.len(), 100, "{what}");
+        assert_eq!(page.items.len(), if *what == "a parent of three" { 3 } else { 100 }, "{what}");
         let last = page.items.last().unwrap();
         let after = Some((last.ord, last.source.to_string(), last.key.clone()));
         plans.insert(format!("{what}, a page"), read_rows_query("runs", 1, filter, true, None, 100));
@@ -98,6 +100,12 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
     }
     for what in ["status=failed, a page", "status=failed, a count", "status=failed|running, a count"] {
         assert!(steps[what].contains("on projection_rows_filters"), "{what}: {}", steps[what]);
+    }
+    // The runs that one run started: only its children are read, however many rows there are.
+    for page in ["a page", "a later page", "a count"] {
+        let plan = &steps[&format!("a parent of three, {page}")];
+        let by_children = plan.contains("using actors_parent") && plan.contains("using projection_rows_source");
+        assert!(by_children && !plan.contains("Seq Scan on projection_rows"), "{page}: {plan}");
     }
     db.cleanup().await;
 }

@@ -34,7 +34,7 @@ With Rust on your machine, use the binary instead. It finds your Docker by itsel
 
 ```console
 $ cargo install --path cicada.rs/crates/cicada-server
-$ CICADA_FLOWS=flows.onboarding cicada-server dev
+$ cicada-server dev
 Listening on http://127.0.0.1:8080
 Store: /home/me/myapp/.cicada/dev.db
 ```
@@ -140,33 +140,27 @@ The server reads the [variables of every node](app.md#settings), such as `CICADA
 
 | Variable | What it sets | Default |
 | --- | --- | --- |
-| `CICADA_FLOWS` | The flows [whose runs are listed](#list-the-runs-of-your-flows), with commas | none, and no list |
 | `CICADA_CONTAINER_IMAGES` | [The images that may run](#who-can-run-what), with commas, or `none` | every image |
 | `CICADA_CONTAINER_PREFIX` | The start of the containers' names; give each server on one Docker its own | `cicada-` |
 | `CICADA_OPERATOR_TOKEN` | [The tokens](#set-the-tokens) for every route, with commas | none |
 | `CICADA_WORKER_TOKEN` | The tokens for what a worker needs | none |
 | `CICADA_READ_TOKEN` | The tokens for every route that reads | none |
 
-`dev` reads the first three. A blank variable counts as unset, and one that cannot be used stops the start with an error
+`dev` reads the first two. A blank variable counts as unset, and one that cannot be used stops the start with an error
 that names it.
 
 ## List the runs of your flows
 
-Name your flows in `CICADA_FLOWS`, by the type names that your workers register:
+The server lists the runs of every flow that a worker registered. There is nothing to set:
 
 ```console
-$ CICADA_FLOWS=flows.onboarding,flows.offboarding cicada-server dev
 $ cicada-server run flows.onboarding/user-42 --input '{"email":"a@example.com"}'
-$ cicada-server get rows cicada.flow-runs --filter status=failed
+$ cicada-server get runs --status failed
+$ curl 'http://localhost:8080/flows?type=flows.onboarding&status=failed'
 ```
 
-A flow that you do not name works the same, but `cicada.flow-runs` does not list its runs. [List the
-runs](actors.md#list-the-runs) describes the rows, and [flow runs over HTTP](http.md#flow-runs-over-http) the routes to
-start, read, signal, cancel and retry a run.
-
-**A flow that you take out of `CICADA_FLOWS` keeps its rows.** They stay in the list as they were when you took it
-out. To be rid of them, start the server once without `CICADA_FLOWS`, run
-`cicada-server delete projection cicada.flow-runs`, and start it with the flows you want: it builds the list again.
+[Flow runs over HTTP](http.md#list-and-count-runs) has the filters, the counts and the routes to start, read, signal,
+cancel and retry a run. [List the runs](actors.md#list-the-runs) says what a run in the list holds.
 
 ## Run containers
 

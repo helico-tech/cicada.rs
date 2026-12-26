@@ -2,6 +2,21 @@
   "name": "cicada.flow-runs",
   "row": {
     "$defs": {
+      "FlowRunPhase": {
+        "description": "Whether a run of a [`FlowRunRow`] has ended.",
+        "oneOf": [
+          {
+            "const": "active",
+            "description": "It runs or cleans up.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "It is done, cancelled or failed.",
+            "type": "string"
+          }
+        ]
+      },
       "FlowRunStatus": {
         "description": "The status of a flow run, as [`FlowRunView`] and a row of the projection `cicada.flow-runs` have it.",
         "oneOf": [
@@ -34,8 +49,16 @@
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "A row of [`FlowRuns`]: one run. On the wire, `{\"type\":\"review\",\"status\":\"failed\",\"failure\":\"the check failed\",\n\"startedAt\":\"2026-12-12T10:00:00Z\",\"endedAt\":\"2026-12-12T10:05:00Z\",\"waiting\":null,\"parent\":null,\"labels\":{}}`.",
+    "description": "A row of [`FlowRuns`]: one run. On the wire, `{\"type\":\"review\",\"status\":\"failed\",\"phase\":\"ended\",\n\"failure\":\"the check failed\",\"startedAt\":\"2026-12-12T10:00:00Z\",\"endedAt\":\"2026-12-12T10:05:00Z\",\"waiting\":null,\n\"parent\":null,\"labels\":{},\"armed\":null,\"retries\":0,\"tries\":0,\"notRetryable\":null}`.",
     "properties": {
+      "armed": {
+        "description": "The id of the message that runs the next turn, [`FlowState::armed`]; null when there is none.",
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "endedAt": {
         "description": "When the run ended, [`FlowState::ended_at`]: null while it runs or cleans up, and for a run that ended before\n0.37.0.",
         "format": "date-time",
@@ -60,6 +83,13 @@
         "description": "The run's labels.",
         "type": "object"
       },
+      "notRetryable": {
+        "description": "Why this failed run cannot be retried; null on every other run and on one that can.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "parent": {
         "description": "The actor whose turn created the run as a child; null for an independent run.",
         "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
@@ -67,6 +97,24 @@
           "string",
           "null"
         ]
+      },
+      "phase": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FlowRunPhase"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Whether the run has ended, from its status, as a field to filter on. `None` only in a row of version 1, which a\nread of the projection serves until version 2 is built."
+      },
+      "retries": {
+        "default": 0,
+        "description": "How often the run was retried after a failure, [`FlowState::retries`].",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
       },
       "startedAt": {
         "description": "Store time of the run's creation.",
@@ -76,6 +124,13 @@
       "status": {
         "$ref": "#/$defs/FlowRunStatus",
         "description": "The run's status."
+      },
+      "tries": {
+        "default": 0,
+        "description": "How often the step the run is at was tried in turns that committed, [`FlowState::tries`].",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
       },
       "type": {
         "description": "The flow's type name, [`Flow::TYPE`].",
@@ -97,5 +152,5 @@
     "title": "FlowRunRow",
     "type": "object"
   },
-  "version": 1
+  "version": 2
 }

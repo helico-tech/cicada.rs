@@ -72,6 +72,7 @@ fn main() -> std::process::ExitCode {
         .host(CounterActor)
         .host(FlowActor::new(Builds))
         .host(ContainerActor::generic(DockerRuntime::new(), settings))
+        .project(cicada::actors::FlowRuns)
         .routes(cicada::actors::flow_routes)
         .run()
 }

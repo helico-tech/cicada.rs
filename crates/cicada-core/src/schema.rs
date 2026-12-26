@@ -131,6 +131,23 @@ pub fn message_schemas<M: JsonSchema>() -> Result<BTreeMap<String, Value>, Messa
     Ok(schemas)
 }
 
+/// The schema of the property `name` of the object schema `root` as a standalone document: `$schema`, its body and the
+/// `$defs` of `root` that it uses. `None` when `root` has no such property. A schema that is `true` or `false` stays so.
+pub fn property_schema(root: &Value, name: &str) -> Option<Value> {
+    let property = root.get("properties")?.get(name)?;
+    let Value::Object(body) = property else { return Some(property.clone()) };
+    let mut document = Map::from_iter([("$schema".to_owned(), Value::String(DRAFT.into()))]);
+    document.extend(body.clone());
+    if let Some(Value::Object(defs)) = root.get("$defs") {
+        let used = referenced_defs(property, defs);
+        let used: Map<_, _> = used.into_iter().filter_map(|n| defs.get(&n).map(|d| (n, d.clone()))).collect();
+        if !used.is_empty() {
+            document.insert("$defs".into(), Value::Object(used));
+        }
+    }
+    Some(Value::Object(document))
+}
+
 /// The names of the `$defs` that `value` refers to, directly or through other defs.
 fn referenced_defs(value: &Value, defs: &Map<String, Value>) -> BTreeSet<String> {
     let mut found = BTreeSet::new();

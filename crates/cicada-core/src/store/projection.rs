@@ -341,7 +341,12 @@ pub(crate) fn filters_json(filters: &Map<String, Value>) -> Value {
 
 /// The cursor after `row` in a read: the JSON array `[ord, source, key]`.
 pub(crate) fn row_cursor(row: &StoredRow) -> PageCursor {
-    PageCursor(serde_json::json!([row.ord, row.source.as_str(), row.key]).to_string())
+    cursor_at(row.ord, &row.source, &row.key)
+}
+
+/// The cursor of the rows after the one at `ord` with this `source` and `key`.
+pub(crate) fn cursor_at(ord: i64, source: &ActorAddress, key: &str) -> PageCursor {
+    PageCursor(serde_json::json!([ord, source.as_str(), key]).to_string())
 }
 
 /// Decodes a [`row_cursor`] into `(ord, source, key)`.

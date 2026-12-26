@@ -1,7 +1,6 @@
 //! The variables of the stock server besides those of `cicada-app`. A blank one counts as unset.
 
 use anyhow::{anyhow, ensure};
-use cicada::TypeName;
 use cicada_app::Env;
 use cicada_containers::ContainerSettings;
 use sha2::{Digest, Sha256};
@@ -30,8 +29,6 @@ pub(crate) const AUTH_HELP: &str = "set CICADA_OPERATOR_TOKEN, CICADA_WORKER_TOK
 /// What the help of `dev`, `serve` and `worker` says after their flags.
 pub(crate) const NODE_HELP: &str = "\
 Variables of this server, which have no flag:
-  CICADA_FLOWS             The type names of flows, with commas, whose runs `get rows cicada.flow-runs` lists
-                           [default: none, and no list]
   CICADA_CONTAINER_IMAGES  The images that may run, with commas: alpine:3, any tag of one (rust:*), everything below a
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
@@ -43,13 +40,11 @@ Variables of this server, which have no flag:
 A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
 have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
-Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.";
+Docker is found as the docker command finds it. dev reads the first two and none of the other CICADA_ variables.";
 
 /// What a node of this server runs with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
-    /// The flows whose runs the projection lists.
-    pub flows: Vec<String>,
     /// The start of the containers' names, when it was given.
     pub prefix: Option<String>,
     /// The images that may run; `None`: every one.
@@ -57,18 +52,14 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    /// Reads the variables; an error names the one that cannot be used.
-    pub(crate) fn from_env(env: &Env) -> Result<Self, String> {
-        let flows = list(env, "CICADA_FLOWS");
-        for flow in &flows {
-            TypeName::parse(flow).map_err(|e| format!("CICADA_FLOWS: {e}"))?;
-        }
+    /// Reads the variables.
+    pub(crate) fn from_env(env: &Env) -> Self {
         let images = match list(env, "CICADA_CONTAINER_IMAGES") {
             images if images.is_empty() => None,
             images if images == ["none"] => Some(Vec::new()),
             images => Some(images),
         };
-        Ok(Self { flows, prefix: value(env, "CICADA_CONTAINER_PREFIX").map(str::to_owned), images })
+        Self { prefix: value(env, "CICADA_CONTAINER_PREFIX").map(str::to_owned), images }
     }
 
     /// The settings of the container job.
@@ -178,39 +169,35 @@ mod tests {
 
     #[test]
     fn a_blank_variable_is_an_unset_one() {
-        let blank = env(&[("CICADA_FLOWS", " , "), ("CICADA_CONTAINER_IMAGES", ""), ("CICADA_CONTAINER_PREFIX", " ")]);
-        assert_eq!(Settings::from_env(&blank), Ok(Settings::default()));
+        let blank = env(&[("CICADA_CONTAINER_IMAGES", " , "), ("CICADA_CONTAINER_PREFIX", " ")]);
+        assert_eq!(Settings::from_env(&blank), Settings::default());
         assert_eq!(Settings::default().containers().unwrap().prefix, "cicada-");
         assert!(!has_tokens(&env(&[("CICADA_OPERATOR_TOKEN", " ")])));
     }
 
     #[test]
     fn lists_take_commas_and_none_allows_no_image() {
-        let set = env(&[
-            ("CICADA_FLOWS", "flows.onboarding, flows.offboarding,"),
-            ("CICADA_CONTAINER_IMAGES", "alpine:3, ghcr.io/acme/*"),
-            ("CICADA_CONTAINER_PREFIX", "ci-"),
-        ]);
-        let settings = Settings::from_env(&set).unwrap();
-        assert_eq!(settings.flows, ["flows.onboarding", "flows.offboarding"]);
+        let set = env(&[("CICADA_CONTAINER_IMAGES", "alpine:3, ghcr.io/acme/*,"), ("CICADA_CONTAINER_PREFIX", "ci-")]);
+        let settings = Settings::from_env(&set);
         assert_eq!(settings.images.as_ref().unwrap(), &["alpine:3", "ghcr.io/acme/*"]);
         assert_eq!(settings.containers().unwrap().prefix, "ci-");
-        let none = Settings::from_env(&env(&[("CICADA_CONTAINER_IMAGES", "none")])).unwrap();
+        let none = Settings::from_env(&env(&[("CICADA_CONTAINER_IMAGES", "none")]));
         assert_eq!(none.images, Some(Vec::new()));
     }
 
     #[test]
     fn a_variable_that_cannot_be_used_is_named() {
-        let error = Settings::from_env(&env(&[("CICADA_FLOWS", "Not A Type")])).unwrap_err();
-        assert!(error.starts_with("CICADA_FLOWS: "), "{error}");
-        let settings = Settings::from_env(&env(&[("CICADA_CONTAINER_PREFIX", "-ci")])).unwrap();
+        let settings = Settings::from_env(&env(&[("CICADA_CONTAINER_PREFIX", "-ci")]));
         let error = settings.containers().unwrap_err();
         assert!(error.starts_with("CICADA_CONTAINER_PREFIX: "), "{error}");
         let args = ["cicada-server", "dev"].map(Into::into);
         let error = crate::app(&args, &env(&[("CICADA_CONTAINER_IMAGES", "al*ne")])).unwrap_err();
         assert!(error.starts_with("CICADA_CONTAINER_IMAGES: "), "{error}");
         let args = ["cicada-server", "get", "actors"].map(Into::into);
-        assert!(crate::app(&args, &env(&[("CICADA_FLOWS", "Not A Type")])).is_ok(), "an operator command reads none");
+        assert!(
+            crate::app(&args, &env(&[("CICADA_CONTAINER_IMAGES", "al*ne")])).is_ok(),
+            "an operator command reads none"
+        );
     }
 
     /// The hash as a line of `App::tokens` has it.

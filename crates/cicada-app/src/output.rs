@@ -202,10 +202,29 @@ impl Columns for ActorView {
     }
 }
 
+/// A run in a list, which has no output: its table has no column for one.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct ListedRun(pub FlowRunView);
+
+impl Columns for ListedRun {
+    fn headers(wide: bool) -> Vec<&'static str> {
+        let mut headers = FlowRunView::headers(wide);
+        headers.retain(|header| *header != OUTPUT);
+        headers
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        let cells = FlowRunView::headers(wide).into_iter().zip(self.0.cells(wide, now));
+        cells.filter(|(header, _)| *header != OUTPUT).map(|(_, cell)| cell).collect()
+    }
+}
+
+const OUTPUT: &str = "OUTPUT";
+
 impl Columns for FlowRunView {
     fn headers(wide: bool) -> Vec<&'static str> {
         let base = vec!["RUN", "STATUS", "WAITING", "RETRIES", "STARTED", "ENDED", "FAILURE"];
-        wide_cols(base, &["OUTPUT", "NOT-RETRYABLE"], wide)
+        wide_cols(base, &[OUTPUT, "NOT-RETRYABLE"], wide)
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         let mut cells = vec![

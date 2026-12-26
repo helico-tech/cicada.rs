@@ -3581,7 +3581,7 @@
             }
           },
           "200": {
-            "description": "Response of `GET /flows/{type}/{key}`: a run without its input and its journal, which `GET /actors/{type}/{key}`\nhas.",
+            "description": "A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,\nwhich `GET /actors/{type}/{key}` has.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3969,6 +3969,353 @@
           }
         ]
       }
+    },
+    "/flows": {
+      "get": {
+        "summary": "Runs of every flow, newest first by their start, without their output. The list is the projection cicada.flow-runs, so a run can be a moment behind; a page can be short, or empty, while next is not null. 404 no-such-projection when the serving node does not keep the list. 409 projection-version-changed for a cursor from before an upgrade that built the list anew: read again from the first page. 409 projection-version-removed when a newer node replaced the list that this one reads.",
+        "description": "Live. GET /projections/cicada.flow-runs/changes says when to read again, and GET /changes?prefix=<run> for one run.",
+        "operationId": "listFlowRuns",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "type",
+            "description": "Only runs of this flow type. Repeat it for more, at most 100: a run of any of them.",
+            "schema": {
+              "description": "Only runs of this flow type. Repeat it for more, at most 100: a run of any of them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "prefix",
+            "description": "A prefix of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a key prefix. Every\nflow by default.",
+            "schema": {
+              "description": "A prefix of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a key prefix. Every\nflow by default.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "description": "A label the run must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe run must have all of them. At most 16, each name once.",
+            "schema": {
+              "description": "A label the run must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe run must have all of them. At most 16, each name once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "parent",
+            "description": "Only runs that a turn of this actor created as children, by its address, such as a parent run.",
+            "schema": {
+              "description": "Only runs that a turn of this actor created as children, by its address, such as a parent run.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "description": "Only runs of this status. Repeat it for more: a run of any of them. All by default.",
+            "schema": {
+              "description": "Only runs of this status. Repeat it for more: a run of any of them. All by default.",
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/FlowRunStatus"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "startedSince",
+            "description": "Only runs that started at or after this instant, in whole milliseconds.",
+            "schema": {
+              "description": "Only runs that started at or after this instant, in whole milliseconds.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "startedUntil",
+            "description": "Only runs that started before this instant, in whole milliseconds.",
+            "schema": {
+              "description": "Only runs that started before this instant, in whole milliseconds.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "endedSince",
+            "description": "Only runs that ended at or after this instant: the recent failures, also of runs that started long ago.",
+            "schema": {
+              "description": "Only runs that ended at or after this instant: the recent failures, also of runs that started long ago.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "description": "`desc` (by default) for the runs that started last first, or `asc` for the oldest first.",
+            "schema": {
+              "description": "`desc` (by default) for the runs that started last first, or `asc` for the oldest first.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "The `next` of the previous page, read with the same filters and order.",
+            "schema": {
+              "description": "The `next` of the previous page, read with the same filters and order.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Items per page, 1 to 1000; 100 by default.",
+            "schema": {
+              "description": "Items per page, 1 to 1000; 100 by default.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "One page of `GET /flows`.\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade\nthat rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowRunViewPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/flows/stats": {
+      "get": {
+        "summary": "Counts of flow runs per flow and status, over every run that matches the filters. It reads each run it counts. 404 no-such-projection when the serving node does not keep the list.",
+        "operationId": "getFlowStats",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "type",
+            "description": "Only runs of this flow type. Repeat it for more, at most 100: a run of any of them.",
+            "schema": {
+              "description": "Only runs of this flow type. Repeat it for more, at most 100: a run of any of them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "prefix",
+            "description": "A prefix of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a key prefix. Every\nflow by default.",
+            "schema": {
+              "description": "A prefix of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a key prefix. Every\nflow by default.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "description": "A label the run must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe run must have all of them. At most 16, each name once.",
+            "schema": {
+              "description": "A label the run must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe run must have all of them. At most 16, each name once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "startedSince",
+            "description": "Only runs that started at or after this instant, in whole milliseconds.",
+            "schema": {
+              "description": "Only runs that started at or after this instant, in whole milliseconds.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "startedUntil",
+            "description": "Only runs that started before this instant, in whole milliseconds.",
+            "schema": {
+              "description": "Only runs that started before this instant, in whole milliseconds.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /flows/stats`. The counts stand on the same list as `GET /flows`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowStatsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/flows/types": {
+      "get": {
+        "summary": "The registered types that are flows, each with the JSON Schema of its input: what a form to start a run needs.",
+        "operationId": "listFlowTypes",
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /flows/types`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowTypeListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
+              "worker"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -4001,6 +4348,7 @@
               "urn:cicada:problem:projection-declared",
               "urn:cicada:problem:contract-conflict",
               "urn:cicada:problem:projection-version-changed",
+              "urn:cicada:problem:projection-version-removed",
               "urn:cicada:problem:invalid-address",
               "urn:cicada:problem:request-too-large",
               "urn:cicada:problem:internal-error",
@@ -7288,13 +7636,23 @@
         ]
       },
       "FlowRunView": {
-        "description": "Response of `GET /flows/{type}/{key}`: a run without its input and its journal, which `GET /actors/{type}/{key}`\nhas.",
+        "description": "A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,\nwhich `GET /actors/{type}/{key}` has.",
         "type": "object",
         "properties": {
           "run": {
             "description": "The run's canonical address.",
             "type": "string",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "type": {
+            "description": "The flow type. A view from a server before 0.42.0, which does not write it, reads as empty.",
+            "type": "string",
+            "default": ""
+          },
+          "key": {
+            "description": "The run's key, decoded. A view from a server before 0.42.0 reads as empty.",
+            "type": "string",
+            "default": ""
           },
           "status": {
             "description": "The run's status.",
@@ -7305,7 +7663,7 @@
             ]
           },
           "output": {
-            "description": "What the flow returned, `null` included; absent on a run that is not done."
+            "description": "What the flow returned, `null` included; absent on a run that is not done, and in a list."
           },
           "failure": {
             "description": "Why the run failed, or why the main code of a cancelling run failed, at most 1000 characters; null on every\nother run.",
@@ -7346,6 +7704,23 @@
               "string",
               "null"
             ]
+          },
+          "labels": {
+            "description": "The run's labels, name to value, fixed since its start; `{}` for none.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {}
+          },
+          "parent": {
+            "description": "The actor whose turn created the run as a child; null for an independent run.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "default": null
           }
         },
         "required": [
@@ -7472,6 +7847,162 @@
         "required": [
           "id",
           "retries"
+        ]
+      },
+      "FlowRunViewPage": {
+        "description": "One page of `GET /flows`.\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade\nthat rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "The runs, by their start; without `output`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowRunView"
+            }
+          },
+          "next": {
+            "description": "Opaque cursor of the next page, or null when this is the last one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "complete": {
+            "description": "False while the list is still being built for the first time, or again after an upgrade, so runs can be missing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "complete"
+        ]
+      },
+      "FlowStatsView": {
+        "description": "Response of `GET /flows/stats`. The counts stand on the same list as `GET /flows`.",
+        "type": "object",
+        "properties": {
+          "total": {
+            "description": "The counts of all matching runs.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FlowStatusCounts"
+              }
+            ]
+          },
+          "types": {
+            "description": "The counts per flow type, by name; a type without a matching run is left out.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowTypeStatsView"
+            }
+          },
+          "complete": {
+            "description": "False while the list is still being built for the first time, or again after an upgrade, so the counts are too\nlow.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "total",
+          "types",
+          "complete"
+        ]
+      },
+      "FlowStatusCounts": {
+        "description": "Flow runs by status.",
+        "type": "object",
+        "properties": {
+          "running": {
+            "description": "Runs that have not ended and are not cancelling.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "cancelling": {
+            "description": "Runs that are cleaning up after a cancel or a failure of their main code.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "done": {
+            "description": "Runs that ended well.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "cancelled": {
+            "description": "Runs that were cancelled.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "failed": {
+            "description": "Runs that ended with a failure.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "running",
+          "cancelling",
+          "done",
+          "cancelled",
+          "failed"
+        ]
+      },
+      "FlowTypeStatsView": {
+        "description": "The runs of one flow type.",
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "The flow type.",
+            "type": "string"
+          },
+          "counts": {
+            "description": "Its runs by status.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FlowStatusCounts"
+              }
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "counts"
+        ]
+      },
+      "FlowTypeListView": {
+        "description": "Response of `GET /flows/types`.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "Every registered type that is a flow, by name.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowTypeView"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "FlowTypeView": {
+        "description": "A registered type that is a flow.",
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "The flow's type name, e.g. `flows.onboarding`; `GET /types/{name}` has its whole contract.",
+            "type": "string"
+          },
+          "input": {
+            "description": "The JSON Schema (draft 2020-12) of the input of a run, a standalone document."
+          }
+        },
+        "required": [
+          "type",
+          "input"
         ]
       }
     },

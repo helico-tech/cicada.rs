@@ -63,6 +63,23 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
   cancelMessage: c => c.cancel("m1"),
   retryMessage: c => c.retry("m1"),
   deliverMessageNow: c => c.deliverNow("m1"),
+  listFlowRuns: c =>
+    page(
+      c.flows.list({
+        type: ["a", "b"],
+        prefix: "a/",
+        labels: { a: "b" },
+        startedSince: "2026-01-01T00:00:00Z",
+        startedUntil: "2027-01-01T00:00:00Z",
+        status: "failed",
+        parent: counter,
+        endedSince: "2026-01-01T00:00:00Z",
+        order: "asc",
+        limit: 1,
+      }),
+    ),
+  getFlowStats: c => c.flows.stats({ type: "a", prefix: "a/", labels: { a: "b" }, startedSince: "2026-01-01T00:00:00Z", startedUntil: "2027-01-01T00:00:00Z" }),
+  listFlowTypes: c => c.flows.types(),
   startFlowRun: c => c.flow({ type: "flow" }, "a").start(1),
   getFlowRun: c => c.flow({ type: "flow" }, "a").get(),
   signalFlowRun: c => c.flow({ type: "flow" }, "a").signal("go", true),

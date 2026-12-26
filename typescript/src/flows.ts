@@ -1,8 +1,12 @@
-// The client's side of a flow run: the routes `/flows/{type}/{key}` of a node that serves them (`App::routes`).
-import { addressOf, type FlowRef, type Signals } from "./address.ts";
+// The client's side of flow runs: the routes `/flows/{type}/{key}` of one run, and `/flows`, `/flows/stats` and
+// `/flows/types` of all, of a node that serves them (`App::routes`).
+import { type ActorRef, addressOf, type FlowRef, type Signals } from "./address.ts";
+import type { Listing, Page, PageOptions } from "./client.ts";
 import { isoDuration } from "./duration.ts";
 import { NotFoundError } from "./errors.ts";
-import { type Answer, type Call, decode, type Http, repeated } from "./http.ts";
+import type { Calls } from "./groups.ts";
+import { type Answer, type Call, decode, type Http, type Query, repeated, search } from "./http.ts";
+import { instant } from "./send.ts";
 import { LAST_READ_MS, waitFor } from "./wait.ts";
 import type * as wire from "./wire.ts";
 
@@ -11,6 +15,96 @@ const LONGEST_READ_MS = 30_000;
 
 /** A run of a flow as the node reports it: its status, how it ended and what it waits for. `Output` is its output. */
 export type FlowRunView<Output = unknown> = Omit<wire.FlowRunView, "output"> & { output?: Output };
+
+/** A run in a list: without its output, which {@link FlowRun.get} has. */
+export type ListedRun = Required<Omit<wire.FlowRunView, "output" | "notRetryable">> & Pick<wire.FlowRunView, "notRetryable">;
+
+/** One page of the list of runs. */
+export interface FlowRunsPage extends Page<ListedRun> {
+  /** False while the node still builds the list, after an upgrade or its first start, so that runs may be missing. */
+  complete: boolean;
+}
+
+/** Which runs to count. */
+export interface FlowStatsFilter {
+  /** Only runs of this flow, or of any of these. An empty list is no filter: it gives the runs of every flow. */
+  type?: string | readonly string[];
+  /** The start of the run's address: `flows.onboarding/` is one flow, `flows.onboarding/user-4` a start of the key. */
+  prefix?: string;
+  /** Only runs with all of these labels. */
+  labels?: Record<string, string>;
+  /** Only runs that started at or after this time, in whole milliseconds. */
+  startedSince?: Date | string;
+  /** Only runs that started before this time, in whole milliseconds. */
+  startedUntil?: Date | string;
+}
+
+/** Which runs to list. */
+export interface FlowRunFilter extends FlowStatsFilter, PageOptions {
+  /** Only runs of this status, or of any of these. An empty list is no filter: it gives the runs of every status. */
+  status?: wire.FlowRunStatus | readonly wire.FlowRunStatus[];
+  /** Only runs that a turn of this actor created as children, such as a parent run. */
+  parent?: ActorRef | string;
+  /** Only runs that ended at or after this time, also those that started long before it. */
+  endedSince?: Date | string;
+  /** `desc`, the runs that started last first, by default; `asc` for the oldest first. */
+  order?: "asc" | "desc";
+}
+
+/**
+ * The runs of every flow, as `cicada.flows`. One run is {@link Cicada.flow}. The node needs the routes of flow runs and
+ * the list, `App::project(cicada_actors::FlowRuns)`, which `cicada-server` has.
+ */
+export class Flows {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /**
+   * The runs, those that started last first. The list can be a moment behind. A `NotFoundError` when the node keeps no
+   * list; a `ConflictError` when a new version of it completed between two pages: read again from the first.
+   *
+   * ```ts
+   * for await (const run of cicada.flows.list({ type: "flows.onboarding", status: "failed" })) {
+   *   console.log(run.key, run.failure);
+   * }
+   * ```
+   */
+  list(filter: FlowRunFilter = {}): Listing<ListedRun, FlowRunsPage> {
+    const { status, parent, endedSince, order, limit } = filter;
+    return this.#calls.list("/flows", {
+      ...counted(filter),
+      status,
+      parent: parent && addressOf(parent),
+      endedSince: endedSince && instant(endedSince),
+      order,
+      limit,
+    });
+  }
+
+  /** Counts of runs per flow and status, over every run that the filter finds. */
+  async stats(filter: FlowStatsFilter = {}): Promise<wire.FlowStatsView> {
+    return decode(await this.#calls.http.request("GET", "/flows/stats", { query: search(counted(filter)) }));
+  }
+
+  /** The registered flows, each with the JSON Schema of its input: what a form to start a run needs. */
+  async types(): Promise<wire.FlowTypeView[]> {
+    return decode<wire.FlowTypeListView>(await this.#calls.http.request("GET", "/flows/types")).items;
+  }
+}
+
+function counted({ type, prefix, labels = {}, startedSince, startedUntil }: FlowStatsFilter): Query {
+  return {
+    type,
+    prefix,
+    label: Object.entries(labels).map(([name, value]) => `${name}=${value}`),
+    startedSince: startedSince && instant(startedSince),
+    startedUntil: startedUntil && instant(startedUntil),
+  };
+}
 
 /** What `start` says. */
 export interface Started {

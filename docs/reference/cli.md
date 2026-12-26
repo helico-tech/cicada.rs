@@ -73,7 +73,8 @@ Usage: cicada get [OPTIONS] <COMMAND>
 Commands:
   actors       Actor addresses under a prefix
   actor        One actor
-  run          One flow run: its status, and its output or failure. `get rows cicada.flow-runs` lists runs
+  run          One flow run: its status, and its output or failure. `get runs` lists runs
+  runs         The runs of every flow, newest first by their start
   children     The direct children of one actor, in address order: the actors its turns created as children
   tree         One actor and every actor under it, as a tree
   mailbox      The pending messages of one actor, in delivery order
@@ -212,7 +213,7 @@ Global options:
 ## `cicada get run`
 
 ```text
-One flow run: its status, and its output or failure. `get rows cicada.flow-runs` lists runs
+One flow run: its status, and its output or failure. `get runs` lists runs
 
 Usage: cicada get run [OPTIONS] <RUN>
 
@@ -223,6 +224,79 @@ Arguments:
 Options:
       --wait[=<DURATION>]
           Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get runs`
+
+```text
+The runs of every flow, newest first by their start.
+
+Each filter narrows the list, and a run must match all of them. While the server still builds the list, after an upgrade or its first start, a line on standard error says that runs may be missing.
+
+Usage: cicada get runs [OPTIONS]
+
+Options:
+      --type <TYPE>
+          Only runs of this flow type; repeat it for more: a run of any of them
+
+      --status <STATUS>
+          Only runs of this status: running, cancelling, done, cancelled or failed; repeat it for more
+
+      --prefix <PREFIX>
+          Address prefix
+          
+          [default: ""]
+
+      --label <NAME=VALUE>
+          Only runs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
+      --parent <PARENT>
+          Only runs that a turn of this actor created as children, `type/key`
+
+      --started-since <STARTED_SINCE>
+          Only runs that started from this instant on (ISO-8601)
+
+      --started-until <STARTED_UNTIL>
+          Only runs that started before this instant (ISO-8601)
+
+      --ended-since <ENDED_SINCE>
+          Only runs that ended from this instant on (ISO-8601), also those that started long before it
+
+      --asc
+          The oldest first, instead of the newest
+
+      --limit <LIMIT>
+          Items per page (1..1000)
+          
+          [default: 100]
+
+      --all
+          Follow the cursor to the last page
 
   -h, --help
           Print help (see a summary with '-h')

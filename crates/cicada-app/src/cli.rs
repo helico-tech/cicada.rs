@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use cicada::address::TypeName;
+use cicada::api::flows::FlowRunStatus;
 use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
 use cicada::time::{Timestamp, parse_duration, parse_instant};
@@ -181,7 +182,7 @@ pub enum Get {
         #[arg(value_parser = address)]
         actor: ActorAddress,
     },
-    /// One flow run: its status, and its output or failure. `get rows cicada.flow-runs` lists runs.
+    /// One flow run: its status, and its output or failure. `get runs` lists runs.
     Run {
         /// The run, `type/key`.
         #[arg(value_parser = address)]
@@ -189,6 +190,43 @@ pub enum Get {
         /// How long to wait for the end.
         #[command(flatten)]
         wait: RunWait,
+    },
+    /// The runs of every flow, newest first by their start.
+    ///
+    /// Each filter narrows the list, and a run must match all of them. While the server still builds the list, after an
+    /// upgrade or its first start, a line on standard error says that runs may be missing.
+    Runs {
+        /// Only runs of this flow type; repeat it for more: a run of any of them.
+        #[arg(long = "type", value_name = "TYPE", value_parser = type_name)]
+        types: Vec<TypeName>,
+        /// Only runs of this status: running, cancelling, done, cancelled or failed; repeat it for more.
+        #[arg(long = "status", value_name = "STATUS", value_parser = run_status)]
+        statuses: Vec<FlowRunStatus>,
+        /// Address prefix.
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// Only runs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match,
+        /// at most 16 and each name once.
+        #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+        labels: Vec<(String, String)>,
+        /// Only runs that a turn of this actor created as children, `type/key`.
+        #[arg(long, value_parser = address)]
+        parent: Option<ActorAddress>,
+        /// Only runs that started from this instant on (ISO-8601).
+        #[arg(long, value_parser = instant)]
+        started_since: Option<Timestamp>,
+        /// Only runs that started before this instant (ISO-8601).
+        #[arg(long, value_parser = instant)]
+        started_until: Option<Timestamp>,
+        /// Only runs that ended from this instant on (ISO-8601), also those that started long before it.
+        #[arg(long, value_parser = instant)]
+        ended_since: Option<Timestamp>,
+        /// The oldest first, instead of the newest.
+        #[arg(long)]
+        asc: bool,
+        /// Paging.
+        #[command(flatten)]
+        page: Page,
     },
     /// The direct children of one actor, in address order: the actors its turns created as children.
     Children {
@@ -641,13 +679,15 @@ fn labels(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>, String
 }
 
 impl Cli {
-    /// Checks what clap cannot see one value at a time: the `--label`s of `create actor` and `get actors` together, at
-    /// most 16 and each name once. Its error is a usage error, as one of clap is, with the usage of the subcommand in
-    /// `command`, the command line that parsed `self`, so that it names the binary as it was called.
+    /// Checks what clap cannot see one value at a time: the `--label`s of `create actor`, `get actors` and
+    /// `get runs` together, at most 16 and each name once. Its error is a usage error, as one of
+    /// clap is, with the usage of the subcommand in `command`, the command line that parsed `self`, so that it names the
+    /// binary as it was called.
     pub(crate) fn check(&self, command: &clap::Command) -> Result<(), clap::Error> {
         let (pairs, path) = match &self.command {
             Command::Create(Create::Actor { labels, .. }) => (labels, ["create", "actor"]),
             Command::Get(Get::Actors { labels, .. }) => (labels, ["get", "actors"]),
+            Command::Get(Get::Runs { labels, .. }) => (labels, ["get", "runs"]),
             _ => return Ok(()),
         };
         labels(pairs).map(drop).map_err(|e| {
@@ -677,6 +717,11 @@ fn watch_target(text: &str) -> Result<WatchTarget, String> {
 
 fn outcome_status(text: &str) -> Result<OutcomeStatus, String> {
     OutcomeStatus::from_wire_name(text).ok_or_else(|| "expected done, failed, cancelled or purged".to_owned())
+}
+
+fn run_status(text: &str) -> Result<FlowRunStatus, String> {
+    let expected = "expected running, cancelling, done, cancelled or failed";
+    FlowRunStatus::from_name(text).ok_or_else(|| expected.to_owned())
 }
 
 fn instant(text: &str) -> Result<Timestamp, String> {
@@ -767,11 +812,12 @@ mod tests {
         assert!(parse(&[at_most.as_str()]).is_ok(), "a value of {MAX_LABEL_VALUE_LENGTH} characters");
     }
 
-    /// Both commands refuse a label name given twice and more than 16 labels, with exit code 2.
+    /// Each command refuses a label name given twice and more than 16 labels, with exit code 2.
     #[test]
-    fn a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_both_commands() {
+    fn a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_each_command() {
         let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}=v")).collect();
-        for command in [&["cicada", "create", "actor", "a/b", "--state", "{}"][..], &["cicada", "get", "actors"]] {
+        let create = &["cicada", "create", "actor", "a/b", "--state", "{}"][..];
+        for command in [create, &["cicada", "get", "actors"], &["cicada", "get", "runs"]] {
             let with = |labels: &[&str]| {
                 let mut args = command.to_vec();
                 args.extend(labels.iter().flat_map(|l| ["--label", l]));

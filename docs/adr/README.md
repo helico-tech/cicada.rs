@@ -132,6 +132,7 @@ accepted ADR is not rewritten: a later one supersedes it. A change that makes a 
 | [0125](0125-one-openapi-document-per-node.md) | `ApiRoutes` is a router with its OpenAPI document; a node merges the documents as JSON into the one at `GET /openapi.json`, without unused schemas, and one schema name with two contents fails the start; each route states its token scope in its description, and the check reads it there. Amends 0087 and 0122. Amended by 0126. |
 | [0126](0126-a-read-scope-and-names-on-tokens.md) | The scope `read` reaches every described `GET`; a token has one or more of `read`, `worker` and `operator`, and may have a name; each write that needs `operator` logs one line with the name, method, path and status; the stock server takes several tokens per scope, with names. Amends 0087, 0122 and 0125. |
 | [0127](0127-what-a-node-is.md) | `GET /node` is the node that answers, without a read of the store: its versions, the operations of its document, its settings, and the scopes and the name of the caller's token; every heartbeat writes the settings to `nodes.settings` (migration 19), and `/nodes` shows them. Amends 0048. Adds to 0125 and 0126. |
+| [0128](0128-the-list-of-flow-runs.md) | `FlowRuns` finds every flow by its contract, without a list of names; `GET /flows`, `/flows/stats` and `/flows/types` list and count the runs from version 2 of `cicada.flow-runs`, and say `complete: false` until it is built. Builds on 0102, 0122 and 0124. |
 
 ## Design questions
 

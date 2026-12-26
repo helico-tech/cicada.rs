@@ -702,24 +702,35 @@ pub(crate) async fn projection_rows(State(api): Shared, Path(name): Path<String>
         if let Some(cursor) = params.cursor() {
             query = query.after(cursor);
         }
-        match query.page().await {
-            Ok(page) => Ok(json(StatusCode::OK, &ProjectionRowsView::from(page))),
-            Err(RowsError::Invalid(detail)) => Err(ApiProblem::bad_request(detail).into()),
-            Err(e @ RowsError::VersionChanged { .. }) => Err(ApiProblem::new(
-                StatusCode::CONFLICT,
-                problem_types::PROJECTION_VERSION_CHANGED,
-                "Projection version changed",
-                format!("Projection {name}: {e}"),
-            )
-            .into()),
-            Err(RowsError::Store(e)) => Err(OpError::Store(e).into()),
-            Err(e) => {
-                tracing::error!("Projection {name} could not be read: {e}");
-                Err(ApiProblem::internal().into())
-            }
-        }
+        let page = query.page().await.map_err(|e| rows_failed(&name, e))?;
+        Ok(json(StatusCode::OK, &ProjectionRowsView::from(page)))
     })
     .await
+}
+
+/// The answer to a read of the rows of projection `name` that failed.
+pub fn rows_failed(name: &str, error: RowsError) -> ApiError {
+    let conflict = |problem_type, title, detail| ApiProblem::new(StatusCode::CONFLICT, problem_type, title, detail);
+    match error {
+        RowsError::Invalid(detail) => ApiProblem::bad_request(detail).into(),
+        RowsError::VersionChanged { .. } => conflict(
+            problem_types::PROJECTION_VERSION_CHANGED,
+            "Projection version changed",
+            format!("Projection {name}: {error}"),
+        )
+        .into(),
+        RowsError::VersionRemoved { .. } => conflict(
+            problem_types::PROJECTION_VERSION_REMOVED,
+            "Projection version removed",
+            format!("Projection {name}: {error}, built by a newer node: ask that one, or upgrade this node"),
+        )
+        .into(),
+        RowsError::Store(e) => OpError::Store(e).into(),
+        e => {
+            tracing::error!("Projection {name} could not be read: {e}");
+            ApiProblem::internal().into()
+        }
+    }
 }
 
 pub(crate) async fn projection_schema(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {

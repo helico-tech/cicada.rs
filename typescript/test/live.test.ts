@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type ActorRef, Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
 import { addressOf } from "../src/address.ts";
@@ -576,6 +577,15 @@ test("a run of a flow is started, signalled, awaited, cancelled and retried over
   await assert.rejects(run.signal("approval", { by: "eve" }), ConflictError);
   await run.cancel();
   assert.equal((await run.result()).status, "done");
+
+  // The list has it a moment later, and the node knows the flow with its input by the contract alone.
+  const mine = { type: "ts.onboarding", prefix: run.address, startedSince: new Date(Date.now() - 600_000) };
+  while ((await cicada.flows.list({ ...mine, status: "done" }).page()).items.length === 0) await sleep(50, undefined, { signal: context.signal });
+  const [listed] = await Array.fromAsync(cicada.flows.list(mine));
+  assert.deepEqual(listed && [listed.run, listed.type, listed.key, listed.labels], [run.address, "ts.onboarding", run.ref.key, {}]);
+  assert.equal((await cicada.flows.stats(mine)).total.done, 1);
+  const form = (await cicada.flows.types()).find(({ type }) => type === "ts.onboarding")?.input as { properties: object } | undefined;
+  assert.deepEqual(form?.properties, { email: { type: "string" } });
 
   // An input that does not fit the registered contract, and a flow that nobody registered.
   await assert.rejects(handle("bad").start({ email: 1 } as never), InvalidError);

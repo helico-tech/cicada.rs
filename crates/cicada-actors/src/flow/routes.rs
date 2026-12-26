@@ -1,6 +1,7 @@
 //! Flow runs over HTTP (ADR 0122): [`flow_routes`], which a host merges next to the actor API, with their OpenAPI
 //! document. A run is an actor, so the routes create it, send it the messages of [`FlowMsg`] and read its state, for
-//! every registered type whose contract is a flow's; the node needs no Rust type of it.
+//! every registered type whose contract is a flow's; the node needs no Rust type of it. The routes that list and count
+//! the runs are in `list.rs`.
 
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use cicada::api::flows::{
 };
 use cicada::api::{SendResponse, problem_types};
 use cicada::message;
+use cicada::projection::Projection;
 use cicada::runtime::wait::Wait;
 use cicada::runtime::{ActorApiError, ActorSnapshot, ActorSystem, NodeState};
 use cicada::store::StoreError;
@@ -30,7 +32,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{FlowMsg, FlowState, FlowStatus};
+use super::{FlowMsg, FlowState, FlowStatus, is_flow, list};
+use crate::flow_runs::FlowRuns;
 
 /// The path before `{type}/{key}`.
 const ROOT: &str = "/flows/";
@@ -49,10 +52,17 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 /// | `POST /flows/{type}/{key}/signals` body `{name, value, id?}` | 202, 200 a repeated id | 409 the run has ended, 422 a name or a value that no run takes |
 /// | `POST /flows/{type}/{key}/cancel` | 202, also for a run that has ended | |
 /// | `POST /flows/{type}/{key}/retry` | 202 | 409 the run has not failed, or cannot be retried |
+/// | `GET /flows?type=&prefix=&label=&parent=&status=&startedSince=&startedUntil=&endedSince=&order=&cursor=&limit=` | 200 the runs of every flow, newest first | 404 the node declares no [`FlowRuns`], 409 a cursor from before an upgrade |
+/// | `GET /flows/stats?type=&prefix=&label=&startedSince=&startedUntil=` | 200 the runs of every flow, counted by type and status | 404 the node declares no [`FlowRuns`] |
+/// | `GET /flows/types` | 200 every registered flow, with the JSON Schema of its input | |
 ///
-/// Each is a `404` for a type that is not registered or is no flow, and all but the start for a run that does not
-/// exist. The errors are the problem documents of `cicada-axum`; the bodies are in [`cicada::api::flows`]. Under
-/// `serve` with tokens a `worker` token is enough for all, and a `read` token for the read.
+/// Those of one run are a `404` for a type that is not registered or is no flow, and all but the start for a run that
+/// does not exist. The errors are the problem documents of `cicada-axum`; the bodies are in [`cicada::api::flows`].
+/// Under `serve` with tokens a `read` token is enough for the reads, and a `worker` token for all but the list and the
+/// counts.
+///
+/// The list and the counts read the projection [`FlowRuns`], which the host declares with `project(FlowRuns)`; without
+/// it this function logs a warning. `complete` in their answers is false while the node still builds the list.
 ///
 /// An `App` of `cicada-app` takes them with `App::routes(cicada_actors::flow_routes)`, behind its token check, and
 /// describes them in its `GET /openapi.json`. A host with a server of its own merges them, and its own authentication
@@ -64,8 +74,14 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 /// # }
 /// ```
 pub fn flow_routes(system: ActorSystem) -> ApiRoutes {
+    if system.projection(FlowRuns::NAME).is_none() {
+        tracing::warn!(
+            "The flow routes are served without the list of flow runs, so GET /flows and GET /flows/stats answer 404: \
+             declare it with `.project(cicada_actors::FlowRuns)`"
+        );
+    }
     let mut document = support::empty_document();
-    let router = routes().finish_api(&mut document).with_state(system);
+    let router = routes().merge(list::routes()).finish_api(&mut document).with_state(system);
     let types: Vec<&str> = problem_types::ALL.iter().copied().chain([FLOW_RUN_CONFLICT]).collect();
     ApiRoutes::new(router, support::secure(document, &types))
 }
@@ -89,8 +105,8 @@ struct FlowRunQuery {
     retries: Option<u32>,
 }
 
-/// All five take a `worker` token (ADR 0122): one can create and send to any actor and leases turns with their state, so
-/// they give it nothing new. The read takes a `read` token too, as every route that reads (ADR 0126).
+/// Those of one run take a `worker` token (ADR 0122): one can create and send to any actor and leases turns
+/// with their state, so they give it nothing new. The read takes a `read` token too, as every route that reads (ADR 0126).
 fn routes() -> ApiRouter<ActorSystem> {
     ApiRouter::new()
         .api_route(
@@ -261,21 +277,15 @@ async fn retry(State(system): State<ActorSystem>, req: Request) -> Response {
 
 // ---- what they share ----
 
-/// The run that `uri` addresses, whose type is registered and is a flow's: its contract takes a `Continue` and its
-/// state has an input and a journal. A `404` otherwise.
+/// The run that `uri` addresses, whose type is registered and is a flow's. A `404` otherwise.
 async fn flow_run(system: &ActorSystem, uri: &Uri) -> Result<ActorAddress, ApiError> {
     let address = support::address(uri, ROOT)?;
     let name = address.type_name();
     let registered = system.types().await?.into_iter().find(|t| t.name() == name);
     let why = match registered {
         None => format!("No registered type {name}"),
-        Some(found) => {
-            let fields = &found.contract.state_schema()["properties"];
-            if found.contract.accepts("Continue") && fields["input"] != Value::Null && fields["journal"].is_object() {
-                return Ok(address);
-            }
-            format!("The type {name} is no flow")
-        }
+        Some(found) if is_flow(&found.contract) => return Ok(address),
+        Some(_) => format!("The type {name} is no flow"),
     };
     Err(ApiProblem::new(StatusCode::NOT_FOUND, problem_types::NO_SUCH_TYPE, "No such flow", why).into())
 }
@@ -339,8 +349,9 @@ fn view(run: ActorSnapshot) -> Result<FlowRunView, ApiError> {
     let state = state(&run)?;
     let mut view = FlowRunView::new(run.address, state.status.into(), run.created_at);
     view.waiting = state.open_wait().map(|wait| wait.id().to_owned());
-    view.not_retryable =
-        Some(FlowStatus::Failed).filter(|failed| state.status == *failed).and_then(|_| state.retry_refusal(&view.run));
+    view.not_retryable = state.not_retryable(&view.run);
+    view.labels = run.labels;
+    view.parent = run.parent;
     view.output = state.output;
     view.failure = state.failure;
     view.ended_at = state.ended_at;

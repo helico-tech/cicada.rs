@@ -10,7 +10,7 @@ export interface DevNodeOptions {
    * slash, such as `target/debug/cicada-server`, is read from the working folder of the test.
    */
   bin?: string;
-  /** More variables for the node, such as `CICADA_FLOWS`; the `CICADA_` variables of the test's own process do not pass. */
+  /** More variables for the node, such as `CICADA_CONTAINER_IMAGES`; the `CICADA_` variables of the test's own process do not pass. */
   env?: Record<string, string>;
   /** How long the start may take; 30 seconds by default. */
   timeoutMs?: number;

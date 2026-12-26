@@ -1,25 +1,132 @@
-//! The flow routes, `/flows/{type}/{key}` (ADR 0122): runs by address and JSON, for a caller without the flow's type.
+//! The flow routes, `/flows/{type}/{key}` (ADR 0122) and the list `/flows` (ADR 0128): runs by address and JSON, for a
+//! caller without the flow's type.
 
 use std::time::Duration;
 
 use cicada::ActorAddress;
 use cicada::api::flows::{
-    FlowRunView, RetryFlowRunResponse, SignalFlowRunRequest, StartFlowRunRequest, StartFlowRunResponse,
+    FlowRunPage, FlowRunStatus, FlowRunView, RetryFlowRunResponse, SignalFlowRunRequest, StartFlowRunRequest,
+    StartFlowRunResponse,
 };
 use cicada::api::problem_types;
 use cicada::store::MessageId;
-use cicada::time::format_duration;
+use cicada::time::{Timestamp, format_duration, format_instant};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
 use super::{ActorClient, Answer, ClientResult, encode, receipt};
 use crate::SendReceipt;
 
+/// The filters, order and page of [`ActorClient::list_runs`]: the runs of every flow, newest first, until set
+/// otherwise.
+///
+/// ```no_run
+/// # async fn example(actors: cicada_client::ActorClient) -> cicada_client::ClientResult<()> {
+/// use cicada::api::flows::FlowRunStatus;
+/// use cicada_client::FlowRunsQuery;
+///
+/// let query = FlowRunsQuery::new().flow_type("flows.onboarding").status(FlowRunStatus::Failed);
+/// for run in actors.list_runs(&query).await?.items {
+///     println!("{}: {}", run.run, run.failure.unwrap_or_default());
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlowRunsQuery {
+    query: Vec<(&'static str, String)>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+}
+
+impl FlowRunsQuery {
+    /// The newest runs of every flow, in the server's default page size.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.query.push((name, value.into()));
+        self
+    }
+
+    /// Only runs of the flow `name`. Repeat it for more: a run of any of them.
+    pub fn flow_type(self, name: impl Into<String>) -> Self {
+        self.with("type", name)
+    }
+
+    /// Only runs of `status`. Repeat it for more: a run of any of them.
+    pub fn status(self, status: FlowRunStatus) -> Self {
+        self.with("status", status.name())
+    }
+
+    /// Only runs whose address starts with `prefix`. Set it once.
+    pub fn prefix(self, prefix: impl Into<String>) -> Self {
+        self.with("prefix", prefix)
+    }
+
+    /// Only runs with the label `name` of `value`. Repeat it for more, all of which a run must have.
+    pub fn label(self, name: &str, value: &str) -> Self {
+        self.with("label", format!("{name}={value}"))
+    }
+
+    /// Only runs that a turn of `parent` created as children. Set it once.
+    pub fn parent(self, parent: &ActorAddress) -> Self {
+        self.with("parent", parent.as_str())
+    }
+
+    /// Only runs that started at or after `since`, in whole milliseconds. Set it once.
+    pub fn started_since(self, since: Timestamp) -> Self {
+        self.with("startedSince", format_instant(since))
+    }
+
+    /// Only runs that started before `until`, in whole milliseconds. Set it once.
+    pub fn started_until(self, until: Timestamp) -> Self {
+        self.with("startedUntil", format_instant(until))
+    }
+
+    /// Only runs that ended at or after `since`. A page can then be short, or empty, while there is a next one. Set it
+    /// once.
+    pub fn ended_since(self, since: Timestamp) -> Self {
+        self.with("endedSince", format_instant(since))
+    }
+
+    /// The oldest runs first.
+    pub fn oldest_first(self) -> Self {
+        self.with("order", "asc")
+    }
+
+    /// The runs after `cursor`, the `next` of the page before, read with the same filters and order.
+    pub fn after(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+
+    /// At most `limit` runs, 1 to 1,000; the server's default, 100, when not set.
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    fn query(&self) -> Vec<(&'static str, String)> {
+        let cursor = self.cursor.clone().map(|cursor| ("cursor", cursor));
+        let limit = self.limit.map(|limit| ("limit", limit.to_string()));
+        self.query.iter().cloned().chain(cursor).chain(limit).collect()
+    }
+}
+
 /// Flow runs of any type that the server knows, by address and JSON. The server must have the flow routes
 /// (`cicada_actors::flow_routes`), or each call is a [`ClientError::Api`](crate::ClientError::Api) with a `404` whose
 /// problem type is `about:blank`. Code that has the flow's Rust type uses `FlowRun::start` and its `FlowHandle`
 /// instead. A type that is not registered, or is no flow, is an error with the server's `404 no-such-type`.
 impl ActorClient {
+    /// One page of the runs of every flow (`GET /flows`), without their output. [`FlowRunPage::complete`] is false while
+    /// the server still builds the list. A server that declares no `cicada_actors::FlowRuns` is an error with `404
+    /// no-such-projection`; a cursor from before an upgrade that rebuilt the list is one with `409
+    /// projection-version-changed`: read again from the first page.
+    pub async fn list_runs(&self, query: &FlowRunsQuery) -> ClientResult<FlowRunPage> {
+        self.call(Method::GET, self.url("/flows", &query.query())?, None).await?.ok()
+    }
+
     /// Starts the run at `run` with `input` (`PUT /flows/{path}`). A run that exists is reported with `created ==
     /// false`: it goes on as it is, and this input is not used. An input that does not fit the flow's registered
     /// contract is an error with `422 invalid-state`, and nothing is created.

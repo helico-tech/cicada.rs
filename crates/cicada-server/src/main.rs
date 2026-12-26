@@ -1,7 +1,7 @@
 //! `cicada-server`, the stock server (ADR 0108): a node for teams that write no Rust. It hosts the ready-made actors
-//! that need no type of a host's and the container job `cicada.container`, and serves the actor API with the routes of
-//! flow runs. Everything else runs in workers over HTTP, which register their own types. `docs/guide/server.md` is its
-//! guide, `docs/reference/server.md` its generated help.
+//! that need no type of a host's and the container job `cicada.container`, keeps the list of flow runs, and serves the
+//! actor API with the routes of flow runs. Everything else runs in workers over HTTP, which register their own
+//! types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its generated help.
 
 #[cfg(test)]
 mod reference;
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
 /// The server for the arguments `args` of the process and its variables `env`, which only a node command reads. An
 /// error names a variable that cannot be used.
 fn app(args: &[OsString], env: &Env) -> Result<App, String> {
-    let settings = if node_command(args) { Settings::from_env(env)? } else { Settings::default() };
+    let settings = if node_command(args) { Settings::from_env(env) } else { Settings::default() };
     let every_image = settings.images.is_none();
     let mut containers = ContainerActor::generic(DockerRuntime::new(), settings.containers()?);
     if let Some(images) = settings.images {
@@ -59,6 +59,7 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
         .host(HeartbeatWatchActor)
         .host(EventActor)
         .host(containers)
+        .project(FlowRuns)
         .routes(flow_routes)
         .on_start(move |api| async move {
             let hosted = api.hosted_types().iter().any(|t| t.as_str() == Container::<GenericJob>::TYPE);
@@ -69,10 +70,6 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
             }
             Ok(())
         });
-    let mut flows = settings.flows.into_iter();
-    if let Some(first) = flows.next() {
-        app = app.project(flows.fold(FlowRuns::named(first), FlowRuns::flow_named));
-    }
     // Only when a token is set: without one the operator may run `serve --no-auth`, which `App` refuses with tokens.
     if settings::has_tokens(env) {
         let env = env.clone();

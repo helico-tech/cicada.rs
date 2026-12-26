@@ -13,7 +13,7 @@ use tower::ServiceExt;
 
 /// What a `worker` token reaches: the routes of a worker and of a program that starts work. Every other write needs
 /// `operator`, and every `GET` takes a `read` token; a route that is added later is checked by these two rules.
-const WORKER: [(&str, &str); 17] = [
+const WORKER: [(&str, &str); 18] = [
     ("GET", "/openapi.json"),
     ("GET", "/node"),
     ("GET", "/types"),
@@ -26,6 +26,7 @@ const WORKER: [(&str, &str); 17] = [
     ("PUT", "/actors/{type}/{key}"),
     ("POST", "/actors/{type}/{key}/messages"),
     ("PUT", "/watches"),
+    ("GET", "/flows/types"),
     ("GET", "/flows/{type}/{key}"),
     ("PUT", "/flows/{type}/{key}"),
     ("POST", "/flows/{type}/{key}/signals"),

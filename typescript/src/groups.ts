@@ -11,7 +11,7 @@ export interface Calls {
   find(method: string, path: string, absent: string, call?: Call): Promise<Answer | null>;
   /** The JSON of a GET, or null for the API's own 404 of the kind `absent`. */
   read<T>(path: string, absent: string): Promise<T | null>;
-  list<T>(path: string, query: Query): Listing<T>;
+  list<T, P extends Page<T> = Page<T>>(path: string, query: Query): Listing<T, P>;
 }
 
 /** Which running turns to list. */

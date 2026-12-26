@@ -7,7 +7,7 @@ import {
   WaitTimeoutError,
 } from "./errors.ts";
 import { type Change, followChanges } from "./events.ts";
-import { FlowRun } from "./flows.ts";
+import { FlowRun, Flows } from "./flows.ts";
 import { type Calls, Nodes, Projections, Turns, Watches, Workers } from "./groups.ts";
 import { type Answer, type Call, decode, Http, type Query, repeated, search } from "./http.ts";
 import { type CreateOptions, instant, type PayloadAnd, type SendOptions, sendRequest } from "./send.ts";
@@ -175,6 +175,8 @@ export class Cicada {
   readonly workers: Workers;
   /** The turns that run now. */
   readonly turns: Turns;
+  /** The runs of every flow; {@link flow} is one run. */
+  readonly flows: Flows;
   /** The projections that the node declares. */
   readonly projections: Projections;
   /** The watches that tell an actor of failures and endings. */
@@ -194,6 +196,7 @@ export class Cicada {
     this.nodes = new Nodes(calls);
     this.workers = new Workers(calls);
     this.turns = new Turns(calls);
+    this.flows = new Flows(calls);
     this.projections = new Projections(calls);
     this.watches = new Watches(calls);
   }

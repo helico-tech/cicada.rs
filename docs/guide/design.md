@@ -252,7 +252,7 @@ letters](actors.md#dead-letters) keep failed work for inspection and redrive.
 A flow run that fails for good ends with its `failure` in its state; it tells no watcher and leaves no dead letter, so
 dead letters are the wrong place to look for it, unless a caller with a reply route records its `FlowFailed`. The node
 logs a warning for it. List such runs with the ready-made projection [`FlowRuns`](actors.md#list-the-runs)
-(`cicada.flow-runs`), filtered by `status` `failed`, and [retry](actors.md#retry-a-failed-run) one after a fix. A run's
+(`cicada get runs --status failed`), and [retry](actors.md#retry-a-failed-run) one after a fix. A run's
 row goes when the run is deleted, a run that removes itself through `Flow::keep` included, so give a flow whose failed
 runs must stay listed no keep, or a longer one. A host that needs more of a run, such as its input or output, writes its
 own projection.

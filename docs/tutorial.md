@@ -179,7 +179,7 @@ not saved. Replace `src/main.rs` with this program, which keeps the actor and ad
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use cicada::actors::{Flow, FlowActor, Step};
+use cicada::actors::{Flow, FlowActor, FlowRuns, Step};
 use cicada::app::App;
 use cicada::prelude::*;
 
@@ -265,6 +265,7 @@ fn main() -> std::process::ExitCode {
     App::new()
         .host(GreeterActor)
         .host(FlowActor::new(Welcome::default()))
+        .project(FlowRuns)
         .routes(cicada::actors::flow_routes)
         .run()
 }
@@ -277,7 +278,8 @@ fn main() -> std::process::ExitCode {
   tries the step up to three times, a second apart. This one fails on purpose the first time it is called.
 - `step.send` sends a message to an actor in the same transaction that saves the step. `step.sleep` saves the time to
   wake up. Nothing is held open while it sleeps.
-- `FlowActor::new(Welcome::default())` hosts the flow, and `flow_routes` adds the HTTP routes that `run` uses.
+- `FlowActor::new(Welcome::default())` hosts the flow. `flow_routes` adds the HTTP routes that `run` uses, and `FlowRuns`
+  keeps the list of runs that `get runs` shows.
 
 Stop the node, start it again and run the flow. `run` starts it, and `--wait` waits for its output:
 
@@ -403,6 +405,7 @@ Add a step that runs a container, and host the container actor that runs it. Doc
          .host(GreeterActor)
          .host(FlowActor::new(Welcome::default()))
 +        .host(ContainerActor::generic(DockerRuntime::new(), settings))
+         .project(FlowRuns)
          .routes(cicada::actors::flow_routes)
 ```
 

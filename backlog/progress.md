@@ -732,3 +732,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M05. `GET /node` says what the node is, which operations it serves and what the token of the caller
   may do, without a read of the store; `GET /nodes` shows the settings of every node. In TypeScript `cicada.node()`.
   One review round and a check of its last fix.
+- 2026-12-26, M07. `GET /flows` lists the runs of every flow, also those of workers over HTTP, by type, status,
+  label, parent and end, with counts and types beside it; `cicada get runs` and `cicada.flows.list` show them.
+  `FlowRuns` takes no names any more and `CICADA_FLOWS` is gone. Two review rounds.

@@ -1,5 +1,5 @@
-//! Flow runs on a served node (ADR 0122): the commands `run`, `get run`, `signal run`, `cancel run` and `retry run`
-//! against the routes of `App::routes(cicada::actors::flow_routes)`, and what protects those routes and a host's own.
+//! Flow runs on a served node (ADR 0122): the commands `run`, `get run`, `get runs`, `signal run`, `cancel run`
+//! and `retry run` against the routes of `App::routes(cicada::actors::flow_routes)`, and what protects those routes and a host's own.
 //! In real time, on a SQLite file and a port of the loopback address.
 
 mod common;
@@ -11,13 +11,13 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowActor, Step, flow_routes};
+use cicada_actors::{Flow, FlowActor, FlowRuns, Step, flow_routes};
 use cicada_app::App;
 use cicada_axum::ApiRoutes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::common::{CounterActor, Running, TempDb, no_config, run};
+use crate::common::{CounterActor, Running, TempDb, eventually, no_config, run};
 
 const OPEN: [&str; 5] = ["myapp", "serve", "--listen", "127.0.0.1:0", "--no-auth"];
 
@@ -55,7 +55,7 @@ impl Flow for Onboarding {
 }
 
 fn app() -> App {
-    App::new().host(FlowActor::new(Onboarding)).host(CounterActor).routes(flow_routes)
+    App::new().host(FlowActor::new(Onboarding)).host(CounterActor).project(FlowRuns).routes(flow_routes)
 }
 
 /// Runs `myapp --server <base> <args>` as an operator does; its output, or its error.
@@ -133,6 +133,68 @@ async fn a_run_is_read_signalled_and_cancelled_from_the_command_line() {
         assert_eq!(myapp(&base, args).await.unwrap_err(), "run flows.onboarding/u9 not found", "{args:?}");
     }
     node.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_runs_are_listed_from_the_command_line() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    // One after the other: the list is ordered by the milliseconds of the start.
+    for (key, input) in [("a", QUICK), ("b", SLOW), ("c", QUICK)] {
+        myapp(&base, &["run", &format!("flows.onboarding/{key}"), "--input", input]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // The first cell of each line, without the header.
+    let runs = |args: &'static [&'static str]| {
+        let base = base.clone();
+        async move {
+            let table = myapp(&base, &[&["get", "runs"], args].concat()).await.unwrap();
+            assert!(table.starts_with("RUN "), "{table}");
+            let cells = |line: &str| line.split_whitespace().next().unwrap().replace("flows.onboarding/", "");
+            table.lines().skip(1).map(cells).collect::<Vec<_>>()
+        }
+    };
+    eventually("two runs are done", || async { runs(&["--status", "done"]).await == ["c", "a"] }).await;
+    assert_eq!(runs(&[]).await, ["c", "b", "a"]);
+    assert_eq!(runs(&["--asc", "--limit", "2"]).await, ["a", "b"]);
+    assert_eq!(runs(&["--limit", "1", "--all"]).await, ["c", "b", "a"]);
+    assert_eq!(runs(&["--status", "running", "--status", "failed", "--type", "flows.onboarding"]).await, ["b"]);
+    assert_eq!(runs(&["--prefix", "flows.onboarding/c"]).await, ["c"]);
+    assert_eq!(runs(&["--ended-since", "2020-01-01T00:00:00Z", "--limit", "1", "--all"]).await, ["c", "a"]);
+    assert_eq!(
+        runs(&["--started-since", "2020-01-01T00:00:00Z", "--started-until", "2020-01-02T00:00:00Z"]).await.len(),
+        0
+    );
+    assert!(runs(&["--parent", "flows.onboarding/a"]).await.is_empty());
+    assert!(runs(&["--label", "team=core"]).await.is_empty());
+
+    // The list has no outputs, so its table says nothing about them.
+    let headers = async |args: &[&str]| {
+        let table = myapp(&base, &[args, &["-o", "wide"]].concat()).await.unwrap();
+        table.lines().next().unwrap().split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let one = ["RUN", "STATUS", "WAITING", "RETRIES", "STARTED", "ENDED", "FAILURE", "OUTPUT", "NOT-RETRYABLE"];
+    assert_eq!(headers(&["get", "run", "flows.onboarding/a"]).await, one);
+    assert_eq!(headers(&["get", "runs"]).await, [&one[..7], &one[8..]].concat());
+
+    let json = myapp(&base, &["get", "runs", "--status", "running", "-o", "json"]).await.unwrap();
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!((&json[0]["key"], &json[0]["waiting"]), (&json!("b"), &json!("approval")), "{json}");
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_that_keeps_no_list_of_runs_says_what_adds_it() {
+    for (app, expected) in [
+        (App::new().host(CounterActor), "App::project(cicada::actors::FlowRuns)"),
+        (App::new().host(CounterActor).routes(flow_routes), ".project(cicada_actors::FlowRuns)"),
+    ] {
+        let db = TempDb::new();
+        let (node, base) = Running::serve(app, &db.env(), &OPEN).await;
+        let error = myapp(&base, &["get", "runs"]).await.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        node.stop().await.unwrap();
+    }
 }
 
 #[tokio::test]

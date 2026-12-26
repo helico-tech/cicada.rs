@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
+use cicada::contract::Contract;
 use cicada::message::EncodedMessage;
 use cicada::prelude::*;
 use cicada::runtime::{ActorApiError, ActorCalls};
@@ -43,6 +44,8 @@ use crate::supervisor::retry_policy;
 use crate::{EncodeError, ReplyRoute, StoredMessage};
 
 mod handle;
+#[cfg(feature = "http")]
+mod list;
 mod pools;
 #[cfg(feature = "http")]
 mod routes;
@@ -93,6 +96,12 @@ const MAX_SIGNALS_BYTES: usize = 1024 * 1024;
 /// and the message of [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state
 /// saved since 0.17.
 pub const FLOW_VERSION: u32 = 3;
+
+/// Whether `contract` is a flow's: it takes a `Continue`, and its state has an input and a journal.
+pub(crate) fn is_flow(contract: &Contract) -> bool {
+    let fields = &contract.state_schema()["properties"];
+    contract.accepts("Continue") && !fields["input"].is_null() && fields["journal"].is_object()
+}
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///
@@ -1381,6 +1390,11 @@ impl<I, O> FlowState<I, O> {
     /// ```
     pub fn outcome(&self, run: &ActorAddress) -> Option<FlowOutcome<&O>> {
         outcome(self.status, run, self.output.as_ref(), self.failure.as_deref())
+    }
+
+    /// Why the run at `run`, when it failed, cannot be retried; `None` on every other run and on one that can.
+    pub(crate) fn not_retryable(&self, run: &ActorAddress) -> Option<String> {
+        if self.status == FlowStatus::Failed { self.retry_refusal(run) } else { None }
     }
 
     /// Why the run at `run` cannot be retried; `None` when it can: its main code failed, nothing but failed steps and

@@ -149,8 +149,8 @@ async fn a_run_is_started_read_and_done() {
     let (status, body) = call(&routes, "GET", "/flows/test.work/w1", None).await;
     assert_eq!(status, StatusCode::OK);
     let expected = json!({
-        "run": "test.work/w1", "status": "done", "output": 3, "failure": null, "waiting": null, "startedAt": started,
-        "endedAt": body["endedAt"], "retries": 0
+        "run": "test.work/w1", "type": "test.work", "key": "w1", "status": "done", "output": 3, "failure": null,
+        "waiting": null, "startedAt": started, "endedAt": body["endedAt"], "retries": 0, "labels": {}, "parent": null
     });
     assert_eq!(body, expected, "neither the input nor the journal");
     assert!(body["endedAt"].is_string());
@@ -414,30 +414,35 @@ async fn document() -> Value {
     flow_routes(test.system().clone()).document().clone()
 }
 
-/// The document holds the five routes and no other, each with the scope `worker`, and the read with `read` too.
+/// The document holds the eight routes and no other. Those of one run and the types take a `worker` token, every read a
+/// `read` token.
 #[tokio::test(start_paused = true)]
-async fn the_document_names_the_five_routes_with_the_scope_worker() {
+async fn the_document_names_the_eight_routes_with_their_scopes() {
     let document = document().await;
-    let mut described: Vec<(String, String)> = Vec::new();
+    let mut described: Vec<(String, String, Value)> = Vec::new();
     for (path, item) in document["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
-            let worker = json!({"bearer": ["worker"]});
-            let expected = if method == "get" { json!([{"bearer": ["read"]}, worker]) } else { json!([worker]) };
-            assert_eq!(operation["security"], expected, "{method} {path}");
-            described.push((method.to_uppercase(), path.clone()));
+            described.push((path.clone(), method.to_uppercase(), operation["security"].clone()));
         }
     }
-    let mut listed: Vec<(String, String)> = [
-        ("PUT", "/flows/{type}/{key}"),
-        ("GET", "/flows/{type}/{key}"),
-        ("POST", "/flows/{type}/{key}/signals"),
-        ("POST", "/flows/{type}/{key}/cancel"),
-        ("POST", "/flows/{type}/{key}/retry"),
+    let mut listed: Vec<(String, String, Value)> = [
+        ("/flows", "GET", &["read"][..]),
+        ("/flows/stats", "GET", &["read"]),
+        ("/flows/types", "GET", &["read", "worker"]),
+        ("/flows/{type}/{key}", "PUT", &["worker"]),
+        ("/flows/{type}/{key}", "GET", &["read", "worker"]),
+        ("/flows/{type}/{key}/signals", "POST", &["worker"]),
+        ("/flows/{type}/{key}/cancel", "POST", &["worker"]),
+        ("/flows/{type}/{key}/retry", "POST", &["worker"]),
     ]
-    .map(|(method, path)| (method.to_owned(), path.to_owned()))
+    .map(|(path, method, scopes)| {
+        let security = scopes.iter().map(|scope| json!({"bearer": [scope]})).collect();
+        (path.to_owned(), method.to_owned(), Value::Array(security))
+    })
     .to_vec();
-    described.sort();
-    listed.sort();
+    let place = |route: &(String, String, Value)| (route.0.clone(), route.1.clone());
+    described.sort_by_key(place);
+    listed.sort_by_key(place);
     assert_eq!(described, listed);
 }
 

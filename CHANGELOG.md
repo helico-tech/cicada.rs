@@ -46,9 +46,25 @@ moves: a correction is a new version.
   concurrency, the claim limit and how long outcomes are kept. `cicada get node ID` prints them, and
   `cicada get nodes -o wide` has the columns `CONCURRENCY` and `MAX-LOST-CLAIMS`
   ([the node table](docs/operations.md#node-table)).
+- `cicada-actors`, `cicada-client`, `@helico-tech/cicada`, `cicada-app` — The list of flow runs. `GET /flows` lists the
+  runs of every flow, newest first, by type, status, prefix, label, parent and time; `GET /flows/stats` counts them per
+  flow and status; `GET /flows/types` gives each flow with the schema of its input. In TypeScript these are
+  `cicada.flows.list`, `.stats` and `.types`, in Rust `ActorClient::list_runs`, and on the command line
+  `cicada get runs --status failed`. The routes come with `flow_routes`; the list needs `.project(FlowRuns)`
+  ([list and count runs](docs/guide/http.md#list-and-count-runs),
+  [ADR 0128](docs/adr/0128-the-list-of-flow-runs.md)).
+- `cicada-actors` — A run over HTTP also has its `type`, `key`, `labels` and `parent`. A row of `cicada.flow-runs` also has
+  `phase` (`active` or `ended`, a filter too), `armed`, `retries`, `tries` and `notRetryable`.
 
 ### Changed
 
+- **BREAKING** `cicada-actors`, `cicada-server` — `FlowRuns` finds every flow by its contract, also those of workers in
+  other languages. Write `.project(FlowRuns)` in place of `FlowRuns::of::<A>().flow::<B>()` and `FlowRuns::named("…")`:
+  `of`, `flow`, `named` and `flow_named` are gone. Remove `CICADA_FLOWS`, which `cicada-server` no longer reads: it always
+  keeps the list. The list is built once more after the upgrade
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada-actors` — An actor whose state is not a flow run's leaves a warning in the log and no longer holds up the list of
+  runs. `flow_routes` logs a warning when the host does not declare `FlowRuns`.
 - **BREAKING** `cicada`, `cicada-axum` — `NodeInfo` and `NodeView` have the field `settings`, and `ApiConfig` has
   `app_version`. If you build one field by field, add `settings: None`, or `..ApiConfig::default()`
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).

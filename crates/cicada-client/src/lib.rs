@@ -68,6 +68,7 @@ use serde_json::Value;
 
 pub use actor_api::HttpActorApi;
 pub use changes::{Change, ChangeStream, ChangeStreamError, ProjectionChange, ProjectionChangeStream};
+pub use flows::FlowRunsQuery;
 pub use projections::RowsQuery;
 
 /// A failed call.

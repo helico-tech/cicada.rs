@@ -56,6 +56,11 @@ impl Params {
         self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 
+    /// Every value of `name`, which may be repeated.
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.0.iter().filter(move |(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
     /// The `node` filter of a listing; an absent or blank value lists every node.
     pub fn node(&self) -> Option<NodeId> {
         self.get("node").and_then(|n| NodeId::new(n).ok())
@@ -67,7 +72,7 @@ impl Params {
     }
 
     /// The address in the parameter `name`, `None` when absent; a value that is no address is `400`.
-    fn address(&self, name: &str) -> Result<Option<ActorAddress>, ApiProblem> {
+    pub fn address(&self, name: &str) -> Result<Option<ActorAddress>, ApiProblem> {
         self.get(name)
             .map(|raw| ActorAddress::parse(raw).map_err(|e| ApiProblem::bad_request(format!("{name}: {e}"))))
             .transpose()
@@ -90,7 +95,7 @@ impl Params {
     /// [`MAX_LABELS`](cicada::runtime::limits::MAX_LABELS) of them is `400`. The system checks the bounds of each.
     pub fn actor_filter(&self) -> Result<(ActorFilter, bool), ApiProblem> {
         let mut filter = ActorFilter::prefix(self.prefix());
-        let raw: Vec<&str> = self.0.iter().filter(|(k, _)| k == "label").map(|(_, v)| v.as_str()).collect();
+        let raw: Vec<&str> = self.all("label").collect();
         if raw.len() > MAX_LABELS {
             return Err(ApiProblem::bad_request(format!("At most {MAX_LABELS} labels are allowed, got {}", raw.len())));
         }
@@ -109,10 +114,8 @@ impl Params {
     /// Every `filter` of a projection read, `field=value` split at the first `=`, so that no field name is reserved and
     /// a value may hold `=`; one without `=` is `400`. The read checks the fields against the declared ones.
     pub fn projection_filters(&self) -> Result<Vec<(&str, &str)>, ApiProblem> {
-        self.0
-            .iter()
-            .filter(|(k, _)| k == "filter")
-            .map(|(_, raw)| {
+        self.all("filter")
+            .map(|raw| {
                 raw.split_once('=').ok_or_else(|| ApiProblem::bad_request(format!("A filter is field=value: '{raw}'")))
             })
             .collect()
@@ -140,7 +143,7 @@ impl Params {
         let mut query = OutcomesQuery::new().prefix(self.prefix()).limit(self.limit()?);
         query.address = self.address("address")?;
         query.status = self.status()?;
-        query.since = self.since()?;
+        query.since = self.instant("since")?;
         query.newest_first = self.descending()?;
         query.cursor = self.cursor();
         Ok(query)
@@ -165,20 +168,20 @@ impl Params {
         }
     }
 
-    /// `since`, within the range every backend stores.
-    fn since(&self) -> Result<Option<Timestamp>, ApiProblem> {
-        let Some(raw) = self.get("since") else {
+    /// The instant in the parameter `name`, within the range every backend stores; `None` when absent.
+    pub fn instant(&self, name: &str) -> Result<Option<Timestamp>, ApiProblem> {
+        let Some(raw) = self.get(name) else {
             return Ok(None);
         };
-        let since = parse_instant(raw)
-            .map_err(|_| ApiProblem::bad_request(format!("since must be an ISO-8601 instant: '{raw}'")))?;
-        if since > MAX_INSTANT {
+        let instant = parse_instant(raw)
+            .map_err(|_| ApiProblem::bad_request(format!("{name} must be an ISO-8601 instant: '{raw}'")))?;
+        if instant > MAX_INSTANT {
             return Err(ApiProblem::bad_request(format!(
-                "since must lie between -100000-01-01T00:00:00Z and {}: '{raw}'",
+                "{name} must lie between -100000-01-01T00:00:00Z and {}: '{raw}'",
                 format_instant(MAX_INSTANT)
             )));
         }
-        Ok(Some(since))
+        Ok(Some(instant))
     }
 }
 

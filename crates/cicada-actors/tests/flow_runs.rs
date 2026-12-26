@@ -1,8 +1,9 @@
 //! The ready-made list of flow runs, `FlowRuns` (`flow-runs-projection`), on virtual time with `TestActors`: a failed
-//! run with its failure and times, a run parked in a wait for a reply or for a signal, a run in a sleep, the filters
-//! `type` and `status`, the order newest first, a run that ended before its end was recorded, a child's parent and
-//! labels, a state that is not a flow run's, flows named without a Rust type, and the refusal of a second list and of a
-//! bad name at start.
+//! run with its failure and times, a run parked in a wait for a reply or for a signal, a run in a sleep, one whose next
+//! step retries, one that was retried, the filters `type`, `status` and `phase`, the order newest first, a run that
+//! ended before its end was recorded, a child's parent and labels, a flow without a Rust type, an actor that
+//! is no flow, and the refusal of a second list. The routes over it, and a state that is not a flow run's, are
+//! tested in `flow_list.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,7 +21,8 @@ use cicada::runtime::{
 use cicada::store::NodeId;
 use cicada::time::Timestamp;
 use cicada_actors::{
-    Flow, FlowActor, FlowOutcome, FlowRun, FlowRunRow, FlowRunStatus, FlowRuns, FlowState, FlowStatus, Step, Target,
+    Flow, FlowActor, FlowOutcome, FlowRun, FlowRunPhase, FlowRunRow, FlowRunStatus, FlowRuns, FlowState, FlowStatus,
+    Step, Target,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -93,7 +95,7 @@ impl Flow for Chore {
     }
 }
 
-/// `other`: a flow the host hosts but does not add to the list.
+/// `other`: a flow without an input.
 struct Other;
 
 impl Flow for Other {
@@ -114,15 +116,12 @@ fn chore(key: &str) -> FlowRun<Chore> {
     FlowRun::named(key)
 }
 
-/// A node hosting the three flows, with a list of `review` and `chore`; `review` added twice.
+/// A node hosting the three flows, with the list.
 async fn node() -> TestActors {
     let review = Review { tries: Arc::default() };
     TestActors::builder()
         .with(move |node| {
-            node.host(FlowActor::new(review))
-                .host(FlowActor::new(Chore))
-                .host(FlowActor::new(Other))
-                .project(FlowRuns::of::<Review>().flow::<Chore>().flow::<Review>())
+            node.host(FlowActor::new(review)).host(FlowActor::new(Chore)).host(FlowActor::new(Other)).project(FlowRuns)
         })
         .build()
         .await
@@ -244,9 +243,9 @@ async fn a_run_in_a_sleep_waits_for_nothing_also_after_the_sleep_while_its_next_
     assert_eq!((done.status, done.waiting.as_deref()), (FlowRunStatus::Done, None));
 }
 
-/// Scenario: Filtered by type. A flow the host did not add has no rows at all.
+/// Scenario: Filtered by type. The host names no flow: each is in the list.
 #[tokio::test(start_paused = true)]
-async fn a_read_filtered_by_type_returns_only_that_flows_runs_and_a_flow_not_added_has_none() {
+async fn a_read_filtered_by_type_returns_only_that_flows_runs_and_a_read_of_all_every_flow() {
     let test = node().await;
     start(&test, "r1", Job { ask: Some("c1".into()), ..Job::default() }).await;
     let api: &dyn ActorApi = test.system();
@@ -255,10 +254,9 @@ async fn a_read_filtered_by_type_returns_only_that_flows_runs_and_a_flow_not_add
 
     assert_eq!(sources(&rows(&test, &[("type", "review")], false).await), ["review/r1"]);
     assert_eq!(sources(&rows(&test, &[("type", "chore")], false).await), ["chore/c1"]);
-    assert!(rows(&test, &[("type", "other")], false).await.is_empty());
+    assert_eq!(sources(&rows(&test, &[("type", "other")], false).await), ["other/o1"]);
     let all = rows(&test, &[], false).await;
-    assert!(!sources(&all).contains(&"other/o1"), "{:?}", sources(&all));
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.len(), 3, "{:?}", sources(&all));
     let page = test.system().rows::<FlowRuns>().page().await.unwrap();
     assert!(page.complete);
 }
@@ -322,39 +320,61 @@ impl Actor for NoteActor {
     }
 }
 
-/// A flow named `note`, which the node does not host: its list reads the notes as runs.
-struct NotAFlow;
-
-impl Flow for NotAFlow {
-    const TYPE: &'static str = "note";
-    type Input = ();
-    type Output = ();
-
-    async fn run(&self, _step: &mut Step, _: ()) -> HandlerResult {
-        Ok(())
-    }
-}
-
-/// A state that is not a flow run's is that actor's error: it has no row and is tried again later.
+/// A type is a flow by its whole contract: a plain actor is none.
 #[tokio::test(start_paused = true)]
-async fn a_state_that_is_no_flow_runs_is_that_actors_error() {
-    let test = TestActors::builder()
-        .with(|node| node.host(NoteActor).project(FlowRuns::of::<NotAFlow>()))
-        .build()
-        .await
-        .unwrap();
+async fn an_actor_that_is_no_flow_is_not_in_the_list() {
+    let test = TestActors::builder().with(|node| node.host(NoteActor).project(FlowRuns)).build().await.unwrap();
     test.create(&Note("n1".into()), &NoteState { text: "hello".into() }).await;
     test.run_until_idle().await;
     let status = test.system().projections().await.unwrap().remove(0);
-    assert_eq!((status.state, status.failing), (ProjectionState::Building, 1));
-    assert!(status.failing_actors[0].error.contains("note/n1 is no flow run's state"), "{status:?}");
+    assert_eq!((status.state, status.failing), (ProjectionState::Complete, 0));
     assert!(rows(&test, &[], false).await.is_empty());
+}
+
+/// Scenario: The fields that say how a run goes on: the message that is armed, the tries of its step, its phase.
+#[tokio::test(start_paused = true)]
+async fn a_row_has_the_phase_the_armed_message_and_the_tries_of_the_step() {
+    let test = node().await;
+    start(&test, "r1", Job { flaky: true, ..Job::default() }).await;
+    let state: FlowState<Job> = test.state(&review("r1")).await;
+    let active = row(&test, "review/r1").await;
+    assert_eq!((active.phase, &active.armed), (Some(FlowRunPhase::Active), &state.armed));
+    assert_eq!((active.tries, active.retries), (state.tries, 0));
+
+    test.advance_time_by(Duration::from_secs(1)).await;
+    let ended = rows(&test, &[("phase", "ended")], false).await;
+    assert_eq!(sources(&ended), ["review/r1"]);
+    assert_eq!((ended[0].row.phase, &ended[0].row.armed), (Some(FlowRunPhase::Ended), &None));
+    assert!(rows(&test, &[("phase", "active")], false).await.is_empty());
+}
+
+/// Scenario: A failed run that can be retried, the same after its retry, and one that cannot.
+#[tokio::test(start_paused = true)]
+async fn a_row_counts_the_retries_and_says_why_a_failed_run_cannot_be_retried() {
+    let test = node().await;
+    start(&test, "r1", Job { fail: true, ..Job::default() }).await;
+    let failed = row(&test, "review/r1").await;
+    assert_eq!((failed.retries, failed.not_retryable), (0, None));
+
+    let api: &dyn ActorApi = test.system();
+    review("r1").handle(api).retry().await.unwrap();
+    test.run_until_idle().await;
+    let again = row(&test, "review/r1").await;
+    assert_eq!((again.status, again.retries, again.not_retryable), (FlowRunStatus::Failed, 1, None));
+
+    // A cancelled run whose cleanup failed.
+    let lost = json!({"input": {}, "status": "failed", "failure": "cleanup: no route"});
+    test.create(&review("lost"), &lost).await;
+    test.run_until_idle().await;
+    let why = row(&test, "review/lost").await.not_retryable;
+    assert!(why.as_deref().is_some_and(|why| why.starts_with("review/lost was cancelled")), "{why:?}");
 }
 
 /// A flow that no Rust type stands for, as a worker in another language registers it: its contract alone.
 fn onboarding() -> Contract {
     let messages = BTreeMap::from([("Continue".to_owned(), json!({"type": "object"}))]);
-    Contract::new(TypeName::parse("flows.onboarding").unwrap(), json!({"type": "object"}), messages)
+    let state = json!({"type": "object", "properties": {"input": {}, "journal": {"type": "array"}}});
+    Contract::new(TypeName::parse("flows.onboarding").unwrap(), state, messages)
 }
 
 /// Registers [`onboarding`] and creates its run `key`, running.
@@ -382,11 +402,10 @@ async fn worker_turn(test: &TestActors, run: &ActorAddress, state: Value) {
     assert!(matches!(done, CompleteTurnResult::Completed(_)), "{done:?}");
 }
 
-/// A list built from a name alone holds the runs of a flow the node knows only by its contract.
+/// The list holds the runs of a flow that the node knows only by its contract, registered after the node's start.
 #[tokio::test(start_paused = true)]
-async fn a_list_of_names_holds_the_runs_of_a_flow_registered_only_as_a_contract() {
-    let test = TestActors::builder().with(|node| node.project(FlowRuns::named("flows.onboarding"))).build();
-    let test = test.await.unwrap();
+async fn the_list_holds_the_runs_of_a_flow_registered_only_as_a_contract() {
+    let test = TestActors::builder().with(|node| node.project(FlowRuns)).build().await.unwrap();
     test.run_until_idle().await;
     assert!(rows(&test, &[], false).await.is_empty(), "not registered yet");
 
@@ -408,72 +427,38 @@ async fn a_list_of_names_holds_the_runs_of_a_flow_registered_only_as_a_contract(
     assert_eq!((row.started_at, row.ended_at, row.failure.as_deref()), (started, Some(ended), Some("no such user")));
 }
 
-/// A list of a flow with a Rust type and one without holds the runs of both.
-#[tokio::test(start_paused = true)]
-async fn a_list_of_a_typed_and_a_named_flow_holds_the_runs_of_both() {
-    let test = TestActors::builder()
-        .with(|node| node.host(FlowActor::new(Chore)).project(FlowRuns::of::<Chore>().flow_named("flows.onboarding")))
-        .build()
-        .await
-        .unwrap();
-    let api: &dyn ActorApi = test.system();
-    assert!(chore("c1").start(api, 0).await.unwrap().created());
-    test.advance_time_by(Duration::from_secs(1)).await;
-    start_onboarding(&test, "u1").await;
-    test.run_until_idle().await;
-    assert_eq!(sources(&rows(&test, &[], false).await), ["chore/c1", "flows.onboarding/u1"]);
-}
-
-/// A name is checked as a type name is, at start; each bad one is a problem of its own.
-#[tokio::test(start_paused = true)]
-async fn a_name_that_is_no_type_name_is_refused_at_start() {
-    let list = FlowRuns::named("Onboarding").flow_named("review").flow_named("a flow");
-    let error = TestActors::builder().with(|node| node.project(list)).build().await.err().expect("refused");
-    let problems: Vec<String> = error.problems.iter().map(ToString::to_string).collect();
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    for (problem, name) in problems.iter().zip(["Onboarding", "a flow"]) {
-        let start = format!("Projection cicada.flow-runs: source '{name}' is no type name: ");
-        assert!(problem.starts_with(&start), "{problem}");
-    }
-}
-
-/// The refusal at start of a second list. A list without a flow cannot be built: `FlowRuns::of` and
-/// `FlowRuns::named` take the first.
+/// The refusal at start of a second list.
 #[tokio::test(start_paused = true)]
 async fn a_second_list_is_refused_at_start() {
-    let error = TestActors::builder()
-        .with(|node| {
-            node.host(FlowActor::new(Chore)).project(FlowRuns::of::<Chore>()).project(FlowRuns::of::<Review>())
-        })
-        .build()
-        .await
-        .err()
-        .expect("refused");
+    let twice = TestActors::builder().with(|node| node.project(FlowRuns).project(FlowRuns));
+    let error = twice.build().await.err().expect("refused");
     let problems: Vec<String> = error.problems.iter().map(ToString::to_string).collect();
     assert_eq!(problems, ["Projection cicada.flow-runs: declared twice"]);
 }
 
+/// Nodes of two releases with one `VERSION` write over each other's rows, and the older one gives a run that it cannot
+/// decode no row: so a new version of the flow engine needs a new version of the list.
 #[test]
-fn a_flow_added_twice_counts_once_and_the_list_is_cicadas() {
-    assert_eq!(FlowRuns::of::<Review>().sources(), ["review"]);
-    let list = FlowRuns::of::<Review>().flow::<Chore>().flow::<Review>();
-    assert_eq!(list.sources(), ["review", "chore"]);
-    // Names count with the types, also those made at run time, as from a host's settings.
-    let settings = ["review", "flows.onboarding", "flows.onboarding"].map(str::to_owned);
-    let list = settings.into_iter().fold(FlowRuns::of::<Review>(), FlowRuns::flow_named);
-    let list = list.flow::<Chore>();
-    assert_eq!(list.sources(), ["review", "flows.onboarding", "chore"]);
-    // Another program hosts only the flows added by name alone, whichever came first.
-    assert_eq!(list.external_sources(), ["flows.onboarding"]);
-    let both = FlowRuns::named("chore").flow::<Chore>().flow_named("chore");
-    assert_eq!((both.sources(), both.external_sources().len()), (&["chore"][..], 0));
+fn the_version_of_the_list_rises_with_the_version_of_the_flow_engine() {
     assert_eq!(
-        (FlowRuns::NAME, FlowRuns::VERSION, FlowRuns::FILTERS),
-        ("cicada.flow-runs", 1, &["type", "status"][..])
+        (cicada_actors::flow::FLOW_VERSION, FlowRuns::VERSION),
+        (3, 2),
+        "FLOW_VERSION changed: raise FlowRuns::VERSION too, then write both numbers here. FlowRuns::VERSION alone may \
+         rise, for a change of the row"
     );
 }
 
-/// The row decodes from its JSON, every field but the type and the status nullable or absent.
+#[test]
+fn the_list_names_no_flow_and_its_version_is_cicadas() {
+    assert!(FlowRuns.sources().is_empty() && FlowRuns.external_sources().is_empty());
+    assert_eq!(
+        (FlowRuns::NAME, FlowRuns::VERSION, FlowRuns::FILTERS),
+        ("cicada.flow-runs", 2, &["type", "status", "phase"][..])
+    );
+}
+
+/// The row decodes from its JSON, every field but the type, the status and the start nullable or absent: a read serves
+/// rows of version 1 until version 2 is built.
 #[test]
 fn a_row_decodes_from_its_json() {
     let at: Timestamp = "2026-12-12T10:00:00Z".parse().unwrap();
@@ -481,4 +466,5 @@ fn a_row_decodes_from_its_json() {
         "startedAt": "2026-12-12T10:00:00Z"}))
     .unwrap();
     assert_eq!((row.status, row.started_at, row.failure, row.labels.len()), (FlowRunStatus::Cancelling, at, None, 0));
+    assert_eq!((row.phase, row.armed, row.retries, row.tries, row.not_retryable), (None, None, 0, 0, None));
 }

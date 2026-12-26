@@ -10,7 +10,7 @@ use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, OutcomesQuery, SendOptions};
 use cicada_axum::MAX_PAGE_SIZE;
-use cicada_client::{ActorClient, CancelOutcome, ClientError, RowsQuery};
+use cicada_client::{ActorClient, CancelOutcome, ClientError, FlowRunsQuery, RowsQuery};
 use serde_json::json;
 
 mod flow_runs;
@@ -374,6 +374,22 @@ async fn get_command(
         }
         Get::Actor { actor } => one(out, format, &found(client.get_actor(&actor).await?, || format!("actor {actor}"))?),
         Get::Run { run, wait } => flow_runs::get(client, &run, wait, format, out).await,
+        Get::Runs { types, statuses, prefix, labels, parent, started_since, started_until, ended_since, asc, page } => {
+            let mut query = types.iter().fold(FlowRunsQuery::new(), |q, name| q.flow_type(name.as_str()));
+            query = statuses.into_iter().fold(query, FlowRunsQuery::status);
+            query = labels.iter().fold(query, |q, (name, value)| q.label(name, value));
+            query = parent.iter().fold(query, FlowRunsQuery::parent);
+            query = started_since.into_iter().fold(query, FlowRunsQuery::started_since);
+            query = started_until.into_iter().fold(query, FlowRunsQuery::started_until);
+            query = ended_since.into_iter().fold(query, FlowRunsQuery::ended_since);
+            if !prefix.is_empty() {
+                query = query.prefix(prefix);
+            }
+            if asc {
+                query = query.oldest_first();
+            }
+            list(out, format, &flow_runs::list(client, query, page).await?)
+        }
         Get::Children { actor, page } => {
             let actor = &actor;
             let items = pages(page, |c| async move {

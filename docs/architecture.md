@@ -984,9 +984,18 @@ above, holds nothing of the store between reads, and answers `200` with the run 
 node stops. A signal to an ended run and a retry that the flow would refuse are `409 flow-run-conflict`. `flow_routes`
 returns an `ApiRoutes`, so its document becomes part of the node's (ADR 0125).
 
-`FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102) of the runs of the flow types a host names: one
-row per run with its type, status, failure, start, end (ADR 0106), open wait, parent and labels, filtered by type and
-status and ordered by creation. It has Cicada's `VERSION`, its row pinned in `tests/contracts`.
+`FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102, ADR 0128) of the runs of every flow: it takes each
+registered type whose contract accepts `Continue` and whose state has an `input` and a `journal`. One row per run has its
+type, status, phase, failure, start, end (ADR 0106), open wait, parent, labels, armed message, retries, tries and why it
+cannot be retried. Reads filter by type, status and phase, and the order is the creation. A state that is not a run's
+gives a warning and no row. It has Cicada's `VERSION`, its row pinned in `tests/contracts`.
+
+Three more routes of `flow_routes` read it. `GET /flows` pages through the runs, `GET /flows/stats` counts them per type
+and status, and `GET /flows/types` gives each registered flow with the schema of its input, without the projection. The
+first two read this node's version of the list and no other: `complete` is false until it is built, a cursor of another
+version is `409 projection-version-changed`, and a version that a newer node replaced is
+`409 projection-version-removed`. Without the projection they are `404 no-such-projection`, and `flow_routes` logs a
+warning. A page with `endedSince` looks through at most 1000 ended runs, so it can be short while `next` is set.
 
 #### Shared types
 
@@ -1086,10 +1095,9 @@ host's `ContainerJob` type name.
 
 - One `App` with every ready-made actor of `cicada-actors` but the node-down monitor, which needs a reader on the
   store before the node is built, and with the container job `cicada.container` on `DockerRuntime::new()`. It merges
-  the routes of flow runs. It creates no actor and sets no watch.
-- Its own settings are variables: the flows that `cicada.flow-runs` lists, the images and the name prefix of the
-  containers, and the tokens of each scope, with names, which it hashes for `App::tokens_with`. `dev` reads those but
-  the tokens.
+  the routes of flow runs and keeps their list, `FlowRuns`. It creates no actor and sets no watch.
+- Its own settings are variables: the images and the name prefix of the containers, and the tokens of each
+  scope, with names, which it hashes for `App::tokens_with`. `dev` reads those but the tokens.
 - Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no
   network and no privilege, and a member it does not know is ignored. A test of the binary pins that list.
 

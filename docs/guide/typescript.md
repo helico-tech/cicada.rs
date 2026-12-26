@@ -1185,7 +1185,7 @@ without a `signals` list takes any name and any value.
   A run that ended with fewer retries is then not an end. Leave it out for a new run, which starts at 0.
 - **A signal and a cancel are safe to repeat** as well: a signal has an id, which the client makes if you give none, and
   a node delivers it once. A `retry` is not repeated by the client, as a second one counts again.
-- **Tokens.** The five routes take a `worker` token, so a service that starts runs and reads their end needs no more. A
+- **Tokens.** These routes take a `worker` token, so a service that starts runs and reads their end needs no more. A
   `read` token is enough to read a run.
 
 For a flow in Rust, or one in another program, `cicada-ts gen` writes what is needed: a constant with the types of its
@@ -1201,6 +1201,32 @@ const signed = await signing.result();
 
 A flow that you only know by its name is `cicada.flow({ type: "flows.sign-up" }, "jan")`, with any input and any signal.
 The types of the answers are in `wire`: `wire.FlowRunView` is what `get()` gives.
+
+### List and count the runs
+
+`cicada.flows` finds runs of every flow, the ones that started last first. The node keeps that list when its host adds
+[`FlowRuns`](actors.md#list-the-runs), as `cicada-server` does. This prints the sign-ups that failed in the last day, and
+how many are at work:
+
+```ts
+const yesterday = new Date(Date.now() - 86_400_000);
+for await (const failed of cicada.flows.list({ type: "flows.sign-up", status: "failed", endedSince: yesterday })) {
+  console.log(failed.key, failed.failure);
+}
+
+const { total, complete } = await cicada.flows.stats({ type: "flows.sign-up" });
+console.log(total.running, complete);
+```
+
+| Call | What it gives |
+| --- | --- |
+| `flows.list(filter)` | The runs as a [listing](#the-calls): loop over all, or read one `page()`. The filters are those of [`GET /flows`](http.md#list-and-count-runs); `type` and `status` take one value or several |
+| `flows.stats(filter)` | The number of runs by status, in `total` and per flow in `types`; it takes no `status`, `parent` or `endedSince` |
+| `flows.types()` | Every registered flow with the JSON Schema of its input |
+
+`complete` of a page and of the counts is `false` while the node still builds the list, so runs may be missing. A run in
+the list has no `output`: read it with `cicada.flow({ type: failed.type }, failed.key).get()`. A node without the list
+answers with a `NotFoundError`. `list` and `stats` need a `read` token; `types` takes a `worker` token too.
 
 ## Test a flow, and run a node in a test
 
@@ -1324,7 +1350,7 @@ test("a tally counts on a real node", async () => {
   thread, and nothing runs in it when the main thread ends the process or the thread. Call `stop()` there, or start the
   node in the main thread.
 - **The settings are its own.** The `CICADA_` variables of your process do not reach the node. Give it `env`, such as
-  `{ CICADA_FLOWS: "flows.sign-up" }`. `timeoutMs` is how long the start may take, 30 seconds by default.
+  `{ CICADA_CONTAINER_IMAGES: "alpine:3" }`. `timeoutMs` is how long the start may take, 30 seconds by default.
 - **It is a `dev` node:** no tokens, and a changed contract replaces the stored one. It is for tests, not for production.
 
 ## Limits
