@@ -213,6 +213,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   hash index, which takes quadratic time when many messages share one id (256 s for 1,000,000 outcomes). A failure by
   the claim limit names no node, as no turn ran.
 - 2026-12-26, M19 and M26. Built at once: both touch `cicada`, M19 only `api/`, M26 only `store/postgres/`.
+- 2026-12-26, T15 beside M13. Both touch `cicada`; T15 changes the core's fuzz tests and perhaps `runtime`, the fix
+  round of M13 the clients, the commands and the docs. T15 came from the review of M13: a gate can meet it at any time.
 
 ## For the owner
 
