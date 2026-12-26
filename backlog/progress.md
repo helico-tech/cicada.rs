@@ -423,6 +423,10 @@ Problems seen outside the task at hand that did not become a task.
   missing there (`crates/cicada-app/src/tui/ui.rs`).
 - 2026-12-26, M18. `docs/how-to/upgrading.md` has no section for 0.42.0 yet. It needs one before the release, with the
   breaking changes of phase 8: `ContainerJob::CLEAR_STORE` is the first; the changelog has its step.
+- 2026-12-26, M06. For M07: the handler of a projection's rows in `crates/cicada-axum/src/handlers.rs` would answer 500 for
+  the new `RowsError::VersionRemoved`. No request reaches it until M07 adds the parameter for the version.
+- 2026-12-26, M06. For M07: on PostgreSQL a page of rows by parent reads every row of the projection (2.7 ms at 10,000
+  rows), and no test looks at that plan. Measure it when the list of flow runs filters by parent.
 
 ## Log
 
