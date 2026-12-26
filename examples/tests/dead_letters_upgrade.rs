@@ -1,4 +1,4 @@
-//! Example 16: the upgrade of dead letters to 0.17.0, rehearsed on a disposable in-memory store on virtual time. The
+//! Example 16: the upgrade of dead letters from 0.16, rehearsed on a disposable in-memory store on virtual time. The
 //! store starts as 0.16 left it: the registration of 0.16 (`tests/fixtures/cicada.dead-letters-0.16.json`, the
 //! reference of 0.16.17) and dead-letters actors whose letters hold raw payloads.
 
@@ -60,6 +60,12 @@ fn at(text: &str) -> ActorAddress {
 
 fn id(text: &str) -> MessageId {
     MessageId::new(text).unwrap()
+}
+
+/// The contract of `cicada.dead-letters` in 0.17.0, which stayed the same through 0.41.
+fn contract_of_0_17() -> Contract {
+    let text = include_str!("../../crates/cicada-actors/tests/fixtures/cicada.dead-letters-0.41.json");
+    Contract::from_json(&serde_json::from_str(text).unwrap()).unwrap()
 }
 
 /// The contract of `cicada.dead-letters` in 0.16.
@@ -129,8 +135,8 @@ async fn as_0_16_left_it() -> (Store, ActorSystem, ActorSystem) {
     (store, manage, workers)
 }
 
-/// A node of 0.17.0 that hosts the dead letters and the workers.
-fn node_of_0_17(store: &Store) -> ActorSystem {
+/// A node of this version of Cicada that hosts the dead letters and the workers.
+fn node_of_this_version(store: &Store) -> ActorSystem {
     ActorSystem::builder(store.clone()).host(DeadLettersActor::default()).host(WorkActor).build()
 }
 
@@ -151,7 +157,8 @@ async fn letters(system: &ActorSystem, address: &str) -> DeadLettersState {
 async fn the_upgrade_keeps_every_letter_pause_and_watch_and_the_new_actors_record_new_failures() {
     let (store, manage, _workers) = as_0_16_left_it().await;
     let before = manage.get_actor(&at("cicada.dead-letters/_")).await.unwrap().unwrap();
-    assert!(node_of_0_17(&store).initialize().await.is_err(), "a node of 0.17.0 does not start against 0.16");
+    let refused = manage.register_contract(&contract_of_0_17()).await.unwrap();
+    assert!(matches!(refused, RegisterContractResult::Conflict { .. }), "0.17.0 does not start against 0.16");
 
     let exported = export(&manage).await.unwrap();
     let file = serde_json::to_string_pretty(&exported).unwrap();
@@ -167,6 +174,8 @@ async fn the_upgrade_keeps_every_letter_pause_and_watch_and_the_new_actors_recor
     let new_hash = contract_of::<DeadLettersActor>().unwrap().hash().to_owned();
     let refused = manage.register_contract(&contract_of_0_16()).await.unwrap();
     assert!(matches!(refused, RegisterContractResult::Conflict { .. }), "{refused:?}");
+    let refused = manage.register_contract(&contract_of_0_17()).await.unwrap();
+    assert!(matches!(refused, RegisterContractResult::Conflict { .. }), "the reset is of this version: {refused:?}");
     let old_hash = contract_of_0_16().hash().to_owned();
     assert_ne!(old_hash, new_hash);
     let types = BTreeMap::from([(TypeName::parse("cicada.dead-letters").unwrap(), old_hash)]);
@@ -191,7 +200,7 @@ async fn the_upgrade_keeps_every_letter_pause_and_watch_and_the_new_actors_recor
     let expected = [("*", "cicada.dead-letters/_"), ("worker", "cicada.dead-letters/ops")];
     assert_eq!(pairs, expected.map(|(t, w)| (t.to_owned(), w.to_owned())));
 
-    let node = node_of_0_17(&store);
+    let node = node_of_this_version(&store);
     node.initialize().await.unwrap();
     let failed = node.send(&w(), WorkMsg::Fail).await.unwrap();
     run(&node).await;
@@ -210,6 +219,21 @@ async fn the_upgrade_keeps_every_letter_pause_and_watch_and_the_new_actors_recor
     let sent = node.pending(&at("worker/w"), None, 10).await.unwrap().unwrap().items;
     assert_eq!(sent.len(), pending + 1, "m-done is not sent again");
     assert_eq!((sent[pending].payload.clone(), sent[pending].correlation_id.as_deref()), (Value::Null, Some("c-1")));
+}
+
+/// A node of this version starts against the registration of 0.16 and replaces it, without the steps: every letter
+/// stays as it was, and a new failure is recorded beside them.
+#[tokio::test(start_paused = true)]
+async fn a_node_of_this_version_takes_the_letters_of_0_16_over_in_place() {
+    let (store, manage, _workers) = as_0_16_left_it().await;
+    let before = letters(&manage, "cicada.dead-letters/_").await.letters;
+    let node = node_of_this_version(&store);
+    node.initialize().await.unwrap();
+    let failed = node.send(&w(), WorkMsg::Fail).await.unwrap();
+    run(&node).await;
+    let mut after = letters(&node, "cicada.dead-letters/_").await.letters;
+    assert!(after.remove(&failed.id).is_some(), "a new failure");
+    assert_eq!(after, before);
 }
 
 /// Scenario: Maintenance safeguards. The export refuses an actor that another actor watches, one with a pending
@@ -253,9 +277,9 @@ async fn the_reset_refuses_an_incomplete_or_stale_export_and_deletes_nothing() {
     assert!(manage.get_actor(&at("cicada.dead-letters/_")).await.unwrap().is_some(), "nothing deleted");
 }
 
-/// Scenario: Readable legacy deep export. A raw payload of 70 levels in an export, too deep for the state of 0.17.0,
+/// Scenario: Readable legacy deep export. A raw payload of 70 levels in an export, too deep for a state,
 /// is converted to `payloadJson` and restored; its redrive is refused for its depth, and it can be discarded. An export
-/// that the state type of 0.17.0 cannot read is refused by the conversion.
+/// that the state type of this version cannot read is refused by the conversion.
 #[tokio::test(start_paused = true)]
 async fn a_deep_legacy_payload_is_converted_to_text_restored_refused_by_a_redrive_and_discarded() {
     let deep = (0..70).fold(json!(1), |inner, _| json!([inner]));
@@ -271,7 +295,7 @@ async fn a_deep_legacy_payload_is_converted_to_text_restored_refused_by_a_redriv
     assert_eq!(converted["payloadJson"], json!(deep.to_string()));
 
     let store = Store::memory_on(Arc::new(TokioClock::new(default_start())));
-    let node = node_of_0_17(&store);
+    let node = node_of_this_version(&store);
     node.initialize().await.unwrap();
     node.create(&w(), &NoState {}).await.unwrap();
     restore(&node, &read).await.unwrap();

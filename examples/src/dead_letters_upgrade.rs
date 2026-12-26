@@ -1,9 +1,13 @@
-//! Example 16 — the upgrade of dead letters to 0.17.0.
+//! Example 16 — the upgrade of dead letters from 0.16.
 //!
 //! The contract of `cicada.dead-letters` changed in 0.17.0: a letter holds its payload in `payload`, as before, or, when
 //! it is deeper than 61 levels, as JSON text in `payloadJson` (ADR 0043). A node of 0.17.0 does not start against the
 //! registration of 0.16, so the letters are saved and restored around a new registration. This module is the tested
-//! part of that maintenance, run from a management node that hosts nothing (`ActorSystem::builder(store).build()`):
+//! part of that maintenance, run from a management node that hosts nothing (`ActorSystem::builder(store).build()`).
+//!
+//! **Build it with the version of Cicada that you upgrade to**: it registers the contract of the version it is built
+//! with, and nodes of an older version do not start against that. For 0.17.0, take this file from the tag `v0.17.0`.
+//! From 0.42.0 on a node also starts against the registration of 0.16, so only letters deeper than 61 levels need this.
 //!
 //! 1. [`export`] reads every dead-letters actor: its state, its version, whether its mailbox is paused and the watches
 //!    it holds. It refuses an actor with a parent or children, one that another actor watches, and one with a pending
@@ -11,13 +15,13 @@
 //!    flight would be lost. Write the export to a file with `serde_json`; never pass it through a tool that rounds
 //!    numbers.
 //! 2. [`convert`] moves each raw payload deeper than 61 levels to `payloadJson` and runs [`check`]: every state must be
-//!    one that [`restore`] can create, with no NUL character, at most 64 levels and the state type of 0.17.0.
+//!    one that [`restore`] can create, with no NUL character, at most 64 levels and the state type of this version.
 //! 3. [`reset`] runs [`check`] again and checks that the store still holds exactly the exported actors, unchanged; only
-//!    then does it delete them, remove the registration and register the contract of 0.17.0.
+//!    then does it delete them, remove the registration and register the contract of this version.
 //! 4. [`restore`] creates each actor again at its address with its converted state, pauses the mailboxes that were
 //!    paused, sets the watches again and checks the result.
 //!
-//! What it cannot do is in the operations guide, "Upgrading to 0.17.0": quiescing the senders and the watched work,
+//! What it cannot do is in the upgrade guide, "Version 0.17.0": quiescing the senders and the watched work,
 //! the backup, stopping every node of 0.16 (a start-time check does not stop a node that runs already), and the
 //! restored actors being new instances, with a new version, epoch and creation time.
 
@@ -86,7 +90,7 @@ pub enum UpgradeError {
     /// The store and the export differ: an actor is missing from the export, or changed after it.
     #[error("the export is incomplete or stale: {0}")]
     Stale(String),
-    /// A state cannot be restored with the contract of 0.17.0.
+    /// A state cannot be restored with the contract of this version.
     #[error("the state of {address} cannot be restored: {why}")]
     Invalid {
         /// The dead-letters actor.
@@ -184,7 +188,7 @@ pub fn convert(export: &mut Export) -> Result<(), UpgradeError> {
 
 /// Checks every state of `export` against what [`restore`] refuses, so that nothing is deleted for a state that cannot
 /// be created again: no string or key holds a NUL character, the state holds at most 64 levels, and it decodes as the
-/// state of 0.17.0, which also refuses `null`. And no address is there twice. [`reset`] runs it before it deletes
+/// state of this version, which also refuses `null`. And no address is there twice. [`reset`] runs it before it deletes
 /// anything.
 ///
 /// The core's own checks of a value are not public, so this is a copy of the checks `ActorSystem::create_actor` makes on
@@ -207,9 +211,9 @@ pub fn check(export: &Export) -> Result<(), UpgradeError> {
 }
 
 /// Runs [`check`] and checks that the store holds exactly the actors of `export`, at the versions it read, then deletes
-/// them, removes the
-/// registration of `cicada.dead-letters` and registers the contract of 0.17.0. Every node of 0.16 must be stopped
-/// first.
+/// them, removes the registration of `cicada.dead-letters` and registers the contract of the version of Cicada that
+/// this example is built with. Every node of 0.16 must be stopped first, and the nodes started after it are of that
+/// version: one of an older version that hosts the dead letters does not start.
 pub async fn reset(system: &ActorSystem, export: &Export) -> Result<(), UpgradeError> {
     check(export)?;
     let exported: BTreeSet<&ActorAddress> = export.actors.iter().map(|saved| &saved.address).collect();
@@ -245,7 +249,7 @@ pub async fn reset(system: &ActorSystem, export: &Export) -> Result<(), UpgradeE
     let contract = contract_of::<DeadLettersActor>().map_err(|e| UpgradeError::Node(e.to_string()))?;
     match system.register_contract(&contract).await? {
         RegisterContractResult::Registered(_) => Ok(()),
-        other => Err(UpgradeError::Node(format!("the contract of 0.17.0 is not registered: {other:?}"))),
+        other => Err(UpgradeError::Node(format!("the contract of this version is not registered: {other:?}"))),
     }
 }
 

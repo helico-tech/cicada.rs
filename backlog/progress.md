@@ -740,3 +740,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M07. `GET /flows` lists the runs of every flow, also those of workers over HTTP, by type, status,
   label, parent and end, with counts and types beside it; `cicada get runs` and `cicada.flows.list` show them.
   `FlowRuns` takes no names any more and `CICADA_FLOWS` is gone. Two review rounds.
+- 2026-12-26, M10. The permits and the placement say since when a request waits and since when it holds,
+  `DiscardAll` clears the dead letters, all or those before a time, and `@helico-tech/cicada/actors` holds the
+  references and types of the ready-made actors. Two review rounds.

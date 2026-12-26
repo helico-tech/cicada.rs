@@ -644,6 +644,10 @@ pub struct PlacementHolder {
     /// The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// When it got its place: the store time of the turn that granted it. Absent when an
+    /// older version of Cicada granted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
 }
 
 /// An ask waiting in the line of a pool.
@@ -674,6 +678,10 @@ pub struct PlacementAsk {
     /// The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// When it joined the line: the store time of the turn that queued it. Absent when an
+    /// older version of Cicada queued it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
 }
 
 /// What a notice of a pool says about a node. More kinds may come: a match on it needs a wildcard arm.
@@ -1423,8 +1431,8 @@ pub struct PlacementActor;
 impl Actor for PlacementActor {
     type Ref = Placement;
     type State = PlacementState;
-    /// 2: `Withdraw`.
-    const VERSION: u32 = 2;
+    /// 2: `Withdraw`. 3: `since` of holders and waiting asks.
+    const VERSION: u32 = 3;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: PlacementMsg) -> HandlerResult {
         let before = targets(turn.state());
@@ -1744,7 +1752,8 @@ async fn ask(
     }
     let kept = headers::kept(&turn.message().headers, turn.self_address());
     let correlation_id = turn.message().correlation_id.clone();
-    let ask = PlacementAsk { holder, needs, to, message_type, reply_request, headers: kept, correlation_id };
+    let since = Some(turn.now());
+    let ask = PlacementAsk { holder, needs, to, message_type, reply_request, headers: kept, correlation_id, since };
     let target = ask.target();
     let state = turn.state();
     if !state.nodes.values().any(|n| has_needs(&n.labels, &ask.needs)) {
@@ -1761,7 +1770,7 @@ async fn ask(
             tell(turn, &target, answer).await?;
             let state = turn.state_mut();
             state.next_grant = next_grant;
-            let PlacementAsk { holder, needs, to, message_type, reply_request, headers, correlation_id } = ask;
+            let PlacementAsk { holder, needs, to, message_type, reply_request, headers, correlation_id, since } = ask;
             let notified = true;
             let record = PlacementHolder {
                 holder,
@@ -1774,6 +1783,7 @@ async fn ask(
                 notified,
                 headers,
                 correlation_id,
+                since,
             };
             state.holders.push(record);
         }
@@ -1851,6 +1861,7 @@ fn grant_waiting(turn: &mut Turn<PlacementActor>) -> HandlerResult {
     if placed.is_empty() {
         return Ok(());
     }
+    let since = Some(turn.now());
     let mut placed = placed.into_iter().peekable();
     let line = std::mem::take(&mut turn.state_mut().waiting);
     for (i, waiting) in line.into_iter().enumerate() {
@@ -1858,7 +1869,8 @@ fn grant_waiting(turn: &mut Turn<PlacementActor>) -> HandlerResult {
             turn.state_mut().waiting.push(waiting);
             continue;
         };
-        let PlacementAsk { holder, needs, to, message_type, reply_request, headers: kept, correlation_id } = waiting;
+        let PlacementAsk { holder, needs, to, message_type, reply_request, headers: kept, correlation_id, since: _ } =
+            waiting;
         let grant = turn.state().next_grant;
         let next_grant = next_grant(grant)?;
         let options = headers::step_options(&kept, correlation_id.as_deref());
@@ -1874,6 +1886,7 @@ fn grant_waiting(turn: &mut Turn<PlacementActor>) -> HandlerResult {
             notified,
             headers: kept,
             correlation_id,
+            since,
         };
         let state = turn.state_mut();
         state.next_grant = next_grant;

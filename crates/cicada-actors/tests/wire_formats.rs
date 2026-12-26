@@ -237,13 +237,18 @@ fn a_changed_reference_at_the_same_version_fails_with_update_and_stays() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
-/// The ready-made actors have version 1 and base version 0, and both pools version 2, for `Withdraw` (ADR 0111).
-/// The scheduler has version 2 too, for `clearRetry` (ADR 0119).
+/// The ready-made actors have version 1 and base version 0, but for those whose contract changed: both pools have
+/// version 3, for `Withdraw` (ADR 0111) and `since`, the scheduler 2, for `clearRetry` (ADR 0119), and the dead letters
+/// 2, for `DiscardAll`.
 #[test]
-fn the_ready_made_actors_have_version_1_and_the_pools_and_the_scheduler_version_2() {
+fn the_ready_made_actors_have_the_version_of_their_last_change() {
     for contract in the_thirteen_contracts() {
         let name = contract.type_name().as_str();
-        let version = if matches!(name, "cicada.permits" | "cicada.placement" | "cicada.scheduler") { 2 } else { 1 };
+        let version = match name {
+            "cicada.permits" | "cicada.placement" => 3,
+            "cicada.scheduler" | "cicada.dead-letters" => 2,
+            _ => 1,
+        };
         assert_eq!((contract.version(), contract.base_version()), (version, 0), "{name}");
     }
 }
@@ -321,6 +326,11 @@ fn the_messages_are_written_in_camel_case_and_pass_their_samples() {
     let dead_letters = [
         (DeadLettersMsg::Redrive { message_id: id.clone() }, json!({"type": "Redrive", "messageId": "m-1"})),
         (DeadLettersMsg::Discard { message_id: id.clone() }, json!({"type": "Discard", "messageId": "m-1"})),
+        (DeadLettersMsg::DiscardAll { before: None }, json!({"type": "DiscardAll"})),
+        (
+            DeadLettersMsg::DiscardAll { before: Some("2026-12-26T00:00:00Z".parse().unwrap()) },
+            json!({"type": "DiscardAll", "before": "2026-12-26T00:00:00Z"}),
+        ),
     ];
     for (message, written) in dead_letters {
         assert_eq!(json_of(&message), written);

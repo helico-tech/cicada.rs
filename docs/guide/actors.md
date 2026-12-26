@@ -163,10 +163,24 @@ Letters keep the message, error, cause, attempts, recorded time and notification
 | --- | --- |
 | `Redrive { message_id }` (`messageId` on the wire) | Send again with a new id, keeping payload/correlation; record `redrivenAs` |
 | `Discard { message_id }` | Forget the letter |
+| `DiscardAll { before }` | Forget the letters recorded before that time, or without `before` every letter |
 
 A successful redrive happens once per letter. It does not restore the original sender, retry policy or headers.
 An invalid message/type or unreadable payload records `redriveError`; a missing target rejects the commit and leaves
 the letter unchanged. A redriven failure becomes a new letter.
+
+To clear the list after an incident, send `DiscardAll` from the command line. `before` is a store time, as in the
+`recordedAt` of a letter; a letter recorded at that very time stays:
+
+```sh
+cicada send cicada.dead-letters/_ --type DiscardAll --payload '{"before": "2026-12-26T00:00:00Z"}'
+```
+
+**Check the spelling of `before`:** a message ignores a field it does not know, so `{"Before": …}`, or a `before` that
+is `undefined` in TypeScript, clears every letter.
+
+It forgets the letters only. The failed messages keep their outcomes, so you can still send those again with a
+[bulk retry](../operations.md#retry-after-an-incident).
 
 Payloads up to 61 levels deep stay in `payload`; deeper accepted payloads use compact JSON in `payloadJson`.
 Exactly one field is present. In Rust, `LetterPayload::value()` decodes it on demand with exact numeric rounding.
@@ -651,6 +665,30 @@ turn. Bad input is refused for good with the state unchanged: a capacity above 1
 over 200 characters or holds a NUL, a message type out of bounds, a target whose type is not registered or does not
 take the message type.
 
+**Who holds and who waits, and since when.** Read the pool's state. Each entry of `holders` and `waiting` has the field
+`since`: the store time at which it got its permit, or joined the queue. A request that waited first gets a new `since`
+with its grant. An entry that an older version of Cicada wrote has none. This lists the queue of a pool:
+
+<!-- doctest
+# use cicada::prelude::*;
+# use cicada::ActorSystem;
+# use cicada::actors::{Permits, PermitsState};
+# async fn queue(system: &ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+@@7
+# Ok(()) }
+-->
+```rust
+let address = Permits::named("builders").address()?;
+if let Some(actor) = system.get_actor(&address).await? {
+    let pool: PermitsState = serde_json::from_value(actor.state)?;
+    for request in pool.waiting {
+        println!("{} waits since {:?}", request.to, request.since);
+    }
+}
+```
+
+In TypeScript the pool has a [typed reference](typescript.md#ready-made-actors).
+
 One permit per `Acquire`; there are no priorities, weights or expiry. See the
 [wire contract](../reference/contracts/cicada.permits.json),
 [implementation](../../crates/cicada-actors/src/permits.rs) and [tests](../../crates/cicada-actors/tests/permits.rs).
@@ -908,6 +946,9 @@ not strict. A grant from the line is told in a turn of the pool's own (`Notify`)
 target is gone, the place is freed again; if it fails for another cause, such as a read of the store, the place stays
 held and the answer is sent again. A waiting ask stays until it is granted or cancelled, also when no node has its needs
 any more, as a node may come back; there is no time limit, so send `Cancel` yourself when you need one.
+
+**Since when.** Each entry of `holders` and `waiting` in the pool's state has the field `since`: the store time at which
+it got its place, or joined the line. It works as in the [permit pool](#permit-pool).
 
 **Releasing.** `PlacementMsg::release(holder, grant)` frees the place only when holder and grant match, so a late
 release of an older grant frees nothing. `PlacementMsg::cancel(holder)` takes an actor's waiting ask out of the line and

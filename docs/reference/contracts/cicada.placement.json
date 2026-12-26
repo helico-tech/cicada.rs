@@ -734,6 +734,14 @@
               "null"
             ]
           },
+          "since": {
+            "description": "When it joined the line: the store time of the turn that queued it. Absent when an\nolder version of Cicada queued it.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "to": {
             "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
@@ -888,6 +896,14 @@
           "replyRequest": {
             "description": "The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the\n`Reply` to it. Absent for an ask of an actor.",
             "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "When it got its place: the store time of the turn that granted it. Absent when an\nolder version of Cicada granted it.",
+            "format": "date-time",
             "type": [
               "string",
               "null"
@@ -1112,5 +1128,5 @@
     "type": "object"
   },
   "type": "cicada.placement",
-  "version": 2
+  "version": 3
 }

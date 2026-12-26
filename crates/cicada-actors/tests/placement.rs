@@ -648,6 +648,31 @@ async fn a_full_line_refuses_and_a_release_grants_the_next() {
     assert!(held(&test).await.holders[0].notified);
 }
 
+/// `since` of an entry is the store time of the turn that granted or queued it: a holder that waited first has the time
+/// of its grant, also after it was told of it, and a repeated ask changes neither.
+#[tokio::test(start_paused = true)]
+async fn since_is_the_time_of_the_grant_for_a_holder_and_of_the_queueing_for_a_waiting_ask() {
+    let test = node_limits(3600, 10, 10, 10).await;
+    offer(&test, "mac-1", &["arm64"], 1).await;
+    let first = test.now();
+    ask(&test, "r1", &["arm64"]).await;
+    test.advance_time_by(secs(5)).await;
+    let queued = test.now();
+    ask(&test, "r2", &["arm64"]).await;
+    test.advance_time_by(secs(5)).await;
+    ask(&test, "r1", &["arm64"]).await;
+    ask(&test, "r2", &["arm64"]).await;
+    let state = held(&test).await;
+    assert_eq!((state.holders[0].since, state.waiting[0].since), (Some(first), Some(queued)));
+
+    let freed = test.now();
+    test.send(&pool(), PlacementMsg::release("r1", 1).unwrap()).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    test.advance_time_by(secs(5)).await;
+    let holder = held(&test).await.holders.remove(0);
+    assert_eq!((holder.holder.as_str(), holder.notified, holder.since), ("r2", true, Some(freed)));
+}
+
 /// A pool that holds `maxHolders` queues an ask that fits, and refuses it with `poolFull` when the line is full.
 #[tokio::test(start_paused = true)]
 async fn a_pool_at_its_holder_limit_queues_and_then_refuses_with_pool_full() {

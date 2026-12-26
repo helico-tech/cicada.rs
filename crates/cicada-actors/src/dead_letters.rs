@@ -1,5 +1,5 @@
 //! Dead letters (ADR 0028): an actor that keeps failed messages, told of them by a watch, and sends one again or
-//! forgets it when an operator says so.
+//! forgets one or all when an operator says so.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -76,6 +76,13 @@ pub enum DeadLettersMsg {
     Discard {
         /// The id of the failed message.
         message_id: MessageId,
+    },
+    /// Forgets every letter, or with `before` those recorded before that time. A letter that was sent again goes too. A
+    /// message ignores a field it does not know, so a misspelled `before` forgets every letter.
+    DiscardAll {
+        /// The time (store time) from which letters are kept; absent: none is kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<Timestamp>,
     },
     /// A message ended `failed`: it is recorded as a letter, unless it is a message of the dead-letters actor itself.
     /// Only a notification that the store wrote counts: one that a client sent records nothing.
@@ -355,6 +362,8 @@ impl Default for DeadLettersActor {
 impl Actor for DeadLettersActor {
     type Ref = DeadLetters;
     type State = DeadLettersState;
+    /// 2: `DiscardAll`.
+    const VERSION: u32 = 2;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: DeadLettersMsg) -> HandlerResult {
         match message {
@@ -373,6 +382,12 @@ impl Actor for DeadLettersActor {
             DeadLettersMsg::Discard { message_id } => {
                 if turn.state().letters.contains_key(&message_id) {
                     turn.state_mut().letters.remove(&message_id);
+                }
+            }
+            DeadLettersMsg::DiscardAll { before } => {
+                let goes = |letter: &DeadLetter| before.is_none_or(|before| letter.recorded_at < before);
+                if turn.state().letters.values().any(goes) {
+                    turn.state_mut().letters.retain(|_, letter| !goes(letter));
                 }
             }
             DeadLettersMsg::Stopped(_) => {}

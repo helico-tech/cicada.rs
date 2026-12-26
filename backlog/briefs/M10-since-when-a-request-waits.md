@@ -20,13 +20,13 @@ run has been in the queue.
 
 ## Done when
 
-- [ ] Tests on virtual time: `since` of a holder that waited first is the time of its grant, and a state without the
+- [x] Tests on virtual time: `since` of a holder that waited first is the time of its grant, and a state without the
       field still decodes.
-- [ ] A test: `DiscardAll` with `before` clears only the older letters, and without it all.
-- [ ] A test: a node starts on a store that holds all three actors with their old contracts, and they keep their
+- [x] A test: `DiscardAll` with `before` clears only the older letters, and without it all.
+- [x] A test: a node starts on a store that holds all three actors with their old contracts, and they keep their
       entries.
-- [ ] A test: a TypeScript script sends `Resize` to a permit pool with a payload that the compiler checks.
-- [ ] `docs/guide/actors.md` and `docs/guide/typescript.md` say it, with an example.
+- [x] A test: a TypeScript script sends `Resize` to a permit pool with a payload that the compiler checks.
+- [x] `docs/guide/actors.md` and `docs/guide/typescript.md` say it, with an example.
 
 ## Check
 

@@ -408,6 +408,14 @@
             "minLength": 1,
             "type": "string"
           },
+          "since": {
+            "description": "When it got its permit: the store time of the turn that granted it. Absent when an\nolder version of Cicada granted it.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "to": {
             "description": "The target of its notices: an actor, or the flow run of `replyRequest`.",
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
@@ -461,6 +469,14 @@
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
+          },
+          "since": {
+            "description": "When it joined the queue: the store time of the turn that queued it. Absent when an\nolder version of Cicada queued it.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "to": {
             "description": "The target of its notices: an actor, or the flow run of `replyRequest`.",
@@ -524,5 +540,5 @@
     "type": "object"
   },
   "type": "cicada.permits",
-  "version": 2
+  "version": 3
 }

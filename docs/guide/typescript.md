@@ -391,6 +391,35 @@ To import the file by its `.ts` name, as Node runs it, set `allowImportingTsExte
 `rewriteRelativeImportExtensions` in your `tsconfig.json`. A project that is built first can import
 `./cicada.gen.js`.
 
+### Ready-made actors
+
+For the [ready-made actors](actors.md) you generate nothing: the package has their references in
+`@helico-tech/cicada/actors`. This script gives a [permit pool](actors.md#permit-pool) more room, shows who waits in its
+queue and since when, and clears the [dead letters](actors.md#dead-letters) of more than a week ago:
+
+```ts
+import { DeadLetters, Permits } from "@helico-tech/cicada/actors";
+
+const builders = Permits("builders");
+await cicada.create(builders, { capacity: 2, maxWaiting: 100 }); // a pool that exists stays as it is
+await cicada.send(builders, "Resize", { capacity: 4 }); // "Resize" and its payload are checked
+
+const permits: Permits.State | null = await cicada.state(builders);
+for (const request of permits?.waiting ?? []) {
+  console.log(request.to, "waits since", request.since ?? "before an upgrade");
+}
+
+const letters = DeadLetters("_");
+await cicada.create(letters, {});
+const weekAgo = new Date(Date.now() - 7 * 24 * 3_600_000).toISOString();
+await cicada.send(letters, "DiscardAll", { before: weekAgo }); // without a payload it clears all
+```
+
+The names are those of Rust: `Batcher`, `Container`, `DeadLetters`, `Debouncer`, `Event`, `HeartbeatWatch`, `JobGraph`,
+`NodeDownMonitor`, `Permits`, `Placement`, `RateLimiter`, `Scheduler`, `Supervisor`, `ToolInbox` and `Topic`. Each has
+its types beside it, such as `Permits.State` and `Permits.Messages`. The types are those of the package's version, so
+use the version that your nodes run. To wait for a permit inside a flow, use [`takePermit`](#take-a-permit-or-a-place).
+
 ## Write an actor in TypeScript
 
 A worker runs actors that you write in TypeScript. It asks a node for turns over HTTP, runs your handler and reports

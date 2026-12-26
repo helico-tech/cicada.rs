@@ -17,6 +17,8 @@ test("the packed package holds what a user needs, and a project can use it", t =
   const [archive] = JSON.parse(packed) as [{ filename: string; files: { path: string }[] }];
   assert.deepEqual(archive.files.map(file => file.path).sort(), [
     ...[
+      "actors",
+      "actors.gen",
       "address",
       "cli",
       "client",
@@ -53,6 +55,7 @@ test("the packed package holds what a user needs, and a project can use it", t =
   writeFileSync(
     join(project, "use.ts"),
     `import { Cicada, version, type wire } from "@helico-tech/cicada";
+import { Permits } from "@helico-tech/cicada/actors";
 import { defineFlow } from "@helico-tech/cicada/flow";
 import { startDevNode, testFlow, testTurn } from "@helico-tech/cicada/testing";
 import { defineActor, t, Worker } from "@helico-tech/cicada/worker";
@@ -61,6 +64,8 @@ const send: wire.SendRequest["type"] = "Add";
 const wrong: wire.SendRequest["type"] = 1;
 // @ts-expect-error: the client's too
 new Cicada("http://127.0.0.1:8080").send({ type: "counter", key: 1 }, "Add").catch(() => {});
+// @ts-expect-error: a reference of a ready-made actor has them too
+new Cicada("http://127.0.0.1:8080").send(Permits("builds"), "Resize", { capacity: "4" }).catch(() => {});
 if (!Worker) throw new Error("no worker");
 const counter = defineActor({
   type: "counter",

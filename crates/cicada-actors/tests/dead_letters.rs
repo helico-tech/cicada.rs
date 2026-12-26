@@ -1,6 +1,6 @@
 //! Dead letters, on virtual time with `TestActors` (ADR 0028): told of failed messages by a watch, with no timer; a
-//! capacity; a redrive, once; a discard; and `DeadLetters::ensure`. A payload too deep to keep as a value is kept as
-//! its JSON text (ADR 0043).
+//! capacity; a redrive, once; a discard, of one or all; and `DeadLetters::ensure`. A payload too deep to keep as a
+//! value is kept as its JSON text (ADR 0043).
 
 mod common;
 
@@ -387,6 +387,31 @@ async fn a_discard_forgets_a_letter() {
     let test = node(1_000, "*").await;
     let failed = fail_work(&test).await;
     to_letters(&test, DeadLettersMsg::Discard { message_id: failed.id.clone() }).await;
+    assert!(letters(&test).await.is_empty());
+}
+
+/// `DiscardAll` with `before` forgets the letters recorded before that time, not one recorded at it; without `before`
+/// it forgets all.
+#[tokio::test(start_paused = true)]
+async fn a_discard_of_all_forgets_the_letters_before_a_time_or_every_letter() {
+    let test = node(1_000, "*").await;
+    fail_work(&test).await;
+    test.advance_time_by(Duration::from_secs(60)).await;
+    let before = test.now();
+    let second = fail_work(&test).await;
+    test.advance_time_by(Duration::from_secs(60)).await;
+    let third = fail_work(&test).await;
+    assert_eq!(letters(&test).await.len(), 3);
+
+    to_letters(&test, DeadLettersMsg::DiscardAll { before: Some(before) }).await;
+    let mut left = vec![&second.id, &third.id];
+    left.sort();
+    assert_eq!(letters(&test).await.keys().collect::<Vec<_>>(), left);
+    let version = test.version(&letters_actor()).await;
+    to_letters(&test, DeadLettersMsg::DiscardAll { before: Some(before) }).await;
+    assert_eq!(test.version(&letters_actor()).await, version, "nothing older is left, so nothing changes");
+
+    to_letters(&test, DeadLettersMsg::DiscardAll { before: None }).await;
     assert!(letters(&test).await.is_empty());
 }
 

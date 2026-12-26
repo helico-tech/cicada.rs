@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use cicada::observer::CopyHeaders;
 use cicada::prelude::*;
 use cicada::runtime::{ActorApi, RetryResult};
@@ -193,6 +195,32 @@ async fn the_head_of_the_queue_is_granted_in_the_commit_that_made_room_and_told_
     assert!(state(&test).await.holders[0].notified);
     assert_eq!(notices(&test, "b").await, [(Queued, None)]);
     assert_eq!(waiting(&test).await, ["b", "c"]);
+}
+
+/// `since` of an entry is the store time of the turn that granted or queued it: a holder that waited first has the time
+/// of its grant, also after it was told of it, and a repeated `Acquire` changes neither.
+#[tokio::test(start_paused = true)]
+async fn since_is_the_time_of_the_grant_for_a_holder_and_of_the_queueing_for_a_waiting_request() {
+    let test = node(1, 10).await;
+    let granted = test.now();
+    ask(&test, "a").await;
+    test.advance_time_by(Duration::from_secs(5)).await;
+    let queued = test.now();
+    ask(&test, "b").await;
+    test.advance_time_by(Duration::from_secs(5)).await;
+    ask(&test, "a").await;
+    ask(&test, "b").await;
+    let books = state(&test).await;
+    assert_eq!((books.holders[0].since, books.waiting[0].since), (Some(granted), Some(queued)));
+    let json = test.state_json(&pool()).await.unwrap();
+    assert_eq!(json["waiting"][0]["since"], serde_json::json!(queued));
+
+    let freed = test.now();
+    test.send(&pool(), PermitsMsg::Release { request: "a".into(), grant: 1 }).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1);
+    test.advance_time_by(Duration::from_secs(5)).await;
+    let holder = state(&test).await.holders.remove(0);
+    assert_eq!((holder.request.as_str(), holder.notified, holder.since), ("b", true, Some(freed)));
 }
 
 /// Scenario: Grant numbers only go up.

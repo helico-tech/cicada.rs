@@ -55,6 +55,14 @@ moves: a correction is a new version.
   [ADR 0128](docs/adr/0128-the-list-of-flow-runs.md)).
 - `cicada-actors` — A run over HTTP also has its `type`, `key`, `labels` and `parent`. A row of `cicada.flow-runs` also has
   `phase` (`active` or `ended`, a filter too), `armed`, `retries`, `tries` and `notRetryable`.
+- `cicada-actors` — The state of a permit pool and of a placement pool says since when each request waits or holds, in the
+  field `since` of `holders` and `waiting` ([permit pool](docs/guide/actors.md#permit-pool),
+  [ADR 0129](docs/adr/0129-since-when-a-request-waits.md)).
+- `cicada-actors` — `DeadLettersMsg::DiscardAll { before }` clears the letters recorded before a time, or all of them
+  ([dead letters](docs/guide/actors.md#dead-letters)).
+- `@helico-tech/cicada` — Typed references of the ready-made actors in the new entry `@helico-tech/cicada/actors`:
+  `cicada.send(Permits("builders"), "Resize", { capacity: 4 })` is checked by the compiler
+  ([ready-made actors](docs/guide/typescript.md#ready-made-actors)).
 
 ### Changed
 
@@ -67,6 +75,11 @@ moves: a correction is a new version.
   runs. `flow_routes` logs a warning when the host does not declare `FlowRuns`.
 - **BREAKING** `cicada`, `cicada-axum` — `NodeInfo` and `NodeView` have the field `settings`, and `ApiConfig` has
   `app_version`. If you build one field by field, add `settings: None`, or `..ApiConfig::default()`
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- **BREAKING** `cicada-actors` — `cicada.permits` and `cicada.placement` have contract version 3 and `cicada.dead-letters`
+  version 2. Saved actors stay as they are, but once a new node that hosts them has started, older nodes run no more
+  turns of them. If you build a `PermitHolder`, `WaitingRequest`, `PlacementHolder` or `PlacementAsk` yourself, add
+  `since: None`; a `match` on `DeadLettersMsg` without a wildcard needs an arm for `DiscardAll`
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
 - `cicada` — The database moves to schema version 19 with an additive migration. Nodes of 0.41.0 keep running, but one
   cannot start again on the migrated database.

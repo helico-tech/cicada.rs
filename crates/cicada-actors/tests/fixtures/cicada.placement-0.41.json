@@ -1,0 +1,1116 @@
+{
+  "messages": {
+    "Alert": {
+      "$defs": {
+        "PlacementNoticeKind": {
+          "description": "What a notice of a pool says about a node. More kinds may come: a match on it needs a wildcard arm.",
+          "oneOf": [
+            {
+              "const": "silent",
+              "description": "The node was not heard from for the silence time: it gets no new places. Sent once per silence.",
+              "type": "string"
+            },
+            {
+              "const": "back",
+              "description": "A silent node offered again and is live.",
+              "type": "string"
+            },
+            {
+              "const": "conflict",
+              "description": "Another instance offered under the live node's id, whose offers are ignored, or a member reported another\nmachine under it (`Duplicate`). Sent once while the mark lasts; the node's `conflict` names the instance and,\nfor a report, the host. Or the node offered a resource key another live node holds, whose offers are ignored:\nsent once while its entry in the pool's `contested` lasts, which names the key.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "The pool knows `maxNodes` nodes or more and ignored an offer of the node, which it does not know (ADR 0075).\nSent once while the pool's `full` mark lasts, about the first node it ignored then; raise `maxNodes` with\n`Configure`, or declare silent nodes `Gone`.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Sends the alert target a notice about `node`, in a turn of its own so that a failing target fails only this\nalert; nothing without a target. Sent by the pool to itself.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PlacementNoticeKind",
+          "description": "What happened to it."
+        },
+        "node": {
+          "description": "The node it is about.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "kind"
+      ],
+      "title": "Alert",
+      "type": "object"
+    },
+    "Alerts": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Sets where the pool's notices go, replacing the target before.",
+      "properties": {
+        "messageType": {
+          "description": "The message type of the notices, whose payload is a [`PlacementNotice`]; not empty, at most 200 characters,\nwithout NUL.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "to": {
+          "description": "The target of the notices.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "messageType"
+      ],
+      "title": "Alerts",
+      "type": "object"
+    },
+    "Ask": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Asks a place for `holder` on a node with every one of `needs` (sorted, each once), and names where its answer\ngoes. It is granted on the live node with a free place and every need that has the most free places, ties to\nthe smaller node id; queued when only silent or full nodes have the needs, or the pool holds `maxHolders` or\nmore; refused with `noNode` when no node of the pool has them, `lineFull` when it must wait and the line holds\n`maxWaiting` asks or more, and `poolFull` when a place fits but the pool holds `maxHolders` or more and the line\nis full. The [`PlacementAnswer`] goes to the target in this commit, so a target that is gone, and that a\nmessage does not create, fails the ask and nothing is recorded. A repeated `Ask` of a holder answers `granted`\nwith the same grant and node, one of a waiting ask `queued`; both keep the first ask's needs and target. A\nholder id is forgotten at its release: use a fresh one per attempt. The pool watches the target from the commit\nthat records the ask, and when it is deleted frees its places and takes its waiting asks out of the line; an ask\nwhose target is the pool itself is refused for good.",
+      "properties": {
+        "holder": {
+          "description": "The holder: names this attempt, unique among the holders and waiting asks of the pool.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "messageType": {
+          "description": "The message type of the answer, whose payload is a [`PlacementAnswer`]; not empty, at most 200 characters,\nwithout NUL.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "needs": {
+          "description": "The labels a node must have: at most 32, each 1 through 100 characters without NUL.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "to": {
+          "description": "The target of the answer.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "holder",
+        "needs",
+        "to",
+        "messageType"
+      ],
+      "title": "Ask",
+      "type": "object"
+    },
+    "AskWithReply": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Asks a place for `holder` for a flow run (ADR 0091), which acts as `Ask` with the run of `reply` as the target,\nexcept as said here. Build it with [`PlacementMsg::ask_with`]. The run gets exactly one answer, as the `Reply`\nto its request: `granted` with the grant number and the node, in this commit or later from the line; `refused`\nwith its reason, in this commit; `cancelled`, when a `Withdraw` or a `Cancel` ends the ask first; or `gone`,\nwhen its node is declared gone before it was told of its grant. It never gets `queued`, nor `gone` after its\n`granted`. A route whose run is the pool itself is refused for good; so is an ask out of bounds, built by hand:\nits run then never hears. The pool watches the run, and its deletion frees its places and takes its ask out of\nthe line. A repeat keeps the first target: a holder is answered `granted` again through it, a waiting route\ngets nothing.",
+      "properties": {
+        "holder": {
+          "description": "The holder: names this attempt, unique among the holders and waiting asks of the pool.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "needs": {
+          "description": "The labels a node must have: at most 32, each 1 through 100 characters without NUL.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The run and the request message the answer goes to."
+        }
+      },
+      "required": [
+        "holder",
+        "needs",
+        "reply"
+      ],
+      "title": "AskWithReply",
+      "type": "object"
+    },
+    "Cancel": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Takes a waiting ask out of the line; ignored for a holder, which releases with its grant number instead, and for\nan ask the pool does not know, also one that still waits for its retry. For the ask of an actor, which needs no\nanswer; a flow run, which waits for one, sends `Withdraw`. A waiting ask of a flow run is answered `cancelled`\nin this commit, with the headers and the correlation id of its ask; if the run is gone, this commit is rejected\nand the run's deletion frees the ask.",
+      "properties": {
+        "holder": {
+          "description": "The holder of the waiting ask.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "holder"
+      ],
+      "title": "Cancel",
+      "type": "object"
+    },
+    "Check": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The silence timer: sent by the pool to itself, and counted only when it is the armed one (`armedId`). Marks each\nlive node not heard from for the silence time as silent, queues an `Alert` for each, removes each contest and\nthe `full` mark one silence time after its last offer, and arms the next check at the earliest end of a live\nnode's silence, of a contest or of the `full` mark, or clears `armed` when none is left. Run early (made due by\nan operator) it arms itself again at `armed`;\nany other `Check` the pool sent itself changes nothing, and one from another sender is refused for good.",
+      "properties": {},
+      "title": "Check",
+      "type": "object"
+    },
+    "Configure": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Changes the pool's settings, from anyone: each field set replaces its value, each absent one keeps it, within\nthe bounds of [`PlacementState::new`]. A limit below what the pool has removes nothing: the nodes, holders,\nwaiting asks and contests stay, and new ones are ignored, refused or queued until the count is below it. A\nlarger `maxHolders` grants waiting asks in this turn. A silence other than the current one, with a check armed,\narms the check at the new earliest end of a live node's silence, of a contest or of the `full` mark, at once\nwhen that has passed, so a shorter one marks the quiet nodes silent in the next turn. Refused for good with the\nstate unchanged when no field is set, a value is out of bounds, or the silence of a node, a contest or the\n`full` mark would end after the last representable instant. Unknown fields are ignored, as in every message of\nthe pool, so a misspelled field next to a valid one changes nothing.",
+      "properties": {
+        "maxHolders": {
+          "description": "The most holders of the pool at once, 1 through 1,000. Absent: kept.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxNodes": {
+          "description": "The most nodes the pool knows, 1 through 1,000. Absent: kept.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxWaiting": {
+          "description": "The most asks that wait in the line, 0 through 1,000. Absent: kept.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "silence": {
+          "description": "How long a node may go without an offer before it is silent, as an ISO-8601 duration; 1 second through 1\nday. Keep it above the members' offer interval. Absent: kept.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "Configure",
+      "type": "object"
+    },
+    "Drain": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Stops new places on `node`: it keeps its holders, renews its offers and can go silent and come back, and an\noffer does not clear the drain. Draining a draining node changes nothing; an unknown node is refused for good.",
+      "properties": {
+        "node": {
+          "description": "The node.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "title": "Drain",
+      "type": "object"
+    },
+    "Duplicate": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A report, from anyone, such as a [`PlacementMember`] that found another host name in its node's row: another\nmachine, `host`, runs under the id of `node` (ADR 0071). For a live node it marks the node in `conflict` with\n`host`, the node's own instance unless another instance marked it already, and the store time; a new mark is\ntold `conflict`. The node gets no new places while the mark has a `host`, which ends one silence time after the\nlast report (a mark set by an offer too ends as an offer's would, so when both would). Nothing for a silent\nnode, which gets no new places anyway; refused for good for an unknown node.",
+      "properties": {
+        "host": {
+          "description": "The host name of the other machine, as the node table shows it.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "node": {
+          "description": "The node id the other machine runs under.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "host"
+      ],
+      "title": "Duplicate",
+      "type": "object"
+    },
+    "Failed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The notification of a message to a watched actor that ended `failed`: what the failed message was and why it\nfailed. Its type name is `Failed`. A watcher's message family declares it as `Failed(cicada::Failed)`.\n\nIts schema is part of every watcher's contract; a snapshot test pins it.",
+      "properties": {
+        "actor": {
+          "description": "The actor the failed message was for: the actor of the event, not the target of the watch.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": "string"
+        },
+        "attempts": {
+          "description": "How often the message was claimed: its `attempt`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cause": {
+          "description": "What failed, one of:\n- `handler`: the handler returned an error or panicked and no retry is left, or it returned a state that cannot\n  be stored;\n- `node`: a read of the store the node needed failed, also one the handler passed on, or a panic outside the\n  handler;\n- `refused`: the handler refused the message for good;\n- `timeout`: the turn ran past its maximum duration;\n- `message`: the message cannot be decoded;\n- `state`: the state or the address of the actor cannot be read by its type;\n- `commit`: the effects of the turn were refused, or its commit was rejected or refused;\n- `claim-limit`: the message reached the claim limit.",
+          "oneOf": [
+            {
+              "const": "handler",
+              "description": "The handler returned an error or panicked, and no retry is left; or it returned a new state that cannot be\nstored.",
+              "type": "string"
+            },
+            {
+              "const": "node",
+              "description": "The node or the store failed around the turn: a read the node needed failed, also one the handler passed on,\nor a panic outside the handler.",
+              "type": "string"
+            },
+            {
+              "const": "refused",
+              "description": "The handler refused the message for good (a permanent failure).",
+              "type": "string"
+            },
+            {
+              "const": "timeout",
+              "description": "The turn ran past its maximum duration.",
+              "type": "string"
+            },
+            {
+              "const": "message",
+              "description": "The message cannot be decoded.",
+              "type": "string"
+            },
+            {
+              "const": "state",
+              "description": "The state or the address of the actor cannot be read by its type.",
+              "type": "string"
+            },
+            {
+              "const": "commit",
+              "description": "The effects of the turn were refused, or its commit was rejected or refused.",
+              "type": "string"
+            },
+            {
+              "const": "claim-limit",
+              "description": "The message reached the claim limit (ADR 0025).",
+              "type": "string"
+            }
+          ]
+        },
+        "correlationId": {
+          "description": "The correlation id of the failed message; null when it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "The error it failed with.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The sender of the failed message; null for a message sent from outside a turn.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "messageId": {
+          "description": "The id of the failed message.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "messageType": {
+          "description": "The type name of the failed message.",
+          "type": "string"
+        },
+        "payload": {
+          "description": "The payload of the failed message."
+        }
+      },
+      "required": [
+        "actor",
+        "messageId",
+        "messageType",
+        "payload",
+        "error",
+        "attempts",
+        "cause"
+      ],
+      "title": "Failed",
+      "type": "object"
+    },
+    "Gone": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Declares a silent node gone: removes it, frees all its places and tells each of its holders with a `gone`\nanswer, each in a turn of its own; a flow run only when it was not told of its grant yet. Refused for good for a\nlive node (it is heard from) and an unknown one. A later `Release` of those grants frees nothing; the node\noffering again is a new node.",
+      "properties": {
+        "node": {
+          "description": "The node; its status is `silent`.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "title": "Gone",
+      "type": "object"
+    },
+    "Notify": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Sends `holder` its `granted` answer when it still holds a place, and marks it as told; nothing otherwise. Sent\nby the pool to itself for a grant from the line, in a turn of its own, with a retry policy.",
+      "properties": {
+        "holder": {
+          "description": "The holder.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "holder"
+      ],
+      "title": "Notify",
+      "type": "object"
+    },
+    "Offer": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A node offers its places: replaces the node's entry with this instance, these labels (sorted, each once),\nplaces and resource key, heard at the store time of this turn, and live. A silent node that offers is told\n`back` to the alert target, whatever its instance. An offer of another instance than the recorded one while the\nnode is live changes no entry field: it marks the node in `conflict`, and a new mark is told `conflict`. An\noffer of a resource key that another live node holds changes nothing for the node: it is recorded in\n`contested`, and a new entry there is told `conflict` (ADR 0072). An offer of a node new to a pool that knows\n`maxNodes` nodes or more changes no entry: it sets or moves the pool's `full` mark, and a new mark is told\n`full` (ADR 0075). A new contest in a pool that lists `maxNodes` or more is refused for good. Send one at an\ninterval shorter than the silence time.",
+      "properties": {
+        "instance": {
+          "description": "An id that tells two machines offering under one node id apart, kept across restarts, such as\n`NodeIdentity::instance`. One drawn at each process start makes a restart within the silence time look\nlike a second machine.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "labels": {
+          "description": "What the node offers, such as its processor kind: at most 32, each 1 through 100 characters without NUL.",
+          "items": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "node": {
+          "description": "The node id the member's node pins its actors under.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "places": {
+          "description": "How many places the node offers, 0 through 1,000; 0 keeps the node known but full.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resource": {
+          "description": "The resource whose places these are, such as the Docker daemon's id (`RuntimeInfo::id` of\n`cicada-containers`): 1 through 200 characters without NUL. One live node holds a key (ADR 0072). Absent:\nnone.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node",
+        "instance",
+        "labels",
+        "places"
+      ],
+      "title": "Offer",
+      "type": "object"
+    },
+    "Rearm": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Cancels the armed check and arms a new one at its unchanged time, at once when that has passed: the recovery of\na check that was purged, cancelled or failed for good. Nothing when no node is live, no contest is listed and\nthe pool is not marked `full`.",
+      "properties": {},
+      "title": "Rearm",
+      "type": "object"
+    },
+    "Release": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Frees the place of `holder` when it holds `grant`; ignored otherwise, so a late release of an older grant frees\nnothing.",
+      "properties": {
+        "grant": {
+          "description": "The grant number it releases.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "holder": {
+          "description": "The holder.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "holder",
+        "grant"
+      ],
+      "title": "Release",
+      "type": "object"
+    },
+    "Stopped": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The notification of a watched actor that went away. Its type name is `Stopped`. A watcher's message family declares\nit as `Stopped(cicada::Stopped)`. Only a watch on the actor's own address tells of it.\n\nIts schema is part of every watcher's contract; a snapshot test pins it.",
+      "properties": {
+        "actor": {
+          "description": "The actor that went away.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": "string"
+        },
+        "by": {
+          "description": "The actor whose turn removed it: the actor itself when it stopped, the stopping ancestor when it went with it;\nnull for a removal from outside a turn.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cause": {
+          "description": "Why it went away.",
+          "oneOf": [
+            {
+              "const": "stopped",
+              "description": "Its own turn stopped it.",
+              "type": "string"
+            },
+            {
+              "const": "deleted",
+              "description": "It was deleted from outside a turn.",
+              "type": "string"
+            },
+            {
+              "const": "parent",
+              "description": "It was removed with its parent (ADR 0019).",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "actor",
+        "cause"
+      ],
+      "title": "Stopped",
+      "type": "object"
+    },
+    "TellGone": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Sends `holder` its `gone` answer for `grant` on `node`, to `to` as `messageType`, or to the flow run `to` as the\n`Reply` to `replyRequest`: sent by the pool to itself for each holder of a node declared gone that is told, with\na retry policy, so a failing target fails only its own answer. It has exactly one of `messageType` and\n`replyRequest`.",
+      "properties": {
+        "grant": {
+          "description": "The grant number it held.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "holder": {
+          "description": "The holder.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "messageType": {
+          "description": "The message type of its answers, for an actor; not empty, at most 200 characters, without NUL. Absent for a\nflow run.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "The node that is gone.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "replyRequest": {
+          "description": "The id of the request message of the flow run `to`. Absent for an actor.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
+          "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "holder",
+        "grant",
+        "node",
+        "to"
+      ],
+      "title": "TellGone",
+      "type": "object"
+    },
+    "Undrain": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Gives `node` new places again and grants the waiting asks that fit. Undraining a node that is not draining\nchanges nothing; an unknown node is refused for good.",
+      "properties": {
+        "node": {
+          "description": "The node.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "title": "Undrain",
+      "type": "object"
+    },
+    "Withdraw": {
+      "$defs": {
+        "ReplyTo": {
+          "description": "Where a target sends the reply to a request of a flow: the run that waits and the id of the request's message. The\nschema of every [`ReplyTo`], whatever its reply type.",
+          "properties": {
+            "request": {
+              "description": "The id of the request's message.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "run": {
+              "description": "The run that waits for the reply.",
+              "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run",
+            "request"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Ends the ask of a flow run wherever it is, and always answers it (ADR 0111). In this commit, a waiting ask\nleaves the line and is answered `cancelled`; a holder is answered `granted` with its number and node, also when\nit was told before; and for an ask the pool does not know, its message is cancelled when it still waits in the\npool's mailbox, as for its retry, and the run is answered `cancelled`, so nothing is granted later. The pool\nfinds the ask by `reply`, so a run that repeated the holder id of another gets `cancelled`, never the other's\nplace. A route to the pool itself is refused for good; if the run is gone, this commit is rejected.",
+      "properties": {
+        "holder": {
+          "description": "The holder id of the ask, which the answer to an unknown one names.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reply": {
+          "$ref": "#/$defs/ReplyTo",
+          "description": "The route of its `AskWithReply`: [`Step::reply_to`](crate::Step::reply_to) of the request."
+        }
+      },
+      "required": [
+        "holder",
+        "reply"
+      ],
+      "title": "Withdraw",
+      "type": "object"
+    }
+  },
+  "state": {
+    "$defs": {
+      "PlacementAlerts": {
+        "description": "Where the notices of a pool go.",
+        "properties": {
+          "messageType": {
+            "description": "The message type of the notices; not empty, at most 200 characters, without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "to": {
+            "description": "The target of the notices.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to",
+          "messageType"
+        ],
+        "type": "object"
+      },
+      "PlacementAsk": {
+        "description": "An ask waiting in the line of a pool.",
+        "properties": {
+          "correlationId": {
+            "description": "The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them\non its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.",
+            "type": "object"
+          },
+          "holder": {
+            "description": "The holder; 1 through 200 characters without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "messageType": {
+            "description": "The message type of its answers, for an ask of an actor; not empty, at most 200 characters, without NUL. Absent\nfor an ask of a flow run. An entry has exactly one of `messageType` and `replyRequest`.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "needs": {
+            "description": "The labels a node must have, sorted, each once; at most 32, each 1 through 100 characters without NUL.",
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "replyRequest": {
+            "description": "The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the\n`Reply` to it. Absent for an ask of an actor.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "needs",
+          "to"
+        ],
+        "type": "object"
+      },
+      "PlacementConflict": {
+        "description": "An offer of another instance under a live node's id, which the pool ignored, or a report of another machine under\nit (`Duplicate`, ADR 0071).",
+        "properties": {
+          "at": {
+            "description": "The store time of the last conflicting offer or report.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "host": {
+            "description": "The host name of the other machine of the last report; set once a report marked the node, and the node gets no\nnew places while it is. 1 through 200 characters, not blank, without NUL. Absent: no report.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instance": {
+            "description": "The other instance id: not the node's recorded one, except for a mark set only by reports, which names the\nnode's own; 1 through 200 characters, not blank, without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance",
+          "at"
+        ],
+        "type": "object"
+      },
+      "PlacementContest": {
+        "description": "An offer of a resource key that another live node held, which the pool ignored (ADR 0072): one per key and\noffering node, kept for one silence time after the last such offer.",
+        "properties": {
+          "at": {
+            "description": "The store time of its last offer of the key while another live node held it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node that offered it; 1 through 200 characters, not blank, without NUL. It may be one the pool does not\nknow.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resource": {
+            "description": "The resource key; 1 through 200 characters without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource",
+          "node",
+          "at"
+        ],
+        "type": "object"
+      },
+      "PlacementFull": {
+        "description": "The mark of a full pool (ADR 0075): an offer of a node the pool did not know, ignored because the pool knew\n`maxNodes` nodes or more. One per pool, kept for one silence time after the last such offer, or until an offer adds\na node.",
+        "properties": {
+          "at": {
+            "description": "The store time of the last ignored offer.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node of the last ignored offer; 1 through 200 characters, not blank, without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "node",
+          "at"
+        ],
+        "type": "object"
+      },
+      "PlacementHolder": {
+        "description": "A holder of a place on a node of a pool.",
+        "properties": {
+          "correlationId": {
+            "description": "The correlation id of its `Ask`, given to its answers sent in later turns; absent: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant": {
+            "description": "Its grant number: at least 1, below the pool's `nextGrant`.",
+            "format": "uint64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The headers of its `Ask`, without trace context and within 1,024 bytes of names and values: the pool sets them\non its own `Notify` and `TellGone` for this holder, so `CopyHeaders` carries them on to the answer; absent: none.",
+            "type": "object"
+          },
+          "holder": {
+            "description": "The holder; 1 through 200 characters without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "messageType": {
+            "description": "The message type of its answers, for an ask of an actor; not empty, at most 200 characters, without NUL. Absent\nfor an ask of a flow run. An entry has exactly one of `messageType` and `replyRequest`.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "needs": {
+            "description": "The needs of its ask, sorted, each once; at most 32, each 1 through 100 characters without NUL.",
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "node": {
+            "description": "The node id of its place: a node the pool knows.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "notified": {
+            "description": "True once a `granted` answer to it committed; while false, a `Notify` that is refused or finds its target gone\nfrees the place.",
+            "type": "boolean"
+          },
+          "replyRequest": {
+            "description": "The id of the request message of the flow run `to`, for an `AskWithReply`: its answers go to the run as the\n`Reply` to it. Absent for an ask of an actor.",
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The target of its answers: an actor, or the flow run of `replyRequest`.",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "needs",
+          "to",
+          "grant",
+          "node",
+          "notified"
+        ],
+        "type": "object"
+      },
+      "PlacementNode": {
+        "description": "What a pool knows of a node: its last offer and whether it is heard from.",
+        "properties": {
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PlacementConflict"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last offer of another instance, ignored, or the last report of another machine, while it was live; set only\nwhile it is live. Absent: none."
+          },
+          "draining": {
+            "default": false,
+            "description": "Whether an operator drained it: it gets no new places until `Undrain`. Absent: false.",
+            "type": "boolean"
+          },
+          "heardAt": {
+            "description": "The store time of the turn of its last offer.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "instance": {
+            "description": "The instance id of its last offer; 1 through 200 characters, not blank, without NUL.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "labels": {
+            "description": "The labels of its last offer, sorted, each once; at most 32, each 1 through 100 characters without NUL.",
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "places": {
+            "description": "The places of its last offer, 0 through 1,000.",
+            "format": "uint32",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resource": {
+            "description": "The resource key of its last offer; 1 through 200 characters without NUL. While it is live no other live node\nhas this key. Absent: none.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/$defs/PlacementNodeStatus",
+            "description": "Whether it is heard from."
+          }
+        },
+        "required": [
+          "instance",
+          "labels",
+          "places",
+          "heardAt",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PlacementNodeStatus": {
+        "description": "Whether a node of a pool is heard from.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Heard from within the silence time.",
+            "type": "string"
+          },
+          {
+            "const": "silent",
+            "description": "Not heard from for the silence time: it gets no new places until it offers again.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "The state of a [`Placement`] pool: its silence time, node limit, line limit and holder limit, given at its create\nand changed by `Configure`, where its notices go, the nodes it knows by node id, the next grant number, its holders\nin the order they were granted, its waiting asks in line order, the contests of resource keys, the `full` mark, and\nthe time and id of its armed check.\nBuild it with `PlacementState::new`; a decoded state is checked the same way.\n\nOn the wire: `{\"silence\":\"PT1M\",\"maxNodes\":1000,\"maxWaiting\":100,\"maxHolders\":1000,\"alerts\":null,\"nodes\":{},\n\"nextGrant\":1,\"holders\":[],\"waiting\":[],\"contested\":[],\"armed\":null,\"armedId\":null}`; `full` is written only while\nit is set, and `alerts`, `nodes`, `nextGrant`, `holders`, `waiting`, `contested`, `full`, `armed` and `armedId` may\nbe left out of a create.",
+    "properties": {
+      "alerts": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PlacementAlerts"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where its notices go; absent or null: no notices."
+      },
+      "armed": {
+        "description": "The time of the armed `Check`: present exactly while a node is live, a contest is listed or `full` is set.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "armedId": {
+        "description": "The id of the armed `Check`: present exactly with `armed`.",
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "contested": {
+        "default": [],
+        "description": "The offers of resource keys that another live node held, at most 1,000 (more than `maxNodes` after a lower\nlimit), each key and node once; absent: none.",
+        "items": {
+          "$ref": "#/$defs/PlacementContest"
+        },
+        "type": "array"
+      },
+      "full": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PlacementFull"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The last offer of a new node ignored because the pool knew `maxNodes` nodes or more, kept for one silence time\nafter its `at` or until an offer adds a node; absent or null: none."
+      },
+      "holders": {
+        "default": [],
+        "description": "The holders, in the order they were granted, at most 1,000 (more than `maxHolders` after a lower limit), each on\na known node, each holder id once among the holders and waiting asks; absent: none.",
+        "items": {
+          "$ref": "#/$defs/PlacementHolder"
+        },
+        "type": "array"
+      },
+      "maxHolders": {
+        "description": "The most holders of the pool at once; 1 through 1000.",
+        "format": "uint32",
+        "maximum": 1000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "maxNodes": {
+        "description": "The most nodes the pool knows; 1 through 1000.",
+        "format": "uint32",
+        "maximum": 1000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "maxWaiting": {
+        "description": "The most asks that wait in the line; 0 through 1000.",
+        "format": "uint32",
+        "maximum": 1000,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "nextGrant": {
+        "default": 1,
+        "description": "The number of the next grant, at least 1; it only goes up. Absent: 1.",
+        "format": "uint64",
+        "minimum": 1,
+        "type": "integer"
+      },
+      "nodes": {
+        "additionalProperties": {
+          "$ref": "#/$defs/PlacementNode"
+        },
+        "default": {},
+        "description": "The nodes it knows, by node id (1 through 200 characters, not blank, without NUL), at most 1,000 (more than\n`maxNodes` after a lower limit); absent: none.",
+        "type": "object"
+      },
+      "silence": {
+        "description": "How long a node may go without an offer before it is silent, as an ISO-8601 duration; 1 second through 1 day.",
+        "type": "string"
+      },
+      "waiting": {
+        "default": [],
+        "description": "The waiting asks, in line order, at most 1,000 (more than `maxWaiting` after a lower limit), each holder id once\namong the holders and waiting asks; absent: none.",
+        "items": {
+          "$ref": "#/$defs/PlacementAsk"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "silence",
+      "maxNodes",
+      "maxWaiting",
+      "maxHolders"
+    ],
+    "title": "PlacementState",
+    "type": "object"
+  },
+  "type": "cicada.placement",
+  "version": 2
+}

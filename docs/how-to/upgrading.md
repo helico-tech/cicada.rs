@@ -205,7 +205,19 @@ read more exact. A system with dead letters cannot deploy rolling: a node of 0.1
 against the registration of 0.16 (`ContractConflict`), and a worker of 0.16 that leases them is refused
 (`ContractMismatch`). But a start-time check does not stop a node that runs already, and a reader of 0.16 cannot
 decode a letter that holds `payloadJson`. Keep the letters across a new registration in a maintenance window, with the
-tested steps of [examples/src/dead_letters_upgrade.rs](../../examples/src/dead_letters_upgrade.rs) (example 16):
+tested steps of [examples/src/dead_letters_upgrade.rs](../../examples/src/dead_letters_upgrade.rs) (example 16).
+
+Which version you go to decides what you do:
+
+- **To a version before 0.42.0, such as 0.17.0:** take every step, with the example of that version's tag. `reset`
+  registers the contract of the version that the example is built with. The example of a later version leaves a
+  registration against which your nodes do not start.
+- **From 0.16 straight to 0.42.0 or later:** stop every node of 0.16, then start the new ones. The contract has a higher
+  version there, so they start and the letters stay in place. You need the steps only when a letter has a payload deeper
+  than 61 levels, which only a letter recorded before 0.16.0 can have. Then take them before you start the new nodes,
+  with the example of the version you go to.
+
+The steps:
 
 1. **Check the shape.** The steps keep dead-letters actors that are independent (no parent), have no children and that
    no actor watches by address. Deleting another shape removes its children and sends `Stopped` to its watchers: give
@@ -217,19 +229,22 @@ tested steps of [examples/src/dead_letters_upgrade.rs](../../examples/src/dead_l
    letters, as it can repeat their external effects.
 3. **Stop every node of 0.16**, local and remote workers too, and every hook that creates the dead letters at its start
    (the sample service does). A node of 0.16 still running would go on reading and writing the old shape.
-4. **Back up the database, and export.** On a management node of 0.17.0 that hosts nothing, `export` reads every
-   dead-letters actor: its state, version, pause flag and the watches it holds. Write it to a file with `serde_json`,
-   never through a tool that rounds numbers, and check the file before you go on. Keep the backup until the end.
+4. **Back up the database, and export.** On a management node of the new version that hosts nothing, `export` reads
+   every dead-letters actor: its state, version, pause flag and the watches it holds. Write it to a file with
+   `serde_json`, never through a tool that rounds numbers, and check the file before you go on. Keep the backup until
+   the end.
 5. **Convert.** `convert` moves each raw payload deeper than 61 levels to `payloadJson`, keeps every letter with its
    metadata and `redrivenAs`, and runs `check`: each state must be one that `restore` can create, with no NUL
-   character in a string or a key, at most 64 levels, and the state type of 0.17.0. No address may appear twice in the
-   export. A legacy payload deeper than 64 levels is kept as text; a redrive refuses it, and `Discard` drops it.
-   An export that cannot be read needs a recovery from the backup.
+   character in a string or a key, at most 64 levels, and the state type of the new version. No address may appear
+   twice in the export. A legacy payload deeper than 64 levels is kept as text; a redrive refuses it, and `Discard`
+   drops it. An export that cannot be read needs a recovery from the backup.
 6. **Reset.** `reset` runs `check` again and checks that the store holds exactly the exported actors at their exported
-   versions; only then does it delete them, remove the registration and register the contract of 0.17.0.
+   versions; only then does it delete them, remove the registration and register the contract of the version that the
+   example is built with. From here on a node of an older version that hosts the dead letters does not start.
 7. **Restore.** `restore` creates each actor again at its address with its converted state, pauses the mailboxes that
    were paused, sets its watches again and compares. The actors are new instances: their version, epoch and creation
-   time are new, and no lease held before is valid. Then start the nodes of 0.17.0 and resume the senders.
+   time are new, and no lease held before is valid. Then start the nodes of the new version, the one that the example
+   is built with, and resume the senders.
 
 <!-- doctest
 @@4
@@ -351,8 +366,16 @@ logs a warning. **The first node of 0.42.0 builds the list again**, beside the o
 deploy, and [the node table](../operations.md#node-table) shows no settings for them. A node of 0.41.0 cannot open the
 database after it, so it cannot restart and you cannot go back.
 
+**The permit pool, the placement pool and the dead letters have a new contract**: `cicada.permits` and
+`cicada.placement` version 3, `cicada.dead-letters` version 2
+([ADR 0129](../adr/0129-since-when-a-request-waits.md)). The first new node that hosts them replaces the registration,
+and older nodes then run no more turns of these actors. So if only some nodes host them, upgrade those first and
+together. Everything they hold stays: a request from before the upgrade has no `since`. A `match` on `DeadLettersMsg`
+without a wildcard needs an arm for `DiscardAll`.
+
 **Add the new field where you build one of these structs yourself**, most often in a test. `NodeInfo` and `NodeView` get
-`settings: None`. For `ApiConfig` end with the defaults:
+`settings: None`. `PermitHolder`, `WaitingRequest`, `PlacementHolder` and `PlacementAsk` get `since: None`. For
+`ApiConfig` end with the defaults:
 
 ```rust
 use cicada::axum::ApiConfig;

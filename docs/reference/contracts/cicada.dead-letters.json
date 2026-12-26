@@ -16,6 +16,22 @@
       "title": "Discard",
       "type": "object"
     },
+    "DiscardAll": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Forgets every letter, or with `before` those recorded before that time. A letter that was sent again goes too. A\nmessage ignores a field it does not know, so a misspelled `before` forgets every letter.",
+      "properties": {
+        "before": {
+          "description": "The time (store time) from which letters are kept; absent: none is kept.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "DiscardAll",
+      "type": "object"
+    },
     "Failed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "The notification of a message to a watched actor that ended `failed`: what the failed message was and why it\nfailed. Its type name is `Failed`. A watcher's message family declares it as `Failed(cicada::Failed)`.\n\nIts schema is part of every watcher's contract; a snapshot test pins it.",
@@ -338,5 +354,6 @@
     "title": "DeadLettersState",
     "type": "object"
   },
-  "type": "cicada.dead-letters"
+  "type": "cicada.dead-letters",
+  "version": 2
 }

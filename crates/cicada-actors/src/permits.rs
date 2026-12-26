@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use cicada::prelude::*;
 use cicada::runtime::limits::MAX_TYPE_LENGTH;
 use cicada::runtime::{ActorApiError, ActorCalls};
+use cicada::time::Timestamp;
 use cicada::turn::TurnError;
 use cicada::{Failed, FailureCause, Stopped};
 use serde::{Deserialize, Serialize};
@@ -340,6 +341,10 @@ pub struct PermitHolder {
     /// The correlation id of its `Acquire`, given to its notices sent in later turns; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// When it got its permit: the store time of the turn that granted it. Absent when an
+    /// older version of Cicada granted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
 }
 
 /// A request waiting for a permit.
@@ -367,6 +372,10 @@ pub struct WaitingRequest {
     /// The correlation id of its `Acquire`, given to its notices sent in later turns; absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// When it joined the queue: the store time of the turn that queued it. Absent when an
+    /// older version of Cicada queued it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Timestamp>,
 }
 
 /// A state or a message of a pool out of its bounds; it prints why.
@@ -578,8 +587,8 @@ pub struct PermitsActor;
 impl Actor for PermitsActor {
     type Ref = Permits;
     type State = PermitsState;
-    /// 2: `Withdraw`.
-    const VERSION: u32 = 2;
+    /// 2: `Withdraw`. 3: `since` of holders and waiting requests.
+    const VERSION: u32 = 3;
 
     async fn handle(&self, turn: &mut Turn<Self>, message: PermitsMsg) -> HandlerResult {
         let before = runs(turn.state());
@@ -756,7 +765,8 @@ async fn acquire(
     }
     let kept = headers::kept(&turn.message().headers, turn.self_address());
     let correlation_id = turn.message().correlation_id.clone();
-    let asked = WaitingRequest { request, to, message_type, reply_request, headers: kept, correlation_id };
+    let since = Some(turn.now());
+    let asked = WaitingRequest { request, to, message_type, reply_request, headers: kept, correlation_id, since };
     let answer = asked.answer();
     let state = turn.state();
     if state.holders.len() < state.capacity as usize && state.waiting.is_empty() {
@@ -765,10 +775,10 @@ async fn acquire(
         tell(turn, &answer, &asked.request, PermitNoticeKind::Granted, Some(grant)).await?;
         let state = turn.state_mut();
         state.next_grant = next_grant;
-        let WaitingRequest { request, to, message_type, reply_request, headers, correlation_id } = asked;
+        let WaitingRequest { request, to, message_type, reply_request, headers, correlation_id, since } = asked;
         let notified = true;
         let holder =
-            PermitHolder { request, to, message_type, reply_request, grant, notified, headers, correlation_id };
+            PermitHolder { request, to, message_type, reply_request, grant, notified, headers, correlation_id, since };
         state.holders.push(holder);
     } else if state.waiting.len() < state.max_waiting as usize {
         if !answer.is_route() {
@@ -818,6 +828,7 @@ fn next_grant(grant: u64) -> Result<u64, HandlerError> {
 /// Makes the head of the queue a holder while fewer hold than the capacity, and sends each its `granted` notice in a
 /// turn of its own.
 fn grant_waiting(turn: &mut Turn<PermitsActor>) -> HandlerResult {
+    let since = Some(turn.now());
     let mut granted = Vec::new();
     loop {
         let state = turn.state();
@@ -827,13 +838,13 @@ fn grant_waiting(turn: &mut Turn<PermitsActor>) -> HandlerResult {
         let grant = state.next_grant;
         let next_grant = next_grant(grant)?;
         let state = turn.state_mut();
-        let WaitingRequest { request, to, message_type, reply_request, headers, correlation_id } =
+        let WaitingRequest { request, to, message_type, reply_request, headers, correlation_id, since: _ } =
             state.waiting.remove(0);
         state.next_grant = next_grant;
         granted.push((request.clone(), headers.clone(), correlation_id.clone()));
         let notified = false;
         let holder =
-            PermitHolder { request, to, message_type, reply_request, grant, notified, headers, correlation_id };
+            PermitHolder { request, to, message_type, reply_request, grant, notified, headers, correlation_id, since };
         state.holders.push(holder);
     }
     notify_later(turn, granted, false)

@@ -692,7 +692,7 @@ Each ready-made actor has a fixed type name. [Durable flows](#durable-flows) are
 #### Dead letters
 
 `cicada.dead-letters` is told of failures by a watch. It keeps a payload deeper than 61 levels as JSON text in
-`payloadJson` (ADR 0043).
+`payloadJson` (ADR 0043). `Discard` forgets one letter, `DiscardAll` those recorded before a time or all (ADR 0129).
 
 #### Topic
 
@@ -756,6 +756,8 @@ one commit, keyed by the publication's message id.
 - The run's `Withdraw` (ADR 0111) is always answered in its own commit: `cancelled` for a waiting request and for one
   not in the books, whose message it also cancels in the pool's mailbox, `granted` for a holder.
 - The pool watches the run, whose deletion frees what it holds.
+- Each holder and waiting request has `since`, the store time of the turn that granted or queued it; one from before
+  version 3 of the contract has none (ADR 0129).
 - `Permits::ensure` sets a pool up at every start (a create, else a `Resize` to the given capacity).
 
 [Pools in a flow](#pools-in-a-flow) has the steps of a flow for it.
@@ -787,6 +789,7 @@ Asks and grants:
   every need and the most free places, ties by id), `queued` or `refused` (`noNode`, `lineFull`, `poolFull`).
 - The bounded line is served in order, skipping asks it cannot place now (ADR 0068).
 - `Release` names its grant.
+- Each holder and waiting ask has `since`, as in the permit pool (ADR 0129).
 - A grant from the line is told in a `Notify` turn of its own. It is freed when that is refused or its target is gone
   (and its type has no first state), or told again after another failure.
 - The pool watches each holder's and waiting ask's target with `watch_existing`, so a deleted target frees its places
