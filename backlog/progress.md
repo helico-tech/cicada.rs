@@ -19,6 +19,12 @@ The owner's standing decisions. Only the owner's word changes this section.
 - 2026-12-25. Two tasks in the crate `cicada` may be built at once when they change different files.
 - 2026-12-25. K03 may change guarantee G6: a failed handler is run again only when the message's own retry policy, or
   else its type's, asks for it.
+- 2026-12-26. Build the management API of `backlog/design/management-api/` (phase 8). An operator may pause a type, which changes
+  guarantee S8, and may write the state of an actor. The list of flow runs covers every flow, so `FlowRuns::of` and
+  `CICADA_FLOWS` go. The stock image keeps container logs for 30 days. A `read` token sees every state. Agent runs over HTTP,
+  drain, allowed origins, orphans and attempts per step wait until someone needs them.
+- 2026-12-26. Bun becomes a supported runtime of the TypeScript package, in another release than the management API: T13
+  comes after phase 8 and does not start before that is released.
 - Pushing `main`: no standing yes. Commit locally; ask before a push.
 - A release, a tag, publishing a package or an image: no standing yes.
 
