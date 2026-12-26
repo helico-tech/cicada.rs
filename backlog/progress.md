@@ -215,6 +215,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-26, M19 and M26. Built at once: both touch `cicada`, M19 only `api/`, M26 only `store/postgres/`.
 - 2026-12-26, T15 beside M13. Both touch `cicada`; T15 changes the core's fuzz tests and perhaps `runtime`, the fix
   round of M13 the clients, the commands and the docs. T15 came from the review of M13: a gate can meet it at any time.
+- 2026-12-26, M20 beside T15. M20 adds wire types and routes of container logs, T15 changes the core's fuzz tests and
+  perhaps `runtime`: no file in common.
 
 ## For the owner
 
