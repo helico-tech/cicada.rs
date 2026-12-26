@@ -812,3 +812,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M13. `GET /stats` counts per type: actors, paused, running, waiting, due, failed and still open; `GET
   /actors?paused=true`; the stored projections that no node declares. `cicada stats`, the terminal UI and both
   clients show them. Schema 26. Two review rounds.
+- 2026-12-27, T15. The random fault test no longer fails when a turn that was claimed before a restart starts after
+  it: the check was wrong, the runtime right. The check now also refuses overlaps that it missed before. Found in
+  the review of M13; one review round.

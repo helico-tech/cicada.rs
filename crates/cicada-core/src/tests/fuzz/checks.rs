@@ -45,24 +45,37 @@ pub fn check_all(events: &[Event]) -> Result<(), Violation> {
 
 /// G1: handlers of one instance do not overlap, a commit applies only with the latest epoch, and once per epoch.
 ///
-/// A removal ends the instance, so a handler still running then does not count against the next instance at that
-/// address: the store voids its lease and fences its commit, and it stops at its next heartbeat. Found by the first
-/// long run.
+/// An instance is one life of an address, and a removal ends it. A handler belongs to the life its message was claimed
+/// in, also when it starts after the removal: it does not count against the next life, and nothing of it commits. Two
+/// handlers of one life never overlap, whichever life that is.
 pub fn g1(events: &[Event]) -> Result<(), Violation> {
-    let mut running: BTreeMap<&str, &str> = BTreeMap::new();
+    // How often each address was removed: the number of its current life.
+    let mut lives: BTreeMap<&str, u32> = BTreeMap::new();
+    // The life of each claimed run, as (address, message, attempt).
+    let mut claimed_in: BTreeMap<(&str, &str, u32), u32> = BTreeMap::new();
+    // The running handler of each life, as (message, attempt).
+    let mut running: BTreeMap<(&str, u32), (&str, u32)> = BTreeMap::new();
     let mut latest: BTreeMap<&str, i64> = BTreeMap::new();
     let mut committed: BTreeSet<(&str, i64)> = BTreeSet::new();
     for event in events {
         match event {
-            Event::HandlerStart { address, id, .. } => {
-                if let Some(other) = running.insert(address, id) {
+            Event::HandlerStart { address, id, attempt, .. } => {
+                let current = lives.get(address.as_str()).copied().unwrap_or(0);
+                let life = claimed_in.get(&(address.as_str(), id.as_str(), *attempt)).copied().unwrap_or(current);
+                if let Some((other, _)) = running.insert((address, life), (id, *attempt)) {
                     return broken("G1", format!("{id} started on {address} while {other} was running"));
                 }
             }
-            Event::HandlerEnd { address, .. } | Event::Removed { address } => {
-                running.remove(address.as_str());
+            Event::HandlerEnd { address, id, attempt, .. } => {
+                running.retain(|(at, _), run| *at != address || *run != (id.as_str(), *attempt));
             }
-            Event::Claimed { address, epoch, .. } => {
+            Event::Removed { address } => {
+                *lives.entry(address).or_default() += 1;
+                latest.remove(address.as_str());
+            }
+            Event::Claimed { address, epoch, id, attempt, .. } => {
+                let life = lives.get(address.as_str()).copied().unwrap_or(0);
+                claimed_in.insert((address, id, *attempt), life);
                 latest.insert(address, *epoch);
             }
             Event::Committed { address, epoch, .. } => {
@@ -457,6 +470,58 @@ mod tests {
     #[test]
     fn g1_counts_handlers_per_instance_and_a_removal_ends_the_instance() {
         g1(&[start("m", 1), Event::Removed { address: s(A) }, start("n", 1)]).unwrap();
+    }
+
+    /// The log of `m`, claimed on `A` before a removal, and `n`, claimed after it: the handler of `m` starts late.
+    fn started_after_the_removal() -> Vec<Event> {
+        vec![claimed(1, "m", 1), Event::Removed { address: s(A) }, claimed(2, "n", 1), start("m", 1), start("n", 1)]
+    }
+
+    #[test]
+    fn g1_counts_a_handler_for_the_life_it_was_claimed_in() {
+        g1(&started_after_the_removal()).unwrap();
+    }
+
+    #[test]
+    fn g1_refuses_an_overlap_in_the_new_life_while_a_handler_of_the_old_one_runs() {
+        let mut log = started_after_the_removal();
+        log.extend([claimed(3, "o", 1), start("o", 1)]);
+        failure(g1(&log), "G1", "o started on script/a while n was running");
+    }
+
+    #[test]
+    fn g1_refuses_an_overlap_in_the_new_life_after_a_handler_of_the_old_one_ended() {
+        let mut log = started_after_the_removal();
+        log.extend([end("m", 1, HandlerEnd::Returned), claimed(3, "o", 1), start("o", 1)]);
+        failure(g1(&log), "G1", "o started on script/a while n was running");
+    }
+
+    #[test]
+    fn g1_refuses_an_overlap_in_the_new_life_after_a_handler_that_a_removal_cut_off() {
+        let log = [
+            claimed(1, "m", 1),
+            start("m", 1),
+            Event::Removed { address: s(A) },
+            claimed(2, "n", 1),
+            start("n", 1),
+            end("m", 1, HandlerEnd::Dropped),
+            claimed(3, "o", 1),
+            start("o", 1),
+        ];
+        failure(g1(&log), "G1", "o started on script/a while n was running");
+    }
+
+    #[test]
+    fn g1_refuses_an_overlap_of_two_handlers_of_the_old_life() {
+        let log =
+            [claimed(1, "m", 1), claimed(2, "n", 1), Event::Removed { address: s(A) }, start("m", 1), start("n", 1)];
+        failure(g1(&log), "G1", "n started on script/a while m was running");
+    }
+
+    #[test]
+    fn g1_refuses_a_commit_of_an_earlier_life() {
+        let log = [claimed(1, "m", 1), Event::Removed { address: s(A) }, committed(1, "m", Ending::Done)];
+        failure(g1(&log), "G1", "stale epoch");
     }
 
     #[test]

@@ -313,6 +313,53 @@ async fn a_restart_whose_acknowledgement_is_lost_is_applied_once_and_ends_the_ru
     );
 }
 
+/// Found by a random run. The turn of `m0.0.0` on `b` is claimed, then a turn of `a` restarts `b`, and only then does the
+/// handler of `m0.0.0` start: it is a turn of the earlier life, overlaps the first turn of the next one and commits
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn a_handler_claimed_before_a_restart_may_start_after_it_and_commits_nothing() {
+    let to_b = |actions| Action::Send { to: 1, delay_ms: 0, retry: None, actions };
+    let scenario = Scenario {
+        nodes: 1,
+        type_runs: 1,
+        steps: vec![
+            Step::Send {
+                node: 0,
+                to: 0,
+                delay_ms: 1_139,
+                retry: None,
+                actions: vec![to_b(vec![to_b(vec![sleep_action(1)])]), to_b(vec![sleep_action(2_700)])],
+            },
+            ms(1_297),
+            ms(2_842),
+            Step::SetPaused { node: 0, to: 0, paused: true },
+            Step::SetPaused { node: 0, to: 1, paused: true },
+            send(0, vec![Action::Restart { to: 1 }, to_b(Vec::new())]),
+            ms(2_900),
+        ],
+        faults: (0..3).map(|node| fault(node, Method::Renew, 0, Fault::Burst(15))).collect(),
+    };
+    let events = run(&scenario).await;
+    check_all(&events).unwrap();
+    let position = |what: &str, wanted: &dyn Fn(&Event) -> bool| {
+        events.iter().position(wanted).unwrap_or_else(|| panic!("{what}: {events:#?}"))
+    };
+    let order = [
+        position("the claim", &|e| matches!(e, Event::Claimed { id, .. } if id == "m0.0.0")),
+        position("the restart", &|e| matches!(e, Event::Removed { address } if address == "script/b")),
+        position("the old handler", &|e| matches!(e, Event::HandlerStart { id, .. } if id == "m0.0.0")),
+        position("the new handler", &|e| matches!(e, Event::HandlerStart { id, .. } if id == "m1.1")),
+        position("the end of the old one", &|e| matches!(e, Event::HandlerEnd { id, .. } if id == "m0.0.0")),
+    ];
+    assert!(order.is_sorted(), "{order:?}: {events:#?}");
+    assert_eq!(outcome_of(&events, "m0.0.0"), Some(&OutcomeStatus::Purged), "{events:#?}");
+    assert_eq!(outcome_of(&events, "m1.1"), Some(&OutcomeStatus::Done), "{events:#?}");
+    assert!(
+        events.contains(&Event::State { address: "script/b".to_owned(), ids: vec!["m1.1".to_owned()] }),
+        "the old life left nothing in the state of the new one: {events:#?}"
+    );
+}
+
 /// Scenario: A scenario that reaches the limit. The renewals of one node fail while two turns of one message run, so
 /// both lose their lease; the third claim fails the message at the limit of 2, without running its handler.
 #[tokio::test(start_paused = true)]

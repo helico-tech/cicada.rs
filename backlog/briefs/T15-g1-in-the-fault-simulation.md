@@ -54,10 +54,10 @@ The gate runs 2000 random cases each time, so it can turn red by this at any mom
 
 ## Done when
 
-- [ ] The report gives the cause, with the events that show it.
-- [ ] The scenario is a test, seen failing before the change and passing after it.
-- [ ] `PROPTEST_CASES=100000 cargo test -p cicada-core --lib tests::fuzz` passes, in full.
-- [ ] If users could meet it: a line in `CHANGELOG.md` that says when.
+- [x] The report gives the cause, with the events that show it.
+- [x] The scenario is a test, seen failing before the change and passing after it.
+- [x] `PROPTEST_CASES=100000 cargo test -p cicada-core --lib tests::fuzz` passes, in full.
+- [x] If users could meet it: a line in `CHANGELOG.md` that says when. (They could not: only the check was wrong.)
 
 ## Check
 
