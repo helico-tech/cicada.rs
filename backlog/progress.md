@@ -727,3 +727,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   gate.
 - 2026-12-26, gate with E2E on `c5441b40` (P03, M01, M02, M06, M18, M24, M25 and M03): green, the full checks and E2E,
   beside the port forwarding helper.
+- 2026-12-26, M04. a token may have the scope `read`, which reads everything and changes nothing, more scopes at
+  once and a name; each request that needs `operator` and changes something leaves one log line with that name, also
+  when its client went away. Two review rounds with several reviewers.

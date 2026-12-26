@@ -31,10 +31,12 @@ pub struct ApiRoutes {
 impl ApiRoutes {
     /// `router` with the OpenAPI 3.1 `document` of its routes, of which the `paths` and `components` count.
     ///
-    /// The `security` of an operation is the token it needs: `[{"bearer": ["worker"]}]`, `[{"bearer": ["operator"]}]`,
-    /// or `[]` for none at all. One without `security` needs an `operator` token, as does a route that is not in the
-    /// document. A route is found by its method and the end of its path, so leave none out whose path ends as that of a
-    /// described one. A schema that nothing refers to is dropped.
+    /// The `security` of an operation is the token it needs: `[{"bearer": ["read"]}]` for one that reads,
+    /// `[{"bearer": ["worker"]}]`, `[{"bearer": ["operator"]}]`, or `[]` for none at all. Two in the list, such as
+    /// `[{"bearer": ["read"]}, {"bearer": ["worker"]}]`, take either; `operator` is always enough. One without
+    /// `security` needs an `operator` token, as does a route that is not in the document, also a `GET`. A route is
+    /// found by its method and the end of its path, so leave none out whose path ends as that of a described one. A
+    /// schema that nothing refers to is dropped.
     pub fn new(router: Router, document: Value) -> Self {
         Self { router, document: settled(document) }
     }
@@ -63,7 +65,7 @@ impl ApiRoutes {
         &self.document
     }
 
-    /// The scope each of these routes needs.
+    /// The scopes that reach each of these routes.
     pub fn scopes(&self) -> RouteScopes {
         RouteScopes::of(&self.document)
     }
@@ -118,12 +120,12 @@ fn method(key: &str) -> Method {
     Method::from_bytes(key.to_uppercase().as_bytes()).expect("a key of METHODS is an HTTP method")
 }
 
-/// `document` as a part of a merged one: every operation says its scope, every schema is used, and none says what only a
-/// schema on its own needs, as `schemars::schema_for!` writes it: its dialect, and its name as the title.
+/// `document` as a part of a merged one: every operation says its scopes, every schema is used, and none says what only
+/// a schema on its own needs, as `schemars::schema_for!` writes it: its dialect, and its name as the title.
 pub(crate) fn settled(mut document: Value) -> Value {
     each_operation(&mut document, |operation| {
         if let Some(operation) = operation.as_object_mut() {
-            operation.entry("security").or_insert_with(|| security(Some(Scope::Operator)));
+            operation.entry("security").or_insert_with(|| security(&[Scope::Operator]));
         }
     });
     drop_unused_schemas(&mut document);

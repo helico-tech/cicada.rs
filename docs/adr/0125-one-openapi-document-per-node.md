@@ -6,7 +6,9 @@ Date: 2026-12-26
 
 Accepted (2026-12-26, task M03). Amends [ADR 0087](0087-scoped-bearer-tokens-for-serve.md), whose table of scopes goes,
 and [ADR 0122](0122-routes-for-flow-runs.md), whose own document goes. The answer of `GET /openapi.json` changes; no
-route, scope, guarantee, stored format or schema does.
+route, scope, guarantee, stored format or schema does. Amended by
+[ADR 0126](0126-a-read-scope-and-names-on-tokens.md) (2026-12-26): a route may name two scopes, and `GET /openapi.json`
+takes a `read` or a `worker` token.
 
 ## Context
 

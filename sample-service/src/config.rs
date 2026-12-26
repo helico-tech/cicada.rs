@@ -51,7 +51,7 @@ pub fn refuse_old_variables(env: &Env) -> Result<(), ConfigError> {
 /// | Variable | Meaning | Default |
 /// | --- | --- | --- |
 /// | `API_TOKEN` | when set, the HTTP API requires `Authorization: Bearer <token>` (`App::host_auth`) | — |
-/// | `SAMPLE_TOKENS` | when set, the scoped tokens of `serve`: lines `<scope> sha256:<hex>` (`App::tokens`, ADR 0087) | — |
+/// | `SAMPLE_TOKENS` | when set, the scoped tokens of `serve`: lines `<scopes> sha256:<hex> [name]` (`App::tokens`, ADR 0087) | — |
 /// | `OTEL_EXPORTER_OTLP_ENDPOINT` | when set, a node exports traces and metrics there over OTLP/HTTP (`ActorTelemetry`); see [`crate::telemetry`] | — |
 ///
 /// `serve` needs one of `API_TOKEN` and `SAMPLE_TOKENS`, or the operator's `CICADA_NO_AUTH=true` (ADR 0090); both

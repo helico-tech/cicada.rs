@@ -31,7 +31,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use crate::AppError;
 use crate::settings::{HttpSettings, Settings, StoreSpec};
-use crate::tokens::{self, Auth, Tokens};
+use crate::tokens::{self, Auth, Callers};
 use crate::web_check::{self, AllowedHosts};
 
 /// How long `serve` and `worker` wait for a PostgreSQL store that answers "unavailable", and how often they try.
@@ -429,9 +429,10 @@ pub(crate) async fn serve(
     let is_dev = dev.is_some();
     tokens::log_start(&auth, settings.listen, is_dev);
     let open = matches!(auth, Auth::Off);
-    let tokens = match auth {
-        Auth::Tokens(tokens) => Some(tokens),
-        Auth::Host | Auth::Off => None,
+    let callers = match auth {
+        Auth::Tokens(tokens) => Callers::Known(Arc::new(tokens)),
+        Auth::Host => Callers::Any("host"),
+        Auth::Off => Callers::Any("none"),
     };
     let bound = match (&dev, &settings.store) {
         (Some(dev), StoreSpec::Sqlite(path)) => {
@@ -453,10 +454,11 @@ pub(crate) async fn serve(
             return Err(e);
         }
     };
-    let context = HttpContext { listen: address, token_check: tokens.is_some(), dev: is_dev, allowed_hosts };
+    let context =
+        HttpContext { listen: address, token_check: matches!(callers, Callers::Known(_)), dev: is_dev, allowed_hosts };
     let system = build(parts.types, parts.projections, parts.observers, &settings, &store, is_dev);
     // Before the node started: documents that clash, and a route of the host that the API has, which makes axum panic.
-    let routes = || routes(parts.routes, parts.http, &system, config, tokens, open, &context);
+    let routes = || routes(parts.routes, parts.http, &system, config, &callers, open, &context);
     let built = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
         Ok(routes) => routes.map_err(|clash| clash.to_string()),
         Err(panic) => Err(panic_text(panic.as_ref())),
@@ -795,25 +797,21 @@ fn build(
 }
 
 /// The routes of `serve`, from the inside out: the API of `config` with the host's `merged` routes, all of them in its
-/// document; the token check on each, when there are `tokens`; the host's functions, in order, with `context`; the check
-/// for web pages, when the node is `open`, without auth. `App` answers `/ready` outside all of it: no layer of the host
-/// covers it, and a route `/ready` of the host is never reached.
+/// document; the check of the `callers` on each, which also logs what an operator writes; the host's functions, in
+/// order, with `context`; the check for web pages, when the node is `open`, without auth. `App` answers `/ready`
+/// outside all of it: no layer of the host covers it, and a route `/ready` of the host is never reached.
 fn routes(
     merged: Vec<RoutesFn>,
     http: Vec<HttpFn>,
     system: &ActorSystem,
     config: ApiConfig,
-    tokens: Option<Tokens>,
+    callers: &Callers,
     open: bool,
     context: &HttpContext,
 ) -> Result<Router, DocumentClash> {
     let merged: Vec<ApiRoutes> = merged.into_iter().map(|f| f(system.clone())).collect();
     let api = actor_api_documenting(system.clone(), config, &merged)?;
-    let tokens = tokens.map(Arc::new);
-    let guarded = |routes: ApiRoutes| match &tokens {
-        Some(tokens) => tokens::guard(routes, tokens),
-        None => routes.into(),
-    };
+    let guarded = |routes: ApiRoutes| tokens::guard(routes, callers);
     let api = merged.into_iter().fold(guarded(api), |router, routes| router.merge(guarded(routes)));
     let api = http.into_iter().fold(api, |router, f| f(router, system, context));
     let api = if open { web_check::guard(api, context.allowed_hosts.clone()) } else { api };

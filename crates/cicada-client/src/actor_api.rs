@@ -25,8 +25,8 @@ use super::{
 /// Its calls, their errors and their retries are those of [`ActorCalls`] on `ActorClient`; code without a worker uses
 /// the client itself. [`node_id`](ActorApi::node_id) and [`hosted_types`](ActorApi::hosted_types) are the worker's and
 /// make no request; [`store_node`](ActorApi::store_node) is `None`. The `worker` scope of `serve`'s `App::tokens`
-/// covers create, send and watch, but not [`read_state`](ActorCalls::read_state) and
-/// [`delete_actor`](ActorCalls::delete_actor), which are `Fatal` with the server's `403`.
+/// covers create, send and watch, but not [`read_state`](ActorCalls::read_state), which needs `read`, and
+/// [`delete_actor`](ActorCalls::delete_actor), which needs `operator`: they are `Fatal` with the server's `403`.
 ///
 /// ```no_run
 /// # async fn example(worker: cicada::runtime::Worker) -> Result<(), Box<dyn std::error::Error>> {

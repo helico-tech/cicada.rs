@@ -26,8 +26,27 @@ moves: a correction is a new version.
   the merged document ([describe your routes](docs/guide/http.md#add-your-own-routes-to-the-document),
   [ADR 0125](docs/adr/0125-one-openapi-document-per-node.md)).
 
+- `cicada-app` — A token that only reads. A line of `App::tokens` with the scope `read` reaches every `GET` that the
+  node's OpenAPI document describes, and nothing that writes. **It opens every state and every message, with the secrets
+  in them.** A token may have several scopes and a name: `read,worker sha256:… shop-backend` is what a program needs
+  that sends a message and waits for its outcome. The lines of today stay valid
+  ([authentication](docs/guide/app.md#authentication), [ADR 0126](docs/adr/0126-a-read-scope-and-names-on-tokens.md)).
+- `cicada-app` — One log line for each write that needs an `operator` token, such as a delete or a purge, with the name
+  of the token, the method, the path and the status: `cicada::audit: token=arjan method=POST path=… status=200`, or
+  `status=unanswered` when the client went away before the answer
+  ([who changed what](docs/guide/app.md#who-changed-what)).
+- `cicada-server` — `CICADA_READ_TOKEN`, and several tokens in each of the three variables, with names:
+  `CICADA_WORKER_TOKEN=vm1:<new>,vm1:<old>`. So a token can be replaced without a break
+  ([set the tokens](docs/guide/server.md#set-the-tokens)).
+
 ### Changed
 
+- **BREAKING** `cicada-server` — A token with a comma or a colon in it no longer works: these characters now separate
+  tokens and names. Replace it before you upgrade; the server tells only some of them at its start
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada-app` — `GET /openapi.json` takes a `read` or a `worker` token, where it needed `operator`, and `HEAD` needs
+  what `GET` needs. The document names the scope `read` on every `GET`, both scopes where either is enough, and a `403`
+  on each route where a known token can be refused.
 - `cicada-containers` — **BREAKING** With an output store, the actor removes what is stored under a container's name
   before it makes a new container of that name. If your host stores something under the name before the start, add
   `const CLEAR_STORE: bool = false;` to its `impl ContainerJob`, or those files are gone. A store that keeps failing now
@@ -44,9 +63,6 @@ moves: a correction is a new version.
   ([filter and count rows](docs/guide/core.md#filter-and-count-rows)).
 - `cicada` — `ProjectionStatus::sources`, the types a projection names and those it takes. `GET /projections` lists the
   same as `sources`.
-
-### Changed
-
 - `cicada` — A commit that leaves an actor's rows of a projection as they were writes no rows and sends no hint.
 - **BREAKING** `cicada-app`, `cicada-actors` — Inside `App::routes`, flow routes that you merge or nest into a router of
   your own need an `operator` token, where a `worker` token was enough, and are not in the document: a plain `Router`
@@ -59,8 +75,8 @@ moves: a correction is a new version.
   `flow_routes(system).document()`, or `docs/openapi.json`, which now has these routes. `docs/openapi-flows.json` is gone.
 - **BREAKING** `cicada-axum` — `WORKER_ROUTES`, `OPEN_ROUTES`, `FLOW_ROUTES` and `route_scope` are gone, as each route
   states its scope in its description. A host with a token check of its own takes `scopes()` of an `ApiRoutes`, such as
-  the one of `actor_api_documenting`, and asks it `needed(method, matched_path)`. The routes of the API keep
-  their scopes.
+  the one of `actor_api_documenting`, and asks it `needed(method, matched_path)`, which gives the scopes that
+  are enough, or `None` for an open route.
 - **BREAKING** `cicada-axum` — The OpenAPI document has the title `Cicada HTTP API` and no longer the 15 schemas that
   nothing referred to, such as `PageQuery` and `ActorPath`. The parameters are in each operation, as before.
 - **BREAKING** `cicada-app` — Two routes of `App::routes` whose documents give one schema name to different schemas fail

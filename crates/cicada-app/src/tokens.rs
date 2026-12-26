@@ -1,27 +1,39 @@
-//! Scoped bearer tokens for `serve` (ADR 0087, ADR 0090): the lines of `App::tokens`, parsed once at the start, and
-//! the check that wraps the API. A line is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256
-//! and compared with every stored hash in constant time. A `worker` token reaches the routes a worker needs, an
-//! `operator` token every route, and `GET /health` needs none: each route states its scope next to its description, and
-//! the check reads it from the OpenAPI document of the routes ([`RouteScopes`]). A route is matched by its method and its
-//! route template, also under a prefix a host nests the API under; a request that matches no route needs `operator`.
+//! Scoped bearer tokens for `serve` (ADR 0087, ADR 0090, ADR 0126): the lines of `App::tokens`, parsed once at the
+//! start, and the check that wraps the API. A line is `<scopes> sha256:<64 hex digits> [name]`; a presented token is
+//! hashed with SHA-256 and compared with every stored hash in constant time. A `read` token reaches the routes that
+//! read, a `worker` token those a worker needs, an `operator` token every route, and `GET /health` needs none: each
+//! route states its scopes next to its description, and the check reads them from the OpenAPI document of the routes
+//! ([`RouteScopes`]). A route is matched by its method and its route template, also under a prefix a host nests the API
+//! under; a request that matches no route needs `operator`. The same layer logs each write that only an operator may
+//! do.
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{MatchedPath, OriginalUri, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::api::{Problem, problem_types};
 use cicada_axum::{ApiRoutes, RouteScopes, Scope};
 use sha2::{Digest, Sha256};
-use subtle::{Choice, ConstantTimeEq};
+use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 use crate::AppError;
 
 /// The shortest token the check hashes: shorter ones are refused unhashed, so a weak token never works.
 const MIN_TOKEN_CHARS: usize = 32;
+
+/// The longest name of a token.
+const MAX_NAME_CHARS: usize = 64;
+
+/// What the log says in place of a name: a token cannot have one of these, in any case of the letters.
+const NO_NAMES: [&str; 4] = ["unknown", "unnamed", "none", "host"];
+
+/// The longest text of a request that a line of the log holds.
+const MAX_LOGGED_BYTES: usize = 1024;
 
 /// How `serve` is protected (ADR 0090): it starts only with one of these.
 #[derive(Debug)]
@@ -65,15 +77,19 @@ impl HostTokens {
     }
 }
 
-/// The hashes of the lines of `App::tokens`, with their scopes.
-pub(crate) struct Tokens {
-    entries: Vec<([u8; 32], Scope)>,
+/// One line of `App::tokens`.
+struct Token {
+    digest: [u8; 32],
+    scopes: Vec<Scope>,
+    name: Option<String>,
 }
+
+/// The lines of `App::tokens`: at least one, each with another hash.
+pub(crate) struct Tokens(Vec<Token>);
 
 impl std::fmt::Debug for Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (workers, operators) = self.counts();
-        f.debug_struct("Tokens").field("worker", &workers).field("operator", &operators).finish()
+        f.debug_tuple("Tokens").field(&self.counts()).finish()
     }
 }
 
@@ -81,7 +97,7 @@ impl Tokens {
     /// Parses lines of tokens. An error names a line by its number, never quoting it; lines that hold no token are an
     /// error too.
     fn parse(text: &str) -> Result<Self, String> {
-        let mut entries: Vec<([u8; 32], Scope, usize)> = Vec::new();
+        let mut tokens: Vec<(Token, usize)> = Vec::new();
         for (at, line) in text.lines().enumerate() {
             let number = at + 1;
             let line = line.trim();
@@ -89,55 +105,61 @@ impl Tokens {
                 continue;
             }
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let [scope, hash] = fields[..] else {
-                return Err(format!("line {number}: expected `<scope> sha256:<64 hex digits>`"));
+            let (scopes, hash, name) = match fields[..] {
+                [scopes, hash] => (scopes, hash, None),
+                [scopes, hash, name] => (scopes, hash, Some(name)),
+                _ => return Err(format!("line {number}: expected `<scopes> sha256:<64 hex digits> [name]`")),
             };
-            let scope = match scope {
-                "worker" => Scope::Worker,
-                "operator" => Scope::Operator,
-                _ => return Err(format!("line {number}: the scope is not worker or operator")),
-            };
+            let scope = |name: &str| Scope::ALL.into_iter().find(|scope| scope.name() == name);
+            let scopes = scopes.split(',').map(scope).collect::<Option<Vec<_>>>().ok_or_else(|| {
+                format!("line {number}: the scopes are not of read, worker and operator, with commas and no spaces")
+            })?;
             let digest = hash.strip_prefix("sha256:").and_then(hex_digest).ok_or_else(|| {
                 format!(
                     "line {number}: the hash is not `sha256:` and 64 hex digits (put the token's hash, not the token)"
                 )
             })?;
-            if let Some((_, _, first)) = entries.iter().find(|(d, _, _)| *d == digest) {
+            if !name.is_none_or(is_name) {
+                return Err(format!(
+                    "line {number}: the name is not 1 to {MAX_NAME_CHARS} letters, digits, `.`, `_`, `-` and `@`"
+                ));
+            }
+            if name.is_some_and(|name| NO_NAMES.iter().any(|taken| taken.eq_ignore_ascii_case(name))) {
+                let taken = NO_NAMES.join(", ");
+                return Err(format!("line {number}: the log uses the names {taken} itself; take another one"));
+            }
+            if let Some((_, first)) = tokens.iter().find(|(token, _)| token.digest == digest) {
                 return Err(format!("line {number}: the hash of line {first} again"));
             }
-            entries.push((digest, scope, number));
+            tokens.push((Token { digest, scopes, name: name.map(str::to_owned) }, number));
         }
-        if entries.is_empty() {
+        if tokens.is_empty() {
             return Err("it lists no tokens".to_owned());
         }
-        Ok(Self { entries: entries.into_iter().map(|(digest, scope, _)| (digest, scope)).collect() })
+        Ok(Self(tokens.into_iter().map(|(token, _)| token).collect()))
     }
 
-    /// The number of worker and of operator tokens.
-    fn counts(&self) -> (usize, usize) {
-        let workers = self.entries.iter().filter(|(_, s)| *s == Scope::Worker).count();
-        (workers, self.entries.len() - workers)
+    /// How many tokens have each scope, as text; one with two scopes counts for both.
+    fn counts(&self) -> String {
+        let count = |scope: Scope| self.0.iter().filter(|token| token.scopes.contains(&scope)).count();
+        Scope::ALL.map(|scope| format!("{} {}", count(scope), scope.name())).join(", ")
     }
 
-    /// The scope of `token`: its SHA-256 compared with every stored hash in constant time, without stopping at a match.
-    fn scope_of(&self, token: &str) -> Option<Scope> {
+    /// The entry of `token`: its SHA-256 compared with every stored hash in constant time, without stopping at a match.
+    fn find(&self, token: &str) -> Option<&Token> {
         let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let (mut worker, mut operator) = (Choice::from(0), Choice::from(0));
-        for (stored, scope) in &self.entries {
-            let equal = digest.ct_eq(stored);
-            match scope {
-                Scope::Worker => worker |= equal,
-                Scope::Operator => operator |= equal,
-            }
+        let mut found = u64::MAX;
+        for (at, stored) in (0..).zip(&self.0) {
+            found.conditional_assign(&at, digest.ct_eq(&stored.digest));
         }
-        if bool::from(operator) {
-            Some(Scope::Operator)
-        } else if bool::from(worker) {
-            Some(Scope::Worker)
-        } else {
-            None
-        }
+        self.0.get(usize::try_from(found).ok()?)
     }
+}
+
+/// Whether `text` can name a token: it goes into a line of the log as it is.
+fn is_name(text: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || "._-@".contains(c);
+    (1..=MAX_NAME_CHARS).contains(&text.len()) && text.chars().all(known)
 }
 
 /// 32 bytes from 64 hex digits of either case.
@@ -162,8 +184,7 @@ pub(crate) fn log_start(auth: &Auth, listen: SocketAddr, dev: bool) {
             "Dev mode checks no tokens: every program that reaches {listen}, on other machines too, can use the API"
         ),
         Auth::Tokens(tokens) => {
-            let (workers, operators) = tokens.counts();
-            tracing::info!("API token check on: {workers} worker, {operators} operator tokens");
+            tracing::info!("API token check on: {} tokens", tokens.counts());
         }
         Auth::Host => tracing::info!("API token check off: the host authenticates"),
         Auth::Off => tracing::warn!(
@@ -173,12 +194,27 @@ pub(crate) fn log_start(auth: &Auth, listen: SocketAddr, dev: bool) {
     }
 }
 
-/// `routes`, the API's or those of one `App::routes`, behind the token check by the scopes that they state. Each part has
-/// its own table: a template is matched by its end, and one table for all would let a host's `/tenants/health` pass as
-/// the open `/health` of the API. A route without a description needs `operator`.
-pub(crate) fn guard(routes: ApiRoutes, tokens: &Arc<Tokens>) -> Router {
-    let state = (tokens.clone(), Arc::new(routes.scopes()));
-    Router::from(routes).layer(middleware::from_fn_with_state(state, check))
+/// What [`check`] knows of the routes it wraps.
+struct Guard {
+    scopes: RouteScopes,
+    callers: Callers,
+}
+
+/// Who may call.
+#[derive(Clone)]
+pub(crate) enum Callers {
+    /// Who has one of these tokens with a scope of the route.
+    Known(Arc<Tokens>),
+    /// Everyone, as `serve` checks no tokens; the text stands for the name in the log.
+    Any(&'static str),
+}
+
+/// `routes`, the API's or those of one `App::routes`, behind the check by the scopes that they state. Each part has its
+/// own table: a template is matched by its end, and one table for all would let a host's `/tenants/health` pass as the
+/// open `/health` of the API. A route without a description needs `operator`.
+pub(crate) fn guard(routes: ApiRoutes, callers: &Callers) -> Router {
+    let guard = Guard { scopes: routes.scopes(), callers: callers.clone() };
+    Router::from(routes).layer(middleware::from_fn_with_state(Arc::new(guard), check))
 }
 
 /// Why a request has no known token; holds neither the header nor the token.
@@ -202,35 +238,99 @@ fn bearer_token(request: &Request) -> Result<&str, &'static str> {
     Ok(token)
 }
 
-/// The check: `401` without a known token, `403` for a known token whose scope lacks the route.
-async fn check(
-    State((tokens, scopes)): State<(Arc<Tokens>, Arc<RouteScopes>)>,
-    request: Request,
-    next: Next,
-) -> Response {
+/// The check: `401` without a known token, `403` for a known token whose scopes lack the route. A request that writes
+/// and that only `operator` reaches gives one line in the log ([`Audited`]).
+async fn check(State(guard): State<Arc<Guard>>, request: Request, next: Next) -> Response {
     let matched = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
-    let Some(needed) = scopes.needed(request.method(), matched) else { return next.run(request).await };
-    let path = request.uri().path().to_owned();
-    let scope = match bearer_token(&request) {
-        Ok(token) => tokens.scope_of(token).ok_or("Unknown bearer token"),
-        Err(why) => Err(why),
-    };
-    match (scope, needed) {
-        (Ok(Scope::Operator), _) | (Ok(Scope::Worker), Scope::Worker) => next.run(request).await,
-        (Ok(Scope::Worker), Scope::Operator) => {
-            tracing::debug!("API token check: {} {path} needs the operator scope", request.method());
-            problem(StatusCode::FORBIDDEN, problem_types::FORBIDDEN, "Forbidden", "needs the operator scope", path)
+    let Some(needed) = guard.scopes.needed(request.method(), matched) else { return next.run(request).await };
+    let (caller, refusal) = match &guard.callers {
+        Callers::Any(name) => (*name, None),
+        Callers::Known(tokens) => {
+            match bearer_token(&request).and_then(|token| tokens.find(token).ok_or("Unknown bearer token")) {
+                Err(why) => ("unknown", Some(unauthorized(&request, why))),
+                Ok(token) => {
+                    let reaches = needed.iter().any(|scope| token.scopes.contains(scope));
+                    let refusal = (!reaches).then(|| forbidden(&request, &needed));
+                    (token.name.as_deref().unwrap_or("unnamed"), refusal)
+                }
+            }
         }
-        (Err(why), _) => {
-            tracing::debug!("API token check: {} {path} refused: {why}", request.method());
-            let mut response =
-                problem(StatusCode::UNAUTHORIZED, problem_types::UNAUTHORIZED, "Unauthorized", why, path);
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"cicada\""));
-            response
+    };
+    let writes = !matches!(*request.method(), Method::GET | Method::HEAD);
+    let mut audited = (writes && needed == [Scope::Operator]).then(|| Audited {
+        caller,
+        method: for_log(request.method().as_str()),
+        path: for_log(&path_of(&request)),
+        status: None,
+    });
+    let response = match refusal {
+        Some(refusal) => refusal,
+        None => next.run(request).await,
+    };
+    if let Some(audited) = &mut audited {
+        audited.status = Some(response.status());
+    }
+    response
+}
+
+/// The line in the log of a write that only `operator` reaches: who sent it, what it asked and the status of the
+/// answer, never the body. It is written on drop, as a request ends without an answer when its client goes away, and
+/// the write may take effect all the same.
+struct Audited<'a> {
+    caller: &'a str,
+    method: String,
+    path: String,
+    status: Option<StatusCode>,
+}
+
+impl Drop for Audited<'_> {
+    fn drop(&mut self) {
+        let Self { caller, method, path, status } = self;
+        let status = status.map_or_else(|| "unanswered".to_owned(), |status| status.as_u16().to_string());
+        tracing::info!(target: "cicada::audit", token = %caller, %method, %path, %status);
+    }
+}
+
+/// `text` of a request as a line of the log can hold it: hyper lets bytes through that some readers take as the end of
+/// a line or as a space, so whoever sends them could write a field or a line of their own. All but printable ASCII is
+/// percent-encoded, and a long text ends with `<cut>`; no other `<` is left in it.
+pub(crate) fn for_log(text: &str) -> String {
+    let mut logged = String::new();
+    for byte in text.bytes() {
+        let whole = logged.len();
+        if byte.is_ascii_graphic() && !b"\"<".contains(&byte) {
+            logged.push(byte.into());
+        } else {
+            write!(logged, "%{byte:02X}").expect("a String takes everything");
+        }
+        if logged.len() > MAX_LOGGED_BYTES {
+            logged.truncate(whole);
+            logged.push_str("<cut>");
+            break;
         }
     }
+    logged
+}
+
+/// The path that the client asked for, also when the host nests the API under a prefix.
+fn path_of(request: &Request) -> String {
+    let uri: &Uri = request.extensions().get::<OriginalUri>().map_or(request.uri(), |original| &original.0);
+    uri.path().to_owned()
+}
+
+fn unauthorized(request: &Request, why: &str) -> Response {
+    let path = path_of(request);
+    tracing::debug!("API token check: {} {} refused: {why}", for_log(request.method().as_str()), for_log(&path));
+    let mut response = problem(StatusCode::UNAUTHORIZED, problem_types::UNAUTHORIZED, "Unauthorized", why, path);
+    response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"cicada\""));
+    response
+}
+
+fn forbidden(request: &Request, needed: &[Scope]) -> Response {
+    let path = path_of(request);
+    let why = format!("needs the {} scope", needed.iter().map(|scope| scope.name()).collect::<Vec<_>>().join(" or "));
+    tracing::debug!("API token check: {} {} {why}", for_log(request.method().as_str()), for_log(&path));
+    problem(StatusCode::FORBIDDEN, problem_types::FORBIDDEN, "Forbidden", &why, path)
 }
 
 /// A problem document that a check of `serve` answers with.
@@ -248,8 +348,6 @@ pub(crate) fn problem(status: StatusCode, problem_type: &str, title: &str, detai
 
 #[cfg(test)]
 mod tests {
-    use axum::http::Method;
-
     use super::*;
 
     /// `dev` says by itself that it checks no tokens; the log warns of it only when other machines can reach the node.
@@ -290,14 +388,37 @@ mod tests {
         HostTokens::Lines(text.to_owned()).load().map_err(|e| e.to_string())
     }
 
+    /// The scopes and the name of the entry of `token`.
+    fn entry<'a>(tokens: &'a Tokens, token: &str) -> Option<(&'a [Scope], Option<&'a str>)> {
+        tokens.find(token).map(|found| (&found.scopes[..], found.name.as_deref()))
+    }
+
     #[test]
     fn good_lines_with_comments_and_upper_case_hex() {
         let text = format!("# the VM workers\nworker {WORKER_HASH}\n\n  # ops\noperator   {OPERATOR_HASH}  \n");
         let tokens = parse(&text).unwrap();
-        assert_eq!(tokens.counts(), (1, 1));
-        assert_eq!(tokens.scope_of("test"), Some(Scope::Worker), "upper-case hex of sha256(\"test\")");
-        assert_eq!(tokens.scope_of("test2"), Some(Scope::Operator));
-        assert_eq!(tokens.scope_of("other"), None);
+        assert_eq!(tokens.counts(), "0 read, 1 worker, 1 operator");
+        assert_eq!(entry(&tokens, "test"), Some((&[Scope::Worker][..], None)), "upper-case hex of sha256(\"test\")");
+        assert_eq!(entry(&tokens, "test2"), Some((&[Scope::Operator][..], None)));
+        assert_eq!(entry(&tokens, "other"), None);
+    }
+
+    /// Two lines may have one name: that is how a token is replaced.
+    #[test]
+    fn a_line_has_one_or_more_scopes_and_may_have_a_name() {
+        let longest = "n".repeat(MAX_NAME_CHARS);
+        let text = format!(
+            "read,worker {WORKER_HASH} shop-backend\nread {OPERATOR_HASH} shop-backend\noperator {} {longest}\n\
+             operator {} jan.b_1@example.com",
+            hash_of("3"),
+            hash_of("4"),
+        );
+        let tokens = parse(&text).unwrap();
+        assert_eq!(tokens.counts(), "2 read, 1 worker, 2 operator");
+        assert_eq!(entry(&tokens, "test"), Some((&[Scope::Read, Scope::Worker][..], Some("shop-backend"))));
+        assert_eq!(entry(&tokens, "test2"), Some((&[Scope::Read][..], Some("shop-backend"))));
+        assert_eq!(entry(&tokens, "3"), Some((&[Scope::Operator][..], Some(longest.as_str()))));
+        assert_eq!(entry(&tokens, "4"), Some((&[Scope::Operator][..], Some("jan.b_1@example.com"))));
     }
 
     #[test]
@@ -308,7 +429,17 @@ mod tests {
             (format!("# c\nworker sha256:{}", "g".repeat(64)), "line 2:"),
             (format!("worker {}", &WORKER_HASH[..70]), "line 1:"),
             (format!("admin {WORKER_HASH}"), "line 1:"),
-            (format!("worker {WORKER_HASH} extra"), "line 1:"),
+            (format!("worker {WORKER_HASH} extra field"), "line 1:"),
+            (format!("worker {WORKER_HASH} what:name"), "line 1: the name"),
+            (format!("worker {WORKER_HASH} {}", "n".repeat(MAX_NAME_CHARS + 1)), "line 1: the name"),
+            (format!("worker {WORKER_HASH} unknown"), "line 1: the log uses the names"),
+            (format!("worker {WORKER_HASH} Unknown"), "line 1: the log uses the names"),
+            (format!("worker {WORKER_HASH} unnamed"), "line 1: the log uses the names"),
+            (format!("worker {WORKER_HASH} none"), "line 1: the log uses the names"),
+            (format!("worker {WORKER_HASH} host"), "line 1: the log uses the names"),
+            (format!("read, worker {WORKER_HASH}"), "line 1: the scopes"),
+            (format!("read,admin {WORKER_HASH}"), "line 1: the scopes"),
+            (format!("read,,worker {WORKER_HASH}"), "line 1: the scopes"),
             (format!("worker {WORKER_HASH}\noperator {}", WORKER_HASH.to_lowercase()), "line 2: the hash of line 1"),
             (plain.clone(), "line 1:"),
             ("# nothing\n\n".to_owned(), "no tokens"),
@@ -316,7 +447,13 @@ mod tests {
         for (text, expected) in cases {
             let error = parse(&text).unwrap_err();
             assert!(error.starts_with("App::tokens: ") && error.contains(expected), "{error} for {text:?}");
-            assert!(!error.contains(&plain) && !error.contains("admin") && !error.contains("ggg"), "{error}");
+            assert!(
+                !error.contains(&plain)
+                    && !error.contains("admin")
+                    && !error.contains("ggg")
+                    && !error.contains("what"),
+                "{error}"
+            );
             assert!(!error.to_lowercase().contains(&WORKER_HASH[7..].to_lowercase()), "{error}");
         }
     }
@@ -332,7 +469,7 @@ mod tests {
     fn the_scope_follows_the_stored_hash() {
         let token = "t".repeat(MIN_TOKEN_CHARS);
         let tokens = parse(&format!("operator {}", hash_of(&token))).unwrap();
-        assert_eq!(tokens.scope_of(&token), Some(Scope::Operator));
+        assert_eq!(entry(&tokens, &token), Some((&[Scope::Operator][..], None)));
     }
 
     /// The scopes of the API, as `serve` gives them to its check.
@@ -344,15 +481,30 @@ mod tests {
     fn needs_matches_method_and_template_also_under_a_prefix() {
         let scopes = api_scopes();
         let needs = |method: &Method, matched: Option<&str>| scopes.needed(method, matched);
+        let read = Some(vec![Scope::Read, Scope::Operator]);
+        let worker = Some(vec![Scope::Worker, Scope::Operator]);
         assert_eq!(needs(&Method::GET, Some("/health")), None);
         assert_eq!(needs(&Method::GET, Some("/api/health")), None);
         assert_eq!(needs(&Method::HEAD, Some("/health")), None, "a HEAD probe");
-        assert_eq!(needs(&Method::HEAD, Some("/actors")), Some(Scope::Operator));
-        assert_eq!(needs(&Method::POST, Some("/leases")), Some(Scope::Worker));
-        assert_eq!(needs(&Method::POST, Some("/api/leases")), Some(Scope::Worker));
-        assert_eq!(needs(&Method::GET, Some("/api/actors/{type}/{key}/messages")), Some(Scope::Operator));
-        assert_eq!(needs(&Method::DELETE, Some("/actors/{type}/{key}")), Some(Scope::Operator));
-        assert_eq!(needs(&Method::GET, None), Some(Scope::Operator));
+        assert_eq!(needs(&Method::HEAD, Some("/actors")), read);
+        assert_eq!(needs(&Method::POST, Some("/leases")), worker);
+        assert_eq!(needs(&Method::POST, Some("/api/leases")), worker);
+        assert_eq!(needs(&Method::GET, Some("/api/actors/{type}/{key}/mailbox")), read);
+        // No route: the `405` of a path that only takes a `POST`, found by the end of `/messages`.
+        assert_eq!(needs(&Method::GET, Some("/api/actors/{type}/{key}/messages")), read);
+        assert_eq!(needs(&Method::DELETE, Some("/actors/{type}/{key}")), Some(vec![Scope::Operator]));
+        assert_eq!(needs(&Method::GET, None), Some(vec![Scope::Operator]));
+    }
+
+    #[test]
+    fn a_text_of_a_request_is_logged_in_ascii_and_cut() {
+        assert_eq!(for_log("/actors/a%20b/{x}?"), "/actors/a%20b/{x}?");
+        assert_eq!(for_log("/a\u{85}b\u{2028}\u{9b}\u{a0}\"<\x7f c"), "/a%C2%85b%E2%80%A8%C2%9B%C2%A0%22%3C%7F%20c");
+        let longest = "a".repeat(MAX_LOGGED_BYTES);
+        assert_eq!(for_log(&longest), longest);
+        assert_eq!(for_log(&format!("{longest}b")), format!("{longest}<cut>"));
+        let split = format!("{}\u{85}", &longest[2..]);
+        assert_eq!(for_log(&split), format!("{}<cut>", &longest[2..]), "no half of a percent-encoded byte");
     }
 
     /// A router without a document, as a host merges its own: `operator`, whatever its routes end with.
@@ -366,8 +518,8 @@ mod tests {
             (Method::POST, "/tenants/leases"),
             (Method::PUT, "/flows/{type}/{key}"),
         ] {
-            assert_eq!(scopes.needed(&method, Some(template)), Some(Scope::Operator), "{method} {template}");
+            assert_eq!(scopes.needed(&method, Some(template)), Some(vec![Scope::Operator]), "{method} {template}");
         }
-        assert_eq!(scopes.needed(&Method::GET, None), Some(Scope::Operator));
+        assert_eq!(scopes.needed(&Method::GET, None), Some(vec![Scope::Operator]));
     }
 }

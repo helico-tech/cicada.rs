@@ -84,8 +84,12 @@ Variables of this server, which have no flag:
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
                            [default: cicada-]
-  CICADA_OPERATOR_TOKEN    The bearer token for every route, at least 32 characters; only serve reads it
-  CICADA_WORKER_TOKEN      The bearer token for what a worker needs, at least 32 characters; only serve reads it
+  CICADA_OPERATOR_TOKEN    The bearer tokens for every route
+  CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
+  CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
+
+A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
+have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
 Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.
 ```
@@ -142,8 +146,12 @@ Variables of this server, which have no flag:
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
                            [default: cicada-]
-  CICADA_OPERATOR_TOKEN    The bearer token for every route, at least 32 characters; only serve reads it
-  CICADA_WORKER_TOKEN      The bearer token for what a worker needs, at least 32 characters; only serve reads it
+  CICADA_OPERATOR_TOKEN    The bearer tokens for every route
+  CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
+  CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
+
+A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
+have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
 Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.
 ```
@@ -209,8 +217,12 @@ Variables of this server, which have no flag:
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
                            [default: cicada-]
-  CICADA_OPERATOR_TOKEN    The bearer token for every route, at least 32 characters; only serve reads it
-  CICADA_WORKER_TOKEN      The bearer token for what a worker needs, at least 32 characters; only serve reads it
+  CICADA_OPERATOR_TOKEN    The bearer tokens for every route
+  CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
+  CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
+
+A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
+have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
 Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.
 ```

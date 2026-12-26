@@ -41,10 +41,11 @@ Use `serve` and `worker`. No flag or variable gives them any of this but `--no-a
 1. Build a host with the store feature and actor types it needs.
 2. Set the same retention and claim limit on every node sharing the store.
 3. Protect the HTTP API: `serve` requires auth. The host gives scoped tokens with `App::tokens`, or calls
-   `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Use `--no-auth` only on a network
-   you trust, never where others can reach the node: it refuses
-   [web pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every program pass.
-   Never deploy [`dev`](#dev-is-not-for-production).
+   `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Give a dashboard a `read` token, and
+   each token a name: the log then says [who changed what](guide/app.md#who-changed-what). Use `--no-auth` only on a
+   network you trust, never where others can reach the node: it refuses [web
+   pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every program pass. Never deploy
+   [`dev`](#dev-is-not-for-production).
 4. Configure readiness, process liveness and a sufficient stop timeout.
 5. Start the host and check contract registration, readiness and message lag.
 
@@ -59,7 +60,7 @@ The first command assumes the host gives `App::tokens` or has its own layer with
 `serve` exits with code 2 before it opens the store; with `--no-auth` it runs open and warns in the start log, which
 always says how the API is protected. A deployment that still sets `CICADA_TOKENS_FILE` fails to start until the
 variable is removed and its lines go to `App::tokens`. The OpenAPI document (`GET /openapi.json`,
-[docs/openapi.json](openapi.json)) names the scope of every route, and the check reads it
+[docs/openapi.json](openapi.json)) names the scopes of every route, and the check reads them
 there, so a client or a proxy rule can be derived from it. The live document has the routes of flow runs where the host
 adds them; the committed one always has them.
 `serve --types none` serves without running turns. A worker serves no HTTP and has no readiness endpoint.

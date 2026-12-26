@@ -26,15 +26,15 @@ there is one per scope.
 
 ## Done when
 
-- [ ] A test: a `read` and a `worker` token get 403 on a `GET` of a plain `Router` given to `App::routes`.
-- [ ] A table test over every route of the merged document: what each scope reaches. A route that is added later is in
+- [x] A test: a `read` and a `worker` token get 403 on a `GET` of a plain `Router` given to `App::routes`.
+- [x] A table test over every route of the merged document: what each scope reaches. A route that is added later is in
       it by itself.
-- [ ] Tests: a `read` token gets 403 on a write; `read,worker` sends a message and reads its outcome; the log line has
+- [x] Tests: a `read` token gets 403 on a write; `read,worker` sends a message and reads its outcome; the log line has
       the name and not the body.
-- [ ] Tests of the stock server's variables, a rotation with two entries among them, and an error for a token that
+- [x] Tests of the stock server's variables, a rotation with two entries among them, and an error for a token that
       cannot be read because of a comma or a colon where it can be told.
-- [ ] `docs/how-to/upgrading.md` says that a token with a comma or a colon must be replaced.
-- [ ] `docs/guide/app.md` and `docs/guide/server.md` say it, with an example.
+- [x] `docs/how-to/upgrading.md` says that a token with a comma or a colon must be replaced.
+- [x] `docs/guide/app.md` and `docs/guide/server.md` say it, with an example.
 
 ## Check
 

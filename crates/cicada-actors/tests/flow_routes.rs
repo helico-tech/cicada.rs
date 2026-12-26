@@ -414,14 +414,16 @@ async fn document() -> Value {
     flow_routes(test.system().clone()).document().clone()
 }
 
-/// The document holds the five routes and no other, each with the scope `worker`.
+/// The document holds the five routes and no other, each with the scope `worker`, and the read with `read` too.
 #[tokio::test(start_paused = true)]
 async fn the_document_names_the_five_routes_with_the_scope_worker() {
     let document = document().await;
     let mut described: Vec<(String, String)> = Vec::new();
     for (path, item) in document["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
-            assert_eq!(operation["security"][0]["bearer"], json!(["worker"]), "{method} {path}");
+            let worker = json!({"bearer": ["worker"]});
+            let expected = if method == "get" { json!([{"bearer": ["read"]}, worker]) } else { json!([worker]) };
+            assert_eq!(operation["security"], expected, "{method} {path}");
             described.push((method.to_uppercase(), path.clone()));
         }
     }

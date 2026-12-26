@@ -9,7 +9,8 @@ use common::*;
 use serde_json::{Value, json};
 
 /// The routes a `worker` token reaches: what a worker needs, with create, send and watch.
-const WORKER_ROUTES: [(&str, &str); 10] = [
+const WORKER_ROUTES: [(&str, &str); 11] = [
+    ("GET", "/openapi.json"),
     ("GET", "/types"),
     ("GET", "/types/{name}"),
     ("PUT", "/types/{name}"),
@@ -345,25 +346,22 @@ async fn one_type_is_served_by_name() {
     assert_problem(&get(&app, "/types/nope").await, 404, cicada::api::problem_types::NO_SUCH_TYPE);
 }
 
-/// The scope an operation's security names: `None` for `security: []`.
-fn scope_of(operation: &Value) -> Option<String> {
+/// The scopes an operation's security names, each as a requirement of its own: none for `security: []`.
+fn scopes_of(operation: &Value) -> Vec<String> {
     let security = operation["security"].as_array().expect("every operation has security");
-    match &security[..] {
-        [] => None,
-        [one] => {
-            assert_eq!(one.as_object().unwrap().keys().collect::<Vec<_>>(), ["bearer"]);
-            let scopes = one["bearer"].as_array().unwrap();
-            assert_eq!(scopes.len(), 1, "{operation}");
-            Some(scopes[0].as_str().unwrap().to_owned())
-        }
-        _ => panic!("more than one security requirement: {operation}"),
-    }
+    let scope = |one: &Value| {
+        assert_eq!(one.as_object().unwrap().keys().collect::<Vec<_>>(), ["bearer"]);
+        let scopes = one["bearer"].as_array().unwrap();
+        assert_eq!(scopes.len(), 1, "{operation}");
+        scopes[0].as_str().unwrap().to_owned()
+    };
+    security.iter().map(scope).collect()
 }
 
 /// management-api, Scenarios: A client generated from the document knows the token; An operator route describes both
 /// refusals; The health check is open.
 #[tokio::test(start_paused = true)]
-async fn the_documents_name_each_route_s_scope_and_refusals() {
+async fn the_documents_name_each_route_s_scopes_and_refusals() {
     let system = node_with(memory_store(), |b| b).await;
     let full = get_json(&actor_api(system.clone()), "/openapi.json").await;
     assert_eq!(full, openapi_document());
@@ -371,34 +369,35 @@ async fn the_documents_name_each_route_s_scope_and_refusals() {
     for document in [&full, &read] {
         let bearer = &document["components"]["securitySchemes"]["bearer"];
         assert_eq!((&bearer["type"], &bearer["scheme"]), (&json!("http"), &json!("bearer")));
-        assert!(bearer["description"].as_str().unwrap().contains("`App::tokens` of `serve`"), "{bearer}");
+        assert!(bearer["description"].as_str().unwrap().contains("one of them is enough"), "{bearer}");
         for (method, path) in operations(document) {
             let operation = &document["paths"][&path][&method];
-            let scope = scope_of(operation);
+            let scopes = scopes_of(operation);
             let responses = &operation["responses"];
             let refuses =
                 |code: &str| responses[code]["content"][cicada_axum::PROBLEM_JSON]["schema"]["$ref"].is_string();
-            assert_eq!(refuses("401"), scope.is_some(), "{method} {path}: 401 exactly when it needs a token");
-            assert_eq!(refuses("403"), scope.as_deref() == Some("operator"), "{method} {path}: 403 for operator");
-            assert_eq!(scope, scope_of(&full["paths"][&path][&method]), "{method} {path}: the same in both");
+            assert_eq!(refuses("401"), !scopes.is_empty(), "{method} {path}: 401 exactly when it needs a token");
+            let every_token = scopes.is_empty() || scopes == ["read", "worker"];
+            assert_eq!(refuses("403"), !every_token, "{method} {path}: 403 where a known token can be refused");
+            assert_eq!(scopes, scopes_of(&full["paths"][&path][&method]), "{method} {path}: the same in both");
         }
     }
-    let with = |wanted: Option<&str>| {
-        let mut found: Vec<(String, String)> = operations(&full)
-            .into_iter()
-            .filter(|(m, p)| scope_of(&full["paths"][p][m]).as_deref() == wanted)
-            .map(|(m, p)| (m.to_uppercase(), p))
-            .collect();
+    let with = |wanted: &str| {
+        let named = |m: &str, p: &str| scopes_of(&full["paths"][p][m]).iter().any(|scope| scope == wanted);
+        let found = operations(&full).into_iter().filter(|(m, p)| named(m, p));
+        let mut found: Vec<(String, String)> = found.map(|(m, p)| (m.to_uppercase(), p)).collect();
         found.sort();
         found
     };
     let mut worker = WORKER_ROUTES.map(|(method, path)| (method.to_owned(), path.to_owned())).to_vec();
     worker.sort();
-    assert_eq!(with(Some("worker")), worker);
-    assert_eq!(with(None), [("GET".to_owned(), "/health".to_owned())]);
-    assert_eq!(scope_of(&full["paths"]["/leases"]["post"]).as_deref(), Some("worker"));
-    assert!(full["paths"]["/leases"]["post"]["responses"].get("403").is_none());
-    assert_eq!(scope_of(&full["paths"]["/actors/{type}/{key}"]["delete"]).as_deref(), Some("operator"));
+    assert_eq!(with("worker"), worker);
+    let mut reads: Vec<_> = operations(&full).into_iter().map(|(m, p)| (m.to_uppercase(), p)).collect();
+    reads.retain(|(method, path)| method == "GET" && path != "/health");
+    reads.sort();
+    assert_eq!(with("read"), reads, "every GET but the open one, and nothing else");
+    assert_eq!(scopes_of(&full["paths"]["/leases"]["post"]), ["worker"]);
+    assert_eq!(scopes_of(&full["paths"]["/actors/{type}/{key}"]["delete"]), ["operator"]);
     let health = &full["paths"]["/health"]["get"];
     assert_eq!(health["security"], json!([]));
     assert!(health["responses"].get("401").is_none() && health["responses"].get("403").is_none());
@@ -420,7 +419,7 @@ fn the_document_has_its_own_route_and_only_schemas_that_are_used() {
     let document = openapi_document();
     let get = &document["paths"]["/openapi.json"]["get"];
     assert_eq!(get["operationId"], "getOpenapiDocument");
-    assert_eq!(scope_of(get).as_deref(), Some("operator"));
+    assert_eq!(scopes_of(get), ["read", "worker"]);
     let schema = &get["responses"]["200"]["content"]["application/json"]["schema"];
     assert_eq!((&schema["type"], &schema["additionalProperties"]), (&json!("object"), &json!(true)), "{schema}");
     let text = document.to_string();

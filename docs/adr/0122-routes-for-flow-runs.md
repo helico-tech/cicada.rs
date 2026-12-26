@@ -7,7 +7,8 @@ Date: 2026-12-25
 Accepted (2026-12-25, task F02). Adds to the HTTP contract and to the token scopes of
 [ADR 0087](0087-scoped-bearer-tokens-for-serve.md). No guarantee, stored format or schema changes. Amended by
 [ADR 0125](0125-one-openapi-document-per-node.md) (2026-12-26): the routes have no document of their own any more,
-`docs/openapi-flows.json` is gone, and a described route of a host needs the scope it states.
+`docs/openapi-flows.json` is gone, and a described route of a host needs the scope it states. Amended by
+[ADR 0126](0126-a-read-scope-and-names-on-tokens.md) (2026-12-26): a `read` token reads a run too.
 
 ## Context
 

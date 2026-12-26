@@ -28,10 +28,10 @@
 //!   warning. It takes `--listen`, and `--reset` to delete the store first. Never deploy it.
 //! - `serve` hosts the types, serves the HTTP API at the root and a public `/ready`, and stops in good order on SIGTERM
 //!   or SIGINT. It listens on `127.0.0.1:8080` unless `--listen` or `CICADA_LISTEN` says otherwise. It starts only
-//!   with auth (ADR 0090): bearer tokens with a `worker` or `operator` scope from the host's [`App::tokens`] (ADR
-//!   0087), or a layer of the host's own in [`App::http`] that it states with [`App::host_auth`]. `--no-auth` or
-//!   `CICADA_NO_AUTH=true` runs it without; it then warns at every start and refuses the requests of web pages (ADR
-//!   0112).
+//!   with auth (ADR 0090): bearer tokens with one or more of the scopes `read`, `worker` and `operator` from the host's
+//!   [`App::tokens`] (ADR 0087, ADR 0126), or a layer of the host's own in [`App::http`] that it states with
+//!   [`App::host_auth`]. `--no-auth` or `CICADA_NO_AUTH=true` runs it without; it then warns at every start and refuses
+//!   the requests of web pages (ADR 0112).
 //! - `worker` hosts the types and serves nothing: on the store, or through a server's HTTP API with a
 //!   [`cicada::runtime::Worker`] (ADR 0042). `--store` selects the store, `--server` or `--context` HTTP (not both);
 //!   without them a non-blank `CICADA_STORE` wins over `CICADA_SERVER` and `CICADA_CONTEXT`. Over HTTP the server,
@@ -271,9 +271,9 @@ impl App {
     /// document, as `flow_routes` returns. The node merges such a document into the one at `GET /openapi.json`; the
     /// routes of a plain router are in no document. With [`Self::tokens`] a route needs the token that its description
     /// states, a `worker` token for those of flow runs (ADR 0122), and one without a description needs an `operator`
-    /// token; without tokens the check for web pages covers them (ADR 0112). A layer that [`Self::http`] puts on the
-    /// router covers them as it covers the API. That is the difference from a route merged in [`Self::http`], which no
-    /// token check covers.
+    /// token, also for a `GET`; without tokens the check for web pages covers them (ADR 0112). A layer that
+    /// [`Self::http`] puts on the router covers them as it covers the API. That is the difference from a route merged
+    /// in [`Self::http`], which no token check covers.
     ///
     /// An [`ApiRoutes`] that is merged or nested into a plain [`Router`] loses its description: the routes work, but need
     /// an `operator` token and are in no document. So give `flow_routes` a call of its own beside that of your router,
@@ -337,10 +337,14 @@ impl App {
     }
 
     /// The bearer tokens that `serve` requires on the API (ADR 0087, ADR 0090), from the host's own config: one
-    /// `<scope> sha256:<64 hex digits>` per line, the scope `worker` (the routes a worker needs) or `operator` (every
-    /// route), the hex in either case; blank lines and lines starting with `#` are skipped. A line holds the SHA-256 of
-    /// a token, never the token: `printf %s "$TOKEN" | sha256sum` computes it. `GET /health` and `/ready` stay open,
-    /// and routes the host merges with [`Self::http`] are not checked.
+    /// `<scopes> sha256:<64 hex digits> [name]` per line; blank lines and lines starting with `#` are skipped. The
+    /// scopes are one or more, with commas, of `read` (every route that reads, with all states and messages), `worker`
+    /// (the routes a worker needs) and `operator` (every route); `read` and `worker` do not include each other. The hex
+    /// is of either case. A line holds the SHA-256 of a token, never the token: `printf %s "$TOKEN" | sha256sum`
+    /// computes it. The name, 1 to 64 letters, digits, `.`, `_`, `-` and `@`, says who used the token in the log line
+    /// of each write that needs `operator`, of the target `cicada::audit` (ADR 0126); two lines may have one name, and
+    /// `unknown`, `unnamed`, `none` and `host` are refused in any case of the letters, as the log uses them itself.
+    /// `GET /health` and `/ready` stay open, and routes the host merges with [`Self::http`] are not checked.
     ///
     /// `serve` parses the lines before it opens the store: a line that does not parse, a hash given twice, or lines
     /// without a token fail it with exit code 2 and an error that names `App::tokens` and the line number, never its

@@ -41,8 +41,9 @@ cicada-server dev
 ```
 
 It listens on `http://127.0.0.1:8080`, the address of every example here. A node that you run for others asks for
-tokens: give one to `new Cicada(url, { token })` and to `new Worker({ token })`. A worker needs the `worker`
-[scope](app.md#authentication), and a client that creates, sends and reads, the `operator` scope.
+tokens: give one to `new Cicada(url, { token })` and to `new Worker({ token })`. A worker needs the
+[scope](app.md#authentication) `worker`. A client that creates, sends and reads needs `read` and `worker`, and one that
+deletes, cancels or pauses `operator`.
 
 ## Send a message and read the state
 
@@ -1179,7 +1180,8 @@ without a `signals` list takes any name and any value.
   A run that ended with fewer retries is then not an end. Leave it out for a new run, which starts at 0.
 - **A signal and a cancel are safe to repeat** as well: a signal has an id, which the client makes if you give none, and
   a node delivers it once. A `retry` is not repeated by the client, as a second one counts again.
-- **Tokens.** The five routes take a `worker` token, so a service that starts runs and reads their end needs no more.
+- **Tokens.** The five routes take a `worker` token, so a service that starts runs and reads their end needs no more. A
+  `read` token is enough to read a run.
 
 For a flow in Rust, or one in another program, `cicada-ts gen` writes what is needed: a constant with the types of its
 input and output. The signals of such a flow take any name and value, as its contract does not list them:

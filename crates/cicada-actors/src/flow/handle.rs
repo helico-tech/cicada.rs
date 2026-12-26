@@ -32,7 +32,7 @@ type Failure = (u32, Option<Timestamp>);
 ///
 /// Over HTTP, [`Self::status`], [`Self::result`] and [`Self::retry`] read the run through the flow routes
 /// (`flow_routes`, ADR 0122), which take a token of the scope `worker`. From a server without them they read the actor,
-/// which needs the scope `operator`: a `worker` token is then [`ActorApiError::Fatal`] with the server's `403`.
+/// which needs the scope `read`: a `worker` token alone is then [`ActorApiError::Fatal`] with the server's `403`.
 ///
 /// ```
 /// # use cicada::prelude::*;

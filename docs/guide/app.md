@@ -309,13 +309,25 @@ When others run your binary, tell them how to give it a token: `App::auth_help("
 `serve` then says this when it has no auth, in place of the methods of `App`.
 
 **Tokens.** `App::tokens` takes the lines from the host's own config: a variable, a secret, or a file the host reads.
-Each line is `<scope> sha256:<64 hex digits>`, the scope `worker` or `operator`; blank lines and lines starting with
-`#` are skipped. Make a random token of at least 32 characters and put the line with its hash in that config (on macOS,
+Each line is `<scopes> sha256:<64 hex digits> [name]`; blank lines and lines starting with `#` are skipped:
+
+```text
+operator     sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  arjan
+read         sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752  dashboard
+read,worker  sha256:fd61a03af4f77d870fc21e05e7e80678095c92d808cfb3b5c279ee04c74aca13  shop-backend
+```
+
+- **The scopes** are one or more of `read`, `worker` and `operator`, with commas and no spaces. `read` and `worker` do
+  not include each other. A program that sends a message and waits for its outcome needs both.
+- **The name** is for [the log](#who-changed-what): 1 to 64 letters, digits, `.`, `_`, `-` and `@`, but not `unknown`,
+  `unnamed`, `none` or `host`, in capitals or not, which the log uses itself. You may leave it out.
+
+Make a random token of at least 32 characters and put the line with its hash in that config (on macOS,
 `shasum -a 256` instead of `sha256sum`):
 
 ```sh
 TOKEN=$(openssl rand -hex 32)                       # give this to the worker (CICADA_TOKEN)
-printf 'worker sha256:%s\n' "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"   # a line for App::tokens
+printf 'worker sha256:%s vm1\n' "$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"   # a line for App::tokens
 ```
 
 A host that keeps the lines in a file mounted as a secret reads it and passes the text:
@@ -353,20 +365,26 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | Scope | Routes |
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
-| `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
-| `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
+| `read` | Every `GET` in the [OpenAPI document](http.md#http-api) of the node, that document included |
+| `worker` | `GET /openapi.json`, `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
+| `operator` | Every route, routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
 
+`HEAD` needs what `GET` needs.
+
+- **What a read token can do.** It changes nothing and sees everything: **the state of every actor and the payload of
+  every message, with the secrets in them**, and the output of every flow run. Give it to a dashboard or a colleague,
+  not to a guest.
 - **What a worker token can do.** Workers have trusted write authority
   ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
   reading their state and messages, registers contracts, and creates and sends to any type, the ready-made actors
   included, so on a server that hosts the container actor it starts containers. A send alone creates an actor too, when
   its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin
-  and read routes (delete, cancel, purge, the listings, `/changes`), not off the data.
+  routes (delete, cancel, purge) and off the listings and `/changes`, not off the data.
   The five routes of flow runs give it nothing new: with the routes above it can already create a run, send it any
-  message and lease its turns with their state. `GET /actors/{type}/{key}` stays with `operator`.
+  message and lease its turns with their state. `GET /actors/{type}/{key}` needs `read`.
 - **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
-  (`urn:cicada:problem:unauthorized`); a worker token on another route is `403` (`urn:cicada:problem:forbidden`).
-  Neither answer nor any log line holds the token.
+  (`urn:cicada:problem:unauthorized`); a token without a scope of the route is `403` (`urn:cicada:problem:forbidden`),
+  and the detail names the scopes that are enough. Neither answer nor any log line holds the token.
 - **The lines.** `serve` parses them once, before it opens the store: a line that does not parse, a hash given twice
   or lines without a token fail it with exit code 2, naming `App::tokens` and the line number, never quoting the line.
   The last call of `App::tokens` or `App::tokens_with` wins. The lines hold unsalted SHA-256 hashes, which are safe
@@ -374,13 +392,15 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   the `--no-auth` warning.
 - **No tokens file.** `--tokens-file` is an unknown flag, and a non-blank `CICADA_TOKENS_FILE` fails
   `serve` with exit code 2. Move the lines into the host's config, or read the file in the host as above.
-- **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
-  old hash and restart again.
+- **Rotation.** There is no reload and no expiry. List both hashes, with the same name if you like, restart the servers,
+  move the clients, remove the old hash and restart again. With several nodes restart them one by one, and nobody
+  notices.
 - **With `App::routes`.** `App::routes(|system| router)` merges routes of your own next to the API, behind the check:
-  each needs an `operator` token, unless [its description](http.md#add-your-own-routes-to-the-document) states another
-  scope, as those of the [routes of flow runs](http.md#flow-runs-over-http) do: they take a `worker` token. Add these
-  in a `routes` call of their own, as they lose the description inside a plain `Router`. On a node without auth the
-  check for [web pages](#web-pages-and-a-node-without-auth) covers them all.
+  each needs an `operator` token, also for a `GET`, unless [its
+  description](http.md#add-your-own-routes-to-the-document) states another scope, as those of the [routes of flow
+  runs](http.md#flow-runs-over-http) do: they take a `worker` token, and the read a `read` token too. Add these in a
+  `routes` call of their own, as they lose the description inside a plain `Router`. On a node without auth the check for
+  [web pages](#web-pages-and-a-node-without-auth) covers them all.
 - **With `App::http`.** The check wraps the API router before the host's functions fold over it: a host's layers wrap
   outside and run first, and routes the host merges are not checked. `/ready` is public outside both; a host route named
   `/ready` cannot replace it. For your own layer, apply it after merging the routes it must protect; see [HTTP
@@ -390,6 +410,32 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   the host's job. With `App::host_auth()` and `App::tokens` both checks run, the host's layer first, so a request must
   pass both. A request carries one `Authorization` header, so a host layer that also reads it rarely fits next to the
   token check.
+
+#### Who changed what
+
+Each request that changes something and needs the scope `operator`, such as a delete, a pause or a purge, gives one line
+in the log of the node that answered, at `info` with the target `cicada::audit`:
+
+```text
+INFO cicada::audit: token=arjan method=POST path=/actors/order/42/mailbox/purge status=200
+```
+
+A request that the token check refuses has a line too, with its `401` or `403`. One that is refused before it gets there
+has none: by the [check for web pages](#web-pages-and-a-node-without-auth), or by a layer of your own, such as the login
+of `App::host_auth()`.
+
+**`status=unanswered` is a request that ended without an answer**, as the client went away, the node stopped or the
+handler panicked: the change may have been made, so look at the actor.
+
+`path` is the one the client asked for. Characters outside ASCII are percent-encoded in it, and a path of more than
+1 KiB ends with `<cut>`. The body, the query and the token are never in the line. `token` is the name on the line of the
+token, and else `unnamed`, `unknown` (no token, or one that the node does not know), `none` (a node without auth) or
+`host` (your own login, which has to log the name itself).
+
+Creates, sends, leases and the actions on flow runs have no line: a `worker` token does those, and the turn log shows
+them. A bulk call shows its path and not what it touched, and a call in Rust on `ActorSystem` shows nothing.
+
+A filter such as `RUST_LOG=warn` hides these lines; `RUST_LOG=warn,cicada::audit=info` keeps them.
 
 #### Web pages and a node without auth
 
@@ -604,7 +650,8 @@ Turns may already run while the hooks run, as on the store. `store_node()` is `N
 store checks it and decides. The server checks state and payload against the registered schema, also for types the
 worker does not host, and a transport failure is `Unavailable`: a hook that retries a send gives it an id. A [worker
 token](#authentication) covers create, send and watch. `read_state`, and with it the `status` and `result` of a [flow
-run](actors.md#start-a-run-and-await-its-result), and `delete_actor` need an operator token.
+run](actors.md#start-a-run-and-await-its-result) on a server without the [routes of flow
+runs](http.md#flow-runs-over-http), needs the scope `read` too, and `delete_actor` an operator token.
 
 - A stop during a hook drops it and stops the worker with exit code 0.
 - A hook error stops the worker with exit code 1 and that error.

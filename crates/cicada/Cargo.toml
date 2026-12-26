@@ -46,10 +46,16 @@ serde_json.workspace = true
 tokio.workspace = true
 tower.workspace = true
 axum.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 
 [[test]]
 name = "openapi"
 required-features = ["actors", "axum", "testing"]
+
+[[test]]
+name = "scopes"
+required-features = ["actors", "app", "sqlite"]
 
 [lints]
 workspace = true

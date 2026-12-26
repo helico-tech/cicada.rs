@@ -224,6 +224,7 @@ async fn an_open_wait_does_not_hold_up_the_stop_of_the_node() {
 
 const WORKER_TOKEN: &str = "worker-0123456789abcdef0123456789abcdef";
 const OPERATOR_TOKEN: &str = "operator-0123456789abcdef0123456789abcdef";
+const READ_TOKEN: &str = "read-0123456789abcdef0123456789abcdef";
 
 fn sha256_line(scope: &str, token: &str) -> String {
     use sha2::Digest;
@@ -263,7 +264,8 @@ async fn status(base: &str, method: &str, path: &str, body: &str, headers: &[(&s
 #[tokio::test]
 async fn with_tokens_a_worker_token_reaches_the_flow_routes_and_no_route_of_the_host() {
     let db = TempDb::new();
-    let lines = sha256_line("worker", WORKER_TOKEN) + &sha256_line("operator", OPERATOR_TOKEN);
+    let lines = [("worker", WORKER_TOKEN), ("operator", OPERATOR_TOKEN), ("read", READ_TOKEN)];
+    let lines: String = lines.into_iter().map(|(scope, token)| sha256_line(scope, token)).collect();
     let guarded = app().routes(own_routes).tokens(lines);
     let (node, base) = Running::serve(guarded, &db.env(), &OPEN[..4]).await;
     let bearer = |token| format!("Bearer {token}");
@@ -280,8 +282,17 @@ async fn with_tokens_a_worker_token_reaches_the_flow_routes_and_no_route_of_the_
             assert_eq!(status(&base, method, &path, body, token).await, expected, "{method} {path}");
         }
     }
+    let read = bearer(READ_TOKEN);
+    let read = [("authorization", read.as_str())];
+    for (method, below, body, expected) in CALLS {
+        let path = format!("/flows/flows.onboarding/u1{below}");
+        let expected = if method == "GET" { expected } else { StatusCode::FORBIDDEN };
+        assert_eq!(status(&base, method, &path, body, &read).await, expected, "read {method} {path}");
+    }
+    // A plain `Router` says nothing of its routes, so also a `GET` needs `operator`.
     for path in OWN {
         assert_eq!(status(&base, "GET", path, "", &[]).await, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(status(&base, "GET", path, "", &read).await, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(status(&base, "GET", path, "", &worker).await, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(status(&base, "GET", path, "", &operator).await, StatusCode::OK, "{path}");
     }
@@ -304,6 +315,16 @@ async fn a_worker_token_on_a_server_without_the_routes_gets_the_hint_too() {
     let args = ["--token", WORKER_TOKEN, "get", "run", "flows.onboarding/u1"];
     let error = myapp(&base, &args).await.unwrap_err();
     assert!(error.contains("App::routes(cicada::actors::flow_routes)"), "{error}");
+    node.stop().await.unwrap();
+}
+
+/// A `read` token on a node with the routes: the refusal of a write is the token's, and no route is missing.
+#[tokio::test]
+async fn a_write_that_a_read_token_may_not_do_is_not_told_as_missing_routes() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app().tokens(sha256_line("read", READ_TOKEN)), &db.env(), &OPEN[..4]).await;
+    let error = myapp(&base, &["--token", READ_TOKEN, "cancel", "run", "flows.onboarding/u1"]).await.unwrap_err();
+    assert!(error.contains("needs the worker or operator scope") && !error.contains("App::routes"), "{error}");
     node.stop().await.unwrap();
 }
 

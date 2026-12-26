@@ -1,7 +1,7 @@
 //! The routes of the API and the OpenAPI document generated from them.
 //!
 //! The handlers read their requests by hand, so that every failure is a problem+json answer. Each route therefore states
-//! its inputs and responses here, next to the scope a token needs for it; the types below exist only to describe them.
+//! its inputs and responses here, next to the scopes that reach it; the types below exist only to describe them.
 
 use std::sync::Arc;
 
@@ -34,9 +34,9 @@ use schemars::JsonSchema;
 use serde_json::json;
 
 use crate::document::{self, each_operation, settled};
-use crate::scopes::{BEARER, scope_of};
+use crate::scopes::{BEARER, scopes_of};
 use crate::{Api, ApiRoutes, DocumentClash, PROBLEM_JSON, Scope, handlers};
-use Scope::{Operator, Worker};
+use Scope::{Operator, Read, Worker};
 
 /// What a router allows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -315,17 +315,18 @@ struct OutcomesQuery {
     limit: Option<u32>,
 }
 
-/// An operation with the scope a token needs for it, its id and its summary, whose errors are problems. `None` is a route
-/// that needs no token.
+/// An operation with its id and its summary, whose errors are problems, and the lowest scopes that reach it, of which a
+/// token needs one. None is a route that needs no token.
 pub fn described<'a>(
     mut op: TransformOperation<'a>,
-    scope: Option<Scope>,
+    scopes: &[Scope],
     id: &str,
     summary: &str,
 ) -> TransformOperation<'a> {
     // `aide` leaves out an empty list, so an open route states an empty requirement, which `secure` turns into `[]`.
-    let requirement = scope.map(|scope| (BEARER.to_owned(), vec![scope.name().to_owned()]));
-    op.inner_mut().security = vec![requirement.into_iter().collect()];
+    let requirement = |scope: &Scope| [(BEARER.to_owned(), vec![scope.name().to_owned()])].into_iter().collect();
+    let open = scopes.is_empty().then(Default::default);
+    op.inner_mut().security = scopes.iter().map(requirement).chain(open).collect();
     op.id(id).summary(summary).default_response::<ProblemJson>()
 }
 
@@ -337,14 +338,14 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
     let full = access == Access::Full;
 
     let mut actor = get_with(handlers::get_actor, |op| {
-        described(op, Some(Operator), "getActor", "One actor: its address, type, state, version and parent.")
+        described(op, &[Read], "getActor", "One actor: its address, type, state, version and parent.")
             .input::<Path<ActorPath>>()
             .response::<200, Json<ActorView>>()
     });
     let children = get_with(handlers::children, |op| {
         described(
             op,
-            Some(Operator),
+            &[Read],
             "listChildren",
             "The direct children of one actor, in address order: the actors its turns created as children.",
         )
@@ -354,7 +355,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
     let mailbox = get_with(handlers::mailbox, |op| {
         described(
             op,
-            Some(Operator),
+            &[Read],
             "listMailbox",
             "The pending messages of one actor, in delivery order, each marked running or pending.",
         )
@@ -362,19 +363,19 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .response::<200, Json<PageView<MailboxMessageView>>>()
     });
     let message = get_with(handlers::message_status, |op| {
-        described(op, Some(Operator), "getMessage", "A message: pending, running or finished.")
+        described(op, &[Read], "getMessage", "A message: pending, running or finished.")
             .input::<Path<MessagePath>>()
             .response::<200, Json<MessageStatusView>>()
     });
     let mut type_by_name = get_with(handlers::type_by_name, |op| {
-        described(op, Some(Worker), "getType", "One registered type with its JSON Schemas.")
+        described(op, &[Read, Worker], "getType", "One registered type with its JSON Schemas.")
             .input::<Path<TypePath>>()
             .response::<200, Json<TypeView>>()
     });
     let mut watches = get_with(handlers::list_watches, |op| {
         described(
             op,
-            Some(Operator),
+            &[Read],
             "listWatches",
             "The stored watches in the order of target and watcher, of one watcher and/or exactly one target.",
         )
@@ -384,7 +385,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
     let mut projection = get_with(handlers::projection_rows, |op| {
         described(
             op,
-            Some(Operator),
+            &[Read],
             "listProjectionRows",
             "One page of the rows of a projection the serving node declares, filtered on its declared fields, from the \
              version reads serve: the highest complete one, any node's, or this node's while none is complete. 404 \
@@ -398,7 +399,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         projection = projection.delete_with(handlers::remove_projection, |op| {
             described(
                 op,
-                Some(Operator),
+                &[Operator],
                 "removeProjection",
                 "Removes every stored version of a projection, with its rows, in one transaction (ADR 0102). 404 \
                  no-such-projection when no version is stored. 409 projection-declared while the serving node \
@@ -411,7 +412,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             .put_with(handlers::put_watch, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "setWatch",
                     "Sets a watch: the watcher is told when a message to the target fails, and when a watched actor \
                      goes away. Idempotent. The watcher must exist and declare the messages Failed and Stopped.",
@@ -422,7 +423,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             })
             .delete_with(handlers::delete_watch, |op| {
                 no_content(
-                    described(op, Some(Operator), "removeWatch", "Removes a watch; 404 when it is not stored.")
+                    described(op, &[Operator], "removeWatch", "Removes a watch; 404 when it is not stored.")
                         .input::<Query<WatchQuery>>(),
                     "Removed.",
                 )
@@ -431,7 +432,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             .put_with(handlers::register_type, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "registerType",
                     "Registers a contract without hosting its type, so that creates and sends are accepted before a \
                      worker runs it. The server computes the hash. An equal hash answers the stored type with its \
@@ -446,7 +447,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                 no_content(
                     described(
                         op,
-                        Some(Operator),
+                        &[Operator],
                         "removeType",
                         "Removes a type's registration. Refused while actors of the type exist (409). A node that \
                          hosts the type registers it again at its next start.",
@@ -459,7 +460,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             .put_with(handlers::put_actor, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "createActor",
                     "Creates an actor with its initial state, which must match the registered state schema. An \
                      existing one is left untouched.",
@@ -472,7 +473,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                 no_content(
                     described(
                         op,
-                        Some(Operator),
+                        &[Operator],
                         "deleteActor",
                         "Deletes an actor and every descendant (its children, theirs, and so on) and purges their \
                          mailboxes, in one transaction.",
@@ -487,7 +488,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/actors",
             get_with(handlers::list_actors, |op| {
-                let op = described(op, Some(Operator), "listActors", "Actor addresses, by prefix and labels.");
+                let op = described(op, &[Read], "listActors", "Actor addresses, by prefix and labels.");
                 listed::<Json<PageView<cicada::ActorAddress>>>(op.input::<Query<ActorListQuery>>())
             }),
         )
@@ -496,7 +497,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::list_actor_states, |op| {
                 let op = described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "listActorStates",
                     "Actors with their state, by prefix and labels: the view of each actor GET /actors/{type}/{key} \
                      returns, with the order, filter and paging of listActors. A page is one read of the store; there \
@@ -511,7 +512,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/actors/{type}/{key}/turn",
             get_with(handlers::running_turn, |op| {
-                described(op, Some(Operator), "getTurn", "The turn running now on one actor; 404 when there is none.")
+                described(op, &[Read], "getTurn", "The turn running now on one actor; 404 when there is none.")
                     .input::<Path<ActorPath>>()
                     .response::<200, Json<RunningTurnView>>()
             }),
@@ -521,7 +522,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::changes, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "streamActorChanges",
                     "Hints that actors under a prefix may have changed, as Server-Sent Events (ADR 0035): best \
                      effort, with no state, history or replay. Read a changed actor again, and the whole prefix after \
@@ -534,7 +535,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/messages",
             get_with(handlers::list_pending, |op| {
-                described(op, Some(Operator), "listMessages", "The pending messages of every actor under a prefix.")
+                described(op, &[Read], "listMessages", "The pending messages of every actor under a prefix.")
                     .input::<Query<ListQuery>>()
                     .response::<200, Json<PageView<MessageView>>>()
             }),
@@ -543,7 +544,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/messages/{id}/caused",
             get_with(handlers::caused, |op| {
-                described(op, Some(Operator), "listCaused", "The messages the turn that handled a message sent, one level down.")
+                described(op, &[Read], "listCaused", "The messages the turn that handled a message sent, one level down.")
                     .input::<(Path<MessagePath>, Query<PageQuery>)>()
                     .response::<200, Json<PageView<MessageStatusView>>>()
             }),
@@ -553,7 +554,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::outcomes, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "listOutcomes",
                     "Finished messages with envelope and error, by actor and status, from old to new or the newest first.",
                 )
@@ -566,7 +567,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::stats, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "getStats",
                     "Counts of actors, pending messages and visible failed outcomes, and the oldest due message.",
                 )
@@ -577,14 +578,14 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/nodes",
             get_with(handlers::nodes, |op| {
-                described(op, Some(Operator), "listNodes", "Every node with its status and the number of its running turns.")
+                described(op, &[Read], "listNodes", "Every node with its status and the number of its running turns.")
                     .response::<200, Json<NodeListView>>()
             }),
         )
         .api_route(
             "/nodes/{node}",
             get_with(handlers::node, |op| {
-                described(op, Some(Operator), "getNode", "One node with its status and its running turns.")
+                described(op, &[Read], "getNode", "One node with its status and its running turns.")
                     .input::<Path<NodePath>>()
                     .response::<200, Json<NodeDetailView>>()
             }),
@@ -594,7 +595,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::workers, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "listWorkers",
                     "Every worker seen in lease requests, with its status and the number of its running turns.",
                 )
@@ -604,7 +605,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/turns",
             get_with(handlers::list_turns, |op| {
-                described(op, Some(Operator), "listTurns", "The turns running now, optionally of one node or under a prefix.")
+                described(op, &[Read], "listTurns", "The turns running now, optionally of one node or under a prefix.")
                     .input::<Query<TurnsQuery>>()
                     .response::<200, Json<PageView<RunningTurnView>>>()
             }),
@@ -612,7 +613,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/types",
             get_with(handlers::types, |op| {
-                described(op, Some(Worker), "listTypes", "Every registered type with its JSON Schemas.")
+                described(op, &[Read, Worker], "listTypes", "Every registered type with its JSON Schemas.")
                     .response::<200, Json<TypeListView>>()
             }),
         )
@@ -622,7 +623,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::projections, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "listProjections",
                     "Every projection the serving node declares (ADR 0102), in the order declared, with its status on \
                      this node and the version reads serve.",
@@ -636,7 +637,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::projection_schema, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "getProjectionSchema",
                     "The JSON Schema of a row of a projection the serving node declares, and the version it belongs \
                      to: this node's. A page whose version differs holds rows of another version.",
@@ -650,7 +651,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::projection_changes, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read],
                     "streamProjectionChanges",
                     "Hints of when to read the rows of a projection the serving node declares again, as Server-Sent \
                      Events (ADR 0102), sent by its own runner after the rows that reads serve changed. 404 \
@@ -664,7 +665,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/health",
             get_with(handlers::health, |op| {
-                described(op, None, "getHealth", "Whether the node runs and its store answers.")
+                described(op, &[], "getHealth", "Whether the node runs and its store answers.")
                     .response::<200, Json<HealthView>>()
             }),
         )
@@ -673,7 +674,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
             get_with(handlers::openapi, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Read, Worker],
                     "getOpenapiDocument",
                     "The OpenAPI 3.1 document of every described route that this node serves, those of flow runs among \
                      them when the host added them.",
@@ -694,7 +695,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::send_message, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "sendMessage",
                     "Sends a message, whose payload must match the registered schema of its message type. Idempotent \
                      on its id. An actor that does not exist is a 404, or is created first when its type is registered \
@@ -710,7 +711,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::cancel_turn, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Operator],
                     "cancelTurn",
                     "Asks the owning node to cancel the running turn, within one heartbeat.",
                 )
@@ -724,7 +725,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                 no_content(
                     described(
                         op,
-                        Some(Operator),
+                        &[Operator],
                         "pauseMailbox",
                         "Pauses an actor: messages queue up, no new turn is started.",
                     )
@@ -737,8 +738,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             "/actors/{type}/{key}/mailbox/resume",
             post_with(handlers::resume_mailbox, |op| {
                 no_content(
-                    described(op, Some(Operator), "resumeMailbox", "Resumes a paused actor.")
-                        .input::<Path<ActorPath>>(),
+                    described(op, &[Operator], "resumeMailbox", "Resumes a paused actor.").input::<Path<ActorPath>>(),
                     "Resumed.",
                 )
             }),
@@ -748,7 +748,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::purge_mailbox, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Operator],
                     "purgeMailbox",
                     "Gives outcome purged to every pending message except one being handled; the actor stays.",
                 )
@@ -761,7 +761,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::bulk_cancel, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Operator],
                     "bulkCancelMessages",
                     "Cancels messages by ids or by filter, at most 1000 per call.",
                 )
@@ -774,7 +774,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::bulk_retry, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Operator],
                     "bulkRetryMessages",
                     "Retries messages by ids or by filter, at most 1000 per call.",
                 )
@@ -786,7 +786,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             "/messages/{id}/cancel",
             post_with(handlers::cancel_message, |op| {
                 no_content(
-                    described(op, Some(Operator), "cancelMessage", "Cancels a pending message.")
+                    described(op, &[Operator], "cancelMessage", "Cancels a pending message.")
                         .input::<Path<MessagePath>>(),
                     "Cancelled.",
                 )
@@ -797,7 +797,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::retry_message, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Operator],
                     "retryMessage",
                     "Sends a failed or cancelled message again: a new message with a new id, caused by the original. A \
                      target that no longer exists is a 404, or is created first when its type is registered with \
@@ -812,7 +812,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::lease_turns, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "leaseTurns",
                     "Leases up to limit due turns of the given types for a trusted worker outside this server (ADR \
                      0040), with every field the worker needs to run them. The server needs no handler for the types; \
@@ -828,7 +828,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::renew_turn, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "renewTurn",
                     "Renews a lease through any server on the store; it never shortens. Reports an operator's cancel \
                      request, or that the lease is lost.",
@@ -843,7 +843,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                 no_content(
                     described(
                         op,
-                        Some(Worker),
+                        &[Worker],
                         "releaseTurn",
                         "Gives a lease back without an outcome; the message is claimable at once. Does nothing when \
                          the epoch is not held, so a repeat is harmless. Never for a turn whose handler ended.",
@@ -858,7 +858,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::complete_turn, |op| {
                 described(
                     op,
-                    Some(Worker),
+                    &[Worker],
                     "completeTurn",
                     "Completes a leased turn with the report of its handler in one fenced commit, through any server \
                      on the store; called once per request, without retry or fallback. A rejected commit applied \
@@ -875,7 +875,7 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             post_with(handlers::deliver_now, |op| {
                 described(
                     op,
-                    Some(Operator),
+                    &[Operator],
                     "deliverMessageNow",
                     "Makes a pending message due now, at a new place in delivery order.",
                 )
@@ -919,13 +919,15 @@ pub fn openapi_document() -> serde_json::Value {
 }
 
 /// The description of the security scheme `bearer`.
-const BEARER_DESCRIPTION: &str = "A bearer token, needed when the server checks tokens (`App::tokens` of `serve`, ADR \
-                                  0087). An `operator` token reaches every route, a `worker` token the routes whose \
-                                  security names `worker`. A host that mounts the routers itself applies its own check.";
+const BEARER_DESCRIPTION: &str = "A bearer token, needed when the server checks tokens. Its scopes decide what it \
+                                  reaches: `read` every route that reads, `worker` what a worker or a program that \
+                                  starts work needs, `operator` every route. Each operation names the lowest scopes \
+                                  that suffice; one of them is enough. A host that mounts the routers itself applies \
+                                  its own check.";
 
 /// `document`, whose operations are [`described`], with the token check: the security scheme `bearer`, `security: []` on
-/// an open operation, a `401` problem answer on every operation that needs a token and a `403` on those that need
-/// `operator`, and `types`, the problem types it answers with, as the examples of `Problem.type`.
+/// an open operation, a `401` problem answer on every operation that needs a token and a `403` on those that a token of
+/// some scope does not reach, and `types`, the problem types it answers with, as the examples of `Problem.type`.
 pub fn secure(document: OpenApi, types: &[&str]) -> serde_json::Value {
     let mut document = serde_json::to_value(&document).expect("an OpenAPI document serializes");
     let problem = |description: &str| {
@@ -938,12 +940,12 @@ pub fn secure(document: OpenApi, types: &[&str]) -> serde_json::Value {
         if operation["security"] == json!([{}]) {
             operation["security"] = json!([]);
         }
-        let scope = scope_of(operation);
+        let scopes = scopes_of(operation);
         let responses = operation["responses"].as_object_mut().expect("an operation has responses");
-        if scope.is_some() {
+        if scopes.is_some() {
             responses.insert("401".to_owned(), problem("No known bearer token."));
         }
-        if scope == Some(Operator) {
+        if scopes.is_some_and(|scopes| scopes.len() < Scope::ALL.len()) {
             responses.insert("403".to_owned(), problem("The token's scope does not reach this route."));
         }
     });

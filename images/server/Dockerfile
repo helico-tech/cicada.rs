@@ -29,7 +29,7 @@ USER cicada
 WORKDIR /data
 
 # CICADA_LISTEN opens the API to every network of the container; `serve` starts only with a token
-# (CICADA_OPERATOR_TOKEN, CICADA_WORKER_TOKEN) or with CICADA_NO_AUTH=true.
+# (CICADA_OPERATOR_TOKEN, CICADA_WORKER_TOKEN, CICADA_READ_TOKEN) or with CICADA_NO_AUTH=true.
 # CICADA_SHUTDOWN_GRACE_PERIOD fits in the 10 s that `docker stop` waits before it kills the process: for longer turns
 # raise both.
 ENV CICADA_LISTEN=0.0.0.0:8080 \

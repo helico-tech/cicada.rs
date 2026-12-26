@@ -1,5 +1,6 @@
-//! The scope each route needs when a host checks tokens (ADR 0087). A route states it next to its description, and the
-//! OpenAPI document carries it as the operation's `security`; [`RouteScopes`] is the table of it that `serve` checks.
+//! The scopes that reach each route when a host checks tokens (ADR 0087, ADR 0126). A route states them next to its
+//! description, and the OpenAPI document carries them as the operation's `security`; [`RouteScopes`] is the table of
+//! them that `serve` checks.
 
 use axum::http::Method;
 use serde_json::{Value, json};
@@ -9,9 +10,11 @@ use crate::document::operations;
 /// The security scheme of the document, whose scopes are those of [`Scope`].
 pub(crate) const BEARER: &str = "bearer";
 
-/// What a token may reach.
+/// What a token may reach. A token has one or more scopes; `read` and `worker` do not include each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    /// The routes that read, with every state and every message: those whose security names `read`.
+    Read,
     /// The routes that a worker or a program that starts work needs: those whose security names `worker`.
     Worker,
     /// Every route.
@@ -19,28 +22,33 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Every scope.
+    pub const ALL: [Self; 3] = [Self::Read, Self::Worker, Self::Operator];
+
     /// Its name in the document and in a line of tokens.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Read => "read",
             Self::Worker => "worker",
             Self::Operator => "operator",
         }
     }
 }
 
-/// The `security` of an operation that needs `scope`; `None` is an open one.
-pub(crate) fn security(scope: Option<Scope>) -> Value {
-    scope.map_or_else(|| json!([]), |scope| json!([{BEARER: [scope.name()]}]))
+/// The `security` of an operation that each of `scopes` is enough for; none is an open one.
+pub(crate) fn security(scopes: &[Scope]) -> Value {
+    scopes.iter().map(|scope| json!({BEARER: [scope.name()]})).collect()
 }
 
-/// The scope that `operation` states in its `security`: none for an empty list, and [`Scope::Operator`] when it has no
-/// `security` or one that is not of this table.
-pub(crate) fn scope_of(operation: &Value) -> Option<Scope> {
-    match operation["security"].as_array() {
-        Some(any) if any.is_empty() => None,
-        Some(any) if any.contains(&json!({BEARER: [Scope::Worker.name()]})) => Some(Scope::Worker),
-        _ => Some(Scope::Operator),
+/// The scopes that `operation` takes by its `security`: `None`, no token at all, for an empty list, else those it names
+/// and [`Scope::Operator`], which is always enough. A `security` that is missing or not of this table names none.
+pub(crate) fn scopes_of(operation: &Value) -> Option<Vec<Scope>> {
+    let named = operation["security"].as_array();
+    if named.is_some_and(Vec::is_empty) {
+        return None;
     }
+    let names = |scope: Scope| named.is_some_and(|any| any.contains(&json!({BEARER: [scope.name()]})));
+    Some(Scope::ALL.into_iter().filter(|scope| *scope == Scope::Operator || names(*scope)).collect())
 }
 
 /// The scopes of the routes of one [`ApiRoutes`](crate::ApiRoutes), read from its document. A host with a token check of
@@ -52,44 +60,50 @@ pub(crate) fn scope_of(operation: &Value) -> Option<Scope> {
 /// use cicada_axum::{ApiConfig, Scope, actor_api_documenting};
 ///
 /// let scopes = actor_api_documenting(system, ApiConfig::default(), &[]).unwrap().scopes();
-/// assert_eq!(scopes.needed(&Method::GET, Some("/health")), None);
-/// assert_eq!(scopes.needed(&Method::POST, Some("/leases")), Some(Scope::Worker));
-/// assert_eq!(scopes.needed(&Method::GET, Some("/actors")), Some(Scope::Operator));
+/// // Whether a token with the scopes `has` reaches a route.
+/// let reaches = |has: &[Scope], method: Method, route: &str| {
+///     scopes.needed(&method, Some(route)).is_none_or(|needed| needed.iter().any(|scope| has.contains(scope)))
+/// };
+/// assert!(reaches(&[], Method::GET, "/health"));
+/// assert!(reaches(&[Scope::Read], Method::GET, "/actors"));
+/// assert!(reaches(&[Scope::Read, Scope::Worker], Method::POST, "/leases"));
+/// assert!(!reaches(&[Scope::Read, Scope::Worker], Method::DELETE, "/actors/{type}/{key}"));
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct RouteScopes(Vec<(Method, String, Option<Scope>)>);
+pub struct RouteScopes(Vec<(Method, String, Option<Vec<Scope>>)>);
 
 impl RouteScopes {
     pub(crate) fn of(document: &Value) -> Self {
-        let scope = |(method, path, operation): (Method, &str, &Value)| (method, path.to_owned(), scope_of(operation));
-        Self(operations(document).map(scope).collect())
+        let scopes =
+            |(method, path, operation): (Method, &str, &Value)| (method, path.to_owned(), scopes_of(operation));
+        Self(operations(document).map(scopes).collect())
     }
 
-    /// The scope a request needs: `None` for an open route, and [`Scope::Operator`] for one that the document does not
-    /// have. `matched` is the route template axum matched (`MatchedPath`), with any prefix a host nests the routes
-    /// under; `None` is a request without a route. A `HEAD` is open where its `GET` is, and else needs
-    /// [`Scope::Operator`].
+    /// The scopes a request takes, of which a token needs one: `None` for an open route, and [`Scope::Operator`] alone
+    /// for one that the document does not have. `matched` is the route template axum matched (`MatchedPath`), with any
+    /// prefix a host nests the routes under; `None` is a request without a route. A `HEAD` takes what its `GET` takes.
     ///
     /// A template is found by its end, because of that prefix. A prefix and a short template can read as a longer one;
-    /// the strictest scope of all that fit then counts, so a route never needs less than it states.
-    pub fn needed(&self, method: &Method, matched: Option<&str>) -> Option<Scope> {
-        let Some(matched) = matched else { return Some(Scope::Operator) };
-        if *method == Method::HEAD {
-            return self.needed(&Method::GET, Some(matched)).and(Some(Scope::Operator));
-        }
-        let fits = self.0.iter().filter(|(m, template, _)| m == method && matched.ends_with(template.as_str()));
-        let strictest = |a: Option<Scope>, b: Option<Scope>| match (a, b) {
-            (None, None) => None,
-            (Some(Scope::Operator), _) | (_, Some(Scope::Operator)) => Some(Scope::Operator),
-            _ => Some(Scope::Worker),
+    /// only the scopes that all of them take then count, so a route never needs less than it states.
+    pub fn needed(&self, method: &Method, matched: Option<&str>) -> Option<Vec<Scope>> {
+        let method = if *method == Method::HEAD { &Method::GET } else { method };
+        let fits = |(m, template, _): &&(Method, String, _)| {
+            m == method && matched.is_some_and(|matched| matched.ends_with(template.as_str()))
         };
-        fits.map(|(.., scope)| *scope).reduce(strictest).unwrap_or(Some(Scope::Operator))
+        let of_both = |a: Option<Vec<Scope>>, b: Option<Vec<Scope>>| match (a, b) {
+            (None, one) | (one, None) => one,
+            (Some(a), Some(b)) => Some(a.into_iter().filter(|scope| b.contains(scope)).collect()),
+        };
+        let stated = self.0.iter().filter(fits).map(|(.., scopes)| scopes.clone());
+        stated.reduce(of_both).unwrap_or_else(|| Some(vec![Scope::Operator]))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use Scope::{Operator, Read, Worker};
+
     use super::*;
 
     fn table() -> RouteScopes {
@@ -102,46 +116,65 @@ mod tests {
         let needed = |method: Method, template: &str| table.needed(&method, Some(template));
         assert_eq!(needed(Method::GET, "/health"), None);
         assert_eq!(needed(Method::HEAD, "/health"), None);
-        assert_eq!(needed(Method::HEAD, "/types"), Some(Scope::Operator), "only the open route takes a HEAD of less");
-        assert_eq!(needed(Method::POST, "/leases"), Some(Scope::Worker));
-        assert_eq!(needed(Method::POST, "/api/leases"), Some(Scope::Worker));
-        assert_eq!(needed(Method::GET, "/leases"), Some(Scope::Operator), "the method must match");
-        assert_eq!(needed(Method::DELETE, "/actors/{type}/{key}"), Some(Scope::Operator));
-        assert_eq!(needed(Method::PUT, "/flows/{type}/{key}"), Some(Scope::Operator), "not a route of this crate");
-        assert_eq!(table.needed(&Method::GET, None), Some(Scope::Operator));
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(
+                needed(method.clone(), "/actors"),
+                Some(vec![Read, Operator]),
+                "a HEAD takes what its GET takes"
+            );
+            assert_eq!(needed(method, "/api/types"), Some(vec![Read, Worker, Operator]));
+        }
+        assert_eq!(needed(Method::POST, "/leases"), Some(vec![Worker, Operator]));
+        assert_eq!(needed(Method::POST, "/api/leases"), Some(vec![Worker, Operator]));
+        assert_eq!(needed(Method::GET, "/leases"), Some(vec![Operator]), "the method must match");
+        assert_eq!(needed(Method::DELETE, "/actors/{type}/{key}"), Some(vec![Operator]));
+        assert_eq!(needed(Method::PUT, "/flows/{type}/{key}"), Some(vec![Operator]), "not a route of this crate");
+        assert_eq!(table.needed(&Method::GET, None), Some(vec![Operator]));
     }
 
-    /// The end of a template finds no other route: each has the scope it states, with and without a prefix.
+    /// The end of a template finds no other route: each has the scopes it states, with and without a prefix.
     #[test]
-    fn no_other_route_changes_the_scope_that_a_route_states() {
+    fn no_other_route_changes_the_scopes_that_a_route_states() {
         let document = crate::openapi_document();
         let table = table();
         for (method, template, operation) in operations(&document) {
-            let stated = scope_of(operation);
+            let stated = scopes_of(operation);
             assert_eq!(table.needed(&method, Some(template)), stated, "{method} {template}");
             assert_eq!(table.needed(&method, Some(&format!("/api{template}"))), stated, "{method} /api{template}");
         }
     }
 
     #[test]
-    fn of_two_templates_that_fit_the_strictest_scope_counts() {
+    fn of_two_templates_that_fit_only_the_scopes_of_both_count() {
+        let row =
+            |template: &str, scopes: Option<&[Scope]>| (Method::GET, template.to_owned(), scopes.map(<[_]>::to_vec));
         let table = RouteScopes(vec![
-            (Method::GET, "/b".to_owned(), Some(Scope::Operator)),
-            (Method::GET, "/a/b".to_owned(), None),
-            (Method::GET, "/c".to_owned(), None),
-            (Method::GET, "/a/c".to_owned(), Some(Scope::Worker)),
+            row("/b", Some(&[Operator])),
+            row("/a/b", None),
+            row("/c", None),
+            row("/a/c", Some(&[Worker, Operator])),
+            row("/d", Some(&[Read, Operator])),
+            row("/a/d", Some(&[Worker, Operator])),
         ]);
-        assert_eq!(table.needed(&Method::GET, Some("/a/b")), Some(Scope::Operator));
-        assert_eq!(table.needed(&Method::GET, Some("/a/c")), Some(Scope::Worker));
-        assert_eq!(table.needed(&Method::GET, Some("/c")), None);
+        let needed = |template: &str| table.needed(&Method::GET, Some(template));
+        assert_eq!(needed("/a/b"), Some(vec![Operator]));
+        assert_eq!(needed("/a/c"), Some(vec![Worker, Operator]));
+        assert_eq!(needed("/c"), None);
+        assert_eq!(needed("/a/d"), Some(vec![Operator]));
     }
 
     #[test]
     fn a_route_without_a_scope_of_this_table_needs_operator() {
-        assert_eq!(scope_of(&json!({})), Some(Scope::Operator));
-        assert_eq!(scope_of(&json!({"security": [{}]})), Some(Scope::Operator));
-        assert_eq!(scope_of(&json!({"security": [{"bearer": ["admin"]}]})), Some(Scope::Operator));
-        assert_eq!(scope_of(&json!({"security": [{"bearer": ["worker"], "key": []}]})), Some(Scope::Operator));
-        assert_eq!(scope_of(&json!({"security": []})), None);
+        for operation in [
+            json!({}),
+            json!({"security": [{}]}),
+            json!({"security": [{"bearer": ["admin"]}]}),
+            json!({"security": [{"bearer": ["worker"], "key": []}]}),
+            json!({"security": [{"bearer": ["read", "worker"]}]}),
+        ] {
+            assert_eq!(scopes_of(&operation), Some(vec![Operator]), "{operation}");
+        }
+        assert_eq!(scopes_of(&json!({"security": []})), None);
+        assert_eq!(scopes_of(&json!({"security": security(&[Read, Worker])})), Some(vec![Read, Worker, Operator]));
     }
 }

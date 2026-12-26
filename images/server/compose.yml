@@ -4,7 +4,7 @@
 #     docker compose -f images/server/compose.yml --profile postgres up -d  # PostgreSQL, the second service
 #
 # It runs WITHOUT TOKENS, so it is open on 127.0.0.1 only. Before you open it to other machines, set
-# CICADA_OPERATOR_TOKEN and CICADA_WORKER_TOKEN, and CICADA_NO_AUTH=false.
+# CICADA_OPERATOR_TOKEN, CICADA_WORKER_TOKEN and CICADA_READ_TOKEN as you need them, and CICADA_NO_AUTH=false.
 name: cicada
 
 services:
@@ -20,6 +20,7 @@ services:
       CICADA_NO_AUTH: ${CICADA_NO_AUTH:-true}
       CICADA_OPERATOR_TOKEN: ${CICADA_OPERATOR_TOKEN:-}
       CICADA_WORKER_TOKEN: ${CICADA_WORKER_TOKEN:-}
+      CICADA_READ_TOKEN: ${CICADA_READ_TOKEN:-}
       CICADA_FLOWS: ${CICADA_FLOWS:-}
       CICADA_CONTAINER_IMAGES: ${CICADA_CONTAINER_IMAGES:-}
       CICADA_CONTAINER_PREFIX: ${CICADA_CONTAINER_PREFIX:-}

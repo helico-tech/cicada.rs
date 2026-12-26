@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use cicada::api::problem_types;
 
-use crate::tokens::problem;
+use crate::tokens::{for_log, problem};
 
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 
@@ -69,7 +69,7 @@ pub(crate) fn guard(router: Router, allowed: AllowedHosts) -> Router {
 async fn check(State(allowed): State<AllowedHosts>, request: Request, next: Next) -> Response {
     let Err(why) = local(&request, &allowed) else { return next.run(request).await };
     let path = request.uri().path().to_owned();
-    tracing::debug!("Web page check: {} {path} refused: {why}", request.method());
+    tracing::debug!("Web page check: {} {} refused: {why}", for_log(request.method().as_str()), for_log(&path));
     problem(StatusCode::FORBIDDEN, problem_types::FORBIDDEN, "Forbidden", &why, path)
 }
 

@@ -111,7 +111,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -223,7 +223,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -302,7 +302,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -378,6 +378,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -561,7 +571,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -662,7 +672,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -741,7 +751,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -809,7 +819,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -898,7 +908,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -966,7 +976,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1056,7 +1066,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1185,7 +1195,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1252,7 +1262,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1307,7 +1317,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1375,7 +1385,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1430,7 +1440,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1529,7 +1539,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1572,6 +1582,11 @@
           }
         },
         "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          },
           {
             "bearer": [
               "worker"
@@ -1632,6 +1647,11 @@
         "security": [
           {
             "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
               "worker"
             ]
           }
@@ -1687,6 +1707,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1813,7 +1843,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -1926,7 +1956,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -2060,7 +2090,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -2129,7 +2159,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -2228,7 +2258,7 @@
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
             ]
           }
         ]
@@ -2280,6 +2310,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2432,22 +2472,17 @@
                 }
               }
             }
-          },
-          "403": {
-            "description": "The token's scope does not reach this route.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
           }
         },
         "security": [
           {
             "bearer": [
-              "operator"
+              "read"
+            ]
+          },
+          {
+            "bearer": [
+              "worker"
             ]
           }
         ]
@@ -2525,6 +2560,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3144,6 +3189,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3200,6 +3255,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3242,6 +3307,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3298,6 +3373,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3469,6 +3554,11 @@
         "security": [
           {
             "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
               "worker"
             ]
           }
@@ -3544,6 +3634,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3641,6 +3741,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3710,6 +3820,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3772,6 +3892,16 @@
           },
           "401": {
             "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7027,7 +7157,7 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "A bearer token, needed when the server checks tokens (`App::tokens` of `serve`, ADR 0087). An `operator` token reaches every route, a `worker` token the routes whose security names `worker`. A host that mounts the routers itself applies its own check."
+        "description": "A bearer token, needed when the server checks tokens. Its scopes decide what it reaches: `read` every route that reads, `worker` what a worker or a program that starts work needs, `operator` every route. Each operation names the lowest scopes that suffice; one of them is enough. A host that mounts the routers itself applies its own check."
       }
     }
   }

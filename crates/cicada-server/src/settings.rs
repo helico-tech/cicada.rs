@@ -1,23 +1,31 @@
 //! The variables of the stock server besides those of `cicada-app`. A blank one counts as unset.
 
-use anyhow::ensure;
+use anyhow::{anyhow, ensure};
 use cicada::TypeName;
 use cicada_app::Env;
 use cicada_containers::ContainerSettings;
 use sha2::{Digest, Sha256};
 
-/// The variable of the token of each scope.
-const TOKENS: [(&str, &str); 2] = [("operator", "CICADA_OPERATOR_TOKEN"), ("worker", "CICADA_WORKER_TOKEN")];
+/// The variable of the tokens of each scope.
+const TOKENS: [(&str, &str); 3] =
+    [("operator", "CICADA_OPERATOR_TOKEN"), ("read", "CICADA_READ_TOKEN"), ("worker", "CICADA_WORKER_TOKEN")];
 
 /// The shortest token that `serve` lets in: `cicada-app` refuses a shorter one at every request.
 const MIN_TOKEN_CHARS: usize = 32;
+
+/// The longest name of a token that a line of `App::tokens` takes.
+const MAX_NAME_CHARS: usize = 64;
+
+/// The names that a line of `App::tokens` refuses, as the log uses them itself.
+const NO_NAMES: [&str; 4] = ["unknown", "unnamed", "none", "host"];
 
 /// The start of the containers' names unless `CICADA_CONTAINER_PREFIX` says otherwise.
 const PREFIX: &str = "cicada-";
 
 /// What `serve` says when it has no auth.
-pub(crate) const AUTH_HELP: &str = "set CICADA_OPERATOR_TOKEN, and CICADA_WORKER_TOKEN for workers, each to a secret \
-                                    text of at least 32 characters, such as `openssl rand -hex 32` prints";
+pub(crate) const AUTH_HELP: &str = "set CICADA_OPERATOR_TOKEN, CICADA_WORKER_TOKEN for workers and CICADA_READ_TOKEN \
+                                    for who only looks, each to a secret text of at least 32 characters, such as \
+                                    `openssl rand -hex 32` prints";
 
 /// What the help of `dev`, `serve` and `worker` says after their flags.
 pub(crate) const NODE_HELP: &str = "\
@@ -28,8 +36,12 @@ Variables of this server, which have no flag:
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
                            [default: cicada-]
-  CICADA_OPERATOR_TOKEN    The bearer token for every route, at least 32 characters; only serve reads it
-  CICADA_WORKER_TOKEN      The bearer token for what a worker needs, at least 32 characters; only serve reads it
+  CICADA_OPERATOR_TOKEN    The bearer tokens for every route
+  CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
+  CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
+
+A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
+have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
 Docker is found as the docker command finds it. dev reads the first three and none of the other CICADA_ variables.";
 
@@ -66,27 +78,83 @@ impl Settings {
     }
 }
 
-/// Whether the token of a scope is set.
+/// Whether a variable of [`TOKENS`] is set.
 pub(crate) fn has_tokens(env: &Env) -> bool {
     TOKENS.iter().any(|(_, variable)| value(env, variable).is_some())
 }
 
+/// One token of the variables, with every scope it has.
+struct Token<'a> {
+    text: &'a str,
+    name: Option<&'a str>,
+    scopes: Vec<&'static str>,
+    /// The variable that gave it first.
+    variable: &'static str,
+}
+
 /// The lines of `App::tokens_with` for the tokens that are set. An error names a variable, never its text.
 pub(crate) fn tokens(env: &Env) -> anyhow::Result<String> {
-    let set: Vec<_> = TOKENS.iter().filter_map(|(scope, name)| Some((scope, name, value(env, name)?))).collect();
-    for (_, name, token) in &set {
-        ensure!(token.chars().count() >= MIN_TOKEN_CHARS, "{name}: a token has at least {MIN_TOKEN_CHARS} characters");
-        let sendable = token.chars().all(|c| matches!(c, ' '..='~' | '\t'));
-        ensure!(sendable, "{name}: a token is ASCII text, as no request can send another in its header");
+    let mut tokens: Vec<Token> = Vec::new();
+    for (scope, variable) in TOKENS {
+        for entry in value(env, variable).into_iter().flat_map(|entries| entries.split(',')) {
+            let (name, text) = entry_of(entry).map_err(|why| anyhow!("{variable}: {why}"))?;
+            let Some(known) = tokens.iter_mut().find(|token| token.text == text) else {
+                tokens.push(Token { text, name, scopes: vec![scope], variable });
+                continue;
+            };
+            ensure!(!known.scopes.contains(&scope), "{variable}: it has the same token twice");
+            ensure!(known.scopes != ["operator"], "{} and {variable} must differ", known.variable);
+            let one_name = known.name.is_none() || name.is_none() || known.name == name;
+            ensure!(one_name, "{} and {variable} give one token two names", known.variable);
+            known.name = known.name.or(name);
+            known.scopes.push(scope);
+        }
     }
-    if let [(.., operator), (.., worker)] = set[..] {
-        ensure!(operator != worker, "CICADA_OPERATOR_TOKEN and CICADA_WORKER_TOKEN must differ");
-    }
-    let line = |(scope, _, token): &(&&str, &&str, &str)| {
-        let digest = Sha256::digest(token.as_bytes());
-        format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    let line = |token: &Token| {
+        let digest = Sha256::digest(token.text.as_bytes());
+        let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{} sha256:{hash} {}\n", token.scopes.join(","), token.name.unwrap_or_default())
     };
-    Ok(set.iter().map(line).collect())
+    Ok(tokens.iter().map(line).collect())
+}
+
+/// The name and the token of one entry, `token` or `name:token`, or why it is none.
+fn entry_of(entry: &str) -> Result<(Option<&str>, &str), String> {
+    let (name, token) = match entry.split_once(':') {
+        Some((name, token)) => (Some(name.trim()), token.trim()),
+        None => (None, entry.trim()),
+    };
+    if token.contains(':') || !name.is_none_or(is_name) {
+        return Err(format!(
+            "an entry is a token or name:token, the name 1 to {MAX_NAME_CHARS} letters, digits, `.`, `_`, `-` and `@`; \
+             a token cannot have a colon"
+        ));
+    }
+    if name.is_some_and(|name| NO_NAMES.iter().any(|taken| taken.eq_ignore_ascii_case(name))) {
+        return Err(format!("the log uses the names {} itself; take another one", NO_NAMES.join(", ")));
+    }
+    if name.is_some() && token.chars().count() < MIN_TOKEN_CHARS {
+        return Err(format!(
+            "what follows the name and its colon is a token of at least {MIN_TOKEN_CHARS} characters; a token cannot \
+             have a colon or a comma"
+        ));
+    }
+    if token.chars().count() < MIN_TOKEN_CHARS {
+        return Err(format!(
+            "a token has at least {MIN_TOKEN_CHARS} characters, and a comma starts another one, so a token cannot have \
+             a comma"
+        ));
+    }
+    if !token.chars().all(|c| matches!(c, ' '..='~' | '\t')) {
+        return Err("a token is ASCII text, as no request can send another in its header".to_owned());
+    }
+    Ok((name, token))
+}
+
+/// Whether a line of `App::tokens` takes `text` as a name.
+fn is_name(text: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || "._-@".contains(c);
+    (1..=MAX_NAME_CHARS).contains(&text.len()) && text.chars().all(known)
 }
 
 /// The value of variable `name`, trimmed; `None` when it is unset or blank.
@@ -145,17 +213,76 @@ mod tests {
         assert!(crate::app(&args, &env(&[("CICADA_FLOWS", "Not A Type")])).is_ok(), "an operator command reads none");
     }
 
+    /// The hash as a line of `App::tokens` has it.
+    fn hash(token: &str) -> String {
+        let digest = Sha256::digest(token.as_bytes());
+        format!("sha256:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    }
+
+    /// To replace a token, both have an entry, with one name; a token for reading and for a worker is in both
+    /// variables.
+    #[test]
+    fn a_variable_takes_several_tokens_with_names() {
+        let [new, old, shop, looks] = ["n", "o", "s", "l"].map(|c| c.repeat(32));
+        let set = env(&[
+            ("CICADA_WORKER_TOKEN", &format!("vm1:{new}, vm1:{old},{shop}")),
+            ("CICADA_READ_TOKEN", &format!("{looks},shop-backend:{shop}")),
+        ]);
+        let expected = [
+            format!("read {} \n", hash(&looks)),
+            format!("read,worker {} shop-backend\n", hash(&shop)),
+            format!("worker {} vm1\n", hash(&new)),
+            format!("worker {} vm1\n", hash(&old)),
+        ];
+        assert_eq!(tokens(&set).unwrap(), expected.concat());
+        assert!(has_tokens(&env(&[("CICADA_READ_TOKEN", &looks)])));
+    }
+
+    /// A comma starts another token and a colon ends a name, so a token with one is an error where it can be told.
+    #[test]
+    fn a_token_that_a_comma_or_a_colon_breaks_is_an_error_without_its_text() {
+        let long = "t".repeat(32);
+        let error = |variable: &str, text: &str| {
+            let error = tokens(&env(&[(variable, text)])).unwrap_err().to_string();
+            assert!(error.starts_with(&format!("{variable}: ")) && !error.contains("tttt"), "{error}");
+            error
+        };
+        for broken in [format!("tttt,{long}"), format!("{long},tttt"), format!("{long},"), format!("{long},,{long}")] {
+            assert!(error("CICADA_OPERATOR_TOKEN", &broken).contains("cannot have a comma"), "{broken}");
+        }
+        for broken in [
+            format!("vm1:{long}:{long}"),
+            format!("tttt+/=:{long}"),
+            format!(":{long}"),
+            format!("{long}{long}t:{long}"),
+        ] {
+            assert!(error("CICADA_READ_TOKEN", &broken).contains("cannot have a colon"), "{broken}");
+        }
+        for broken in [format!("{long}:"), format!("k3y:{}", &long[1..]), format!("vm1:tttt,{long}")] {
+            let error = error("CICADA_WORKER_TOKEN", &broken);
+            assert!(error.contains("at least 32 characters") && error.contains("cannot have a colon"), "{error}");
+        }
+        for name in ["unknown", "Unknown", "unnamed", "none", "host"] {
+            let error = error("CICADA_WORKER_TOKEN", &format!("{name}:{long}"));
+            assert!(error.contains("the log uses the names"), "{error}");
+        }
+        assert!(error("CICADA_WORKER_TOKEN", &format!("a:{long},b:{long}")).contains("the same token twice"));
+        let two = [("CICADA_READ_TOKEN", format!("a:{long}")), ("CICADA_WORKER_TOKEN", format!("b:{long}"))];
+        let two = tokens(&env(&two.each_ref().map(|(name, text)| (*name, text.as_str())))).unwrap_err().to_string();
+        assert_eq!(two, "CICADA_READ_TOKEN and CICADA_WORKER_TOKEN give one token two names");
+    }
+
     #[test]
     fn tokens_become_lines_of_hashes_and_weak_ones_are_refused() {
         let (operator, worker) = ("o".repeat(32), "w".repeat(32));
         let both = env(&[("CICADA_OPERATOR_TOKEN", &operator), ("CICADA_WORKER_TOKEN", &worker)]);
         let lines = tokens(&both).unwrap();
-        let scopes: Vec<_> = lines.lines().map(|line| line.split_once(" sha256:").unwrap()).collect();
-        assert_eq!((scopes[0].0, scopes[1].0, scopes[0].1.len()), ("operator", "worker", 64));
+        assert_eq!(lines, format!("operator {} \nworker {} \n", hash(&operator), hash(&worker)));
         assert!(!lines.contains(&operator) && !lines.contains(&worker), "{lines}");
 
         let same = env(&[("CICADA_OPERATOR_TOKEN", &operator), ("CICADA_WORKER_TOKEN", &operator)]);
-        assert!(tokens(&same).unwrap_err().to_string().contains("must differ"));
+        let error = tokens(&same).unwrap_err().to_string();
+        assert_eq!(error, "CICADA_OPERATOR_TOKEN and CICADA_WORKER_TOKEN must differ");
         let error = tokens(&env(&[("CICADA_WORKER_TOKEN", "hunter2")])).unwrap_err().to_string();
         assert!(error.starts_with("CICADA_WORKER_TOKEN: ") && !error.contains("hunter2"), "{error}");
         // No request could carry these: the node would start and answer each with a 401.

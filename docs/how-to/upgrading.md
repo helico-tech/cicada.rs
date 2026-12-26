@@ -309,6 +309,28 @@ the send itself is refused.
 The old node logs once, at its first create or send of the type after the change, that the registered contract is
 another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-node-without-the-type.md)).
 
+## Upgrade to 0.42.0
+
+**Replace a token of the stock server that has a comma or a colon in it**, before you start the new version.
+`CICADA_OPERATOR_TOKEN` and `CICADA_WORKER_TOKEN` now take several tokens with commas, each with an optional name before
+a colon. An old token with one of these characters is cut in two there, and its clients get a `401`. The server tells
+you at the start when it can see it: a part is under 32 characters, or the text before the colon cannot be a name. **It
+cannot see every one**, and what it takes for a name shows in the log. So look at your tokens yourself. Those of
+`openssl rand`, hex or base64, have neither character:
+
+```sh
+export CICADA_WORKER_TOKEN=$(openssl rand -hex 32)
+```
+
+**Use names, several tokens and `read` only when every node runs 0.42.0.** An older node takes the whole text of a
+variable as one token, so with `vm1:<new>,vm1:<old>` it answers every client with a `401`, and it does not know
+`CICADA_READ_TOKEN`. In a host of your own an older node does not start on a line of `App::tokens` with a name, two
+scopes or `read`. So change the nodes first, with the tokens they have, and the tokens after that.
+
+The lines of `App::tokens` stay valid as they are. Tokens gain [the scope `read`](../guide/app.md#authentication) and
+names ([ADR 0126](../adr/0126-a-read-scope-and-names-on-tokens.md)); who only looks at a node no longer needs an
+operator token.
+
 ## Upgrade to 0.41.0
 
 ### One line for every crate

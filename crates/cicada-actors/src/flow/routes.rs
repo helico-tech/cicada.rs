@@ -52,7 +52,7 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 ///
 /// Each is a `404` for a type that is not registered or is no flow, and all but the start for a run that does not
 /// exist. The errors are the problem documents of `cicada-axum`; the bodies are in [`cicada::api::flows`]. Under
-/// `serve` with tokens a `worker` token is enough.
+/// `serve` with tokens a `worker` token is enough for all, and a `read` token for the read.
 ///
 /// An `App` of `cicada-app` takes them with `App::routes(cicada_actors::flow_routes)`, behind its token check, and
 /// describes them in its `GET /openapi.json`. A host with a server of its own merges them, and its own authentication
@@ -90,7 +90,7 @@ struct FlowRunQuery {
 }
 
 /// All five take a `worker` token (ADR 0122): one can create and send to any actor and leases turns with their state, so
-/// they give it nothing new.
+/// they give it nothing new. The read takes a `read` token too, as every route that reads (ADR 0126).
 fn routes() -> ApiRouter<ActorSystem> {
     ApiRouter::new()
         .api_route(
@@ -98,7 +98,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             get_with(read, |op| {
                 described(
                     op,
-                    Some(Scope::Worker),
+                    &[Scope::Read, Scope::Worker],
                     "getFlowRun",
                     "A flow run: its status, its output or failure, and what it waits for. With wait, the answer comes \
                      when the run has ended, or with the run as it is when that time is over or the node stops: look \
@@ -110,7 +110,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             .put_with(start, |op| {
                 described(
                     op,
-                    Some(Scope::Worker),
+                    &[Scope::Worker],
                     "startFlowRun",
                     "Starts a flow run with an input, which must match the flow's registered contract. A run that \
                      exists goes on as it is, and the input is not used.",
@@ -128,7 +128,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             post_with(signal, |op| {
                 described(
                     op,
-                    Some(Scope::Worker),
+                    &[Scope::Worker],
                     "signalFlowRun",
                     "Sends a run a signal, which it keeps until it waits for one of that name. 409 when the run has \
                      ended. Idempotent on its id.",
@@ -143,7 +143,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             post_with(cancel, |op| {
                 described(
                     op,
-                    Some(Scope::Worker),
+                    &[Scope::Worker],
                     "cancelFlowRun",
                     "Asks a run to stop: it cleans up and is then cancelled. A run that has ended keeps its end.",
                 )
@@ -156,7 +156,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             post_with(retry, |op| {
                 described(
                     op,
-                    Some(Scope::Worker),
+                    &[Scope::Worker],
                     "retryFlowRun",
                     "Runs a failed run again from where it failed. 409, with the reason, when it has not failed or \
                      cannot be retried.",

@@ -1086,7 +1086,8 @@ host's `ContainerJob` type name.
   store before the node is built, and with the container job `cicada.container` on `DockerRuntime::new()`. It merges
   the routes of flow runs. It creates no actor and sets no watch.
 - Its own settings are variables: the flows that `cicada.flow-runs` lists, the images and the name prefix of the
-  containers, and one token per scope, which it hashes for `App::tokens_with`. `dev` reads those but the tokens.
+  containers, and the tokens of each scope, with names, which it hashes for `App::tokens_with`. `dev` reads those but
+  the tokens.
 - Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no
   network and no privilege, and a member it does not know is ignored. A test of the binary pins that list.
 
@@ -1290,9 +1291,19 @@ runs' doors, as the MCP server `app`, behind a secret of the host's.
 **One document (ADR 0125).** `GET /openapi.json` describes every described route that the node serves. A crate or a host
 gives its routes as an `ApiRoutes`, a router with its OpenAPI document; the node merges the documents once, before it
 starts, and drops the schemas that nothing refers to. One schema name with two contents, and one route described twice,
-fail the start with that name. A plain `Router` works and is in no document. Each route states its token scope next to
-its description, as the `security` of its operation, and the token check of `serve` reads it there, for each part on its
-own; a route without a description needs `operator`.
+fail the start with that name. A plain `Router` works and is in no document. Each route states its token scopes next
+to its description, as the `security` of its operation, and the token check of `serve` reads them there, for each part
+on its own; a route without a description needs `operator`.
+
+**Tokens (ADR 0087, ADR 0126).** A token has one or more scopes. `read` reaches every described `GET`, `worker` what a
+worker or a program that starts work needs, `operator` every route; `read` and `worker` do not include each other.
+`HEAD` takes what `GET` takes. When a request ends that is no `GET` or `HEAD` and that only `operator` reaches, the node
+logs one line at `info`, target `cicada::audit`, with `token` (its name, or `unnamed`, `unknown`, `none` without auth or
+`host` with the host's own; no token can have these names), `method`, `path` and `status`, never the body. A request
+that the token check refuses has a line too; one that the check for web pages or a layer of the host refuses before it
+has none. A request that ends without an answer, as its client went away or the handler panicked, has the status
+`unanswered`, as it may have taken effect. The path is the one the client asked for, percent-encoded outside printable
+ASCII and cut after 1 KiB.
 
 See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document, with the routes of flow runs, which a host merges (ADR 0122). Durations are written as ISO-8601 strings (`PT5S`); a request may also give a short form (`5s`) or a whole number of milliseconds ([ADR 0012](adr/0012-slimmer-api-and-wire-format.md)), and the store holds ISO-8601. Instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
 axum `Router` that the host nests into its own router and wraps in its own authentication layers. The bodies are the

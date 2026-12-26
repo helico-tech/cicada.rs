@@ -144,8 +144,8 @@ fn for_a_worker(routes: ApiRoutes) -> axum::Router {
         let scopes = scopes.clone();
         async move {
             let template = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
-            if scopes.needed(request.method(), template) == Some(Scope::Operator) {
-                return (StatusCode::FORBIDDEN, "the token has not the scope operator").into_response();
+            if scopes.needed(request.method(), template).is_some_and(|needed| !needed.contains(&Scope::Worker)) {
+                return (StatusCode::FORBIDDEN, "the token has not the scope of the route").into_response();
             }
             next.run(request).await
         }

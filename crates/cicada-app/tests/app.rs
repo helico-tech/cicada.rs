@@ -802,7 +802,7 @@ async fn a_worker_handles_a_message_on_postgres() {
     worker.stop().await.unwrap();
 }
 
-// ---- the auth of `serve` (ADR 0087, ADR 0090) ----
+// ---- the auth of `serve` (ADR 0087, ADR 0090, ADR 0126) ----
 
 const WORKER_TOKEN: &str = "worker-0123456789abcdef0123456789abcdef";
 const OPERATOR_TOKEN: &str = "operator-0123456789abcdef0123456789abcdef";
@@ -857,7 +857,8 @@ fn bearer(token: &str) -> String {
 }
 
 /// The routes a worker token reaches, with paths of this node.
-const WORKER_CALLS: [(&str, &str); 10] = [
+const WORKER_CALLS: [(&str, &str); 11] = [
+    ("GET", "/openapi.json"),
     ("GET", "/types"),
     ("GET", "/types/counter"),
     ("PUT", "/types/counter"),
@@ -871,14 +872,24 @@ const WORKER_CALLS: [(&str, &str); 10] = [
 ];
 
 /// Routes of the operator alone, and an unknown path.
-const OPERATOR_CALLS: [(&str, &str); 6] = [
-    ("GET", "/actors"),
+const OPERATOR_CALLS: [(&str, &str); 4] = [
     ("DELETE", "/actors/counter/c1"),
     ("DELETE", "/types/counter"),
     ("POST", "/messages/m-1/cancel"),
-    ("GET", "/openapi.json"),
     ("GET", "/no/such/route"),
 ];
+
+/// Routes that a `read` token reaches and a `worker` token does not.
+const READ_CALLS: [(&str, &str); 5] = [
+    ("GET", "/actors"),
+    ("HEAD", "/actors"),
+    ("GET", "/actors/counter/c1"),
+    ("GET", "/messages/m-1"),
+    ("GET", "/stats"),
+];
+
+const READ_TOKEN: &str = "read-0123456789abcdef0123456789abcdef";
+const BOTH_TOKEN: &str = "both-0123456789abcdef0123456789abcdef";
 
 fn past_the_check(status: StatusCode) -> bool {
     status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN
@@ -903,7 +914,15 @@ async fn a_worker_token_reaches_the_worker_routes_and_an_operator_token_every_ro
         assert_eq!(problem.detail.as_deref(), Some("needs the operator scope"));
         assert_eq!(problem.instance.as_deref(), Some(path));
     }
-    for (method, path) in WORKER_CALLS.into_iter().chain(OPERATOR_CALLS) {
+    for (method, path) in READ_CALLS {
+        let response = g.call(method, path, &[&worker]).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "worker {method} {path}");
+        if method == "GET" {
+            let problem: cicada::api::Problem = response.json().await.unwrap();
+            assert_eq!(problem.detail.as_deref(), Some("needs the read or operator scope"));
+        }
+    }
+    for (method, path) in WORKER_CALLS.into_iter().chain(OPERATOR_CALLS).chain(READ_CALLS) {
         let status = g.call(method, path, &[&operator]).await.status();
         assert!(past_the_check(status), "operator {method} {path}: {status}");
     }
@@ -918,6 +937,46 @@ async fn a_worker_token_reaches_the_worker_routes_and_an_operator_token_every_ro
     );
     let lower = g.call("POST", "/leases", &[&format!("bearer {WORKER_TOKEN}")]).await.status();
     assert!(past_the_check(lower), "Scenario: The scheme in lower case: {lower}");
+    g.node.stop().await.unwrap();
+}
+
+/// A `read` token reads and changes nothing; it does not include `worker`, nor `worker` it.
+#[tokio::test]
+async fn a_read_token_reaches_what_reads_and_gets_403_on_a_write() {
+    let g = Guarded::start_with(counter_app(), &sha256_line("read", READ_TOKEN)).await;
+    let read = bearer(READ_TOKEN);
+    for (method, path) in WORKER_CALLS.into_iter().chain(READ_CALLS).chain([("HEAD", "/types")]) {
+        let status = g.call(method, path, &[&read]).await.status();
+        assert_eq!(past_the_check(status), ["GET", "HEAD"].contains(&method), "read {method} {path}: {status}");
+    }
+    for (method, path) in OPERATOR_CALLS {
+        assert_eq!(g.call(method, path, &[&read]).await.status(), StatusCode::FORBIDDEN, "read {method} {path}");
+    }
+    let refused = g.call("POST", "/leases", &[&read]).await.json::<cicada::api::Problem>().await.unwrap();
+    assert_eq!(refused.detail.as_deref(), Some("needs the worker or operator scope"));
+    g.node.stop().await.unwrap();
+}
+
+/// What a program that starts work and wants its end needs: `sendMessage` is a worker's, `getMessage` reads.
+#[tokio::test]
+async fn a_token_with_the_scopes_read_and_worker_sends_a_message_and_reads_its_outcome() {
+    let lines = sha256_line("read,worker", BOTH_TOKEN).replace('\n', " shop-backend\n");
+    let g = Guarded::start_with(counter_app(), &lines).await;
+    let counter = Counter { name: "c1".into() };
+    let client = |token: &str| {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, bearer(token).parse().unwrap());
+        ActorClient::with_client(&g.base, reqwest::Client::builder().default_headers(headers).build().unwrap())
+    };
+    let both = client(BOTH_TOKEN);
+    both.create(&counter, &CounterState::default()).await.unwrap();
+    let outcome = both.send_and_wait(&counter, CounterMsg::Add { amount: 2 }, Duration::from_secs(30)).await.unwrap();
+    assert_eq!(outcome.status, MessageState::Done);
+    let refused =
+        client(WORKER_TOKEN).send_and_wait(&counter, CounterMsg::Add { amount: 1 }, Duration::from_secs(30)).await;
+    assert!(refused.unwrap_err().to_string().contains("403"), "a worker token sends and cannot read");
+    let delete = g.call("DELETE", "/actors/counter/c1", &[&bearer(BOTH_TOKEN)]).await;
+    assert_eq!(delete.status(), StatusCode::FORBIDDEN, "two scopes are not `operator`");
     g.node.stop().await.unwrap();
 }
 

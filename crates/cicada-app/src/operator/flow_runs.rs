@@ -176,7 +176,7 @@ async fn explained<T>(client: &ActorClient, run: &ActorAddress, answer: ClientRe
     if error.problem().is_some_and(|p| p.problem_type == problem_types::NO_SUCH_INSTANCE) {
         bail!("run {run} not found");
     }
-    let missing = routes_missing(client, &error).await;
+    let missing = routes_missing(client, run, &error).await;
     let error = anyhow::Error::from(error);
     if missing {
         Err(error.context(
@@ -187,15 +187,20 @@ async fn explained<T>(client: &ActorClient, run: &ActorAddress, answer: ClientRe
     }
 }
 
-/// Whether `error` comes from a server without the flow routes: the path is not there, or, with a `worker` token, the
-/// token check refuses it as one that is not a worker's. A `403` can have another cause that keeps the caller from the
-/// whole server, such as the check for web pages (ADR 0112); then `GET /health`, which no token check covers, is refused
-/// too.
-async fn routes_missing(client: &ActorClient, error: &ClientError) -> bool {
+/// Whether `error` comes from a server without the flow routes: the path is not there, or the token check refuses it,
+/// as a path that is not there needs an `operator` token. A `403` can have another cause. With the routes a `read`
+/// token may still read the run, and only what it may not do is refused. The check for web pages (ADR 0112) refuses the
+/// whole server, also `GET /health`, which no token check covers.
+async fn routes_missing(client: &ActorClient, run: &ActorAddress, error: &ClientError) -> bool {
     let Some(problem) = error.problem() else { return false };
     match problem.status {
         404 => problem.problem_type != problem_types::NO_SUCH_TYPE,
-        403 => problem.problem_type == problem_types::FORBIDDEN && client.health().await.is_ok(),
+        403 => {
+            let refused = |error: ClientError| error.problem().is_some_and(|p| p.status == 403);
+            problem.problem_type == problem_types::FORBIDDEN
+                && client.health().await.is_ok()
+                && client.get_run(run).await.is_err_and(refused)
+        }
         _ => false,
     }
 }

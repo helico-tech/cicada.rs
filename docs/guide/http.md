@@ -172,8 +172,9 @@ know:
 - **A wrong host or port** looks like a node that restarts. `wait_outcome` and `wait_state` end only at the timeout, and
   the text of `TimedOut` holds the last error. `send_and_wait` ends with `Unavailable` after its send attempts, unless
   the timeout comes first.
-- **Tokens.** The reads need an [`operator` token](app.md#authentication). With a `worker` token `wait_outcome` and
-  `wait_state` are `Fatal` with the server's `403`, and so is `send_and_wait`, after it sent the message.
+- **Tokens.** The reads need the [scope `read`](app.md#authentication) and a send needs `worker`, so give the program a
+  token with both, `read,worker`. With `worker` alone `wait_outcome` and `wait_state` are `Fatal` with the server's
+  `403`, and so is `send_and_wait`, after it sent the message.
 - **Load.** Each read is a `GET /messages/{id}`, or for `wait_state` a `GET /actors/{path}`, at most one a second after
   the first few.
 
@@ -189,16 +190,18 @@ The [OpenAPI document](../openapi.json) contains the exact request and response 
 when the host added them. Generate a client from either. Payload/state schemas for each actor type come from
 `GET /types/{name}`.
 
-The document names each route's token scope: the scheme `bearer` and, per operation, `worker`,
-`operator` or none (`GET /health`). A client generated from it sends `Authorization: Bearer <token>` where the
-operation's security asks for it; a server without a token check ignores the header. The `401` and `403` answers are
-problems of type `urn:cicada:problem:unauthorized` and `urn:cicada:problem:forbidden`. `Problem.type` lists the known
-types as examples, not as an enum: classify an unknown one, which a later version may add, by its HTTP status. A host
-that mounts the routers in its own server applies its own check, so the scopes there describe `serve`, not the host;
-`scopes()` of an [`ApiRoutes`](#add-your-own-routes-to-the-document) gives the same split to a host that checks tokens
-itself. The scopes are role names on a bearer scheme, not OAuth scopes, so a generator that only understands OAuth
-scopes may ignore them. `/openapi.json` itself needs an `operator` token under `serve` with tokens.
-Use `{type}/{key}` from the canonical address, preserving its percent-encoded key.
+The document names each route's token scopes: the scheme `bearer` and, per operation, the lowest that suffice. Every
+`GET` names `read`, a write `worker` or `operator`, and `GET /health` none. Where two are named, such as `read` and
+`worker` for `GET /types`, one of them is enough, and `operator` always is. A client generated from it sends
+`Authorization: Bearer <token>` where the operation's security asks for it; a server without a token check ignores the
+header. The `401` and `403` answers are problems of type `urn:cicada:problem:unauthorized` and
+`urn:cicada:problem:forbidden`. `Problem.type` lists the known types as examples, not as an enum: classify an unknown
+one, which a later version may add, by its HTTP status. A host that mounts the routers in its own server applies its own
+check, so the scopes there describe `serve`, not the host; `scopes()` of an
+[`ApiRoutes`](#add-your-own-routes-to-the-document) gives the same split to a host that checks tokens itself. The scopes
+are role names on a bearer scheme, not OAuth scopes, so a generator that only understands OAuth scopes may ignore them.
+`/openapi.json` itself takes a `read` or a `worker` token under `serve` with tokens. Use `{type}/{key}` from the
+canonical address, preserving its percent-encoded key.
 
 | Task | Routes |
 | --- | --- |
@@ -332,7 +335,8 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
   exist is a `404` of the type `no-such-instance`. A signal to a run that has ended, and a retry of a run that has not
   failed or [cannot be retried](actors.md#retry-a-failed-run), is a `409` of the type `flow-run-conflict`, with the
   reason in `detail`.
-- **Tokens.** With `App::tokens` the five routes take a [`worker` token](app.md#authentication).
+- **Tokens.** With `App::tokens` the five routes take a [`worker` token](app.md#authentication), and the read a `read`
+  token too.
 - **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
 
 The routes are in the node's [OpenAPI document](#http-api) when the host added them. In Rust, `ActorClient` has
@@ -343,8 +347,9 @@ flow's type uses [its handle](actors.md#start-a-run-and-await-its-result). In Ty
 
 ### Add your own routes to the document
 
-`App::routes` takes a plain axum `Router`: its routes work, are in no document, and need an `operator` token. To describe
-them, return an `ApiRoutes`, of the feature `axum`: the router with an OpenAPI document of its paths and schemas.
+`App::routes` takes a plain axum `Router`: its routes work, are in no document, and need an `operator` token, also for a
+`GET`. To describe them, return an `ApiRoutes`, of the feature `axum`: the router with an OpenAPI document of its paths
+and schemas.
 
 ```rust,no_run
 use axum::Router;
@@ -360,7 +365,7 @@ fn main() -> std::process::ExitCode {
             let document = json!({
                 "paths": {"/reports/latest": {"get": {
                     "operationId": "getLatestReport",
-                    "security": [{"bearer": ["worker"]}],
+                    "security": [{"bearer": ["read"]}],
                     "responses": {"200": {"description": "The report.", "content": {"application/json": {
                         "schema": {"$ref": "#/components/schemas/Report"},
                     }}}},
@@ -373,9 +378,9 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-- **`security` is the token that the route needs**, and the token check reads it there: `[{"bearer": ["worker"]}]`,
-  `[{"bearer": ["operator"]}]`, or `[]` for a route that everyone may call without a token. Without `security` it is
-  `operator`.
+- **`security` is the token that the route needs**, and the token check reads it there: `[{"bearer": ["read"]}]` for one
+  that only reads, `[{"bearer": ["worker"]}]`, `[{"bearer": ["operator"]}]`, or `[]` for a route that everyone may call
+  without a token. `[{"bearer": ["read"]}, {"bearer": ["worker"]}]` takes either. Without `security` it is `operator`.
 - **Describe every route of that router.** The check finds a route by its method and the end of its path, so a route that
   you left out and that ends as a described one, such as `/tenants/reports/latest`, would get the scope of that one.
 - **Give each `ApiRoutes` a call of its own**: `.routes(|_| my_router()).routes(cicada::actors::flow_routes)`. Merged or
@@ -613,7 +618,8 @@ assert!(api.store_node().is_none());
 `create_actor_with` is `PUT /actors/{address}` (`201` is `true`, `200` is `false`), `send_message` is
 `POST /actors/{address}/messages` (`200` is a duplicate), and `watch` is `PUT /watches`, also for every type; the
 watcher must exist and take `Failed` and `Stopped`. `read_state` is `GET /actors/{address}` and `delete_actor` is
-`DELETE /actors/{address}` (`204` is `true`), which a `worker` token does not reach: they are `Fatal` with the `403`.
+`DELETE /actors/{address}` (`204` is `true`). A `worker` token alone reaches neither: they are `Fatal` with the `403`.
+The read needs the scope `read`, the delete `operator`.
 `node_id()` and `hosted_types()` are the worker's, without a request. Only a send is retried, with the same id, on
 transport errors and `503` (`send_attempts`, 3 by default). Errors follow the response's status, never a problem body's,
 and each detail names the call:
@@ -715,7 +721,7 @@ close is the special case of an empty 200 response.
 
 A screen reads the rows of a [projection](core.md#projections-lists-for-a-screen) over HTTP. A node
 serves the projections it declares (`App::project` or `ActorSystemBuilder::project`), on both routers with the
-`operator` scope; any other name is `404 no-such-projection`.
+`read` scope; any other name is `404 no-such-projection`.
 
 ```text
 GET /projections/code-findings?filter=repo=monorepo&filter=state=proposed&limit=50

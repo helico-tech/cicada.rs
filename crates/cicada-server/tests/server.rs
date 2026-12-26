@@ -241,20 +241,36 @@ async fn the_guide_lists_the_types_that_the_binary_registers() {
 #[tokio::test]
 async fn serve_checks_the_token_of_each_scope() {
     let folder = tempfile::tempdir().unwrap();
-    let (operator, worker) = ("operator-".repeat(4), "worker-".repeat(5));
-    let env = [("CICADA_STORE", "a.db"), ("CICADA_OPERATOR_TOKEN", &operator), ("CICADA_WORKER_TOKEN", &worker)];
+    let (operator, worker, read) = ("operator-".repeat(4), "worker-".repeat(5), "read-".repeat(7));
+    let old = "old-worker-".repeat(3);
+    let (named, both) = (format!("arjan:{operator}"), format!("vm1:{worker},vm1:{old}"));
+    let env = [
+        ("CICADA_STORE", "a.db"),
+        ("CICADA_OPERATOR_TOKEN", named.as_str()),
+        ("CICADA_WORKER_TOKEN", &both),
+        ("CICADA_READ_TOKEN", &read),
+    ];
     let node = Node::start(folder.path(), &env, &["serve"]);
     for (path, token, expected) in [
         ("/actors", None, StatusCode::UNAUTHORIZED),
         ("/actors", Some(operator.as_str()), StatusCode::OK),
         ("/actors", Some(&worker), StatusCode::FORBIDDEN),
+        ("/actors", Some(&read), StatusCode::OK),
         ("/types", Some(&worker), StatusCode::OK),
+        // The token before, until every client has the new one.
+        ("/types", Some(&old), StatusCode::OK),
         // The routes of flow runs are there, for a worker token too: without them it would be a 403.
         ("/flows/flows.onboarding/a", Some(&worker), StatusCode::NOT_FOUND),
         ("/flows/flows.onboarding/a", None, StatusCode::UNAUTHORIZED),
     ] {
         assert_eq!(node.ask(Method::GET, path, token, Value::Null).await.0, expected, "{path}");
     }
+    let purge = "/actors/cicada.topic/news/mailbox/purge";
+    for (token, expected) in [(&read, StatusCode::FORBIDDEN), (&operator, StatusCode::NOT_FOUND)] {
+        assert_eq!(node.ask(Method::POST, purge, Some(token), Value::Null).await.0, expected);
+    }
+    let logged = format!("cicada::audit: token=arjan method=POST path={purge} status=404");
+    assert!(node.output().contains(&logged), "{}", node.output());
     assert!(node.output().contains("CICADA_CONTAINER_IMAGES names the ones that may"), "{}", node.output());
     assert_eq!(node.process.stop(), 0);
 }

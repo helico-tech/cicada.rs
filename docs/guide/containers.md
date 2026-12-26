@@ -160,8 +160,8 @@ why:
   `runtimeErrors`, or Docker could not remove it within 10 seconds. The actor is then what knows the container. For the
   first two, look at the container, send the actor `Remove` and delete it later.
 - The actor has an [`output_retention`](#retention) and still has stored outputs to delete.
-- The server refused the delete. A `worker` token does not cover it, nor the reads that `run` needs: use an
-  [operator token](app.md#authentication).
+- The server refused the delete. A `worker` token does not cover it, nor the reads that `run` needs, and one with
+  `read,worker` covers only those reads: use an [operator token](app.md#authentication).
 - The delete got no answer for a minute. It may have been applied, so the warning says that the actor "may stay".
 
 **The actor of `run_as` stays**, as `cicada.container/<key>` with its end. That makes the call safe to repeat. When you

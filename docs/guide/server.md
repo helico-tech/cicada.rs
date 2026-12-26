@@ -10,7 +10,7 @@ own.
 - actors or flows in Rust that run in the node itself;
 - a container job with secrets, mounts, networks, files or progress ([define a job](containers.md#define-a-job));
 - [agent runs](agents.md) or [node-down alerts](actors.md#node-down-alerts), which need code of the host;
-- a login of your own, more than one token per scope, or routes of your own.
+- a login of your own, or routes of your own.
 
 It is a small step: the whole server is one list of `App::host` calls in
 [`crates/cicada-server/src/main.rs`](../../crates/cicada-server/src/main.rs).
@@ -77,20 +77,44 @@ everything. That is why the port is open on `127.0.0.1` only. For anything else,
 
 ### Set the tokens
 
-`serve` starts only with a token, or with `CICADA_NO_AUTH=true` as in the compose file. Make two secret texts of at
-least 32 characters, in ASCII, and turn the opt-out off:
+`serve` starts only with a token, or with `CICADA_NO_AUTH=true` as in the compose file. Make a secret text of at
+least 32 characters, in ASCII, for each scope that you need, and turn the opt-out off:
 
 ```sh
 export CICADA_OPERATOR_TOKEN=$(openssl rand -hex 32)   # every route: your scripts and the command line
-export CICADA_WORKER_TOKEN=$(openssl rand -hex 32)     # what a worker needs
+export CICADA_WORKER_TOKEN=$(openssl rand -hex 32)     # what a worker needs, and a program that starts work
+export CICADA_READ_TOKEN=$(openssl rand -hex 32)       # only looks: a dashboard, a colleague
 CICADA_NO_AUTH=false docker compose -f images/server/compose.yml up -d
 ```
 
-A worker gets the second one as its `CICADA_TOKEN`, a caller of the command line the first. [Authentication](app.md#authentication)
-lists what each scope may do. To change a token, start the server again with the new one.
+A worker gets the second one as its `CICADA_TOKEN`, a caller of the command line the first.
+[Authentication](app.md#authentication) lists what each scope may do.
 
 Only then open the port to other machines, by changing `127.0.0.1` under `ports` in the file. The server speaks plain
 HTTP: put it behind a proxy with TLS.
+
+**The read token opens every state and every message, with the secrets in them.** It cannot change anything, but it is
+not for guests.
+
+**Several tokens, with names.** Each variable takes one or more tokens with commas, and each may have a name, as
+`name:token`. Any name [of a line of `App::tokens`](app.md#authentication) will do:
+
+```sh
+export CICADA_OPERATOR_TOKEN="arjan:$(openssl rand -hex 32),deploy:$(openssl rand -hex 32)"
+```
+
+**A client gets one token, without its name**: the part after the colon, up to the comma. So keep each token apart too,
+as the whole variable is no token any more. The name shows in the log: [who changed what](app.md#who-changed-what).
+A token that is in the variables for reading and for a worker has both scopes, which is what a program needs that sends
+a message and waits for its outcome. **So a token cannot have a comma or a colon**; those of `openssl rand` have
+neither.
+
+**To replace a token** without a break, give both for a while:
+
+1. Start the server again with `CICADA_WORKER_TOKEN=vm1:<new>,vm1:<old>`. With several nodes restart them one by
+   one; [every node must run 0.42.0 for it](../how-to/upgrading.md#upgrade-to-0420).
+2. Give the clients the new token.
+3. Start the server again with the new one alone.
 
 ### Without Compose
 
@@ -101,6 +125,8 @@ The image runs `serve`, listens on port 8080, keeps its store in the volume `/da
 docker run -d --name cicada -p 127.0.0.1:8080:8080 -v cicada-data:/data -e CICADA_OPERATOR_TOKEN cicada-server
 docker exec cicada cicada-server get actors --token "$CICADA_OPERATOR_TOKEN"
 ```
+
+The second line works while the variable holds one token without a name. Else give `--token` one token alone.
 
 Every other [command](../reference/server.md) works in place of `serve`. Start a container that runs `worker` with
 `--no-healthcheck`: the health check of the image asks the HTTP API, which a worker does not serve, so Docker would show
@@ -117,8 +143,9 @@ The server reads the [variables of every node](app.md#settings), such as `CICADA
 | `CICADA_FLOWS` | The flows [whose runs are listed](#list-the-runs-of-your-flows), with commas | none, and no list |
 | `CICADA_CONTAINER_IMAGES` | [The images that may run](#who-can-run-what), with commas, or `none` | every image |
 | `CICADA_CONTAINER_PREFIX` | The start of the containers' names; give each server on one Docker its own | `cicada-` |
-| `CICADA_OPERATOR_TOKEN` | The token for every route | none |
-| `CICADA_WORKER_TOKEN` | The token for what a worker needs | none |
+| `CICADA_OPERATOR_TOKEN` | [The tokens](#set-the-tokens) for every route, with commas | none |
+| `CICADA_WORKER_TOKEN` | The tokens for what a worker needs | none |
+| `CICADA_READ_TOKEN` | The tokens for every route that reads | none |
 
 `dev` reads the first three. A blank variable counts as unset, and one that cannot be used stops the start with an error
 that names it.
@@ -169,9 +196,9 @@ them back with `docker compose -f images/server/compose.yml run --rm --user root
 
 ### Who can run what
 
-**Who holds a token of this server can run any program in a container on that Docker**, with a network. This counts for a
-worker token too. A request cannot ask for more than a plain container: it has no mounts, no choice of network and no
-privileges, and the server ignores such members. That is why every image may run by default.
+**Who holds an operator or a worker token of this server can run any program in a container on that Docker**, with a
+network. A read token cannot. A request cannot ask for more than a plain container: it has no mounts, no choice of
+network and no privileges, and the server ignores such members. That is why every image may run by default.
 
 To allow fewer images, name them:
 

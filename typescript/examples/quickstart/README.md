@@ -35,7 +35,7 @@ started quickstart.welcome/welcome-Ann-1700000000000
 
 The first run pulls `busybox:1.37.0`, which takes a moment. Start the three programs against another node with
 `CICADA_SERVER=http://host:8080`. A node that asks for tokens needs `CICADA_TOKEN` too: a `worker` token for
-`worker.ts`, and an `operator` token for `start.ts`, which also reads the actor's state.
+`worker.ts`, and one with the scopes `read,worker` for `start.ts`, which also reads the actor's state.
 
 ## The files
 

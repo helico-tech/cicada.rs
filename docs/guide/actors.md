@@ -1443,8 +1443,8 @@ match run.result(Duration::from_secs(30)).await {
   `NoSuchInstance`, at once.
 - **Tokens.** Over HTTP a [`worker` token](app.md#authentication) is enough when the server has the [routes of flow
   runs](http.md#flow-runs-over-http), which the handle then reads. Without them `status`, `result` and `retry` read the
-  actor, which needs an `operator` token: with a `worker` token they are `Fatal` with the server's `403`, while `start`,
-  `signal` and `cancel` work.
+  actor, which needs the scope `read`: with a `worker` token alone they are `Fatal` with the server's `403`, while
+  `start`, `signal` and `cancel` work.
 
 **From the command line.** With the same routes on the server, an operator starts a run and waits for its output:
 
