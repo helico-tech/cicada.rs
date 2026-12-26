@@ -421,6 +421,8 @@ Problems seen outside the task at hand that did not become a task.
   `test_an_interrupted_typescript_check_stops_its_node`. The same test had passed at about 17:55.
 - 2026-12-26, M02. The header of the terminal UI adds up the running turns of nodes only, so those of workers over HTTP are
   missing there (`crates/cicada-app/src/tui/ui.rs`).
+- 2026-12-26, M18. `docs/how-to/upgrading.md` has no section for 0.42.0 yet. It needs one before the release, with the
+  breaking changes of phase 8: `ContainerJob::CLEAR_STORE` is the first; the changelog has its step.
 
 ## Log
 

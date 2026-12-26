@@ -15,11 +15,15 @@ that, its log is lost too. With M22 the stock server runs an archiver.
 
 - The archiver knows a container by what differs between two of one name, such as its id or its start time as the
   runtime reports it, and not by its name alone.
+- Look at one race too, which the reviewer of M18 named and nobody has checked: a copy of the old container that is
+  still under way when the job empties the store for the new one (M18) must not write old lines after it. Fix it, or
+  say in the report why it cannot happen.
 
 ## Done when
 
 - [ ] A test with `FakeRuntime` that fails before the change: a container is read to its end, removed and made again
       under its name within one interval; the next round copies the lines of the new one while it runs.
+- [ ] The race has a test, or the report says why it cannot happen.
 - [ ] A test: a container that ended and is still there is not read again each round.
 
 ## Check
