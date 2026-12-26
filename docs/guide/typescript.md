@@ -144,8 +144,53 @@ one of the two: with both the call throws an `InvalidError`.
 `limit` is the size of a page, not the number of items a loop sees. The pages are not one snapshot: a message that is
 rescheduled in between can show up twice.
 
-For a route without a call, use `fetch` with the types in `wire`, which are generated from
-[openapi.json](../openapi.json): `wire.StatsView` is the answer of `GET /stats`, `wire.paths` has every route.
+## Look at the node, and act on it
+
+Every route of the [HTTP API](http.md) has a call, but two kinds. The lease routes belong to the worker of
+`@helico-tech/cicada/worker`, and a node registers the types it hosts itself. A test fails when a new route has no call
+and no such reason. The calls about one subject sit in a group on the client:
+
+| Call | What it gives |
+| --- | --- |
+| `stats({ prefix })` | The number of actors, of pending messages (the running one included) and of failed ones under a prefix, and the oldest due message |
+| `nodes.list()`, `nodes.get(id)` | The nodes with their status, and one with its running turns; `null` for an unknown id |
+| `workers.list()` | The workers that lease turns over HTTP |
+| `turns.list({ node, prefix })` | The turns that run now, as a listing |
+| `turns.get(actor)`, `turns.cancel(actor)` | The turn on one actor, or `null`; asks its node to stop it, `false` when none runs |
+| `purgeMailbox(actor)` | Gives the waiting messages the outcome `purged`, and tells how many; `null` for an unknown actor |
+| `caused(id)` | The messages that the turn of a message sent, as a listing |
+| `bulkCancel(selection)`, `bulkRetry(selection)` | `{ affected, more }`: the messages of these `ids`, or of a `prefix` and `messageType`; at most 1000 a call. A retry by filter takes failed messages and skips one that was sent again; one by `ids` also takes cancelled messages, and each call sends another copy |
+| `removeType(name)` | `false` when absent; a `ConflictError` while actors of the type exist |
+| `projections.list()`, `projections.schema(name)` | The projections that the node declares, and the schema of a row |
+| `projections.remove(name)` | The number of versions removed, `null` when none is stored; a `ConflictError` while the node declares it |
+| `projections.changes(name, { signal })` | Hints to read the rows again, as [`changes`](#follow-changes) gives them |
+| `watches.list({ watcher, target })`, `watches.remove(watcher, target)` | The stored watches; `false` when there is none to remove |
+
+One thing that is not there is a value, as everywhere: `null` for a read, `false` for a change. A bulk call stops at 1000
+messages; call it again while `more` is true.
+
+```ts
+const overview = await cicada.stats({ prefix: "counter/" });
+console.log(`${overview.actors} actors, ${overview.pending} waiting, ${overview.failed ?? 0} failed`);
+
+for await (const running of cicada.turns.list({ prefix: "counter/" })) {
+  if (running.cancelRequested) continue;
+  console.log(running.actor, "runs on", running.node);
+}
+
+// Send every failed message of the counters again, a thousand at a time.
+let retried = await cicada.bulkRetry({ prefix: "counter/" });
+while (retried.more) retried = await cicada.bulkRetry({ prefix: "counter/" });
+
+for await (const hint of cicada.projections.changes("code-findings")) {
+  if (hint.type === "resync") console.log("read all rows again");
+  else console.log("read the rows of", hint.source, "again");
+  break;
+}
+```
+
+For a call that does not exist, use `fetch` with the types in `wire`, which are generated from
+[openapi.json](../openapi.json): `wire.paths` has every route.
 
 ## Send
 

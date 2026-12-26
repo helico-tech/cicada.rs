@@ -8,7 +8,8 @@ import {
 } from "./errors.ts";
 import { type Change, followChanges } from "./events.ts";
 import { FlowRun } from "./flows.ts";
-import { type Answer, type Call, decode, Http, repeated } from "./http.ts";
+import { type Calls, Nodes, Projections, Turns, Watches, Workers } from "./groups.ts";
+import { type Answer, type Call, decode, Http, type Query, repeated, search } from "./http.ts";
 import { type CreateOptions, instant, type PayloadAnd, type SendOptions, sendRequest } from "./send.ts";
 import { waitFor } from "./wait.ts";
 import type * as wire from "./wire.ts";
@@ -116,6 +117,11 @@ export interface RowsFilter extends PageOptions {
   order?: "asc" | "desc";
 }
 
+/** Which messages a bulk call acts on: these ids, or the messages that match a filter. Never both, never neither. */
+export type MessageSelection =
+  | { ids: readonly string[]; prefix?: never; messageType?: never }
+  | { ids?: never; prefix?: string; messageType?: string };
+
 /**
  * A listing. Loop over it with `for await` to see the items of every page, or read one page with {@link page}. The
  * pages are not one snapshot: a message that is rescheduled in between can show up twice.
@@ -163,11 +169,33 @@ export class Cicada {
   readonly #sendAttempts: number;
   readonly #retryDelayMs: number;
 
+  /** The nodes that run actors. */
+  readonly nodes: Nodes;
+  /** The workers that lease turns over HTTP. */
+  readonly workers: Workers;
+  /** The turns that run now. */
+  readonly turns: Turns;
+  /** The projections that the node declares. */
+  readonly projections: Projections;
+  /** The watches that tell an actor of failures and endings. */
+  readonly watches: Watches;
+
   /** A client of the node whose API is at `url`. It connects with the first call. */
   constructor(url: string, options: CicadaOptions = {}) {
     this.#http = new Http(url, options.token, options.timeoutMs ?? 10_000, options.fetch ?? fetch);
     this.#sendAttempts = options.sendAttempts ?? 3;
     this.#retryDelayMs = options.retryDelayMs ?? 200;
+    const calls: Calls = {
+      http: this.#http,
+      find: (method, path, absent, call) => this.#find(method, path, absent, call),
+      read: (path, absent) => this.#read(path, absent),
+      list: (path, query) => this.#list(path, query),
+    };
+    this.nodes = new Nodes(calls);
+    this.workers = new Workers(calls);
+    this.turns = new Turns(calls);
+    this.projections = new Projections(calls);
+    this.watches = new Watches(calls);
   }
 
   // ---- actors ----
@@ -228,6 +256,15 @@ export class Cicada {
   /** The waiting messages of an actor, the running one included. A `NotFoundError` when it does not exist. */
   mailbox(actor: ActorRef | string, { limit }: PageOptions = {}): Listing<wire.MailboxMessageView> {
     return this.#list(`${actorPath(actor)}/mailbox`, { limit });
+  }
+
+  /**
+   * Gives every waiting message of an actor the outcome `purged`, the running one excepted, and tells how many. The
+   * actor stays. Null when it does not exist.
+   */
+  async purgeMailbox(actor: ActorRef | string): Promise<number | null> {
+    const answer = await this.#find("POST", `${actorPath(actor)}/mailbox/purge`, "no-such-instance");
+    return answer && decode<wire.PurgeResponse>(answer).purged;
   }
 
   // ---- flows ----
@@ -340,6 +377,28 @@ export class Cicada {
     });
   }
 
+  /** The messages that the turn which handled a message sent, one level down. A `NotFoundError` for an unknown id. */
+  caused(id: string, { limit }: PageOptions = {}): Listing<wire.MessageStatusView> {
+    return this.#list(`${messagePath(id)}/caused`, { limit });
+  }
+
+  /**
+   * Cancels the waiting messages that `selection` names, at most 1000 per call: `more` is true when the filter has more
+   * to give, so call again. A message that runs or ended is left alone.
+   */
+  async bulkCancel(selection: MessageSelection): Promise<wire.BulkResponse> {
+    return decode(await this.#http.request("POST", "/messages/bulk-cancel", { body: selection }));
+  }
+
+  /**
+   * Sends messages again, at most 1000 per call. With a filter (`prefix`, `messageType`) it takes the failed messages
+   * only, and skips one that was sent again, so calling again while `more` is true does not send one twice. With `ids` it
+   * also takes cancelled messages, and each call sends another copy of each, whether it was sent again or not.
+   */
+  async bulkRetry(selection: MessageSelection): Promise<wire.BulkResponse> {
+    return decode(await this.#http.request("POST", "/messages/bulk-retry", { body: selection }));
+  }
+
   /**
    * Has the actor `watcher` told when a message to `target` fails, and when that actor goes away. `target` is an actor;
    * or the start of type names such as `billing`, or `*`, which tell of failures only. False when it was watched already.
@@ -399,6 +458,16 @@ export class Cicada {
   /** One registered type, or null. */
   async type(name: string): Promise<wire.TypeView | null> {
     return this.#read(`/types/${segment(name, "name of a type")}`, "no-such-type");
+  }
+
+  /** Removes a type's registration. False when it is not registered; a `ConflictError` while actors of it exist. */
+  async removeType(name: string): Promise<boolean> {
+    return this.#act("DELETE", `/types/${segment(name, "name of a type")}`, "no-such-type");
+  }
+
+  /** Counts of actors and of pending and failed messages under an address prefix, or of all; and the oldest due message. */
+  async stats({ prefix }: { prefix?: string } = {}): Promise<wire.StatsView> {
+    return decode(await this.#http.request("GET", "/stats", { query: search({ prefix }) }));
   }
 
   /**
@@ -471,17 +540,6 @@ export class Cicada {
       return { ...page, next: page.next ?? null };
     });
   }
-}
-
-type Query = Record<string, string | number | readonly string[] | null | undefined>;
-
-/** The query of `values`: a list repeats its name, and what is absent or empty is left out. */
-function search(values: Query): URLSearchParams {
-  const query = new URLSearchParams();
-  for (const [name, value] of Object.entries(values)) {
-    for (const one of Array.isArray(value) ? value : [value ?? ""]) if (one !== "") query.append(name, String(one));
-  }
-  return query;
 }
 
 function pairs(values: Record<string, string> = {}): string[] {

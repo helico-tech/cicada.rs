@@ -11,6 +11,14 @@ import { pause } from "./pause.ts";
  */
 export type Change = { type: "changed"; address: string } | { type: "resync" };
 
+/**
+ * A hint of a projection's change stream: it says what to read again, never what changed.
+ *
+ * - `changed`: the rows of this source actor changed, or it is gone; read the rows again.
+ * - `resync`: read all rows again. Each connection starts with one, also after a lost connection.
+ */
+export type ProjectionChange = { type: "changed"; source: string } | { type: "resync" };
+
 /** The node sends a comment every 15 seconds, so a stream silent for this long is a dead connection. */
 const IDLE_MS = 45_000;
 const FIRST_PAUSE_MS = 1_000;
@@ -25,11 +33,31 @@ interface ServerEvent {
 }
 
 /** The hints of `GET /changes`, over as many connections as it takes. It ends when `signal` aborts. */
-export async function* followChanges(
+export function followChanges(
   http: Http,
   query: URLSearchParams,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<Change, void, undefined> {
+  return follow(http, "/changes", query, signal, event => hintOf(event, "address"));
+}
+
+/** The hints of `GET /projections/{name}/changes`, as {@link followChanges} reads those of `GET /changes`. */
+export function followProjection(
+  http: Http,
+  path: string,
+  signal: AbortSignal | undefined,
+): AsyncGenerator<ProjectionChange, void, undefined> {
+  return follow(http, path, new URLSearchParams(), signal, event => hintOf(event, "source"));
+}
+
+/** The hints of the stream at `path`, over as many connections as it takes; `hint` reads an event. */
+async function* follow<T>(
+  http: Http,
+  path: string,
+  query: URLSearchParams,
+  signal: AbortSignal | undefined,
+  hint: (event: ServerEvent) => T | undefined,
+): AsyncGenerator<T, void, undefined> {
   let connected = false;
   let wait = FIRST_PAUSE_MS;
   while (!signal?.aborted) {
@@ -39,10 +67,10 @@ export async function* followChanges(
       setTimeout(() => connection.abort(new Error(`no ${what} within ${ms} ms`)), ms);
     try {
       const opening = giveUpAfter(http.timeoutMs, "answer");
-      const body = await http.open("/changes", query, ended).finally(() => clearTimeout(opening));
+      const body = await http.open(path, query, ended).finally(() => clearTimeout(opening));
       connected = true;
       for await (const event of readEvents(body, () => giveUpAfter(IDLE_MS, "bytes"))) {
-        const change = changeOf(event);
+        const change = hint(event);
         if (!change) continue;
         wait = FIRST_PAUSE_MS;
         yield change;
@@ -112,15 +140,19 @@ export async function* readEvents(
   }
 }
 
-function changeOf({ type, data }: ServerEvent): Change | undefined {
+/** The hint of an event whose `changed` names its subject in the field `field`; undefined for an unknown event. */
+function hintOf<F extends string>(
+  { type, data }: ServerEvent,
+  field: F,
+): ({ type: "changed" } & Record<F, string>) | { type: "resync" } | undefined {
   if (type === "resync") return { type };
   if (type !== "changed") return undefined;
-  let address: unknown;
+  let subject: unknown;
   try {
-    ({ address } = parseJson(data) as { address?: unknown });
+    subject = (parseJson(data) as Record<string, unknown>)[field];
   } catch {
     // Reported below.
   }
-  if (typeof address !== "string") throw new ResponseError(`The change stream has a hint without an address: ${data}`);
-  return { type, address };
+  if (typeof subject !== "string") throw new ResponseError(`The change stream has a hint without ${field === "address" ? "an address" : `a ${field}`}: ${data}`);
+  return { type, [field]: subject } as { type: "changed" } & Record<F, string>;
 }

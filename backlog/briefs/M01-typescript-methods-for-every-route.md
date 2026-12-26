@@ -22,10 +22,10 @@ UI in TypeScript must call `fetch` itself for them.
 
 ## Done when
 
-- [ ] Each of the 18 routes has a method and a test on the fake `fetch`.
-- [ ] The live test calls each group against the sample node.
-- [ ] The test that compares the document with the client fails when a method is taken out.
-- [ ] `docs/guide/typescript.md` says it, with an example.
+- [x] Each of the 18 routes has a method and a test on the fake `fetch`.
+- [x] The live test calls each group against the sample node.
+- [x] The test that compares the document with the client fails when a method is taken out.
+- [x] `docs/guide/typescript.md` says it, with an example.
 
 ## Check
 

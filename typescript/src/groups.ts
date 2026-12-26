@@ -1,0 +1,167 @@
+import { type ActorRef, addressOf, segment, watchTarget } from "./address.ts";
+import type { Listing, Page, PageOptions } from "./client.ts";
+import { followProjection, type ProjectionChange } from "./events.ts";
+import { type Answer, type Call, decode, type Http, type Query, search } from "./http.ts";
+import type * as wire from "./wire.ts";
+
+/** What the groups of a {@link Cicada} use of it: its requests and its listings. @internal */
+export interface Calls {
+  readonly http: Http;
+  /** The answer, or null for the API's own 404 of the kind `absent`. */
+  find(method: string, path: string, absent: string, call?: Call): Promise<Answer | null>;
+  /** The JSON of a GET, or null for the API's own 404 of the kind `absent`. */
+  read<T>(path: string, absent: string): Promise<T | null>;
+  list<T>(path: string, query: Query): Listing<T>;
+}
+
+/** Which running turns to list. */
+export interface TurnFilter extends PageOptions {
+  /** Only the turns that this node holds. */
+  node?: string;
+  /** The start of the actor's address: `counter/` is one type, `counter/a` a start of the key. */
+  prefix?: string;
+}
+
+/** Which watches to list. */
+export interface WatchFilter extends PageOptions {
+  /** Only the watches of this watcher. */
+  watcher?: ActorRef | string;
+  /** Only the watches stored with exactly this target, as {@link Cicada.watch} takes it. */
+  target?: ActorRef | string;
+}
+
+/** The nodes that run actors, as `cicada.nodes`. */
+export class Nodes {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /** Every node with its status and the number of its running turns. */
+  async list(): Promise<wire.NodeView[]> {
+    return decode<wire.NodeListView>(await this.#calls.http.request("GET", "/nodes")).items;
+  }
+
+  /** One node with its status and its running turns, or null when no node has that id. */
+  async get(id: string): Promise<wire.NodeDetailView | null> {
+    return this.#calls.read(`/nodes/${segment(id, "id of a node")}`, "no-such-node");
+  }
+}
+
+/** The workers that lease turns over HTTP, as `cicada.workers`. */
+export class Workers {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /** Every worker that asked for leases, with its status and the number of its running turns. */
+  async list(): Promise<wire.WorkerView[]> {
+    return decode<wire.WorkerListView>(await this.#calls.http.request("GET", "/workers")).items;
+  }
+}
+
+/** The turns that run now, as `cicada.turns`. */
+export class Turns {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /** The turns that run now, of one node or under a prefix. */
+  list({ node, prefix, limit }: TurnFilter = {}): Listing<wire.RunningTurnView> {
+    return this.#calls.list("/turns", { node, prefix, limit });
+  }
+
+  /** The turn that runs now on an actor, or null when none does, or the actor does not exist. */
+  async get(actor: ActorRef | string): Promise<wire.RunningTurnView | null> {
+    return this.#calls.read(`${turnPath(actor)}`, "no-running-turn");
+  }
+
+  /**
+   * Asks the node that runs a turn to cancel it; the turn ends within one heartbeat. False when no turn runs on the
+   * actor.
+   */
+  async cancel(actor: ActorRef | string): Promise<boolean> {
+    return (await this.#calls.find("POST", `${turnPath(actor)}/cancel`, "no-running-turn", { expect: [202] })) !== null;
+  }
+}
+
+/** The projections that the node declares, as `cicada.projections`. Their rows are {@link Cicada.rows}. */
+export class Projections {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /** Every projection that the node declares, with its state and the version that reads serve. */
+  async list(): Promise<wire.ProjectionView[]> {
+    return decode<wire.ProjectionListView>(await this.#calls.http.request("GET", "/projections")).items;
+  }
+
+  /** The JSON Schema of a row, with the version it belongs to, or null when the node declares no such projection. */
+  async schema(name: string): Promise<wire.ProjectionSchemaView | null> {
+    return this.#calls.read(`${projectionPath(name)}/schema`, "no-such-projection");
+  }
+
+  /**
+   * Removes every stored version of a projection that no node declares any more, with its rows, and gives the number of
+   * versions. Null when none is stored; a `ConflictError` while the node declares it.
+   */
+  async remove(name: string): Promise<number | null> {
+    const answer = await this.#calls.find("DELETE", projectionPath(name), "no-such-projection");
+    return answer && decode<wire.RemoveProjectionResponse>(answer).versions;
+  }
+
+  /**
+   * Follows the changes of a projection's rows: a loop over hints of what to read again with {@link Cicada.rows}. It
+   * connects again by itself, and each connection starts with a `resync`, as the node keeps no history. The first
+   * connection throws when it fails, a `NotFoundError` for a projection that the node does not declare. `signal` ends the
+   * loop without an error, and so does a `break`.
+   */
+  changes(name: string, { signal }: { signal?: AbortSignal | undefined } = {}): AsyncIterable<ProjectionChange> {
+    return followProjection(this.#calls.http, `${projectionPath(name)}/changes`, signal);
+  }
+}
+
+/** The watches that tell an actor of failures and endings, as `cicada.watches`. Set one with {@link Cicada.watch}. */
+export class Watches {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /** The stored watches, in the order of target and watcher: all, or of one watcher and/or one target. */
+  list({ watcher, target, limit }: WatchFilter = {}): Listing<wire.WatchView> {
+    const query = {
+      watcher: watcher === undefined ? undefined : addressOf(watcher),
+      target: target === undefined ? undefined : watchTarget(target),
+      limit,
+    };
+    return this.#calls.list("/watches", query);
+  }
+
+  /** Removes the watch of `watcher` on `target`, as {@link Cicada.watch} took them. False when it is not stored. */
+  async remove(watcher: ActorRef | string, target: ActorRef | string): Promise<boolean> {
+    const query = search({ watcher: addressOf(watcher), target: watchTarget(target) });
+    return (await this.#calls.find("DELETE", "/watches", "no-such-watch", { query, expect: [204] })) !== null;
+  }
+}
+
+function turnPath(actor: ActorRef | string): string {
+  return `/actors/${addressOf(actor)}/turn`;
+}
+
+function projectionPath(name: string): string {
+  return `/projections/${segment(name, "name of a projection")}`;
+}

@@ -25,6 +25,7 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "events",
       "flows",
       "gen",
+      "groups",
       "http",
       "index",
       "json",

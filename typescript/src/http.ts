@@ -106,6 +106,17 @@ export class Http {
   }
 }
 
+export type Query = Record<string, string | number | readonly string[] | null | undefined>;
+
+/** The query of `values`: a list repeats its name, and what is absent or empty is left out. */
+export function search(values: Query): URLSearchParams {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) {
+    for (const one of Array.isArray(value) ? value : [value ?? ""]) if (one !== "") query.append(name, String(one));
+  }
+  return query;
+}
+
 /** The JSON object of an answer. */
 export function decode<T>(answer: Answer): T {
   let value: unknown;

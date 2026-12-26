@@ -14,6 +14,10 @@ moves: a correction is a new version.
 - `cicada-app` — `cicada get workers` lists the workers over HTTP, in Rust and in TypeScript, with their status, types,
   running turns and first and last time seen. `cicada get worker ID` shows one with its running turns. The terminal UI
   has both as `:workers` and `:worker ID` ([the worker list](docs/operations.md#worker-list)).
+- `@helico-tech/cicada` — A call for every route of the HTTP API but the lease routes, which the worker has, and the registration of a type, which a node does for the types it hosts: `stats`, `purgeMailbox`, `caused`,
+  `bulkCancel`, `bulkRetry` and `removeType` on the client, and the groups `nodes`, `workers`, `turns`, `projections`
+  (with `changes`, the hints of a projection) and `watches`. A test compares the routes of `docs/openapi.json` with the
+  client, so a new route needs a call or a reason. See "Look at the node, and act on it" in the TypeScript guide.
 
 ### Changed
 

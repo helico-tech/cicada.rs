@@ -137,6 +137,56 @@ test("the change stream says what to read again", live, async t => {
   assert.equal(seen.at(-1), "changed");
 });
 
+test("the groups: nodes, workers, turns, projections and watches, and what a counter's messages and mailbox do", live, async t => {
+  const { cicada, counter, address } = await setUp(t);
+
+  const stats = await cicada.stats({ prefix: address });
+  assert.equal(stats.actors, 1);
+  assert.equal(stats.pending, 0);
+  assert.ok((await cicada.stats()).actors >= 1);
+
+  const [node] = await cicada.nodes.list();
+  assert.ok(node, "the node lists itself");
+  assert.equal((await cicada.nodes.get(node.id))?.id, node.id);
+  assert.equal(await cicada.nodes.get("no-such-node"), null);
+  assert.ok(Array.isArray(await cicada.workers.list()));
+
+  assert.equal(await cicada.turns.get(counter), null);
+  assert.equal(await cicada.turns.cancel(counter), false);
+  assert.deepEqual(await cicada.turns.list({ prefix: address }).page().then(page => page.items), []);
+
+  // Two waiting messages: cancelled by id, sent again by id, and the copies purged from the mailbox.
+  await cicada.pause(counter);
+  const [one, two] = [await cicada.send(counter, "Step", { seq: 1 }), await cicada.send(counter, "Step", { seq: 2 })];
+  assert.deepEqual(await cicada.bulkCancel({ ids: [one.id, two.id] }), { affected: 2, more: false });
+  assert.deepEqual(await cicada.bulkRetry({ ids: [one.id, two.id] }), { affected: 2, more: false });
+  assert.equal(await cicada.purgeMailbox(counter), 2);
+  assert.equal(await cicada.purgeMailbox({ type: "e2e.counter", key: "no-such-actor" }), null);
+  await cicada.resume(counter);
+
+  const sent = await cicada.send(counter, "Step", { seq: 3 });
+  await cicada.waitOutcome(sent.id, { timeoutMs: 10_000 });
+  assert.deepEqual(await Array.fromAsync(cicada.caused(sent.id)), []);
+  await assert.rejects(Array.fromAsync(cicada.caused("no-such-message")), NotFoundError);
+
+  assert.equal(await cicada.removeType("no.such.type"), false);
+  await assert.rejects(cicada.removeType("e2e.counter"), ConflictError);
+
+  const projections = await cicada.projections.list();
+  assert.ok(Array.isArray(projections));
+  assert.equal(await cicada.projections.schema("no-such-projection"), null);
+  assert.equal(await cicada.projections.remove("no-such-projection"), null);
+  await assert.rejects(Array.fromAsync(cicada.projections.changes("no-such-projection")), NotFoundError);
+
+  const dead = { type: "cicada.dead-letters", key: "_" };
+  assert.equal(await cicada.watch(dead, address), true);
+  const watched = { watcher: dead, target: address };
+  assert.deepEqual(await Array.fromAsync(cicada.watches.list(watched)), [{ watcher: "cicada.dead-letters/_", target: address }]);
+  assert.equal(await cicada.watches.remove(dead, address), true);
+  assert.equal(await cicada.watches.remove(dead, address), false);
+  assert.deepEqual(await Array.fromAsync(cicada.watches.list(watched)), []);
+});
+
 /** An object with one integer, `field`: the schema for the node and the parser for the worker. */
 const amount = <Field extends string>(field: Field): Codec<Record<Field, number>> => ({
   schema: { type: "object", properties: { [field]: { type: "integer" } }, required: [field], additionalProperties: false },

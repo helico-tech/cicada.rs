@@ -20,6 +20,10 @@ const counter = { type: "counter", key: "a" };
 const envelope = { id: "m1", to: "counter/a", type: "Add", payload: {}, deliverAt: "t", headers: {}, seq: 1, attempt: 1 };
 const status = (status: string, more: object = {}) => json({ id: "m1", status, message: envelope, ...more });
 const view = { address: "counter/a", type: "counter", state: { total: 5 }, version: 1, createdAt: "t" };
+const node = { id: "n1", hosted: ["counter"], startedAt: "t", lastSeen: "t", status: "alive", runningTurns: 1 };
+const worker = { id: "w1", hosted: ["counter"], firstSeen: "t", lastSeen: "t", status: "alive", runningTurns: 0 };
+const turn = { actor: "counter/a", messageId: "m1", node: "n1", leaseUntil: "t", cancelRequested: false };
+const projection = { name: "code-findings", version: 2, servedVersion: 2, filters: [], sources: [], state: "ready", behind: 0, failing: null };
 const read = async <T>(items: AsyncIterable<T>): Promise<T[]> => Array.fromAsync(items);
 
 /** Every call: what it sends, and what it makes of the answer. */
@@ -178,6 +182,74 @@ const calls: {
     gives: { version: 1, complete: true, items: [{ source: "a/b", key: "k", ord: 3, row: {} }], next: null },
   },
   { name: "health", call: c => c.health(), request: "GET /health", reply: json({ status: "up" }), gives: true },
+  {
+    name: "stats",
+    call: c => c.stats({ prefix: "counter/" }),
+    request: "GET /stats?prefix=counter%2F",
+    reply: json({ actors: 2, pending: 3, oldestDue: null, failed: 1 }),
+    gives: { actors: 2, pending: 3, oldestDue: null, failed: 1 },
+  },
+  { name: "stats of everything", call: c => c.stats(), request: "GET /stats", reply: json({ actors: 0, pending: 0 }), gives: { actors: 0, pending: 0 } },
+  { name: "nodes.list", call: c => c.nodes.list(), request: "GET /nodes", reply: json({ items: [node] }), gives: [node] },
+  { name: "nodes.get", call: c => c.nodes.get("host a"), request: "GET /nodes/host%20a", reply: json({ ...node, turns: [turn] }), gives: { ...node, turns: [turn] } },
+  { name: "workers.list", call: c => c.workers.list(), request: "GET /workers", reply: json({ items: [worker] }), gives: [worker] },
+  {
+    name: "turns.list",
+    call: c => read(c.turns.list({ node: "n1", prefix: "counter/", limit: 5 })),
+    request: "GET /turns?node=n1&prefix=counter%2F&limit=5",
+    reply: json({ items: [turn], next: null }),
+    gives: [turn],
+  },
+  { name: "turns.get", call: c => c.turns.get(counter), request: "GET /actors/counter/a/turn", reply: json(turn), gives: turn },
+  { name: "turns.cancel", call: c => c.turns.cancel(counter), request: "POST /actors/counter/a/turn/cancel", reply: empty(202), gives: true },
+  { name: "purgeMailbox", call: c => c.purgeMailbox(counter), request: "POST /actors/counter/a/mailbox/purge", reply: json({ purged: 4 }), gives: 4 },
+  {
+    name: "caused",
+    call: c => read(c.caused("m1", { limit: 3 })),
+    request: "GET /messages/m1/caused?limit=3",
+    reply: json({ items: [{ id: "m2", status: "pending", message: envelope }], next: null }),
+    gives: [{ id: "m2", status: "pending", message: envelope }],
+  },
+  {
+    name: "bulkCancel by ids",
+    call: c => c.bulkCancel({ ids: ["m1", "m2"] }),
+    request: "POST /messages/bulk-cancel",
+    body: { ids: ["m1", "m2"] },
+    reply: json({ affected: 2, more: false }),
+    gives: { affected: 2, more: false },
+  },
+  {
+    name: "bulkRetry by filter",
+    call: c => c.bulkRetry({ prefix: "counter/", messageType: "Add" }),
+    request: "POST /messages/bulk-retry",
+    body: { prefix: "counter/", messageType: "Add" },
+    reply: json({ affected: 1000, more: true }),
+    gives: { affected: 1000, more: true },
+  },
+  { name: "removeType", call: c => c.removeType("counter"), request: "DELETE /types/counter", reply: empty(), gives: true },
+  { name: "projections.list", call: c => c.projections.list(), request: "GET /projections", reply: json({ items: [projection] }), gives: [projection] },
+  {
+    name: "projections.schema",
+    call: c => c.projections.schema("code-findings"),
+    request: "GET /projections/code-findings/schema",
+    reply: json({ version: 2, schema: { type: "object" } }),
+    gives: { version: 2, schema: { type: "object" } },
+  },
+  { name: "projections.remove", call: c => c.projections.remove("old"), request: "DELETE /projections/old", reply: json({ versions: 2 }), gives: 2 },
+  {
+    name: "watches.list",
+    call: c => read(c.watches.list({ watcher: counter, target: "billing", limit: 2 })),
+    request: "GET /watches?watcher=counter%2Fa&target=billing&limit=2",
+    reply: json({ items: [{ target: "billing", watcher: "counter/a" }], next: null }),
+    gives: [{ target: "billing", watcher: "counter/a" }],
+  },
+  {
+    name: "watches.remove",
+    call: c => c.watches.remove(counter, "*"),
+    request: "DELETE /watches?watcher=counter%2Fa&target=*",
+    reply: empty(),
+    gives: true,
+  },
 ];
 
 for (const { name, call, request, body, reply, gives } of calls) {
@@ -208,6 +280,14 @@ test("one thing that is not there is a value, a listing of it an error, and any 
     ["no-such-message", null, c => c.deliverNow("m1")],
     ["no-such-type", null, c => c.type("counter")],
     ["no-such-message", null, c => c.waitOutcome("m1")],
+    ["no-such-node", null, c => c.nodes.get("n1")],
+    ["no-running-turn", null, c => c.turns.get(counter)],
+    ["no-running-turn", false, c => c.turns.cancel(counter)],
+    ["no-such-instance", null, c => c.purgeMailbox(counter)],
+    ["no-such-type", false, c => c.removeType("counter")],
+    ["no-such-projection", null, c => c.projections.schema("p")],
+    ["no-such-projection", null, c => c.projections.remove("p")],
+    ["no-such-watch", false, c => c.watches.remove(counter, "*")],
     ["no-such-instance", null, c => c.waitState(counter, () => true)],
   ];
   for (const [slug, value, call] of cases) {
@@ -217,6 +297,7 @@ test("one thing that is not there is a value, a listing of it an error, and any 
   await assert.rejects(read(fake(problem(404, "no-such-instance")).cicada.children(counter)), NotFoundError);
   await assert.rejects(read(fake(problem(404, "no-such-instance")).cicada.mailbox(counter)), NotFoundError);
   await assert.rejects(read(fake(problem(404, "no-such-projection")).cicada.rows("x")), NotFoundError);
+  await assert.rejects(read(fake(problem(404, "no-such-message")).cicada.caused("m1")), NotFoundError);
   await assert.rejects(fake(problem(404, "no-such-instance")).cicada.send(counter, "Add"), NotFoundError);
 });
 
@@ -224,6 +305,8 @@ test("a cancel says why it did nothing", async () => {
   assert.equal(await fake(problem(409, "message-running")).cicada.cancel("m1"), "running");
   assert.equal(await fake(problem(409, "message-finished")).cicada.cancel("m1"), "finished");
   await assert.rejects(fake(problem(409, "other")).cicada.cancel("m1"), ConflictError);
+  await assert.rejects(fake(problem(409, "type-in-use")).cicada.removeType("counter"), ConflictError);
+  await assert.rejects(fake(problem(409, "projection-declared")).cicada.projections.remove("p"), ConflictError);
 });
 
 test("health is false on the 503 only", async () => {

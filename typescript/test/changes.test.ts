@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Change, ConnectionError, ResponseError, UnauthorizedError } from "../src/index.ts";
+import { type Change, ConnectionError, NotFoundError, ResponseError, UnauthorizedError } from "../src/index.ts";
+import type { ProjectionChange } from "../src/events.ts";
 import { readEvents } from "../src/events.ts";
 import { fake, hang, json, problem, refused, type Reply, type Seen, settle } from "./fake.ts";
 
@@ -27,8 +28,8 @@ function stream(chunks: string[], then: "end" | "break" | "stay" = "end"): Reply
 }
 
 /** Reads `count` hints and then breaks out of the loop. */
-async function take(changes: AsyncIterable<Change>, count: number): Promise<Change[]> {
-  const taken: Change[] = [];
+async function take<T = Change>(changes: AsyncIterable<T>, count: number): Promise<T[]> {
+  const taken: T[] = [];
   for await (const change of changes) if (taken.push(change) === count) break;
   return taken;
 }
@@ -174,4 +175,40 @@ test("the parser reads any cut of any line end, and bounds an event", async () =
   assert.deepEqual(await events(Array.from(whole, byte => Uint8Array.of(byte))), expected);
   await assert.rejects(events([bytes(`data: ${"x".repeat(70_000)}`)]), ResponseError);
   await assert.rejects(events([bytes(`data: ${"x".repeat(40_000)}\n`), bytes(`data: ${"x".repeat(40_000)}\n`)]), ResponseError);
+});
+
+test("the changes of a projection are read from its own stream, by their source, and connect again as those of actors do", async t => {
+  const { cicada, seen } = fake(
+    [
+      stream(['event: resync\ndata: {}\n\nevent: changed\ndata: {"source":"repo/a"}\n\n']),
+      stream(["event: resync\ndata: {}\n\n"], "stay"),
+    ],
+    { token: "secret" },
+  );
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const taken = take<ProjectionChange>(cicada.projections.changes("code findings"), 3);
+  await settle();
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(await taken, [{ type: "resync" }, { type: "changed", source: "repo/a" }, { type: "resync" }]);
+  assert.deepEqual(seen.map(s => s.path), ["/projections/code%20findings/changes", "/projections/code%20findings/changes"]);
+  assert.equal(seen[0]?.headers["authorization"], "Bearer secret");
+  assert.equal(seen[0]?.headers["accept"], "text/event-stream");
+});
+
+test("a projection the node does not declare is an error at the first connection, and a hint without a source is one", async () => {
+  await assert.rejects(take(fake(problem(404, "no-such-projection")).cicada.projections.changes("x"), 1), NotFoundError);
+  // The hint of an actor's stream names an address, which a projection's does not.
+  for (const data of ["{}", '{"address":"a/b"}', "nonsense"]) {
+    await assert.rejects(
+      take(fake(stream([`event: changed\ndata: ${data}\n\n`])).cicada.projections.changes("x"), 1),
+      ResponseError,
+    );
+  }
+  const { cicada } = fake(stream(["event: resync\ndata: {}\n\n"], "stay"));
+  const controller = new AbortController();
+  const hints = cicada.projections.changes("x", { signal: controller.signal });
+  for await (const hint of hints) {
+    assert.deepEqual(hint, { type: "resync" });
+    controller.abort();
+  }
 });

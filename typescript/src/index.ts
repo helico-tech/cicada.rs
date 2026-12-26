@@ -7,6 +7,7 @@ export type {
   CicadaOptions,
   Listing,
   MessageFilter,
+  MessageSelection,
   Outcome,
   OutcomeFilter,
   Page,
@@ -30,7 +31,8 @@ export {
   UnavailableError,
   WaitTimeoutError,
 } from "./errors.ts";
-export type { Change } from "./events.ts";
+export type { Change, ProjectionChange } from "./events.ts";
+export type { Nodes, Projections, TurnFilter, Turns, WatchFilter, Watches, Workers } from "./groups.ts";
 export type { FlowResult, FlowRun, FlowRunView, ResultOptions, Retried, Sent, Started } from "./flows.ts";
 export type { CreateOptions, Keep, PayloadAnd, Retention, RetryPolicy, SendOptions } from "./send.ts";
 export { version } from "./version.ts";
