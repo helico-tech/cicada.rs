@@ -782,3 +782,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   retry; no route and no worker can choose a sender. Three review rounds.
 - 2026-12-26, T14. The test of an interrupted TypeScript check has no race any more; it had turned the gate on
   `a07f1479` red once. One review round.
+- 2026-12-26, gate with E2E on `c02c66b3`: green, full checks and E2E (M26, M19, M08 and M27). The run before it, on
+  `a07f1479`, was red by the race that T14 mended.
