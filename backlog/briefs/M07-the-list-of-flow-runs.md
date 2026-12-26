@@ -21,6 +21,9 @@ page.
   `stuck` to M08, with the store read `next_turns` that they need: they are in the document when they work. `labels`
   and `parent` are in the row already. `paused` does not go into the row, as a pause is no turn.
 - `cicada.flows.list`, `.stats` and `.types`; `cicada get runs`. An ADR.
+- Two findings of M06. The handler of a projection's rows in `crates/cicada-axum/src/handlers.rs` would answer 500 for
+  `RowsError::VersionRemoved`: give it an answer of its own when a request can reach it. And on PostgreSQL a page of rows
+  by parent reads every row of the projection (2.7 ms at 10,000 rows): measure it for this list, and test the plan.
 
 Operations, as `openapi.json` of the design has them (`operationId`): `listFlowRuns`, `getFlowStats`, `listFlowTypes`.
 
