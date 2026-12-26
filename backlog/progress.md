@@ -429,6 +429,9 @@ Problems seen outside the task at hand that did not become a task.
   rows), and no test looks at that plan. Measure it when the list of flow runs filters by parent.
 - 2026-12-26, M24. For the upgrade section of 0.42.0: a host that reads a container on from its store passes
   `end.read_from()` to the runtime, not `end.cursor`; its own `ContainerRuntime` sets `ContainerSummary::id`.
+- 2026-12-26, M25. A narrow gap stays with several nodes: when a refused type is accepted again, a node that has not
+  scanned since (60 s at most) sends no hint for an actor deleted in that time. `docs/architecture.md` states the condition,
+  `docs/guide/http.md` does not; M23 writes the guide's section on live hints and adds it there.
 
 ## Log
 
