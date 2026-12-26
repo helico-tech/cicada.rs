@@ -427,6 +427,8 @@ Problems seen outside the task at hand that did not become a task.
   the new `RowsError::VersionRemoved`. No request reaches it until M07 adds the parameter for the version.
 - 2026-12-26, M06. For M07: on PostgreSQL a page of rows by parent reads every row of the projection (2.7 ms at 10,000
   rows), and no test looks at that plan. Measure it when the list of flow runs filters by parent.
+- 2026-12-26, M24. For the upgrade section of 0.42.0: a host that reads a container on from its store passes
+  `end.read_from()` to the runtime, not `end.cursor`; its own `ContainerRuntime` sets `ContainerSummary::id`.
 
 ## Log
 
