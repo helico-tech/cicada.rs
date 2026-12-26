@@ -452,6 +452,9 @@ Problems seen outside the task at hand that did not become a task.
   a node of 0.41.0 runs no turns of them once a new node that hosts them has started. The way from 0.16 straight to
   0.42.0 does not say how to find a letter deeper than 61 levels: `export` and `convert` of the example show it as
   `payloadJson`.
+- 2026-12-26, M11. For M12: the HTTP guide says that nothing sets `dismissedAt` yet; M12 changes that sentence. For the
+  upgrade section of 0.42.0: the schema is at 25; with one correlation id on 1,000,000 outcomes a listing by that id
+  still takes 2 to 4 s on PostgreSQL (ADR 0130).
 
 ## Log
 
