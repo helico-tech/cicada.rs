@@ -480,6 +480,10 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-26, M09. `bulk-cancel` with `runs` always asks again: when one call takes over 5 s and those cancels fail, a loop
   on `more` may never reach the last of the named runs. The guide does not say it. `cicada.list` and `containers.list` of
   the TypeScript client still send a label `undefined` as text; a retry of messages by `ids` has no time limit.
+- 2026-12-26, M13. ADR 0137 says the totals are read "in the same statement"; they are sums of several statements on one
+  clock. `docs/operations.md` says that the version before an incomplete one was still served, also where there is none.
+  The Rust client's error on the counts of an older node does not name 0.42.0. No screen of the terminal UI shows
+  projections. For the upgrade section: upgrade nodes before clients that read `/stats`.
 
 ## Log
 
