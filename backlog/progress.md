@@ -461,6 +461,8 @@ Problems seen outside the task at hand that did not become a task.
   by hand, and only four tests fail, as they read a column of version 14.
 - 2026-12-26, M19. `CICADA_UPDATE_OPENAPI=true cargo test -p cicada --all-features` fails once when it rewrites the
   document, as `crates/cicada/tests/scopes.rs:83` compiles it in. The next run passes.
+- 2026-12-26, M19. For the upgrade section of 0.42.0: the container jobs have base contract version 2, so the nodes and
+  workers that host one type are upgraded together.
 
 ## Log
 
