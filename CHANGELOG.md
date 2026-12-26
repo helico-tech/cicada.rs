@@ -47,12 +47,19 @@ moves: a correction is a new version.
   `cicada get nodes -o wide` has the columns `CONCURRENCY` and `MAX-LOST-CLAIMS`
   ([the node table](docs/operations.md#node-table)).
 - `cicada-actors`, `cicada-client`, `@helico-tech/cicada`, `cicada-app` — The list of flow runs. `GET /flows` lists the
-  runs of every flow, newest first, by type, status, prefix, label, parent and time; `GET /flows/stats` counts them per
-  flow and status; `GET /flows/types` gives each flow with the schema of its input. In TypeScript these are
+  runs of every flow, newest first, by type, status, prefix, label, parent, start and end; `GET /flows/stats` counts
+  them per flow and status; `GET /flows/types` gives each flow with the schema of its input. In TypeScript these are
   `cicada.flows.list`, `.stats` and `.types`, in Rust `ActorClient::list_runs`, and on the command line
   `cicada get runs --status failed`. The routes come with `flow_routes`; the list needs `.project(FlowRuns)`
-  ([list and count runs](docs/guide/http.md#list-and-count-runs),
-  [ADR 0128](docs/adr/0128-the-list-of-flow-runs.md)).
+  ([list and count runs](docs/guide/http.md#list-and-count-runs), [ADR 0128](docs/adr/0128-the-list-of-flow-runs.md)).
+- `cicada-actors`, `cicada-client`, `@helico-tech/cicada`, `cicada-app` — Cancel or retry many flow runs in one call, by
+  address or by a filter of the list: `POST /flows/bulk-cancel` and `POST /flows/bulk-retry`, `cicada cancel runs` and
+  `cicada retry runs`, `cicada.flows.cancel` and `.retry`, and `ActorClient::bulk_cancel_runs` and `bulk_retry_runs`. A
+  call takes at most 1000 runs, skips the runs that it does not fit, and can be repeated: no run is asked twice. After 5
+  seconds it stops at the next run that it could ask. With `endedUntil` a retry leaves out runs that failed again, and a
+  cancel by filter leaves out runs whose last cancel failed. It needs an `operator` token
+  ([retry or cancel many flow runs](docs/operations.md#retry-or-cancel-many-flow-runs),
+  [ADR 0136](docs/adr/0136-bulk-actions-on-flow-runs.md)).
 - `cicada-actors` — A run over HTTP also has its `type`, `key`, `labels` and `parent`. A row of `cicada.flow-runs` also has
   `phase` (`active` or `ended`, a filter too), `armed`, `retries`, `tries` and `notRetryable`.
 - `cicada-actors` — The state of a permit pool and of a placement pool says since when each request waits or holds, in the
@@ -116,6 +123,9 @@ moves: a correction is a new version.
 
 - **BREAKING** `cicada` — `StartFlowRunRequest` has the field `labels`. If you build one yourself, add
   `labels: Default::default()`. `ActorClient::start_run(&run, input)` is as before.
+- `cicada` — A bulk retry of messages with a filter stops after 5 seconds, with `more: true` when one more message
+  matches, so that the caller gets an answer: call again while `more` is true
+  ([retry after an incident](docs/operations.md#retry-after-an-incident)).
 - **A `worker` token reads more of a flow run**: also its input, its steps and their results, when it knows the key. It
   could already lease the turns of the run with the whole state
   ([authentication](docs/guide/app.md#authentication)).

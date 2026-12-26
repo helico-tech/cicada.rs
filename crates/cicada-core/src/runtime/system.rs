@@ -148,6 +148,10 @@ pub(crate) fn take_pool_warnings() -> Vec<String> {
 /// The most messages one bulk call acts on, and the most ids it takes.
 pub const BULK_LIMIT: usize = 1000;
 
+/// How long a bulk retry by filter works before it stops at the next match and answers that more is left: well within
+/// the 10 seconds that clients wait for an answer.
+pub const BULK_TIME: Duration = Duration::from_secs(5);
+
 /// The most turns one [`ActorSystem::lease_turns`] call leases.
 pub const MAX_LEASE_BATCH: usize = 100;
 
@@ -2124,8 +2128,11 @@ impl ActorSystem {
     /// ones that are not eligible, also one whose payload is too deep, are skipped and not counted. With a query it
     /// takes the open failures only: sending the copy marks the outcome in the same transaction, for as long as the
     /// outcome is kept and whatever becomes of the copy. So calling again until `more` is false, or two calls at once,
-    /// do not send a message twice; a copy that fails again is a failure of its own, which the next call retries. Not
-    /// one transaction: a store failure half way reports it as an error, with the work done so far kept.
+    /// do not send a message twice; a copy that fails again is a failure of its own, which the next call retries,
+    /// unless the query has an [`until`](OutcomesQuery::until) before it failed. With a query it also stops after
+    /// [`BULK_TIME`], once it has sent one, with `more` when one more matches; by ids it does not, as a repeat sends
+    /// those again. Not one transaction: a store failure half way reports it as an error, with the work done so far
+    /// kept.
     ///
     /// ```no_run
     /// # async fn example(system: cicada::ActorSystem, looked_at: cicada::time::Timestamp) -> Result<(), cicada::OpError> {
@@ -2142,24 +2149,31 @@ impl ActorSystem {
     /// # Ok(()) }
     /// ```
     pub async fn bulk_retry(&self, selection: FailureSelection) -> Result<BulkResult, OpError> {
-        let mut affected = 0;
-        let query = match selection {
+        match selection {
             FailureSelection::Ids(ids) => {
                 check_bulk_ids(&ids)?;
+                let mut affected = 0;
                 for id in &ids {
                     if matches!(self.retry_message(id).await?, RetryResult::Accepted(_)) {
                         affected += 1;
                     }
                 }
-                return Ok(BulkResult { affected, more: false });
+                Ok(BulkResult { affected, more: false })
             }
-            FailureSelection::Matching(query) => query,
-        };
+            FailureSelection::Matching(query) => self.bulk_retry_for(query, BULK_TIME).await,
+        }
+    }
+
+    /// Retries the open failures of `query` for at most `time`.
+    pub(crate) async fn bulk_retry_for(&self, query: OutcomesQuery, time: Duration) -> Result<BulkResult, OpError> {
+        let stop = tokio::time::Instant::now() + time;
+        let mut affected = 0;
         let mut query = open_failures(query)?;
         loop {
             let page = self.outcomes(&query).await?;
             for outcome in page.items {
-                if affected == BULK_LIMIT as u64 {
+                // Each call sends at least one, so that repeating it comes to an end.
+                if affected == BULK_LIMIT as u64 || (affected > 0 && tokio::time::Instant::now() >= stop) {
                     return Ok(BulkResult { affected, more: true });
                 }
                 if let Some(RetryResult::Accepted(_)) = self.send_copy(outcome.envelope, RetryUnless::Handled).await? {

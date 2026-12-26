@@ -1,5 +1,6 @@
 //! The commands of flow runs (ADR 0122), on the flow routes of the server: `run`, `get run`, `get runs`, `signal run`,
-//! `cancel run` and `retry run`. A table gives a line as each step is done; JSON and YAML give one object at the end.
+//! `cancel run`, `cancel runs`, `retry run` and `retry runs`. A table gives a line as each step is done; JSON and YAML
+//! give one object at the end.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -7,14 +8,17 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, bail};
 use chrono::Utc;
 use cicada::ActorAddress;
-use cicada::api::flows::{FlowRunInclude, FlowRunStatus, FlowRunStuckReason, FlowRunView, StartFlowRunRequest};
+use cicada::api::flows::{
+    BulkCancelFlowRunsRequest, BulkFlowRunsResponse, BulkRetryFlowRunsRequest, FlowRunInclude, FlowRunStatus,
+    FlowRunStuckReason, FlowRunView, StartFlowRunRequest,
+};
 use cicada::api::problem_types;
 use cicada::time::format_instant;
 use cicada_client::{ActorClient, ClientError, ClientResult, FlowRunsQuery};
 use serde_json::{Value, json};
 
-use super::{POLL, done, found, kept_list, say};
-use crate::cli::{Page, RunWait};
+use super::{POLL, bulk_text, done, found, kept_list, say, warn_incomplete};
+use crate::cli::{CancelRuns, Cli, Page, RetryRuns, RunWait};
 use crate::output::{Format, ListedRun, age, list as table, one, structured};
 
 /// The longest wait of one request, well below the timeout of a request; a longer `--wait` asks again.
@@ -161,6 +165,58 @@ pub(super) async fn retry(
     let view = ended(client, run, wait, sent.retries).await;
     let view = view.with_context(|| format!("run {run} is retried, but its end could not be read"))?;
     print_end(&view, &json!(view), wait, sent.retries, format, out)
+}
+
+/// `cancel runs`.
+pub(super) async fn cancel_many(
+    client: &ActorClient,
+    CancelRuns { runs, prefix, labels, stuck }: CancelRuns,
+    format: Format,
+    out: &mut (dyn Write + Send),
+) -> anyhow::Result<()> {
+    let runs = (!runs.is_empty()).then_some(runs);
+    let request = BulkCancelFlowRunsRequest { runs, prefix, labels: Cli::labels(labels), stuck: stuck.then_some(true) };
+    many_done(client.bulk_cancel_runs(&request).await, "runs asked to cancel", format, out)
+}
+
+/// `retry runs`.
+pub(super) async fn retry_many(
+    client: &ActorClient,
+    RetryRuns { runs, prefix, labels, ended_since, ended_until, stuck }: RetryRuns,
+    format: Format,
+    out: &mut (dyn Write + Send),
+) -> anyhow::Result<()> {
+    let runs = (!runs.is_empty()).then_some(runs);
+    let labels = Cli::labels(labels);
+    let stuck = stuck.then_some(true);
+    let request = BulkRetryFlowRunsRequest { runs, prefix, labels, ended_since, ended_until, stuck };
+    many_done(client.bulk_retry_runs(&request).await, "runs retried", format, out)
+}
+
+/// Prints the `answer` about many runs, to which `what` was done. Its error says what to do about a server without the
+/// routes. One that only keeps no list says so itself.
+fn many_done(
+    answer: ClientResult<BulkFlowRunsResponse>,
+    what: &str,
+    format: Format,
+    out: &mut (dyn Write + Send),
+) -> anyhow::Result<()> {
+    let missing = |e: &ClientError| {
+        e.problem().is_some_and(|p| p.status == 404 && p.problem_type != problem_types::NO_SUCH_PROJECTION)
+    };
+    let did = match answer {
+        Err(error) if missing(&error) => {
+            return Err(anyhow::Error::from(error).context(
+                "the server cannot act on many runs in one call; its app adds that with \
+                 `App::routes(cicada::actors::flow_routes)`, from 0.42.0 on",
+            ));
+        }
+        answer => answer?,
+    };
+    if !did.complete {
+        warn_incomplete("flow runs");
+    }
+    done(out, format, &bulk_text(what, did.affected, did.more), json!(did))
 }
 
 /// The run once it has ended after at least `retries` retries, or as it is when `wait` is over.

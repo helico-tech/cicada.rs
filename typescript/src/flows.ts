@@ -1,12 +1,12 @@
-// The client's side of flow runs: the routes `/flows/{type}/{key}` of one run, and `/flows`, `/flows/stats` and
-// `/flows/types` of all, of a node that serves them (`App::routes`).
+// The client's side of flow runs: the routes `/flows/{type}/{key}` of one run, and `/flows`, `/flows/stats`,
+// `/flows/types`, `/flows/bulk-cancel` and `/flows/bulk-retry` of all, of a node that serves them (`App::routes`).
 import { type ActorRef, addressOf, type FlowRef, type Signals } from "./address.ts";
 import type { Listing, Page, PageOptions } from "./client.ts";
 import { isoDuration } from "./duration.ts";
 import { NotFoundError } from "./errors.ts";
 import type { Calls } from "./groups.ts";
 import { type Answer, type Call, decode, type Http, type Query, repeated, search } from "./http.ts";
-import { instant } from "./send.ts";
+import { instant, labelPairs, refuseLost } from "./send.ts";
 import { LAST_READ_MS, waitFor } from "./wait.ts";
 import type * as wire from "./wire.ts";
 
@@ -51,14 +51,36 @@ export interface FlowRunFilter extends FlowStatsFilter, PageOptions {
   parent?: ActorRef | string;
   /** Only runs that ended at or after this time, also those that started long before it. */
   endedSince?: Date | string;
+  /** Only runs that ended before this time. */
+  endedUntil?: Date | string;
   /**
    * `true`: only runs that have not ended and will not go on by themselves; `stuck` of a run says why, and
-   * {@link FlowRun.retry} moves it on. Not together with `endedSince`.
+   * {@link FlowRun.retry} moves it on. Not together with `endedSince` or `endedUntil`.
    */
   stuck?: boolean;
   /** `desc`, the runs that started last first, by default; `asc` for the oldest first. */
   order?: "asc" | "desc";
 }
+
+/** Those filters of {@link FlowRunFilter} that `retry` takes. They mean the same. */
+export type FlowRetryFilter = Pick<FlowRunFilter, "prefix" | "labels" | "endedSince" | "endedUntil" | "stuck">;
+
+/**
+ * Which runs `flows.cancel` acts on: these, by address or `flow.ref(key)`, or those that match a filter. Never both,
+ * never neither, and `stuck` alone is no filter; `{ prefix: "" }` is every run.
+ *
+ * Unlike in a listing, a filter that is `undefined` or `null` is a `TypeError`, and so is a field that is not one of
+ * these, such as `type`: without it the call would act on more runs than you meant. The same goes for a label
+ * without a value, and for `labels` that are no plain object, such as a `Map`. Leave a filter out to not use it.
+ */
+export type FlowCancelSelection =
+  | { runs: readonly (ActorRef | string)[]; prefix?: never; labels?: never; stuck?: never }
+  | ({ runs?: never } & Omit<FlowRetryFilter, "endedSince" | "endedUntil">);
+
+/** Which runs `flows.retry` acts on: as {@link FlowCancelSelection}, also those that ended in a range of time. */
+export type FlowRetrySelection =
+  | ({ runs: readonly (ActorRef | string)[] } & { [name in keyof FlowRetryFilter]?: never })
+  | ({ runs?: never } & FlowRetryFilter);
 
 /**
  * The runs of every flow, as `cicada.flows`. One run is {@link Cicada.flow}. The node needs the routes of flow runs and
@@ -83,12 +105,13 @@ export class Flows {
    * ```
    */
   list(filter: FlowRunFilter = {}): Listing<ListedRun, FlowRunsPage> {
-    const { status, parent, endedSince, stuck, order, limit } = filter;
+    const { status, parent, endedSince, endedUntil, stuck, order, limit } = filter;
     return this.#calls.list("/flows", {
-      ...counted(filter),
+      ...counted("flows.list", filter),
       status,
       parent: parent && addressOf(parent),
       endedSince: endedSince && instant(endedSince),
+      endedUntil: endedUntil && instant(endedUntil),
       stuck,
       order,
       limit,
@@ -97,20 +120,71 @@ export class Flows {
 
   /** Counts of runs per flow and status, over every run that the filter finds. */
   async stats(filter: FlowStatsFilter = {}): Promise<wire.FlowStatsView> {
-    return decode(await this.#calls.http.request("GET", "/flows/stats", { query: search(counted(filter)) }));
+    const query = search(counted("flows.stats", filter));
+    return decode(await this.#calls.http.request("GET", "/flows/stats", { query }));
   }
 
   /** The registered flows, each with the JSON Schema of its input: what a form to start a run needs. */
   async types(): Promise<wire.FlowTypeView[]> {
     return decode<wire.FlowTypeListView>(await this.#calls.http.request("GET", "/flows/types")).items;
   }
+
+  /**
+   * Asks runs to stop, at most 1000 per call: `more` is true when one more could be asked, so call again. Runs that
+   * have ended or are being cancelled are skipped, and calling again does not ask a run twice. After 5 seconds a call
+   * stops at the next run that it could ask, once it has asked one; runs that it skips do not stop it. With `stuck:
+   * true` a filter takes only the stuck runs. `complete` is false while the node still builds the list, so that a
+   * filter can miss runs. It needs an `operator` token.
+   *
+   * A filter also skips a run whose last cancel failed and that took no turn since, so that the loop comes to an end.
+   * Once the code is mended, send the failed messages again with `cicada.bulkRetry`, or name the runs in `runs`, which
+   * always asks them.
+   */
+  async cancel(selection: FlowCancelSelection): Promise<wire.BulkFlowRunsResponse> {
+    refuseLost("flows.cancel", selection, ["runs", "prefix", "labels", "stuck"]);
+    return this.#bulk("flows.cancel", "/flows/bulk-cancel", selection);
+  }
+
+  /**
+   * Runs failed runs again from where each failed, at most 1000 per call: `more` is true when one more could be
+   * retried, so call again. After 5 seconds a call stops at the next run that it could ask, once it has asked one; runs
+   * that it skips do not stop it. With `stuck: true` a filter takes the stuck runs instead, and moves them
+   * on; `runs` may be of both kinds. Runs that cannot be retried are skipped, and calling again does not retry a run
+   * twice. `complete` is false while the node still builds the list, so that a filter can miss runs. It needs an
+   * `operator` token.
+   *
+   * Give `endedUntil` when you loop. A run that fails again is a failed run again, so without it the loop may never end
+   * while the cause is not mended. Stuck runs and `runs` have no such bound: mend the cause first.
+   *
+   * ```ts
+   * const failed = { prefix: "flows.onboarding/", endedSince: incident, endedUntil: new Date() };
+   * while ((await cicada.flows.retry(failed)).more);
+   * ```
+   */
+  async retry(selection: FlowRetrySelection): Promise<wire.BulkFlowRunsResponse> {
+    refuseLost("flows.retry", selection, ["runs", "prefix", "labels", "endedSince", "endedUntil", "stuck"]);
+    return this.#bulk("flows.retry", "/flows/bulk-retry", selection);
+  }
+
+  async #bulk(call: string, path: string, selection: FlowRetrySelection): Promise<wire.BulkFlowRunsResponse> {
+    const { runs, prefix, labels, endedSince, endedUntil, stuck } = selection;
+    const body = {
+      runs: runs?.map(addressOf),
+      prefix,
+      labels: labels && Object.fromEntries(labelPairs(call, labels)),
+      endedSince: endedSince && instant(endedSince),
+      endedUntil: endedUntil && instant(endedUntil),
+      stuck,
+    };
+    return decode(await this.#calls.http.request("POST", path, { body }));
+  }
 }
 
-function counted({ type, prefix, labels = {}, startedSince, startedUntil }: FlowStatsFilter): Query {
+function counted(call: string, { type, prefix, labels = {}, startedSince, startedUntil }: FlowStatsFilter): Query {
   return {
     type,
     prefix,
-    label: Object.entries(labels).map(([name, value]) => `${name}=${value}`),
+    label: labelPairs(call, labels).map(([name, value]) => `${name}=${value}`),
     startedSince: startedSince && instant(startedSince),
     startedUntil: startedUntil && instant(startedUntil),
   };

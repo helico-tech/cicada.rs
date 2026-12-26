@@ -1,6 +1,6 @@
-//! Flow runs on a served node (ADR 0122): the commands `run`, `get run`, `get runs`, `signal run`, `cancel run`
-//! and `retry run` against the routes of `App::routes(cicada::actors::flow_routes)`, and what protects those routes and a host's own.
-//! In real time, on a SQLite file and a port of the loopback address.
+//! Flow runs on a served node (ADR 0122): the commands `run`, `get run`, `get runs`, `signal run`, `cancel run`,
+//! `cancel runs`, `retry run` and `retry runs` against the routes of `App::routes(cicada::actors::flow_routes)`, and
+//! what protects those routes and a host's own. In real time, on a SQLite file and a port of the loopback address.
 
 mod common;
 
@@ -161,6 +161,7 @@ async fn the_runs_are_listed_from_the_command_line() {
     assert_eq!(runs(&["--status", "running", "--status", "failed", "--type", "flows.onboarding"]).await, ["b"]);
     assert_eq!(runs(&["--prefix", "flows.onboarding/c"]).await, ["c"]);
     assert_eq!(runs(&["--ended-since", "2020-01-01T00:00:00Z", "--limit", "1", "--all"]).await, ["c", "a"]);
+    assert_eq!(runs(&["--ended-until", "2020-01-01T00:00:00Z"]).await, [""; 0]);
     assert_eq!(
         runs(&["--started-since", "2020-01-01T00:00:00Z", "--started-until", "2020-01-02T00:00:00Z"]).await.len(),
         0
@@ -225,6 +226,39 @@ async fn a_stuck_run_is_found_explained_and_moved_on_from_the_command_line() {
 }
 
 #[tokio::test]
+async fn many_runs_are_cancelled_and_retried_from_the_command_line() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    for key in ["a", "b", "c"] {
+        let run = format!("flows.onboarding/{key}");
+        myapp(&base, &["run", &run, "--input", SLOW, "--label", &format!("tenant={key}")]).await.unwrap();
+    }
+    // Two starts that were cut off.
+    let state = json!(FlowRun::<Onboarding>::initial(User { email: "a@example.com".to_owned() })).to_string();
+    for key in ["x", "y"] {
+        myapp(&base, &["create", "actor", &format!("flows.onboarding/{key}"), "--state", &state]).await.unwrap();
+    }
+    let listed = || async { myapp(&base, &["get", "runs"]).await.unwrap().lines().count() };
+    eventually("the list has every run", || async { listed().await == 6 }).await;
+
+    let retry = ["retry", "runs", "--prefix", "flows.onboarding/", "--stuck"];
+    assert_eq!(myapp(&base, &retry).await.unwrap(), "2 runs retried\n");
+    assert_eq!(myapp(&base, &retry).await.unwrap(), "0 runs retried\n");
+    let retry = ["retry", "runs", "--prefix", "", "--ended-until", "2026-01-01T00:00:00Z", "-o", "json"];
+    let json: Value = serde_json::from_str(&myapp(&base, &retry).await.unwrap()).unwrap();
+    assert_eq!(json, json!({"affected": 0, "more": false, "complete": true}));
+    let cancel = ["cancel", "runs", "--label", "tenant=b"];
+    assert_eq!(myapp(&base, &cancel).await.unwrap(), "1 runs asked to cancel\n");
+    let cancel = ["cancel", "runs", "--run", "flows.onboarding/a", "--run", "flows.onboarding/c"];
+    assert_eq!(myapp(&base, &cancel).await.unwrap(), "2 runs asked to cancel\n");
+    for key in ["a", "b", "c"] {
+        let ended = myapp(&base, &["get", "run", &format!("flows.onboarding/{key}"), "--wait"]).await.unwrap_err();
+        assert_eq!(ended, format!("run flows.onboarding/{key} was cancelled"));
+    }
+    node.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_server_that_keeps_no_list_of_runs_says_what_adds_it() {
     for (app, expected) in [
         (App::new().host(CounterActor), "App::project(cicada::actors::FlowRuns)"),
@@ -234,6 +268,11 @@ async fn a_server_that_keeps_no_list_of_runs_says_what_adds_it() {
         let (node, base) = Running::serve(app, &db.env(), &OPEN).await;
         let error = myapp(&base, &["get", "runs"]).await.unwrap_err();
         assert!(error.contains(expected), "{error}");
+        for verb in ["cancel", "retry"] {
+            let error = myapp(&base, &[verb, "runs", "--prefix", ""]).await.unwrap_err();
+            let routes = expected.starts_with("App").then_some("App::routes(cicada::actors::flow_routes)");
+            assert!(error.contains(routes.unwrap_or(expected)), "{error}");
+        }
         node.stop().await.unwrap();
     }
 }

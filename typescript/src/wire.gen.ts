@@ -572,7 +572,7 @@ export interface paths {
         put?: never;
         /**
          * Retries messages by ids or by filter, at most 1000 per call. A filter takes only failures that were neither retried nor dismissed.
-         * @description The filter fields mean what they mean on `GET /outcomes`, so a listing with `status=failed&handled=false` shows what goes. Give `until` the time of that listing to leave out failures that came after it. Ids also take cancelled, retried and dismissed messages. Not one transaction: a call that fails half way keeps what it did, and repeating it with the filter sends nothing twice.
+         * @description The filter fields mean what they mean on `GET /outcomes`, so a listing with `status=failed&handled=false` shows what goes. Give `until` the time of that listing to leave out failures that came after it. Ids also take cancelled, retried and dismissed messages. Not one transaction: a call that fails half way keeps what it did, and repeating it with the filter sends nothing twice. With a filter a call stops after 5 seconds with more: true, so repeat it until more is false, and give until: a copy that fails again is a new failure, so without it that may never end.
          */
         post: operations["bulkRetryMessages"];
         delete?: never;
@@ -843,6 +843,46 @@ export interface paths {
         get: operations["listFlowTypes"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/bulk-cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Asks runs to stop, by address or by filter, at most 1000 per call: each cleans up and is then cancelled. Runs that have ended or are being cancelled are skipped, and a repeat does not ask a run twice.
+         * @description A cancel that failed left the run as it was, such as when the code cannot read its saved input. A filter then skips the run, so that repeating the call comes to an end. Once the code is mended, retry the failed messages, or name the run in runs, which always asks it again. A filter does so too once the run has taken another turn. Repeat the call until more is false. After 5 seconds it stops at the next run that it could ask, with more: true, once it has asked one. Runs that it skips do not stop it, so a call that finds few can take longer. Without the list the filter is a 404 no-such-projection; runs need no list. complete is false while the node still builds the list, and a filter then misses the runs that are not in it yet. Not one transaction: a call that fails half way keeps what it did, and repeating it goes on.
+         */
+        post: operations["bulkCancelFlowRuns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/bulk-retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runs failed runs again from where each failed, or moves stuck runs on, by address or by filter, at most 1000 per call. Runs that cannot be retried are skipped, and a repeat does not retry a run twice.
+         * @description Give endedUntil, such as the time at which you looked: a run that fails again is a failed run again, so without it repeating the call may never end while the cause is not mended. That is also so for stuck runs and for runs by address, which take no such time. Repeat the call until more is false. After 5 seconds it stops at the next run that it could ask, with more: true, once it has asked one. Runs that it skips do not stop it, so a call that finds few can take longer. Without the list the filter is a 404 no-such-projection; runs need no list. complete is false while the node still builds the list, and a filter then misses the runs that are not in it yet. Not one transaction: a call that fails half way keeps what it did, and repeating it goes on.
+         */
+        post: operations["bulkRetryFlowRuns"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1995,7 +2035,7 @@ export interface components {
              * @description How many messages were acted on; ones that were not eligible are not counted.
              */
             affected: number;
-            /** @description True when matches remain beyond the cap of 1000 per call. */
+            /** @description True when matches remain beyond the cap of 1000 per call, or when a retry by filter stopped after 5 seconds. */
             more: boolean;
         };
         /**
@@ -2731,6 +2771,72 @@ export interface components {
             /** @description The JSON Schema (draft 2020-12) of the input of a run, a standalone document. */
             input: unknown;
         };
+        /**
+         * @description Body of `POST /flows/bulk-cancel`: either `runs` or a filter of at least one of the other fields but `stuck`. Both,
+         *     neither and `stuck` alone are `400`. `GET /flows?status=running` with the same filter shows the runs first. A field
+         *     that is `null` is no filter, as if it were left out, and so are `labels` without a label.
+         */
+        BulkCancelFlowRunsRequest: {
+            /** @description The addresses of the runs to act on, `type/key`, at most 1000. Not together with a filter. */
+            runs?: string[] | null;
+            /** @description Only runs whose address starts with this; `""` is every run. */
+            prefix?: string | null;
+            /** @description Only runs with all of these labels, name to value; at most 16. */
+            labels?: {
+                [key: string]: string;
+            } | null;
+            /** @description True: only stuck runs; absent, null or false: every run that is `running`. Alone it is no filter. */
+            stuck?: boolean | null;
+        };
+        /** @description Response of `POST /flows/bulk-cancel` and `POST /flows/bulk-retry`. */
+        BulkFlowRunsResponse: {
+            /**
+             * Format: uint64
+             * @description How many runs were asked; ones that the call skipped are not counted.
+             */
+            affected: number;
+            /**
+             * @description True when one more run could be asked: the call has asked 1000, or has asked one and worked for 5 seconds. Call
+             *     again.
+             */
+            more: boolean;
+            /**
+             * @description False while the node still builds the list that a filter reads, so that runs may be missing: call again once it
+             *     is complete. Always true for `runs`, which needs no list.
+             */
+            complete: boolean;
+        };
+        /**
+         * @description Body of `POST /flows/bulk-retry`: either `runs`, failed and stuck ones alike, or a filter of at least one of the
+         *     other fields but `stuck`. Both, neither and `stuck` alone are `400`. `GET /flows?status=failed`, or `?stuck=true`,
+         *     with the same filter shows the runs first. A field that is `null` is no filter, as if it were left out, and so are
+         *     `labels` without a label.
+         */
+        BulkRetryFlowRunsRequest: {
+            /** @description The addresses of the runs to act on, `type/key`, at most 1000. Not together with a filter. */
+            runs?: string[] | null;
+            /** @description Only runs whose address starts with this; `""` is every run. */
+            prefix?: string | null;
+            /** @description Only runs with all of these labels, name to value; at most 16. */
+            labels?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Format: date-time
+             * @description Only runs that failed at or after this instant, such as the start of an incident. Not together with `stuck`, as
+             *     a stuck run has not ended.
+             */
+            endedSince?: string | null;
+            /**
+             * Format: date-time
+             * @description Only runs that failed before this instant, such as the time of the listing you looked at. It leaves out a run
+             *     that failed again, or whose retry failed, at or after it, so that repeating the call comes to an end. Not
+             *     together with `stuck`.
+             */
+            endedUntil?: string | null;
+            /** @description True: the stuck runs that match; absent, null or false: the failed ones. Alone it is no filter. */
+            stuck?: boolean | null;
+        };
         /** @description Where a container job is, from its actor's phase and end. */
         ContainerStatus: "new" | "starting" | "running" | "collecting" | "succeeded" | "failed" | "timedOut" | "stopped";
         /**
@@ -3038,6 +3144,9 @@ export type FlowStatusCounts = components['schemas']['FlowStatusCounts'];
 export type FlowTypeStatsView = components['schemas']['FlowTypeStatsView'];
 export type FlowTypeListView = components['schemas']['FlowTypeListView'];
 export type FlowTypeView = components['schemas']['FlowTypeView'];
+export type BulkCancelFlowRunsRequest = components['schemas']['BulkCancelFlowRunsRequest'];
+export type BulkFlowRunsResponse = components['schemas']['BulkFlowRunsResponse'];
+export type BulkRetryFlowRunsRequest = components['schemas']['BulkRetryFlowRunsRequest'];
 export type ContainerStatus = components['schemas']['ContainerStatus'];
 export type ContainerSummaryViewPage = components['schemas']['ContainerSummaryViewPage'];
 export type ContainerSummaryView = components['schemas']['ContainerSummaryView'];
@@ -5993,9 +6102,11 @@ export interface operations {
                 startedUntil?: string;
                 /** @description Only runs that ended at or after this instant: the recent failures, also of runs that started long ago. */
                 endedSince?: string;
+                /** @description Only runs that ended before this instant. */
+                endedUntil?: string;
                 /**
                  * @description `true`: only runs that have not ended and will not go on by themselves; see `stuck` of a run. Not with
-                 *     `endedSince`. False by default: every run.
+                 *     `endedSince` or `endedUntil`. False by default: every run.
                  */
                 stuck?: boolean;
                 /** @description `desc` (by default) for the runs that started last first, or `asc` for the oldest first. */
@@ -6138,6 +6249,119 @@ export interface operations {
             };
             /** @description No known bearer token. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkCancelFlowRuns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Body of `POST /flows/bulk-cancel`: either `runs` or a filter of at least one of the other fields but `stuck`. Both,
+         *     neither and `stuck` alone are `400`. `GET /flows?status=running` with the same filter shows the runs first. A field
+         *     that is `null` is no filter, as if it were left out, and so are `labels` without a label.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkCancelFlowRunsRequest"];
+            };
+        };
+        responses: {
+            /** @description How many runs were asked to stop, and whether one more could be. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkFlowRunsResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkRetryFlowRuns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Body of `POST /flows/bulk-retry`: either `runs`, failed and stuck ones alike, or a filter of at least one of the
+         *     other fields but `stuck`. Both, neither and `stuck` alone are `400`. `GET /flows?status=failed`, or `?stuck=true`,
+         *     with the same filter shows the runs first. A field that is `null` is no filter, as if it were left out, and so are
+         *     `labels` without a label.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkRetryFlowRunsRequest"];
+            };
+        };
+        responses: {
+            /** @description How many runs were asked to go on, and whether one more could be. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkFlowRunsResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

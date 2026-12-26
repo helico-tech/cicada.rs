@@ -711,7 +711,7 @@ pub struct BulkFailuresRequest {
 pub struct BulkResponse {
     /// How many messages were acted on; ones that were not eligible are not counted.
     pub affected: u64,
-    /// True when matches remain beyond the cap of 1000 per call.
+    /// True when matches remain beyond the cap of 1000 per call, or when a retry by filter stopped after 5 seconds.
     pub more: bool,
 }
 

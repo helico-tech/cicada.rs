@@ -43,6 +43,8 @@ use crate::reply::send_encoded_reply;
 use crate::supervisor::retry_policy;
 use crate::{EncodeError, ReplyRoute, StoredMessage};
 
+#[cfg(feature = "http")]
+mod bulk;
 mod handle;
 #[cfg(feature = "http")]
 mod list;

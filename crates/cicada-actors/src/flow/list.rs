@@ -29,6 +29,9 @@ use super::routes::state;
 use super::{is_flow, look};
 use crate::flow_runs::{FlowRunRow, FlowRuns};
 
+/// What the list holds, and the line of a host that adds it.
+pub(super) const LIST: (&str, &str) = ("flow runs", ".project(cicada_actors::FlowRuns)");
+
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -51,8 +54,10 @@ struct FlowRunsQuery {
     started_until: Option<Timestamp>,
     /// Only runs that ended at or after this instant: the recent failures, also of runs that started long ago.
     ended_since: Option<Timestamp>,
+    /// Only runs that ended before this instant.
+    ended_until: Option<Timestamp>,
     /// `true`: only runs that have not ended and will not go on by themselves; see `stuck` of a run. Not with
-    /// `endedSince`. False by default: every run.
+    /// `endedSince` or `endedUntil`. False by default: every run.
     stuck: Option<bool>,
     /// `desc` (by default) for the runs that started last first, or `asc` for the oldest first.
     order: Option<String>,
@@ -78,6 +83,35 @@ struct FlowStatsQuery {
     started_since: Option<Timestamp>,
     /// Only runs that started before this instant, in whole milliseconds.
     started_until: Option<Timestamp>,
+}
+
+/// When a run ended: at or after `since`, and before `until`. Without both it is any run, also one that has not ended.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ended {
+    since: Option<Timestamp>,
+    pub(super) until: Option<Timestamp>,
+}
+
+impl Ended {
+    /// A stuck run has not ended, so `stuck` goes with neither.
+    pub(super) fn new(since: Option<Timestamp>, until: Option<Timestamp>, stuck: bool) -> Result<Self, ApiProblem> {
+        let ended = Self { since, until };
+        if stuck && ended.is_set() {
+            let name = if since.is_some() { "endedSince" } else { "endedUntil" };
+            let why = format!("stuck and {name} exclude each other: a stuck run has not ended");
+            return Err(ApiProblem::bad_request(why));
+        }
+        Ok(ended)
+    }
+
+    pub(super) fn is_set(self) -> bool {
+        self.since.is_some() || self.until.is_some()
+    }
+
+    pub(super) fn takes(self, ended_at: Option<Timestamp>) -> bool {
+        let inside = |at| self.since.is_none_or(|since| at >= since) && self.until.is_none_or(|until| at < until);
+        !self.is_set() || ended_at.is_some_and(inside)
+    }
 }
 
 /// The two lists take a `read` token, and the types a `worker` token too, as `GET /types` does.
@@ -147,25 +181,20 @@ async fn list(State(system): State<ActorSystem>, req: Request) -> Response {
         }
         query = paged(query, &params)?;
         let limit = params.limit()?;
-        let ended_since = params.instant("endedSince")?;
         let only_stuck = params.flag("stuck")?.unwrap_or(false);
-        if only_stuck && ended_since.is_some() {
-            return Err(
-                ApiProblem::bad_request("stuck and endedSince exclude each other: a stuck run has not ended").into()
-            );
-        }
+        let ended = Ended::new(params.instant("endedSince")?, params.instant("endedUntil")?, only_stuck)?;
         // The list has no order by end and does not know which runs are stuck, so these reads look through the ended or
         // the active runs, up to one full page of rows.
-        let query = match (ended_since, only_stuck) {
-            (Some(_), _) => query.filter("phase", "ended").limit(MAX_PAGE_SIZE),
+        let query = match (ended.is_set(), only_stuck) {
+            (true, _) => query.filter("phase", "ended").limit(MAX_PAGE_SIZE),
             (_, true) => query.filter("phase", "active").limit(MAX_PAGE_SIZE),
             _ => query.limit(limit),
         };
         let page = query.page().await.map_err(failed)?;
         let mut turns = if only_stuck { next_turns(&system, page.items.iter()).await? } else { BTreeMap::new() };
-        let matches = |item: &ProjectedRow<FlowRunRow>| match ended_since {
-            Some(since) => item.row.ended_at.is_some_and(|at| at >= since),
-            None => !only_stuck || turns.get(&item.source).is_some_and(|turn| may_be_stuck(&item.row, turn)),
+        let matches = |item: &ProjectedRow<FlowRunRow>| match only_stuck {
+            true => turns.get(&item.source).is_some_and(|turn| may_be_stuck(&item.row, turn)),
+            false => ended.takes(item.row.ended_at),
         };
         let (mut chosen, mut next) = (Vec::new(), page.next.clone());
         for (at, item) in page.items.iter().enumerate().filter(|(_, item)| matches(item)) {
@@ -223,7 +252,7 @@ async fn types(State(system): State<ActorSystem>, req: Request) -> Response {
 
 /// A read of the list with the filters that the runs and their counts share.
 fn filtered(system: &ActorSystem, params: &Params) -> Result<RowsQuery<FlowRuns>, ApiError> {
-    listed(system, params, ("flow runs", ".project(cicada_actors::FlowRuns)"), ("startedSince", "startedUntil"))
+    listed(system, params, LIST, ("startedSince", "startedUntil"))
 }
 
 fn status(raw: &str) -> Result<&'static str, ApiProblem> {
@@ -234,12 +263,12 @@ fn status(raw: &str) -> Result<&'static str, ApiProblem> {
     })
 }
 
-fn failed(error: RowsError) -> ApiError {
+pub(super) fn failed(error: RowsError) -> ApiError {
     rows_failed(FlowRuns::NAME, error)
 }
 
 /// The next turn of each run of `rows`, by what its row says of it.
-async fn next_turns(
+pub(super) async fn next_turns(
     system: &ActorSystem,
     rows: impl Iterator<Item = &ProjectedRow<FlowRunRow>>,
 ) -> Result<BTreeMap<ActorAddress, NextTurn>, ApiError> {
@@ -257,7 +286,8 @@ fn standing(row: &FlowRunRow) -> Standing {
     }
 }
 
-fn may_be_stuck(row: &FlowRunRow, turn: &NextTurn) -> bool {
+/// Whether the run of `row` may be stuck: only its state and its mailbox of one moment tell.
+pub(super) fn may_be_stuck(row: &FlowRunRow, turn: &NextTurn) -> bool {
     standing(row).may_be_stuck(turn)
 }
 

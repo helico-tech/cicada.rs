@@ -93,3 +93,35 @@ export function wireRetry(policy: RetryPolicy): wire.RetryPolicy {
 function wireKeep(keep: Keep): wire.Keep {
   return keep.kind === "for" ? { ...keep, age: isoDuration(keep.age) } : keep;
 }
+
+/**
+ * Refuses a selection with a field that `call` does not take, or that JSON leaves out or the node reads as none. The
+ * call would act on more messages or runs than the caller meant, and a dismissal has no undo.
+ */
+export function refuseLost(call: string, selection: object, takes: readonly string[]): void {
+  for (const [name, value] of Object.entries(selection)) {
+    if (!takes.includes(name)) throw new TypeError(`${call}: no filter "${name}"; it takes ${takes.join(", ")}`);
+    if (value === null || ["undefined", "function", "symbol"].includes(typeof value)) {
+      const what = value === null ? "null" : `of the type ${typeof value}`;
+      throw new TypeError(`${call}: "${name}" is ${what}: leave it out to act without it`);
+    }
+  }
+}
+
+/**
+ * The labels of a filter as pairs of name and value. Refuses a value that is no text, such as one that a lookup did not
+ * find, and what is no plain object, such as a `Map`: JSON leaves both out, and `call` would take the runs of every
+ * label.
+ */
+export function labelPairs(call: string, labels: unknown): [string, string][] {
+  // Of another realm too: only the prototype of a plain object, or none, has none itself.
+  const prototype = typeof labels === "object" && labels !== null ? Object.getPrototypeOf(labels) : undefined;
+  if (prototype === undefined || (prototype !== null && Object.getPrototypeOf(prototype) !== null)) {
+    throw new TypeError(`${call}: "labels" is no plain object of names and values, such as { tenant: "acme" }`);
+  }
+  return Object.entries(labels as object).map(([name, value]: [string, unknown]) => {
+    if (typeof value === "string") return [name, value];
+    const what = value === null ? "null" : `of the type ${typeof value}`;
+    throw new TypeError(`${call}: the label "${name}" is ${what} and not a text: leave it out to act without it`);
+  });
+}

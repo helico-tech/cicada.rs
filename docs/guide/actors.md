@@ -2571,7 +2571,8 @@ myapp retry run order/o1
 ```
 
 The run goes on after `charge`, which is not called again. If the cause is still there, the run is stuck again with a
-new error, and the next retry is for that one.
+new error, and the next retry is for that one. When the deploy stopped many runs, `myapp retry runs --prefix order/
+--stuck` moves them all on ([retry or cancel many flow runs](../operations.md#retry-or-cancel-many-flow-runs)).
 
 | Reason | What happened | Before the retry |
 | --- | --- | --- |

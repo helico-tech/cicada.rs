@@ -128,6 +128,21 @@ async fn a_retry_by_filter_reaches_the_failure_behind_a_page_of_retried_ones() {
     assert_eq!(u64::from(worked(&test, &flaky).await), page, "each earlier one ran again once");
 }
 
+/// A call by filter stops after its time, with one message sent at least, and the next ones go on where it stopped.
+#[tokio::test(start_paused = true)]
+async fn a_retry_by_filter_that_takes_long_answers_that_more_is_left() {
+    let (test, flaky) = failing().await;
+    for _ in 0..3 {
+        test.send(&flaky, FlakyMsg::Work).await;
+    }
+    test.run_until_idle().await;
+    for left in [2, 1, 0] {
+        let did = test.system().bulk_retry_for(work(), Duration::ZERO).await.unwrap();
+        assert_eq!((did.affected, did.more), (1, left > 0));
+    }
+    assert_eq!(test.system().bulk_retry(all()).await.unwrap(), BulkResult { affected: 0, more: false });
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_copy_that_failed_again_is_retried_by_the_next_call_once() {
     let (test, flaky) = failing().await;

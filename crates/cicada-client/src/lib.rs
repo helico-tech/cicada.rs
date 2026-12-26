@@ -726,8 +726,9 @@ impl ActorClient {
         self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
     }
 
-    /// Retries messages by ids or filter, at most 1000 per call (`POST /messages/bulk-retry`). A filter takes the open
-    /// failures only: [`Self::outcomes`] with the same filters, the status `failed` and `handled(false)` lists them.
+    /// Retries messages by ids or filter, at most 1000 per call (`POST /messages/bulk-retry`), and by filter for at
+    /// most 5 seconds: call again while [`BulkResponse::more`]. A filter takes the open failures only:
+    /// [`Self::outcomes`] with the same filters, the status `failed` and `handled(false)` lists them.
     pub async fn bulk_retry(&self, request: &BulkFailuresRequest) -> ClientResult<BulkResponse> {
         let url = self.url("/messages/bulk-retry", &[])?;
         self.call(Method::POST, url, Some(encode(request)?)).await?.ok()

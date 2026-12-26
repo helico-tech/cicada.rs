@@ -11,7 +11,10 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
-use cicada::api::flows::{FlowRunInclude, FlowRunStatus, FlowRunStuckReason, StartFlowRunRequest};
+use cicada::api::flows::{
+    BulkCancelFlowRunsRequest, BulkRetryFlowRunsRequest, FlowRunInclude, FlowRunStatus, FlowRunStuckReason,
+    StartFlowRunRequest,
+};
 use cicada::prelude::*;
 use cicada::runtime::{CreateActorResult, NodeConfig, Worker, WorkerConfig};
 use cicada::store::{MessageId, SqliteOptions};
@@ -254,6 +257,8 @@ async fn the_runs_of_every_flow_are_listed_by_the_conditions_of_a_query() {
     assert!(found(all().started_since(started + long)).await.is_empty());
     assert!(found(all().started_until(started - long)).await.is_empty());
     assert_eq!(found(all().ended_since(started)).await, ["b"]);
+    assert_eq!(found(all().ended_until(started + long)).await, ["b"]);
+    assert!(found(all().ended_until(started)).await.is_empty());
     let first = client.list_runs(&all().oldest_first().limit(1)).await.unwrap();
     assert_eq!(found(all().oldest_first().limit(1).after(first.next.unwrap())).await, ["b"]);
 }
@@ -287,6 +292,48 @@ async fn a_client_finds_a_stuck_run_reads_its_steps_and_moves_it_on() {
     assert_eq!(steps, [("text".to_owned(), Some(json!("abcd")))]);
     let labelled = client.get_run_with(&address("count/a"), &[]).await.unwrap().unwrap();
     assert_eq!(labelled.labels, request.labels);
+}
+
+#[tokio::test]
+async fn a_client_cancels_and_retries_many_runs() {
+    let system = node_with(|node| node.host(FlowActor::new(Count)).project(FlowRuns)).await;
+    let client = ActorClient::new(serve(flow_routes(system.clone()).into()).await);
+    for (key, input) in [("a1", "ask"), ("a2", "ask"), ("b", "bad")] {
+        let labels = [("team".to_owned(), "core".to_owned())].into();
+        let request = StartFlowRunRequest { input: json!(input), labels };
+        client.start_run_with(&address(&format!("count/{key}")), &request).await.unwrap();
+    }
+    let ended = client.wait_run(&address("count/b"), WAIT, 0).await.unwrap().unwrap().ended_at.unwrap();
+    let failed = FlowRunsQuery::new().status(FlowRunStatus::Failed);
+    eventually(async || client.list_runs(&failed).await.unwrap().items.len() == 1).await;
+    eventually(async || client.list_runs(&FlowRunsQuery::new()).await.unwrap().items.len() == 3).await;
+
+    let retry = async |request: BulkRetryFlowRunsRequest| client.bulk_retry_runs(&request).await.unwrap().affected;
+    let mut request = BulkRetryFlowRunsRequest::prefix("count/");
+    request.ended_since = Some(ended + Duration::from_secs(60));
+    assert_eq!(retry(request.clone()).await, 0, "none failed that late");
+    (request.ended_since, request.ended_until) = (None, Some(ended));
+    assert_eq!(retry(request.clone()).await, 0, "none failed that early");
+    (request.prefix, request.ended_since) = (None, Some(ended));
+    request.ended_until = Some(ended + Duration::from_secs(60));
+    assert_eq!(retry(request).await, 1);
+    client.wait_run(&address("count/b"), WAIT, 1).await.unwrap().unwrap();
+    assert_eq!(retry(BulkRetryFlowRunsRequest::runs([address("count/b"), address("count/a1")])).await, 1);
+
+    let cancel = async |request: BulkCancelFlowRunsRequest| client.bulk_cancel_runs(&request).await.unwrap();
+    let mut request = BulkCancelFlowRunsRequest::prefix("");
+    request.stuck = Some(true);
+    assert_eq!(cancel(request).await.affected, 0);
+    assert_eq!(cancel(BulkCancelFlowRunsRequest::runs([address("count/a1")])).await.affected, 1);
+    let labels = [("team".to_owned(), "core".to_owned())].into();
+    let rest = cancel(BulkCancelFlowRunsRequest { labels, ..BulkCancelFlowRunsRequest::default() }).await;
+    assert!(rest.affected >= 1 && !rest.more, "{rest:?}");
+    for key in ["count/a1", "count/a2"] {
+        let run = client.wait_run(&address(key), WAIT, 0).await.unwrap().unwrap();
+        assert_eq!(run.status, FlowRunStatus::Cancelled);
+    }
+    let refused = client.bulk_cancel_runs(&BulkCancelFlowRunsRequest::default()).await.unwrap_err();
+    assert_eq!(refused.problem().unwrap().status, 400);
 }
 
 /// Many waits at once hold no connection of a store that has few, and one whose client goes away ends with it.

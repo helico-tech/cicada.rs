@@ -1043,9 +1043,22 @@ and status, and `GET /flows/types` gives each registered flow with the schema of
 first two read this node's version of the list and no other: `complete` is false until it is built, a cursor of another
 version is `409 projection-version-changed`, and a version that a newer node replaced is
 `409 projection-version-removed`. Without the projection they are `404 no-such-projection`, and `flow_routes` logs a
-warning. A page with `endedSince` looks through at most 1000 ended runs, and one with `stuck` through at most 1000 that
-have not ended, so it can be short while `next` is set. Whether a run is stuck, paused or tried again comes from the
-store and not from the list, for the runs of the page.
+warning. A page with `endedSince` or `endedUntil` looks through at most 1000 ended runs, and one with `stuck` through at
+most 1000 that have not ended, so it can be short while `next` is set. Whether a run is stuck, paused or tried again
+comes from the store and not from the list, for the runs of the page.
+
+`POST /flows/bulk-cancel` and `POST /flows/bulk-retry` (ADR 0136) do the same to many runs, for an `operator` token:
+those of `runs`, or those that a filter finds in the list. The state of each run decides, and a run that the action does
+not fit is skipped. The id of the message is a hash of the action, the run, its creation and its retries, so a repeat
+sends nothing; when the message with that id failed, was cancelled or was purged, the hash takes the id of that outcome
+too, and the run gets one new message. A stuck run gets its last message again under the mark of `retry`. A call pages
+on until it acted on 1000 runs or has no row left. After 5 seconds it stops at the next run it could act on, once it
+acted on one; runs that it skips do not stop it. `more` is true only when one more run could be acted on. A cancel by
+filter also skips a run whose last `Cancel` failed and that took no turn since, so that a loop on `more` ends; `runs`
+asks it. `endedUntil` leaves out what failed again since, so that a loop on `more` ends; without it, for stuck runs and
+for `runs` it may not. `complete` is false when a filter read a list that was still being built. A cancel goes from the
+oldest run to the newest and a retry the other way, so that a parent is cancelled before its children and retried after
+them.
 
 #### Shared types
 
@@ -1465,6 +1478,7 @@ it looked at, so it may be short or empty while `next` is set. The open failures
 their own indexes. An empty text filter is `400`, and so is one that is longer than what the store keeps.
 `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss` take either `ids`, or `address`, `prefix`, `messageType`,
 `errorContains`, `since` and `until` over the open failures. A field they do not know is `400`, so no filter is dropped.
+A retry by filter stops after 5 seconds, once it sent one, with `more` when one more matches.
 
 PostgreSQL plans the statements of every listing and count with their values each time
 ([ADR 0131](adr/0131-listings-are-planned-with-their-values.md)). A kept statement gets one plan for all values after

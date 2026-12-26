@@ -295,6 +295,9 @@ Options:
       --ended-since <ENDED_SINCE>
           Only runs that ended from this instant on (ISO-8601), also those that started long before it
 
+      --ended-until <ENDED_UNTIL>
+          Only runs that ended before this instant (ISO-8601)
+
       --asc
           The oldest first, instead of the newest
 
@@ -1970,6 +1973,7 @@ Commands:
   messages  Cancel messages by ids or by filter, at most 1000 per call
   turn      Ask the owning node to stop the turn running on an actor
   run       Ask a flow run to stop: it runs its cleanup and is then cancelled. A run that has ended keeps its end
+  runs      Ask flow runs to stop, by address or by filter, at most 1000 per call
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2156,6 +2160,54 @@ Global options:
           - yaml:  The API's view as YAML
 ```
 
+## `cicada cancel runs`
+
+```text
+Ask flow runs to stop, by address or by filter, at most 1000 per call.
+
+`get runs --status running` with the same filter lists them. Runs that have ended or are being cancelled are skipped, and running the command again does not ask a run twice.
+
+Usage: cicada cancel runs [OPTIONS] <--run <RUN>|--prefix <PREFIX>|--label <NAME=VALUE>>
+
+Options:
+      --run <RUN>
+          A run, `type/key`; repeatable, at most 1000
+
+      --prefix <PREFIX>
+          Address prefix: `flows.onboarding/` is one flow, and an empty one is every run
+
+      --label <NAME=VALUE>
+          Only runs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
+      --stuck
+          Only stuck runs. It needs one of the other filters
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
 ## `cicada retry`
 
 ```text
@@ -2167,6 +2219,7 @@ Commands:
   message   Send a failed or cancelled message again, as a new message
   messages  Retry messages by ids or by filter, at most 1000 per call
   run       Run a failed flow run again from where it failed, or move a stuck one on; `get runs --stuck` finds those
+  runs      Run failed flow runs again from where each failed, or move stuck ones on, by address or by filter, at most 1000 per call
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2307,6 +2360,60 @@ Arguments:
 Options:
       --wait[=<DURATION>]
           Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada retry runs`
+
+```text
+Run failed flow runs again from where each failed, or move stuck ones on, by address or by filter, at most 1000 per call.
+
+`get runs --status failed`, or `get runs --stuck`, with the same filter lists them. Runs that cannot be retried are skipped, and running the command again does not retry a run twice. A run that fails again is a failed run again: give `--ended-until` when you repeat the command until no more remain.
+
+Usage: cicada retry runs [OPTIONS] <--run <RUN>|--prefix <PREFIX>|--label <NAME=VALUE>|--ended-since <ENDED_SINCE>|--ended-until <ENDED_UNTIL>>
+
+Options:
+      --run <RUN>
+          A run, `type/key`, failed or stuck; repeatable, at most 1000
+
+      --prefix <PREFIX>
+          Address prefix: `flows.onboarding/` is one flow, and an empty one is every run
+
+      --label <NAME=VALUE>
+          Only runs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
+      --ended-since <ENDED_SINCE>
+          Only runs that failed from this instant on (ISO-8601), such as the start of an incident
+
+      --ended-until <ENDED_UNTIL>
+          Only runs that failed before this instant (ISO-8601), such as the time of your list: a run that fails again after it is then left out
+
+      --stuck
+          The stuck runs, instead of the failed ones. It needs one of the other filters
 
   -h, --help
           Print help (see a summary with '-h')

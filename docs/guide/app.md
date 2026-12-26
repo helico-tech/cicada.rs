@@ -434,7 +434,7 @@ handler panicked: the change may have been made, so look at the actor.
 token, and else `unnamed`, `unknown` (no token, or one that the node does not know), `none` (a node without auth) or
 `host` (your own login, which has to log the name itself).
 
-Creates, sends, leases and the actions on flow runs have no line: a `worker` token does those, and the turn log shows
+Creates, sends, leases and the actions on one flow run have no line: a `worker` token does those, and the turn log shows
 them. A bulk call shows its path and not what it touched, and a call in Rust on `ActorSystem` shows nothing.
 
 A filter such as `RUST_LOG=warn` hides these lines; `RUST_LOG=warn,cicada::audit=info` keeps them.
@@ -697,7 +697,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | --- | --- |
 | Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
-| [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR` |
+| [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR`; for many `cancel runs`, `retry runs` |
 | [Container jobs](containers.md#see-container-jobs-over-http) | `get containers --status failed`, `get container ADDR` |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `retry messages` with [filters](../operations.md#retry-after-an-incident), `dismiss message ID`, `dismiss messages`, `deliver-now ID`, `resume ADDR` |
@@ -806,9 +806,9 @@ in passwords, as URLs require.
 
 ### Flow runs on the command line
 
-Six commands list, start and steer the [flow](actors.md#flows) runs of a server, by `TYPE/KEY`: the flow's type name and a
-key of your choice. The server must have the [routes of flow runs](http.md#flow-runs-over-http); one without them gives
-an error that names the line to add.
+Eight commands list, start and steer the [flow](actors.md#flows) runs of a server, by `TYPE/KEY`: the flow's type name
+and a key of your choice. The server must have the [routes of flow runs](http.md#flow-runs-over-http); one without them
+gives an error that names the line to add.
 
 ```sh
 myapp run flows.onboarding/user-42 --input '{"email":"a@example.com"}'
@@ -819,6 +819,8 @@ myapp cancel run flows.onboarding/user-42
 myapp retry run flows.onboarding/user-42 --wait
 myapp get runs --type flows.onboarding --status failed
 myapp get runs --stuck
+myapp retry runs --prefix flows.onboarding/ --ended-until 2026-01-07T11:30:00Z
+myapp cancel runs --prefix flows.onboarding/ --label tenant=acme
 ```
 
 - **`--input` and `--value`** are JSON, and `null` when you leave them out. A text needs its quotes: `--input '"ann"'`.
@@ -833,9 +835,11 @@ myapp get runs --stuck
   paused, or a step fails and is tried again.
 - **A stuck run** will not go on by itself. `get runs --stuck` finds them, and `retry run` moves one on
   ([find a stuck run](actors.md#find-a-stuck-run-and-move-it-on)).
+- **`retry runs` and `cancel runs`** act on many runs, by filter or by `--run TYPE/KEY`, at most 1000 per call
+  ([retry or cancel many flow runs](../operations.md#retry-or-cancel-many-flow-runs)). They need an `operator` token.
 - **`get runs`** lists the runs of every flow, newest first; `--asc` turns it around. `--type`, `--status` and
-  `--label` repeat. `--prefix`, `--parent`, `--started-since`, `--started-until` and `--ended-since` narrow the list
-  further. It gives 100 runs; `--limit` changes that and `--all` gives every one. The server must
+  `--label` repeat. `--prefix`, `--parent`, `--started-since`, `--started-until`, `--ended-since` and `--ended-until`
+  narrow the list further. It gives 100 runs; `--limit` changes that and `--all` gives every one. The server must
   [keep the list](actors.md#list-the-runs). While it still builds the list, a line on standard error says that runs may
   be missing.
 

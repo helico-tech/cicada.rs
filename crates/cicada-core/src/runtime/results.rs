@@ -305,7 +305,8 @@ pub enum FailureSelection {
 pub struct BulkResult {
     /// How many messages were acted on; messages that were not eligible are not counted.
     pub affected: u64,
-    /// True when matches remain beyond the cap of [`super::BULK_LIMIT`].
+    /// True when matches remain beyond the cap of [`super::BULK_LIMIT`], or beyond what a retry by filter did in
+    /// [`super::BULK_TIME`].
     pub more: bool,
 }
 

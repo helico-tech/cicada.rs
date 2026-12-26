@@ -176,6 +176,8 @@ async fn run_on(
         }
         Command::Cancel(Cancel::Run { run }) => flow_runs::cancel(&client, &run, format, out).await,
         Command::Retry(Retry::Run { run, wait }) => flow_runs::retry(&client, &run, wait, format, out).await,
+        Command::Cancel(Cancel::Runs(runs)) => flow_runs::cancel_many(&client, runs, format, out).await,
+        Command::Retry(Retry::Runs(runs)) => flow_runs::retry_many(&client, runs, format, out).await,
         Command::Cancel(Cancel::Message { id }) => match client.cancel(&id).await? {
             CancelOutcome::Cancelled => say(out, &format!("message {id} cancelled")),
             CancelOutcome::Running => bail!("message {id} is running; stop its turn with `{name} cancel turn`"),
@@ -183,7 +185,7 @@ async fn run_on(
             CancelOutcome::NotFound => bail!("message {id} not found"),
         },
         Command::Cancel(Cancel::Messages(selection)) => {
-            bulk_done(out, format, "cancelled", client.bulk_cancel(&bulk(selection)).await?)
+            bulk_done(out, format, "messages cancelled", client.bulk_cancel(&bulk(selection)).await?)
         }
         Command::Cancel(Cancel::Turn { actor }) => {
             if !client.cancel_turn(&actor).await? {
@@ -202,7 +204,7 @@ async fn run_on(
             )
         }
         Command::Retry(Retry::Messages(selection)) => {
-            bulk_done(out, format, "retried", client.bulk_retry(&failures(selection)).await?)
+            bulk_done(out, format, "messages retried", client.bulk_retry(&failures(selection)).await?)
         }
         Command::Dismiss(Dismiss::Message { id }) => {
             if client.bulk_dismiss(&BulkFailuresRequest::ids(vec![id.clone()])).await?.affected == 0 {
@@ -211,7 +213,7 @@ async fn run_on(
             say(out, &format!("message {id} dismissed"))
         }
         Command::Dismiss(Dismiss::Messages(selection)) => {
-            bulk_done(out, format, "dismissed", client.bulk_dismiss(&failures(selection)).await?)
+            bulk_done(out, format, "messages dismissed", client.bulk_dismiss(&failures(selection)).await?)
         }
         Command::DeliverNow { id } => {
             let message = found(client.deliver_now(&id).await?, || format!("message {id}"))?;
@@ -368,6 +370,12 @@ fn outcome(id: &MessageId, last: Option<&MessageStatusView>, wait: Duration) -> 
     }
 }
 
+/// Says that the list of `what` misses some of them.
+fn warn_incomplete(what: &str) {
+    let items = what.rsplit(' ').next().unwrap_or(what);
+    eprintln!("the list of {what} is still being built: {items} may be missing");
+}
+
 /// The items of the list of `what` that the server keeps as a projection, up to the limit of `page`, or all. `read`
 /// gives the items after a cursor, at most a number of them, with the next cursor and whether the list is complete. A
 /// page can be short while there is a next one, so it reads on until it has enough. A list that is not complete adds a
@@ -395,8 +403,7 @@ async fn kept_list<T, F: Future<Output = ClientResult<(Vec<T>, Option<String>, b
             },
         };
         if !complete && !warned {
-            let items = what.rsplit(' ').next().unwrap_or(what);
-            eprintln!("the list of {what} is still being built: {items} may be missing");
+            warn_incomplete(what);
             warned = true;
         }
         all.extend(items);
@@ -436,6 +443,7 @@ async fn get_command(
             started_since,
             started_until,
             ended_since,
+            ended_until,
             asc,
             page,
         } => {
@@ -446,6 +454,7 @@ async fn get_command(
             query = started_since.into_iter().fold(query, FlowRunsQuery::started_since);
             query = started_until.into_iter().fold(query, FlowRunsQuery::started_until);
             query = ended_since.into_iter().fold(query, FlowRunsQuery::ended_since);
+            query = ended_until.into_iter().fold(query, FlowRunsQuery::ended_until);
             if stuck {
                 query = query.stuck();
             }
@@ -741,10 +750,13 @@ fn done(out: &mut (dyn Write + Send), format: Format, text: &str, value: serde_j
     }
 }
 
-/// The result of a bulk action, whose messages are now `what`.
+/// The result of a bulk action, with `what` was done to which, such as `messages cancelled`.
 fn bulk_done(out: &mut (dyn Write + Send), format: Format, what: &str, response: BulkResponse) -> anyhow::Result<()> {
-    let more = if response.more { "; more remain, run it again" } else { "" };
-    done(out, format, &format!("{} messages {what}{more}", response.affected), json!(response))
+    done(out, format, &bulk_text(what, response.affected, response.more), json!(response))
+}
+
+fn bulk_text(what: &str, affected: u64, more: bool) -> String {
+    format!("{affected} {what}{}", if more { "; more remain, run it again" } else { "" })
 }
 
 fn failures(selection: Failures) -> BulkFailuresRequest {

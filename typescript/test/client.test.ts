@@ -208,9 +208,20 @@ const calls: {
   },
   {
     name: "flows.list",
-    call: c => c.flows.list({ type: ["flows.a", "flows.b"], status: "failed", parent: counter, labels: { team: "core" }, endedSince: new Date(0), limit: 9 }).page(),
+    call: c =>
+      c.flows
+        .list({
+          type: ["flows.a", "flows.b"],
+          status: "failed",
+          parent: counter,
+          labels: { team: "core" },
+          endedSince: new Date(0),
+          endedUntil: "2026-01-02T00:00:00Z",
+          limit: 9,
+        })
+        .page(),
     request:
-      "GET /flows?type=flows.a&type=flows.b&label=team%3Dcore&status=failed&parent=counter%2Fa&endedSince=1970-01-01T00%3A00%3A00.000Z&limit=9",
+      "GET /flows?type=flows.a&type=flows.b&label=team%3Dcore&status=failed&parent=counter%2Fa&endedSince=1970-01-01T00%3A00%3A00.000Z&endedUntil=2026-01-02T00%3A00%3A00Z&limit=9",
     reply: json({ items: [listed], next: "c", complete: false }),
     gives: { items: [listed], next: "c", complete: false },
   },
@@ -227,6 +238,37 @@ const calls: {
     request: "GET /flows/stats?type=flows.a&startedSince=1970-01-01T00%3A00%3A00.000Z",
     reply: json({ total: { failed: 1 }, types: [], complete: true }),
     gives: { total: { failed: 1 }, types: [], complete: true },
+  },
+  {
+    name: "flows.cancel by filter",
+    call: c => c.flows.cancel({ labels: { team: "core" }, stuck: true }),
+    request: "POST /flows/bulk-cancel",
+    body: { labels: { team: "core" }, stuck: true },
+    reply: json({ affected: 1000, more: true, complete: false }),
+    gives: { affected: 1000, more: true, complete: false },
+  },
+  {
+    name: "flows.retry by filter",
+    call: c => c.flows.retry({ prefix: "flows.a/", endedSince: new Date(0), endedUntil: "2026-01-02T00:00:00Z" }),
+    request: "POST /flows/bulk-retry",
+    body: { prefix: "flows.a/", endedSince: "1970-01-01T00:00:00.000Z", endedUntil: "2026-01-02T00:00:00Z" },
+    reply: json({ affected: 3, more: false, complete: true }),
+    gives: { affected: 3, more: false, complete: true },
+  },
+  {
+    name: "flows.stats by labels without a prototype",
+    call: c => c.flows.stats({ labels: Object.assign(Object.create(null), { tenant: "acme" }) }),
+    request: "GET /flows/stats?label=tenant%3Dacme",
+    reply: json({ total: {}, types: [], complete: true }),
+    gives: { total: {}, types: [], complete: true },
+  },
+  {
+    name: "flows.retry by addresses",
+    call: c => c.flows.retry({ runs: ["flows.a/1", { type: "flows.a", key: "2" }] }),
+    request: "POST /flows/bulk-retry",
+    body: { runs: ["flows.a/1", "flows.a/2"] },
+    reply: json({ affected: 2, more: false, complete: true }),
+    gives: { affected: 2, more: false, complete: true },
   },
   {
     name: "flows.types",
@@ -543,6 +585,44 @@ test("a bulk call refuses a filter that it would lose, before it sends anything"
   await refuses("bulkCancel", { prefix: "order/", messageType: null }, "messageType");
   await refuses("bulkCancel", { prefix: "order/", ids: undefined }, "ids");
   await refuses("bulkCancel", { prefix: "order/", errorContains: "refused" }, "errorContains");
+  const refusesRuns = async (method: "cancel" | "retry", selection: any, field: string) =>
+    assert.rejects(
+      cicada.flows[method](selection),
+      (e: unknown) =>
+        e instanceof TypeError && [`flows.${method}: `, `"${field}"`].every(text => e.message.includes(text)),
+      `flows.${method} ${inspect(selection)}`,
+    );
+  for (const method of ["cancel", "retry"] as const) {
+    await refusesRuns(method, { prefix: "flows.a/", labels: undefined }, "labels");
+    await refusesRuns(method, { prefix: "", stuck: null }, "stuck");
+    await refusesRuns(method, { prefix: "", runs: undefined }, "runs");
+    await refusesRuns(method, { prefix: "", type: "flows.a" }, "type");
+    await refusesRuns(method, { prefix: "", status: "failed" }, "status");
+  }
+  await refusesRuns("retry", { prefix: "", endedSince: undefined }, "endedSince");
+  await refusesRuns("cancel", { prefix: "", endedSince: new Date(0) }, "endedSince");
+  await refusesRuns("retry", { prefix: "", endedUntil: undefined }, "endedUntil");
+  await refusesRuns("cancel", { prefix: "", endedUntil: new Date(0) }, "endedUntil");
+
+  // A label that JSON would leave out is one of every tenant.
+  const tenants: Record<string, string> = {};
+  const labels = { tenant: tenants.acme } as Record<string, string>;
+  const lost: [any, string][] = [
+    [labels, "tenant"],
+    [{ team: "core", tenant: null }, "tenant"],
+    [{ tenant: 7 }, "tenant"],
+    [new Map([["tenant", "acme"]]), "labels"],
+    [[["tenant", "acme"]], "labels"],
+    [new (class { tenant = "acme"; })(), "labels"],
+    ["tenant=acme", "labels"],
+  ];
+  const names = (field: string) => (e: unknown) => e instanceof TypeError && e.message.includes(`"${field}"`);
+  for (const [labels, field] of lost) {
+    await refusesRuns("cancel", { prefix: "flows.a/", labels }, field);
+    await refusesRuns("retry", { prefix: "flows.a/", labels }, field);
+    assert.throws(() => cicada.flows.list({ labels }), names(field), inspect(labels));
+    await assert.rejects(cicada.flows.stats({ labels }), names(field), inspect(labels));
+  }
   assert.equal(seen.length, 0);
 });
 

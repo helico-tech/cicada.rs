@@ -616,8 +616,11 @@ async fn the_pages_of_the_stuck_runs_hold_each_once() {
     let (_, second) = node.call("GET", &format!("/flows?stuck=true&limit=2&cursor={cursor}"), None).await;
     assert_eq!((keys(&second), &second["next"]), (vec!["a".to_owned()], &json!(null)));
     assert_eq!(node.call("GET", "/flows?stuck=yes", None).await.0, StatusCode::BAD_REQUEST);
-    let both = node.call("GET", "/flows?stuck=true&endedSince=2026-01-01T00:00:00Z", None).await;
-    assert_eq!(both.0, StatusCode::BAD_REQUEST, "a stuck run has not ended");
+    for name in ["endedSince", "endedUntil"] {
+        let both = node.call("GET", &format!("/flows?stuck=true&{name}=2026-01-01T00:00:00Z"), None).await;
+        assert_eq!(both.0, StatusCode::BAD_REQUEST, "a stuck run has not ended");
+        assert!(both.1["detail"].as_str().unwrap().contains(name), "{both:?}");
+    }
     let (_, all) = node.call("GET", "/flows?stuck=false", None).await;
     assert_eq!(keys(&all).len(), 5);
 }

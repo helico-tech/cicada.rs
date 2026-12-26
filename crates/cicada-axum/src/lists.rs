@@ -3,33 +3,39 @@
 //! milliseconds.
 
 use axum::http::StatusCode;
-use cicada::TypeName;
 use cicada::api::problem_types;
 use cicada::projection::{Projection, RowsQuery};
 use cicada::runtime::ActorSystem;
+use cicada::{ActorFilter, TypeName};
 
 use crate::problem::{ApiError, ApiProblem};
 use crate::request::Params;
 
 /// A read of the list `P` with the parameters `type`, `prefix` and `label`, and the range of its order in those named
-/// `since` and `until`. A node that does not declare it is a `404` that says so with `what` it lists, such as `flow
-/// runs`, and the line `declares` that adds it.
+/// `since` and `until`. A node that does not declare it is the `404` of [`matching`].
 pub fn listed<P: Projection>(
     system: &ActorSystem,
     params: &Params,
-    (what, declares): (&str, &str),
+    list: (&str, &str),
     (since, until): (&str, &str),
 ) -> Result<RowsQuery<P>, ApiError> {
-    if system.projection(P::NAME).is_none() {
-        let why = format!(
-            "This node keeps no list of {what}: its host declares the projection {} with `{declares}`",
-            P::NAME
-        );
-        let missing = problem_types::NO_SUCH_PROJECTION;
-        return Err(ApiProblem::new(StatusCode::NOT_FOUND, missing, "No such projection", why).into());
-    }
+    declared::<P>(system, list)?;
     let (filter, _) = params.actor_filter()?;
-    let mut types: Vec<&str> = params.all("type").collect();
+    let at = |name| params.instant(name).map(|at| at.map(|at| at.timestamp_millis()));
+    let range = at(since)?.unwrap_or(i64::MIN)..at(until)?.unwrap_or(i64::MAX);
+    Ok(matching(system, list, &filter, params.all("type").collect())?.ord(range))
+}
+
+/// A read of the rows of the list `P` whose actors `filter` takes and are of one of `types`, all when empty. A node
+/// that does not declare the list is a `404` that says so with `what` it lists, such as `flow runs`, and the line
+/// `declares` that adds it.
+pub fn matching<'a, P: Projection>(
+    system: &ActorSystem,
+    (what, declares): (&str, &str),
+    filter: &'a ActorFilter,
+    mut types: Vec<&'a str>,
+) -> Result<RowsQuery<P>, ApiError> {
+    declared::<P>(system, (what, declares))?;
     for name in &types {
         TypeName::parse(name).map_err(|e| ApiProblem::bad_request(format!("type: {e}")))?;
     }
@@ -48,9 +54,16 @@ pub fn listed<P: Projection>(
     for (name, value) in &filter.labels {
         query = query.label(name, value);
     }
-    let at = |name| params.instant(name).map(|at| at.map(|at| at.timestamp_millis()));
-    let (since, until) = (at(since)?.unwrap_or(i64::MIN), at(until)?.unwrap_or(i64::MAX));
-    Ok(query.prefix(filter.prefix).ord(since..until))
+    Ok(query.prefix(&filter.prefix))
+}
+
+fn declared<P: Projection>(system: &ActorSystem, (what, declares): (&str, &str)) -> Result<(), ApiError> {
+    if system.projection(P::NAME).is_some() {
+        return Ok(());
+    }
+    let why =
+        format!("This node keeps no list of {what}: its host declares the projection {} with `{declares}`", P::NAME);
+    Err(ApiProblem::new(StatusCode::NOT_FOUND, problem_types::NO_SUCH_PROJECTION, "No such projection", why).into())
 }
 
 /// `query` in the `order` of the parameters, the newest first by default, after their `cursor`.

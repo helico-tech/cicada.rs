@@ -49,6 +49,9 @@ export type {
 export type {
   FlowResult,
   FlowRun,
+  FlowCancelSelection,
+  FlowRetryFilter,
+  FlowRetrySelection,
   FlowRunFilter,
   FlowRunsPage,
   FlowRunView,

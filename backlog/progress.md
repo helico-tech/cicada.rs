@@ -794,3 +794,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M12. `POST /messages/bulk-dismiss` marks failures as seen, and `bulk-retry` takes the filters of the
   list of outcomes, so the list is the dry run; a redrive marks its failure too. `cicada dismiss`, `cicada retry
   messages` and the TypeScript methods follow. Two review rounds.
+- 2026-12-26, M09. `POST /flows/bulk-cancel` and `POST /flows/bulk-retry` act on the runs that the list shows with
+  the same filters, up to 1000 a call; `endedUntil` bounds a retry. `cicada cancel runs`, `cicada retry runs` and
+  the TypeScript and Rust clients follow. A call stops after about 5 s, also the bulk retry of messages. Three
+  review rounds.

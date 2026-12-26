@@ -10,7 +10,7 @@ use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
 use cicada::time::{Timestamp, parse_duration, parse_instant};
 use cicada::{ActorAddress, WatchTarget};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::output::Format;
 
@@ -214,7 +214,7 @@ pub enum Get {
         #[arg(long = "status", value_name = "STATUS", value_parser = run_status)]
         statuses: Vec<FlowRunStatus>,
         /// Only stuck runs: those that have not ended and will not go on by themselves. `retry run` moves one on.
-        #[arg(long, conflicts_with = "ended_since")]
+        #[arg(long, conflicts_with_all = ["ended_since", "ended_until"])]
         stuck: bool,
         /// Address prefix.
         #[arg(long, default_value = "")]
@@ -235,6 +235,9 @@ pub enum Get {
         /// Only runs that ended from this instant on (ISO-8601), also those that started long before it.
         #[arg(long, value_parser = instant)]
         ended_since: Option<Timestamp>,
+        /// Only runs that ended before this instant (ISO-8601).
+        #[arg(long, value_parser = instant)]
+        ended_until: Option<Timestamp>,
         /// The oldest first, instead of the newest.
         #[arg(long)]
         asc: bool,
@@ -664,6 +667,63 @@ pub struct Failures {
     pub until: Option<Timestamp>,
 }
 
+/// Which flow runs `cancel runs` takes: addresses, or a filter.
+#[derive(Debug, Args)]
+#[group(skip)]
+#[command(group(ArgGroup::new("which").args(["runs", "prefix", "labels"]).required(true).multiple(true)))]
+pub struct CancelRuns {
+    /// A run, `type/key`; repeatable, at most 1000.
+    #[arg(long = "run", value_name = "RUN", value_parser = address, conflicts_with_all = ["prefix", "labels", "stuck"])]
+    pub runs: Vec<ActorAddress>,
+    /// Address prefix: `flows.onboarding/` is one flow, and an empty one is every run.
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Only runs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at
+    /// most 16 and each name once.
+    #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+    pub labels: Vec<(String, String)>,
+    /// Only stuck runs. It needs one of the other filters.
+    #[arg(long)]
+    pub stuck: bool,
+}
+
+/// Which flow runs `retry runs` takes: addresses, or a filter.
+#[derive(Debug, Args)]
+#[group(skip)]
+#[command(group(
+    ArgGroup::new("which")
+        .args(["runs", "prefix", "labels", "ended_since", "ended_until"])
+        .required(true)
+        .multiple(true)
+))]
+pub struct RetryRuns {
+    /// A run, `type/key`, failed or stuck; repeatable, at most 1000.
+    #[arg(
+        long = "run",
+        value_name = "RUN",
+        value_parser = address,
+        conflicts_with_all = ["prefix", "labels", "ended_since", "ended_until", "stuck"]
+    )]
+    pub runs: Vec<ActorAddress>,
+    /// Address prefix: `flows.onboarding/` is one flow, and an empty one is every run.
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Only runs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at
+    /// most 16 and each name once.
+    #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+    pub labels: Vec<(String, String)>,
+    /// Only runs that failed from this instant on (ISO-8601), such as the start of an incident.
+    #[arg(long, value_parser = instant, conflicts_with = "stuck")]
+    pub ended_since: Option<Timestamp>,
+    /// Only runs that failed before this instant (ISO-8601), such as the time of your list: a run that fails again
+    /// after it is then left out.
+    #[arg(long, value_parser = instant, conflicts_with = "stuck")]
+    pub ended_until: Option<Timestamp>,
+    /// The stuck runs, instead of the failed ones. It needs one of the other filters.
+    #[arg(long)]
+    pub stuck: bool,
+}
+
 /// `dismiss` targets.
 #[derive(Debug, Subcommand)]
 pub enum Dismiss {
@@ -703,6 +763,11 @@ pub enum Cancel {
         #[arg(value_parser = address)]
         run: ActorAddress,
     },
+    /// Ask flow runs to stop, by address or by filter, at most 1000 per call.
+    ///
+    /// `get runs --status running` with the same filter lists them. Runs that have ended or are being cancelled are
+    /// skipped, and running the command again does not ask a run twice.
+    Runs(CancelRuns),
 }
 
 /// `retry` targets.
@@ -731,6 +796,13 @@ pub enum Retry {
         #[command(flatten)]
         wait: RunWait,
     },
+    /// Run failed flow runs again from where each failed, or move stuck ones on, by address or by filter, at most 1000
+    /// per call.
+    ///
+    /// `get runs --status failed`, or `get runs --stuck`, with the same filter lists them. Runs that cannot be retried
+    /// are skipped, and running the command again does not retry a run twice. A run that fails again is a failed run
+    /// again: give `--ended-until` when you repeat the command until no more remain.
+    Runs(RetryRuns),
 }
 
 /// `config` commands. `use-context` and `set-context` rewrite the whole file, so comments in it are not kept.
@@ -823,6 +895,8 @@ impl Cli {
             Command::Get(Get::Actors { labels, .. }) => (labels, &["get", "actors"]),
             Command::Get(Get::Runs { labels, .. }) => (labels, &["get", "runs"]),
             Command::Get(Get::Containers { labels, .. }) => (labels, &["get", "containers"]),
+            Command::Cancel(Cancel::Runs(runs)) => (&runs.labels, &["cancel", "runs"]),
+            Command::Retry(Retry::Runs(runs)) => (&runs.labels, &["retry", "runs"]),
             _ => return Ok(()),
         };
         labels(pairs).map(drop).map_err(|e| {
@@ -957,9 +1031,10 @@ mod tests {
     fn a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_each_command() {
         let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}=v")).collect();
         let create = &["cicada", "create", "actor", "a/b", "--state", "{}"][..];
-        for command in
-            [create, &["cicada", "get", "actors"], &["cicada", "get", "runs"], &["cicada", "get", "containers"]]
-        {
+        let labelled =
+            [["get", "actors"], ["get", "runs"], ["get", "containers"], ["cancel", "runs"], ["retry", "runs"]];
+        let labelled = labelled.map(|[verb, what]| ["cicada", verb, what]);
+        for command in [create].into_iter().chain(labelled.iter().map(|command| &command[..])) {
             let with = |labels: &[&str]| {
                 let mut args = command.to_vec();
                 args.extend(labels.iter().flat_map(|l| ["--label", l]));
@@ -1015,6 +1090,34 @@ mod tests {
             assert!(parsed(&[&filters[1][..], &filters[2], &filters[3], &filters[5]].concat()), "{verb}: several");
             assert!(!parsed(&["--address", "x/a", "--prefix", "x/"]), "{verb}: one actor or a prefix");
         }
+    }
+
+    /// Each filter of `get runs` that these take does alone, as there, but for `--stuck`.
+    #[test]
+    fn many_runs_are_taken_by_address_or_by_a_filter_that_says_which() {
+        let filters = [
+            ["--prefix", ""],
+            ["--label", "team=core"],
+            ["--ended-since", "2026-01-01T00:00:00Z"],
+            ["--ended-until", "2026-01-01T00:00:00Z"],
+        ];
+        for (verb, filters) in [("cancel", &filters[..2]), ("retry", &filters[..])] {
+            let parsed = |args: &[&str]| Cli::try_parse_from([&["cicada", verb, "runs"], args].concat()).is_ok();
+            let run = ["--run", "a/b"];
+            assert!(!parsed(&[]) && !parsed(&["--stuck"]), "{verb}: every run by accident");
+            assert!(parsed(&[run, ["--run", "a/c"]].concat()) && !parsed(&["--run", "a"]), "{verb}");
+            assert!(!parsed(&["--run", "a/b", "--stuck"]), "{verb}");
+            for filter in filters {
+                assert!(parsed(filter) && !parsed(&[run, *filter].concat()), "{verb} {filter:?}");
+                let stuck = parsed(&[&filter[..], &["--stuck"]].concat());
+                assert_eq!(stuck, !filter[0].starts_with("--ended"), "{verb} {filter:?} --stuck");
+                let listed = Cli::try_parse_from([&["cicada", "get", "runs", "--stuck"][..], filter].concat());
+                assert_eq!(listed.is_ok(), stuck, "get runs {filter:?} --stuck");
+                assert!(Cli::try_parse_from([&["cicada", "get", "runs"][..], filter].concat()).is_ok());
+            }
+            assert!(parsed(&filters.concat()), "{verb}: all together");
+        }
+        assert!(Cli::try_parse_from(["cicada", "cancel", "runs", "--ended-since", "2026-01-01T00:00:00Z"]).is_err());
     }
 
     #[test]

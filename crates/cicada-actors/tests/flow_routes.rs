@@ -415,10 +415,10 @@ async fn document() -> Value {
     flow_routes(test.system().clone()).document().clone()
 }
 
-/// The document holds the eight routes and no other. Those of one run and the types take a `worker` token, every read a
+/// The document holds the ten routes and no other. Those of one run and the types take a `worker` token, every read a
 /// `read` token.
 #[tokio::test(start_paused = true)]
-async fn the_document_names_the_eight_routes_with_their_scopes() {
+async fn the_document_names_the_ten_routes_with_their_scopes() {
     let document = document().await;
     let mut described: Vec<(String, String, Value)> = Vec::new();
     for (path, item) in document["paths"].as_object().unwrap() {
@@ -430,6 +430,8 @@ async fn the_document_names_the_eight_routes_with_their_scopes() {
         ("/flows", "GET", &["read"][..]),
         ("/flows/stats", "GET", &["read"]),
         ("/flows/types", "GET", &["read", "worker"]),
+        ("/flows/bulk-cancel", "POST", &["operator"]),
+        ("/flows/bulk-retry", "POST", &["operator"]),
         ("/flows/{type}/{key}", "PUT", &["worker"]),
         ("/flows/{type}/{key}", "GET", &["read", "worker"]),
         ("/flows/{type}/{key}/signals", "POST", &["worker"]),

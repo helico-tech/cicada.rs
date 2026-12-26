@@ -201,7 +201,7 @@ async fn each_filter_narrows_the_list() {
     let (test, routes) = node().await;
     let started = runs(&test).await;
     let at = |seconds: u64| format_instant(started + Duration::from_secs(seconds));
-    let cases: [(String, &[&str]); 16] = [
+    let cases: [(String, &[&str]); 19] = [
         ("type=flows.mail".into(), &["flows.mail/m"]),
         ("type=flows.mail&type=flows.onboarding".into(), &["flows.onboarding/u", "flows.mail/m"]),
         ("prefix=flows.import/".into(), &["flows.import/c", "flows.import/b", "flows.import/a"]),
@@ -218,6 +218,9 @@ async fn each_filter_narrows_the_list() {
         (format!("startedSince={}&startedUntil={}", at(1), at(2)), &["flows.import/b"]),
         (format!("endedSince={}", at(2)), &["flows.import/c"]),
         (format!("endedSince={}&status=failed", at(1)), &["flows.import/b"]),
+        (format!("endedUntil={}", at(3600)), &["flows.import/c", "flows.import/b"]),
+        (format!("endedUntil={}", at(62)), &["flows.import/b"]),
+        (format!("endedSince={}&endedUntil={}", at(62), at(62)), &[]),
     ];
     for (query, runs) in cases {
         assert_eq!(found(&page(&routes, &format!("/flows?{query}")).await), runs, "{query}");
@@ -229,6 +232,7 @@ async fn each_filter_narrows_the_list() {
     refused(&routes, "/flows?label=team", "A label is name=value").await;
     refused(&routes, "/flows?startedSince=today", "startedSince must be an ISO-8601 instant").await;
     refused(&routes, "/flows?endedSince=today", "endedSince must be an ISO-8601 instant").await;
+    refused(&routes, "/flows?endedUntil=today", "endedUntil must be an ISO-8601 instant").await;
     refused(&routes, "/flows?order=up", "order must be asc or desc").await;
     refused(&routes, "/flows?limit=0", "limit must be a number in 1..1000").await;
     refused(&routes, "/flows?cursor=nope", "Invalid cursor").await;

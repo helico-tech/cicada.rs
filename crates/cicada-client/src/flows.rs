@@ -1,12 +1,12 @@
-//! The flow routes, `/flows/{type}/{key}` (ADR 0122) and the list `/flows` (ADR 0128): runs by address and JSON, for a
-//! caller without the flow's type.
+//! The flow routes, `/flows/{type}/{key}` (ADR 0122), the list `/flows` (ADR 0128) and the calls on many runs (ADR
+//! 0136): runs by address and JSON, for a caller without the flow's type.
 
 use std::time::Duration;
 
 use cicada::ActorAddress;
 use cicada::api::flows::{
-    FlowRunInclude, FlowRunPage, FlowRunStatus, FlowRunView, RetryFlowRunResponse, SignalFlowRunRequest,
-    StartFlowRunRequest, StartFlowRunResponse,
+    BulkCancelFlowRunsRequest, BulkFlowRunsResponse, BulkRetryFlowRunsRequest, FlowRunInclude, FlowRunPage,
+    FlowRunStatus, FlowRunView, RetryFlowRunResponse, SignalFlowRunRequest, StartFlowRunRequest, StartFlowRunResponse,
 };
 use cicada::api::problem_types;
 use cicada::store::MessageId;
@@ -90,9 +90,14 @@ impl FlowRunsQuery {
         self.with("endedSince", format_instant(since))
     }
 
+    /// Only runs that ended before `until`. A page can then be short, or empty, while there is a next one. Set it once.
+    pub fn ended_until(self, until: Timestamp) -> Self {
+        self.with("endedUntil", format_instant(until))
+    }
+
     /// Only stuck runs: those that have not ended and will not go on by themselves; [`FlowRunView::stuck`] says why,
     /// and [`ActorClient::retry_run`] moves one on. A page can then be short, or empty, while there is a next one. Not
-    /// together with [`Self::ended_since`]. Set it once.
+    /// together with [`Self::ended_since`] or [`Self::ended_until`]. Set it once.
     pub fn stuck(self) -> Self {
         self.with("stuck", "true")
     }
@@ -242,6 +247,41 @@ impl ActorClient {
             StatusCode::ACCEPTED => answer.decode(),
             _ => Err(answer.failure()),
         }
+    }
+
+    /// Asks many runs to stop, by address or by filter, at most 1000 per call (`POST /flows/bulk-cancel`), as
+    /// [`Self::cancel_run`] does for one. Runs that have ended or are being cancelled are skipped, and a repeat of the
+    /// call does not ask a run twice: call again while [`BulkFlowRunsResponse::more`]. After 5 seconds a call stops at
+    /// the next run that it could ask, once it has asked one; runs that it skips do not stop it. A filter needs the
+    /// list, as [`Self::list_runs`] does. It takes an `operator` token.
+    ///
+    /// A filter also skips a run whose last cancel failed and that took no turn since, so that the loop comes to an
+    /// end. Once the code is mended, send the failed messages again with [`ActorClient::bulk_retry`], or name the runs
+    /// with [`BulkCancelFlowRunsRequest::runs`], which always asks them.
+    pub async fn bulk_cancel_runs(&self, request: &BulkCancelFlowRunsRequest) -> ClientResult<BulkFlowRunsResponse> {
+        self.call(Method::POST, self.url("/flows/bulk-cancel", &[])?, Some(encode(request)?)).await?.ok()
+    }
+
+    /// Retries many failed runs, or moves many stuck ones on, by address or by filter, at most 1000 per call (`POST
+    /// /flows/bulk-retry`), as [`Self::retry_run`] does for one. Runs that cannot be retried are skipped, and a repeat
+    /// of the call does not retry a run twice: call again while [`BulkFlowRunsResponse::more`]. After 5 seconds a call
+    /// stops at the next run that it could ask, once it has asked one; runs that it skips do not stop it. A filter
+    /// needs the list, as [`Self::list_runs`] does. It takes an `operator` token.
+    ///
+    /// Give `ended_until` when you loop. A run that fails again is a failed run again, so without it the loop may never
+    /// end while the cause is not mended. Stuck runs, and runs by address, have no such bound: mend the cause first.
+    ///
+    /// ```no_run
+    /// # async fn example(actors: cicada_client::ActorClient, incident: cicada::time::Timestamp, looked_at: cicada::time::Timestamp) -> cicada_client::ClientResult<()> {
+    /// use cicada::api::flows::BulkRetryFlowRunsRequest;
+    ///
+    /// let mut failed = BulkRetryFlowRunsRequest::prefix("flows.onboarding/");
+    /// (failed.ended_since, failed.ended_until) = (Some(incident), Some(looked_at));
+    /// while actors.bulk_retry_runs(&failed).await?.more {}
+    /// # Ok(()) }
+    /// ```
+    pub async fn bulk_retry_runs(&self, request: &BulkRetryFlowRunsRequest) -> ClientResult<BulkFlowRunsResponse> {
+        self.call(Method::POST, self.url("/flows/bulk-retry", &[])?, Some(encode(request)?)).await?.ok()
     }
 }
 

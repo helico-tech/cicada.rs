@@ -224,7 +224,7 @@ canonical address, preserving its percent-encoded key.
 | [Read projections](#read-projections-over-http) | `GET /projections`, `GET /projections/{name}`, `GET /projections/{name}/schema` |
 | [Follow a projection](#follow-a-projection) | `GET /projections/{name}/changes` (SSE) |
 | [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
-| [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry`; `GET /flows`, `/flows/stats`, `/flows/types` |
+| [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry`; `GET /flows`, `/flows/stats`, `/flows/types`; `POST /flows/bulk-cancel`, `bulk-retry` |
 | [Container jobs](containers.md#see-container-jobs-over-http), when the host merges their routes | `GET /containers`, `GET /containers/{type}/{key}` |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
@@ -391,7 +391,8 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 | `POST /flows/{type}/{key}/cancel` | | `202`; a run that has ended keeps its end |
 | `POST /flows/{type}/{key}/retry` | | `202` with the new number of `retries` |
 
-To find runs, [list and count them](#list-and-count-runs).
+To find runs, [list and count them](#list-and-count-runs). To act on many at once, there are
+[two bulk calls](#cancel-or-retry-many-runs).
 
 - **A second start does not use its input.** `PUT` on a run that exists leaves it as it is, with the input of the first
   start, and answers `200` with `"created": false`. So a `PUT` without an answer is safe to repeat. To start again with
@@ -482,13 +483,13 @@ curl 'http://localhost:8080/flows/stats'
 | `startedSince`, `startedUntil` | that started at or after the first, and before the second | yes |
 | `status` | of this status; repeat it for more, a run of any of them | |
 | `parent` | that a turn of this actor created as children, `type/key` | |
-| `endedSince` | that ended at or after this instant, also those that started long before it | |
-| `stuck=true` | that [will not go on by themselves](actors.md#find-a-stuck-run-and-move-it-on); not with `endedSince` | |
+| `endedSince`, `endedUntil` | that ended at or after the first, and before the second, whenever they started | |
+| `stuck=true` | that [will not go on by themselves](actors.md#find-a-stuck-run-and-move-it-on); not with `endedSince` or `endedUntil` | |
 
 `order=asc` gives the oldest first. `limit` is 1 to 1000, 100 by default.
 
 - **The next page.** Pass `next` back as `cursor`, with the same filters and order, until it is `null`. With
-  `endedSince` or `stuck` a page can be short, or empty, while there is a next one.
+  `endedSince`, `endedUntil` or `stuck` a page can be short, or empty, while there is a next one.
 - **`complete: false`** says that the node still builds the list, after its first start or an upgrade, so runs are
   missing and counts are too low. A list that is complete can be a moment behind the runs.
 - **A run in the list has no `output`,** no input and no steps. Read the run itself for them.
@@ -522,6 +523,69 @@ for run in actors.list_runs(&failed).await?.items {
 
 In TypeScript there is [`cicada.flows`](typescript.md#list-and-count-the-runs), and on the command line
 [`get runs`](app.md#flow-runs-on-the-command-line).
+
+### Cancel or retry many runs
+
+`POST /flows/bulk-retry` runs failed runs again, and `POST /flows/bulk-cancel` asks runs to stop. Both need an
+`operator` token. This retries the runs of one flow that failed between nine o'clock and half past eleven:
+
+```sh
+curl -X POST http://localhost:8080/flows/bulk-retry -H 'Content-Type: application/json' \
+  -d '{"prefix": "flows.onboarding/", "endedSince": "2026-01-07T09:00:00Z", "endedUntil": "2026-01-07T11:30:00Z"}'
+```
+
+```json
+{"affected": 200, "more": false, "complete": true}
+```
+
+A body has `runs`, or a filter:
+
+| Field | Which runs |
+| --- | --- |
+| `runs` | These addresses, `type/key`, at most 1000; not with any other field |
+| `prefix` | Whose address starts with it; `""` is every run |
+| `labels` | With all of these labels, such as `{"tenant": "acme"}` |
+| `endedSince`, `endedUntil` | That failed at or after the first, and before the second; `bulk-retry` only |
+| `stuck` | `true`: the [stuck](actors.md#find-a-stuck-run-and-move-it-on) ones, which `bulk-retry` moves on. It goes with `prefix` or `labels` |
+
+- **`GET /flows` with the same filter shows them first**: add `status=failed` for a retry, `status=running` for a
+  cancel, or `stuck=true`.
+- **Call again while `more` is true.** One call acts on at most 1000 runs. After 5 seconds it stops at the next run
+  that it could ask, so that you get an answer. Runs that it skips do not stop it, so a call that finds few can take
+  longer. `more` is false when no other run could be acted on.
+- **Give `endedUntil` when you repeat a retry**, such as the time at which you looked. A run that fails again is a
+  failed run again. `endedUntil` leaves it out, so the calls reach the older runs and end. Without it they may never end
+  while the cause is not mended. Stuck runs, and `runs`, take no such time: mend the cause first.
+- **A cancel that failed** left the run as it was, such as when the code no longer reads its saved input. A filter then
+  skips the run and goes on to the younger ones, so the calls end. Mend the code, then
+  [retry the failed messages](../operations.md#retry-after-an-incident), or name the run in `runs`, which always asks it
+  again. A filter does so too once the run has taken another turn.
+- **`complete: false`** says that the node still builds the list, so the filter missed runs. Call again once
+  `GET /flows` says `complete: true`. With `runs` it is always true.
+- **What does not fit is skipped**, and is not in `affected`: a retry skips a run that cannot be retried, a cancel one
+  that has ended or is being cancelled, and `runs` may name runs that are gone.
+- **A repeat is safe.** A run that was asked already gets no second message. It gets one when the first message was
+  cancelled or purged, or when a retry failed before `endedUntil`.
+- **Refusals.** `{}`, `stuck` alone, both forms together and an unknown field are a `400`. A filter on a node without
+  the list is a `404 no-such-projection`; `runs` needs no list.
+
+In Rust, `ActorClient::bulk_retry_runs` and `bulk_cancel_runs` take the same body:
+
+<!-- doctest
+# async fn example(actors: cicada::client::ActorClient, incident: cicada::time::Timestamp, looked_at: cicada::time::Timestamp) -> cicada::client::ClientResult<()> {
+@@5
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::api::flows::BulkRetryFlowRunsRequest;
+
+let mut failed = BulkRetryFlowRunsRequest::prefix("flows.onboarding/");
+(failed.ended_since, failed.ended_until) = (Some(incident), Some(looked_at));
+while actors.bulk_retry_runs(&failed).await?.more {}
+```
+
+In TypeScript there are [`cicada.flows.retry` and `.cancel`](typescript.md#retry-or-cancel-many-runs), and on the
+command line [`retry runs` and `cancel runs`](../operations.md#retry-or-cancel-many-flow-runs).
 
 ### Add your own routes to the document
 
@@ -749,7 +813,7 @@ client JSON parsers for at least 128. Older stored data can exceed this.
 Times are ISO-8601 UTC; durations in answers are ISO-8601 strings such as `PT5S`. Listings use keyset cursors (`next`)
 and a 1–1000 `limit` (default 100). Keep the filter while paging. Pages do not share a snapshot; a rescheduled message
 can appear twice in a mailbox traversal, so deduplicate by id. Bulk calls affect at most 1000 messages and report
-`more`.
+`more`. A bulk retry with a filter also stops after 5 seconds; call again while `more` is true.
 
 Cancelling a pending message is distinct from cancelling a running turn. Running cancellation takes up to a heartbeat,
 only wins before the handler ends, and produces no effects. A retry of a failed/cancelled message is a **new id**;

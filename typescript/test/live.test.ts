@@ -633,6 +633,18 @@ test("a run of a flow is started, signalled, awaited, cancelled and retried over
   await cicada.delete(broken.ref);
   assert.equal((await broken.start({ email: "broken@example.test" })).created, true);
   assert.equal((await broken.result({ timeoutMs: 20_000 })).status, "failed");
+
+  // Many at once, by address and by filter: a run that was asked already is not asked again.
+  const two = { runs: [broken.ref, run.ref, "ts.onboarding/gone"] };
+  assert.deepEqual(await cicada.flows.retry(two), { affected: 1, more: false, complete: true });
+  assert.deepEqual(await cicada.flows.cancel({ prefix: run.address }), { affected: 0, more: false, complete: true });
+  await atSignal(broken);
+  const past = { prefix: broken.address, endedUntil: new Date(Date.now() - 600_000) };
+  assert.equal((await cicada.flows.retry(past)).affected, 0);
+  assert.deepEqual(await Array.fromAsync(cicada.flows.list(past)), []);
+  assert.deepEqual(await cicada.flows.cancel({ runs: [broken.ref] }), { affected: 1, more: false, complete: true });
+  assert.deepEqual(await broken.result({ timeoutMs: 20_000 }), { status: "cancelled" });
+  assert.deepEqual(await cicada.flows.cancel({ runs: [broken.ref] }), { affected: 0, more: false, complete: true });
   stop.abort();
   await running;
 });

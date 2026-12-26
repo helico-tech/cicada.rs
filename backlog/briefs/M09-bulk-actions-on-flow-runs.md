@@ -20,16 +20,16 @@ Operations, as `openapi.json` of the design has them (`operationId`): `bulkCance
 
 ## Done when
 
-- [ ] A test: 1500 failed runs, of which the newest 1200 cannot be retried; repeated calls reach the other 300 and
+- [x] A test: 1500 failed runs, of which the newest 1200 cannot be retried; repeated calls reach the other 300 and
       end.
-- [ ] A test: a failed run whose `input` no longer fits the flow's own Rust type, while its state still reads as a
+- [x] A test: a failed run whose `input` no longer fits the flow's own Rust type, while its state still reads as a
       flow's, gets a `Retry` and that turn fails; the state is repaired in the store, and a second bulk retry sends
       again and moves the run. A run whose state is no flow's at all is skipped.
-- [ ] A test: two calls in a row send each run one message.
-- [ ] `{}`, `stuck` alone and both forms together are a 400.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] A test: two calls in a row send each run one message.
+- [x] `{}`, `stuck` alone and both forms together are a 400.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/operations.md` says it, with an example.
+- [x] `docs/operations.md` says it, with an example.
 
 ## Check
 

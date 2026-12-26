@@ -87,11 +87,20 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
         status: "failed",
         parent: counter,
         endedSince: "2026-01-01T00:00:00Z",
+        endedUntil: "2027-01-01T00:00:00Z",
         order: "asc",
         limit: 1,
       }),
     ),
   getFlowStats: c => c.flows.stats({ type: "a", prefix: "a/", labels: { a: "b" }, startedSince: "2026-01-01T00:00:00Z", startedUntil: "2027-01-01T00:00:00Z" }),
+  bulkCancelFlowRuns: c => c.flows.cancel({ prefix: "a/", labels: { a: "b" }, stuck: true }),
+  bulkRetryFlowRuns: c =>
+    c.flows.retry({
+      prefix: "a/",
+      labels: { a: "b" },
+      endedSince: "2026-01-01T00:00:00Z",
+      endedUntil: "2027-01-01T00:00:00Z",
+    }),
   listFlowTypes: c => c.flows.types(),
   listContainers: c =>
     page(

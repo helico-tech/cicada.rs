@@ -200,6 +200,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Heartbeat watch stays alive without an alarm | `armed` timer missing/failed, target type/instance and outcomes | Fix the cause; send `HeartbeatWatchMsg::Rearm` at the original deadline. Retry/redrive copies are ignored; Beat claims new activity. See [heartbeat recovery](guide/actors.md#heartbeat-watch) |
 | No node-down alerts | Monitor exists, pending `Poll`, `lastProblem`, `lastCheckedAt`, topic/subscribers and monitor failures | Fix the cause; recreate a missing topic and subscriptions, then send `NodeDownMonitorMsg::Rearm`. See [node-down alerts](#node-down-alerts) |
 | Placement alert `silent` or `conflict` | The pool's state: the node's `heardAt`, `instance` and `conflict`; the member's logs and probe | A machine that will not return: `Gone` once it is silent; a conflict: one node id per machine. See [placement pool](guide/actors.md#placement-pool) |
+| Many flow runs failed on one bug | `cicada get runs --status failed --prefix TYPE/` | Fix the cause, then [retry them in one call](#retry-or-cancel-many-flow-runs) |
 | Flow run says `running` and does nothing | `cicada get runs --stuck`, and `cicada get run TYPE/KEY` for the reason and the steps | Fix the cause, then `cicada retry run TYPE/KEY`; see [find a stuck run](guide/actors.md#find-a-stuck-run-and-move-it-on) |
 | Flow run parked for long | Untimed open wait as last journal entry, `armed: null`; target mailbox/state | Have targets send missing replies through their saved routes, or delete the run; Continue only parks it again |
 | Flow join has only some replies | Open wait names several requests; `replies` holds a subset | Find the missing targets; a timed join keeps partial results when its timeout decision commits. Replies to closed joins are ignored |
@@ -490,8 +491,9 @@ cicada retry messages \
 
 The filters are `--address`, `--prefix`, `--type`, `--error-contains`, `--since` and `--until`; `--prefix ""` is every
 open failure. **Give `--until` the time of your list**, or a message that fails in between goes too. One call sends at
-most 1000 messages: run it again while it says that more remain. Without `--until` that may never end while the cause is
-not fixed, as the copies that fail again match too. Over HTTP it is `POST /messages/bulk-retry`:
+most 1000 messages, and stops after 5 seconds: run it again while it says that more remain. Without `--until` that may
+never end while the cause is not fixed, as the copies that fail again match too. Over HTTP it is
+`POST /messages/bulk-retry`:
 
 ```sh
 curl -X POST http://localhost:8080/messages/bulk-retry -H 'Content-Type: application/json' \
@@ -518,6 +520,57 @@ and no message is sent twice. A filter also skips what was [dismissed](#dismiss-
 - Cancelled messages are not matched by a filter. Retry them by id.
 - A retry to an actor that is gone is refused, unless its type has [`create_on_send`](guide/core.md#create-an-actor):
   then the retry creates the actor, with its first state.
+
+### Retry or cancel many flow runs
+
+A [flow](guide/actors.md#flows) run that failed leaves no failed message, so `retry messages` does not reach it. Deploy
+the fix, look at the runs that failed since the incident began, and retry them with the same filter:
+
+```sh
+cicada get runs --status failed --prefix flows.onboarding/ \
+  --ended-since 2026-01-07T09:00:00Z --ended-until 2026-01-07T11:30:00Z
+cicada retry runs --prefix flows.onboarding/ \
+  --ended-since 2026-01-07T09:00:00Z --ended-until 2026-01-07T11:30:00Z
+```
+
+```text
+200 runs retried
+```
+
+Each run goes on from where it failed. The filters are `--prefix`, `--label`, `--ended-since` and `--ended-until`;
+`--prefix ""` is every flow. Name single runs with `--run TYPE/KEY`, once for each. One call takes at most 1000 runs.
+After 5 seconds it stops at the next run that it could ask; runs that it skips do not stop it, so a call that finds few
+can take longer. Run it again while it says that more remain.
+
+**Give `--ended-until` the time of your list.** A run that fails again is a failed run again. With this time the next
+call leaves it out, gets to the older runs, and comes to an end. Without it that may never end while the cause is not
+mended: the newest 1000 runs are retried each time, and the older ones never.
+
+Over HTTP it is `POST /flows/bulk-retry`, with an `operator` token:
+
+```sh
+curl -X POST http://localhost:8080/flows/bulk-retry -H 'Content-Type: application/json' \
+  -d '{"prefix": "flows.onboarding/", "endedSince": "2026-01-07T09:00:00Z", "endedUntil": "2026-01-07T11:30:00Z"}'
+```
+
+- **[Stuck runs](guide/actors.md#find-a-stuck-run-and-move-it-on)** are not failed runs. `get runs --stuck` lists them,
+  and `retry runs --prefix flows.onboarding/ --stuck` moves them on. This takes no `--ended-until`, as they have not
+  ended. So mend the cause first: runs that get stuck again match again, and repeating the command may never end.
+- **To stop runs**, use `cicada cancel runs` with `--prefix`, `--label`, `--stuck` or `--run`. It takes the runs that
+  `get runs --status running` lists. Each cleans up and is then cancelled. That has no undo.
+- **When a cancel failed**, such as on a saved input that the code no longer reads, the run stays as it was. A filter
+  then skips it, so that repeating the command comes to an end.
+  `get outcomes --status failed --prefix flows.onboarding/` shows the failure. Deploy the fix, then send the message
+  again with `retry messages --prefix flows.onboarding/ --type Cancel`. `cancel runs --run TYPE/KEY` always asks the run
+  again, also when somebody dismissed the failure. A filter asks it again too once the run has taken another turn.
+- **You can call it again**, also from two places at once: a run that was asked already is not asked twice. When that
+  message failed before `--ended-until`, or somebody cancelled or purged it, the next call sends another.
+- **Runs that cannot be retried are skipped**, and are not in the count: a run that is done, or one that failed in the
+  cleanup after a cancel. `cicada get run TYPE/KEY -o json` says why in `notRetryable`.
+- **A parent whose child failed** retries that child by itself
+  ([retry a run whose child failed](guide/actors.md#retry-a-run-whose-child-failed)).
+- **A filter needs [the list of runs](guide/actors.md#list-the-runs)**. While the node still builds it, a line on
+  standard error says that runs may be missing: run the command again later. `--run` works without the list.
 
 ### Dismiss a failure
 

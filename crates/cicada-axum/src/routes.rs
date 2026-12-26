@@ -860,7 +860,9 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                      `status=failed&handled=false` shows what goes. Give `until` the time of that listing to leave out \
                      failures that came after it. Ids also take cancelled, retried and dismissed messages. Not one \
                      transaction: a call that fails half way keeps what it did, and repeating it with the filter sends \
-                     nothing twice.",
+                     nothing twice. With a filter a call stops after 5 seconds with more: true, so repeat it until \
+                     more is false, and give until: a copy that fails again is a new failure, so without it that may \
+                     never end.",
                 )
                 .input::<Json<BulkFailuresRequest>>()
                 .response::<200, Json<BulkResponse>>()

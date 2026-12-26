@@ -1,6 +1,7 @@
 //! The bodies of the flow routes: `/flows/{type}/{key}` (ADR 0122), with which a caller starts, reads, signals, cancels
 //! and retries a flow run without knowing the state of a flow, and `/flows`, `/flows/stats` and `/flows/types` (ADR
-//! 0128), the runs of every flow, their counts and the flows themselves. `cicada-actors` serves them behind its feature
+//! 0128), the runs of every flow, their counts and the flows themselves, and `/flows/bulk-cancel` and
+//! `/flows/bulk-retry` (ADR 0136), which act on many runs in one call. `cicada-actors` serves them behind its feature
 //! `http`; they are here because `cicada-client` and `cicada-app` speak them and do not depend on that crate.
 //!
 //! Request bodies decode strictly, as those of the other routes. In a response only [`FlowRunView::output`],
@@ -527,6 +528,100 @@ pub struct SignalFlowRunRequest {
     #[schemars(length(max = 200))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<MessageId>,
+}
+
+/// Body of `POST /flows/bulk-cancel`: either `runs` or a filter of at least one of the other fields but `stuck`. Both,
+/// neither and `stuck` alone are `400`. `GET /flows?status=running` with the same filter shows the runs first. A field
+/// that is `null` is no filter, as if it were left out, and so are `labels` without a label.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BulkCancelFlowRunsRequest {
+    /// The addresses of the runs to act on, `type/key`, at most 1000. Not together with a filter.
+    #[schemars(length(max = 1000))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<ActorAddress>>,
+    /// Only runs whose address starts with this; `""` is every run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Only runs with all of these labels, name to value; at most 16.
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "null_as_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// True: only stuck runs; absent, null or false: every run that is `running`. Alone it is no filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<bool>,
+}
+
+impl BulkCancelFlowRunsRequest {
+    /// A request for these runs.
+    pub fn runs(runs: impl IntoIterator<Item = ActorAddress>) -> Self {
+        Self { runs: Some(runs.into_iter().collect()), ..Self::default() }
+    }
+
+    /// A request for the runs whose address starts with `prefix`; empty for all. Set the other fields to narrow it.
+    pub fn prefix(prefix: impl Into<String>) -> Self {
+        Self { prefix: Some(prefix.into()), ..Self::default() }
+    }
+}
+
+/// Body of `POST /flows/bulk-retry`: either `runs`, failed and stuck ones alike, or a filter of at least one of the
+/// other fields but `stuck`. Both, neither and `stuck` alone are `400`. `GET /flows?status=failed`, or `?stuck=true`,
+/// with the same filter shows the runs first. A field that is `null` is no filter, as if it were left out, and so are
+/// `labels` without a label.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BulkRetryFlowRunsRequest {
+    /// The addresses of the runs to act on, `type/key`, at most 1000. Not together with a filter.
+    #[schemars(length(max = 1000))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<ActorAddress>>,
+    /// Only runs whose address starts with this; `""` is every run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Only runs with all of these labels, name to value; at most 16.
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "null_as_empty")]
+    pub labels: BTreeMap<String, String>,
+    /// Only runs that failed at or after this instant, such as the start of an incident. Not together with `stuck`, as
+    /// a stuck run has not ended.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_instant::option")]
+    pub ended_since: Option<Timestamp>,
+    /// Only runs that failed before this instant, such as the time of the listing you looked at. It leaves out a run
+    /// that failed again, or whose retry failed, at or after it, so that repeating the call comes to an end. Not
+    /// together with `stuck`.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_instant::option")]
+    pub ended_until: Option<Timestamp>,
+    /// True: the stuck runs that match; absent, null or false: the failed ones. Alone it is no filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<bool>,
+}
+
+impl BulkRetryFlowRunsRequest {
+    /// A request for these runs.
+    pub fn runs(runs: impl IntoIterator<Item = ActorAddress>) -> Self {
+        Self { runs: Some(runs.into_iter().collect()), ..Self::default() }
+    }
+
+    /// A request for the failed runs whose address starts with `prefix`; empty for all. Set the other fields to narrow
+    /// it, or `stuck` for the stuck runs.
+    pub fn prefix(prefix: impl Into<String>) -> Self {
+        Self { prefix: Some(prefix.into()), ..Self::default() }
+    }
+}
+
+/// Response of `POST /flows/bulk-cancel` and `POST /flows/bulk-retry`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BulkFlowRunsResponse {
+    /// How many runs were asked; ones that the call skipped are not counted.
+    pub affected: u64,
+    /// True when one more run could be asked: the call has asked 1000, or has asked one and worked for 5 seconds. Call
+    /// again.
+    pub more: bool,
+    /// False while the node still builds the list that a filter reads, so that runs may be missing: call again once it
+    /// is complete. Always true for `runs`, which needs no list.
+    pub complete: bool,
 }
 
 /// Response of `POST /flows/{type}/{key}/retry`.

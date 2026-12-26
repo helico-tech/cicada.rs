@@ -185,7 +185,7 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `watches.list({ watcher, target })`, `watches.remove(watcher, target)` | The stored watches; `false` when there is none to remove |
 
 One thing that is not there is a value, as everywhere: `null` for a read, `false` for a change. A bulk call stops at 1000
-messages; call it again while `more` is true.
+messages, and `bulkRetry` with a filter also after 5 seconds; call it again while `more` is true.
 
 **A bulk call refuses a filter that is `undefined` or `null`**, and a field that it does not take, such as `node`. In a
 listing `undefined` means "no filter". Here a variable that you forgot to set would select every message under the
@@ -1276,12 +1276,46 @@ console.log(total.running, complete);
 | Call | What it gives |
 | --- | --- |
 | `flows.list(filter)` | The runs as a [listing](#the-calls): loop over all, or read one `page()`. The filters are those of [`GET /flows`](http.md#list-and-count-runs); `type` and `status` take one value or several |
-| `flows.stats(filter)` | The number of runs by status, in `total` and per flow in `types`; it takes no `status`, `parent` or `endedSince` |
+| `flows.stats(filter)` | The number of runs by status, in `total` and per flow in `types`; it takes no `status`, `parent`, `endedSince` or `endedUntil` |
 | `flows.types()` | Every registered flow with the JSON Schema of its input |
+| `flows.retry(selection)`, `flows.cancel(selection)` | `{ affected, more, complete }`: [retries or cancels many runs](#retry-or-cancel-many-runs) |
 
 `complete` of a page and of the counts is `false` while the node still builds the list, so runs may be missing. A run in
 the list has no `output`: read it with `cicada.flow({ type: failed.type }, failed.key).get()`. A node without the list
 answers with a `NotFoundError`. `list` and `stats` need a `read` token; `types` takes a `worker` token too.
+
+### Retry or cancel many runs
+
+After a bug that failed many runs, deploy the fix and retry them with a filter. This takes the sign-ups that failed
+since the incident began, a thousand at a time:
+
+```ts
+const incident = new Date("2026-01-07T09:00:00Z");
+const failedSignUps = { prefix: "flows.sign-up/", endedSince: incident, endedUntil: new Date() };
+let sentAgain = await cicada.flows.retry(failedSignUps);
+while (sentAgain.more) sentAgain = await cicada.flows.retry(failedSignUps);
+
+// The runs of one tenant, and one run by its address. Each cleans up and is then cancelled.
+await cicada.flows.cancel({ prefix: "flows.sign-up/", labels: { tenant: "acme" } });
+await cicada.flows.cancel({ runs: ["flows.sign-up/user-42"] });
+```
+
+A selection has `runs`, at most 1000, or a filter: `prefix`, `labels`, `stuck`, and for a retry `endedSince` and
+`endedUntil`. `stuck` needs `prefix` or `labels` beside it. As in the
+[bulk calls on messages](#look-at-the-node-and-act-on-it), a filter that is `undefined` or `null` is a `TypeError`. So
+is a label that is no text, such as `{ tenant: tenants[id] }` for an unknown `id`, and `labels` that are a `Map`; `list`
+and `stats` refuse those too.
+
+**Give `endedUntil` when you loop**, and take it once, before the loop. A run that fails again is a failed run again.
+The time leaves it out, so that the loop reaches the older runs and ends. Without it the loop may never end while the
+cause is not mended. `stuck` and `runs` take no such time.
+
+After 5 seconds a call stops at the next run that it could ask, with `more: true`. Runs that it skips do not stop it, so
+a call that finds few can take longer. A `cancel` with a filter skips a run whose last cancel failed, so a loop on it
+ends too: mend the code, then use `bulkRetry` on the failed messages, or `cancel` with `runs`. `complete` is `false`
+while the node still builds the list, so that the filter missed runs: call again later. Runs that cannot be retried are
+skipped, and calling again does not ask a run twice ([the rules](http.md#cancel-or-retry-many-runs)). Both need an
+`operator` token.
 
 ### See why a run does not go on
 

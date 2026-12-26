@@ -1,7 +1,7 @@
 //! Flow runs over HTTP (ADR 0122): [`flow_routes`], which a host merges next to the actor API, with their OpenAPI
 //! document. A run is an actor, so the routes create it, send it the messages of [`FlowMsg`] and read its state, for
 //! every registered type whose contract is a flow's; the node needs no Rust type of it. The routes that list and count
-//! the runs are in `list.rs`.
+//! the runs are in `list.rs`, and those that act on many are in `bulk.rs`.
 
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -33,14 +33,14 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::look::Standing;
-use super::{FlowMsg, FlowState, is_flow, list, look, timeline};
+use super::{FlowMsg, FlowState, bulk, is_flow, list, look, timeline};
 use crate::flow_runs::FlowRuns;
 
 /// The path before `{type}/{key}`.
 const ROOT: &str = "/flows/";
 
 /// The largest request body, as that of the actor API by default.
-const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
+pub(super) const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 
 /// The routes of flow runs on `system`: a caller of any language starts, reads, signals, cancels and retries a run by
 /// the flow's type name and the run's key. They work for every flow type that is registered, also one that only a
@@ -53,17 +53,20 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 /// | `POST /flows/{type}/{key}/signals` body `{name, value, id?}` | 202, 200 a repeated id | 409 the run has ended, 422 a name or a value that no run takes |
 /// | `POST /flows/{type}/{key}/cancel` | 202, also for a run that has ended | |
 /// | `POST /flows/{type}/{key}/retry` | 202 | 409 the run is neither failed nor stuck, or cannot be retried |
-/// | `GET /flows?type=&prefix=&label=&parent=&status=&startedSince=&startedUntil=&endedSince=&stuck=&order=&cursor=&limit=` | 200 the runs of every flow, newest first | 404 the node declares no [`FlowRuns`], 409 a cursor from before an upgrade |
+/// | `GET /flows?type=&prefix=&label=&parent=&status=&startedSince=&startedUntil=&endedSince=&endedUntil=&stuck=&order=&cursor=&limit=` | 200 the runs of every flow, newest first | 404 the node declares no [`FlowRuns`], 409 a cursor from before an upgrade |
 /// | `GET /flows/stats?type=&prefix=&label=&startedSince=&startedUntil=` | 200 the runs of every flow, counted by type and status | 404 the node declares no [`FlowRuns`] |
+/// | `POST /flows/bulk-cancel` body `{runs}`, or `{prefix, labels, stuck}` | 200 how many runs were asked to stop, at most 1000 a call | 400 no filter, or both forms, 404 a filter where the node declares no [`FlowRuns`] |
+/// | `POST /flows/bulk-retry` body `{runs}`, or `{prefix, labels, endedSince, endedUntil, stuck}` | 200 how many failed or stuck runs were asked to go on, at most 1000 a call | as `bulk-cancel` |
 /// | `GET /flows/types` | 200 every registered flow, with the JSON Schema of its input | |
 ///
 /// Those of one run are a `404` for a type that is not registered or is no flow, and all but the start for a run that
 /// does not exist. The errors are the problem documents of `cicada-axum`; the bodies are in [`cicada::api::flows`].
-/// Under `serve` with tokens a `read` token is enough for the reads, and a `worker` token for all but the list and the
-/// counts.
+/// Under `serve` with tokens a `read` token is enough for the reads, and a `worker` token for all but the list, the
+/// counts and the two calls on many runs, which need an `operator` token.
 ///
-/// The list and the counts read the projection [`FlowRuns`], which the host declares with `project(FlowRuns)`; without
-/// it this function logs a warning. `complete` in their answers is false while the node still builds the list.
+/// The list, the counts and a filter on many runs read the projection [`FlowRuns`], which the host declares with
+/// `project(FlowRuns)`; without it this function logs a warning. `complete` in the answers of the first two is false
+/// while the node still builds the list.
 ///
 /// An `App` of `cicada-app` takes them with `App::routes(cicada_actors::flow_routes)`, behind its token check, and
 /// describes them in its `GET /openapi.json`. A host with a server of its own merges them, and its own authentication
@@ -77,12 +80,12 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 pub fn flow_routes(system: ActorSystem) -> ApiRoutes {
     if system.projection(FlowRuns::NAME).is_none() {
         tracing::warn!(
-            "The flow routes are served without the list of flow runs, so GET /flows and GET /flows/stats answer 404: \
-             declare it with `.project(cicada_actors::FlowRuns)`"
+            "The flow routes are served without the list of flow runs, so GET /flows, GET /flows/stats and a bulk call \
+             with a filter answer 404: declare it with `.project(cicada_actors::FlowRuns)`"
         );
     }
     let mut document = support::empty_document();
-    let router = routes().merge(list::routes()).finish_api(&mut document).with_state(system);
+    let router = routes().merge(list::routes()).merge(bulk::routes()).finish_api(&mut document).with_state(system);
     let types: Vec<&str> = problem_types::ALL.iter().copied().chain([FLOW_RUN_CONFLICT]).collect();
     ApiRoutes::new(router, support::secure(document, &types))
 }
@@ -373,7 +376,7 @@ async fn ended(system: &ActorSystem, address: &ActorAddress, wait: Duration, ret
 }
 
 /// Sends the run at `address` one of its messages.
-async fn send(
+pub(super) async fn send(
     system: &ActorSystem,
     address: &ActorAddress,
     message: &FlowMsg,

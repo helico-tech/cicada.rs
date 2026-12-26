@@ -10,7 +10,7 @@ import { type Change, followChanges } from "./events.ts";
 import { FlowRun, Flows } from "./flows.ts";
 import { type Calls, Containers, Nodes, Projections, Turns, Watches, Workers } from "./groups.ts";
 import { type Answer, type Call, decode, Http, type Query, repeated, search } from "./http.ts";
-import { type CreateOptions, instant, type PayloadAnd, type SendOptions, sendRequest } from "./send.ts";
+import { type CreateOptions, instant, type PayloadAnd, refuseLost, type SendOptions, sendRequest } from "./send.ts";
 import { waitFor } from "./wait.ts";
 import type * as wire from "./wire.ts";
 
@@ -466,10 +466,10 @@ export class Cicada {
   }
 
   /**
-   * Sends messages again, at most 1000 per call. With a filter it takes the open failures only, those that were neither
-   * retried nor dismissed: `outcomes({ ...filter, status: "failed", handled: false })` lists them, and calling again
-   * while `more` is true does not send one twice. With `ids` it also takes cancelled and dismissed messages, and each
-   * call sends another copy of each, whether it was sent again or not.
+   * Sends messages again, at most 1000 per call, and with a filter for at most 5 seconds. A filter takes the open
+   * failures only, those that were neither retried nor dismissed: `outcomes({ ...filter, status: "failed", handled:
+   * false })` lists them, and calling again while `more` is true does not send one twice. With `ids` it also takes
+   * cancelled and dismissed messages, and each call sends another copy of each, whether it was sent again or not.
    */
   async bulkRetry(selection: FailureSelection): Promise<wire.BulkResponse> {
     return decode(await this.#http.request("POST", "/messages/bulk-retry", { body: failuresRequest("bulkRetry", selection) }));
@@ -667,20 +667,6 @@ function isOverdue(messages: readonly wire.MessageView[]): boolean {
 function refuseEmpty(filters: Record<string, unknown>): void {
   for (const [name, value] of Object.entries(filters)) {
     if (value === "") throw new TypeError(`The filter ${name} is empty: leave it out to list all`);
-  }
-}
-
-/**
- * Refuses a selection with a field that `call` does not take, or that JSON leaves out or the node reads as none. The
- * call would act on more messages than the caller meant, and a dismissal has no undo.
- */
-function refuseLost(call: string, selection: object, takes: readonly string[]): void {
-  for (const [name, value] of Object.entries(selection)) {
-    if (!takes.includes(name)) throw new TypeError(`${call}: no filter "${name}"; it takes ${takes.join(", ")}`);
-    if (value === null || ["undefined", "function", "symbol"].includes(typeof value)) {
-      const what = value === null ? "null" : `of the type ${typeof value}`;
-      throw new TypeError(`${call}: "${name}" is ${what}: leave it out to act without it`);
-    }
   }
 }
 
