@@ -212,6 +212,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-26, M11. The loop overruled the brief on the index of the correlation id: a B-tree on a digest instead of a
   hash index, which takes quadratic time when many messages share one id (256 s for 1,000,000 outcomes). A failure by
   the claim limit names no node, as no turn ran.
+- 2026-12-26, M19 and M26. Built at once: both touch `cicada`, M19 only `api/`, M26 only `store/postgres/`.
 
 ## For the owner
 
