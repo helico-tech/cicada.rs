@@ -475,6 +475,9 @@ Problems seen outside the task at hand that did not become a task.
   waiting message for `cancel messages`. For failures the docs say so. In the TypeScript client a bulk selection that is
   an instance of a class with getters can still lose a filter; plain objects cannot.
 - 2026-12-26, M12. For the upgrade section of 0.42.0: dismiss failures only once every node is on 0.42.0.
+- 2026-12-26, M09. `bulk-cancel` with `runs` always asks again: when one call takes over 5 s and those cancels fail, a loop
+  on `more` may never reach the last of the named runs. The guide does not say it. `cicada.list` and `containers.list` of
+  the TypeScript client still send a label `undefined` as text; a retry of messages by `ids` has no time limit.
 
 ## Log
 
