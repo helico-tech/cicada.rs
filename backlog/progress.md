@@ -442,6 +442,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-26, M25. A narrow gap stays with several nodes: when a refused type is accepted again, a node that has not
   scanned since (60 s at most) sends no hint for an actor deleted in that time. `docs/architecture.md` states the condition,
   `docs/guide/http.md` does not; M23 writes the guide's section on live hints and adds it there.
+- 2026-12-26, M03. For the upgrade section of 0.42.0: inside `App::routes`, `flow_routes` gets a `.routes(flow_routes)` call
+  of its own; merged into a plain `Router` its routes need `operator` now. The changelog has the other removed names.
 
 ## Log
 
@@ -719,5 +721,3 @@ One line per landed task and per gate run: the date, the id, what users get.
   `test_an_interrupted_typescript_check_stops_its_node`, which needs `pkill`: the Mac's own services fail (see For the
   owner). No finding about the batch. The last green full checks are those of `8b9b796a`; no E2E run is green since
   0.41.0.
-- 2026-12-26, M03 in work: built and fixed after review round 1, head `2b5fe92c` on `task/M03`; its review round 2 had not
-  reported when this was written. A new session starts that review again (base `8b9b796a`, previous `2cb74ddb`), not a builder.
