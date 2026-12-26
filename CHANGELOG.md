@@ -21,7 +21,17 @@ moves: a correction is a new version.
 
 ### Changed
 
+- `cicada-containers` — **BREAKING** With an output store, the actor removes what is stored under a container's name
+  before it makes a new container of that name. If your host stores something under the name before the start, add
+  `const CLEAR_STORE: bool = false;` to its `impl ContainerJob`, or those files are gone. A store that keeps failing now
+  ends the job as `runtimeErrors` before its container is made
+  ([a new container starts with an empty store](docs/guide/containers.md#a-new-container-starts-with-an-empty-store)).
+
 ### Fixed
+
+- `cicada-containers` — A container job that is deleted and made again under its key shows only its new log and files. It
+  showed those of the old job too, and when the old log was cut, the new one was never stored.
+  A job that is stopped before it has a container shows nothing of the old one.
 
 ## 0.41.0 — 2026-12-25
 

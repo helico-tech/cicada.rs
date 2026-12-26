@@ -764,6 +764,8 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   `timeout`, and `None` is no limit.
 - `outputs(request)`, optional, names the output folder the actor keeps at the end; see
   [Outputs at the end](#outputs-at-the-end).
+- `const CLEAR_STORE: bool`, optional, is `true` by default: a new container [starts with an empty output
+  store](#a-new-container-starts-with-an-empty-store).
 - `const MAX_TURN: Option<Duration>`, optional, is the turn limit of its actors: one hour by default, so the first run
   of a large image needs no setting. `None` keeps the node's default. If you set it, stay above the long turns: the
   create step (a pull of a missing image, the create, the folders and the copies) and a stop, which waits up to
@@ -942,9 +944,10 @@ start refused with `InvalidSpec` ends the container as `notStarted` at once; ano
 recorded at once with the logs `(no logs: …)` and the runtime's message.
 
 A replayed create step first inspects the container. One without the actor's prefix label is [another
-job's](#rules-for-hosts) and ends this one `notStarted`. One past `Created`, started by a step whose commit was lost, is
-adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still `Created`
-gets its inputs again, which is safe.
+job's](#rules-for-hosts) and ends this one `notStarted`. Without a container of the name it [empties the
+store](#a-new-container-starts-with-an-empty-store) under it first. One past `Created`, started by a step whose commit
+was lost, is adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still
+`Created` gets its inputs again, which is safe.
 
 ### A step that takes too long
 
@@ -1158,7 +1161,8 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   at most 256 MiB). A collecting container holds up to its byte limit in memory: size the limits against the node's
   concurrency. Each actor collects in its own turns, so a slow copy holds up only its own container.
 
-The store is yours: the actor deletes stored outputs only with a [retention](#retention).
+The store is yours. The actor deletes stored outputs in two cases only: with a [retention](#retention), and when a [new
+container](#a-new-container-starts-with-an-empty-store) takes the name of an old one.
 
 ### The cap of a stored log
 
@@ -1205,13 +1209,38 @@ the end's `logs` has the last ones. The container stays until `Remove` only when
 outputs could not be collected.
 
 A log of exactly the cap is not cut. A line that does not fit whole is left out. Once a log is cut nothing is added to
-it, also after you raise the cap. For the whole of a long log, let the program write it to a file in the outputs folder.
-The node logs a warning when it cuts a log.
+it, also after you raise the cap; a new container under the same name [starts
+afresh](#a-new-container-starts-with-an-empty-store). For the whole of a long log, let the program write it to a file in
+the outputs folder. The node logs a warning when it cuts a log.
+
+### A new container starts with an empty store
+
+The store keeps what a container left under its name, prefix plus key, also after you delete its actor. When you make
+the job again under that key, the actor first removes the old log and files from the store, and then makes the new
+container. So you see only the new lines and files, also when the old log was cut. A job that is stopped, removed or
+refused before it has a container shows nothing of the old one either, but for two cases:
+
+- **Another job's container has the name.** The job ends `notStarted` and leaves the store alone, as what is stored can
+  be [the other job's](#rules-for-hosts).
+- **The runtime or the store never answered.** The job ends `runtimeErrors`, and the store can still show the old log.
+
+Mind also:
+
+- **An adopted container keeps its log.** When the container is there already, such as after a crash of the node in the
+  create step, nothing is removed.
+- **A store that fails** holds up the create, or the stop of a job without a container: it counts as a runtime error and
+  backs off, and at `max_errors` in a row the job ends `failed` as `runtimeErrors`.
+- **Your own files under that name go too.** Does your host store something under a container's name before its start?
+  Set `const CLEAR_STORE: bool = false;` in the job, and use each key once. An [agent run](agents.md) does this for its
+  record.
+- **Stored inputs from the same name are gone** when the job is made again: read them from the outputs of another
+  container ([`Inputs::stored`](#define-a-job)).
 
 ### Retention
 
 With a store and `ContainerSettings::output_retention`, the actor deletes a container's stored log and files a set
-time after the container's removal. The default, `None`, keeps them until you delete them:
+time after the container's removal. The default, `None`, keeps them until you delete them or a [new
+container](#a-new-container-starts-with-an-empty-store) takes the name:
 
 <!-- doctest
 # use cicada::prelude::*;
@@ -1254,12 +1283,12 @@ let actor = ContainerActor::new(Tests, runtime, settings).with_store(store);
 
 Mind these limits:
 
-- An actor deleted before its due time leaves its outputs: call `OutputStore::remove` with the container's name
-  (prefix plus key) when you delete it. A container actor that a flow run created as its child goes with the run once
-  the run's [keep](actors.md#removing-ended-runs) passed: give the flow a keep at least as long as `output_retention`,
-  or its outputs stay as a deleted actor's do. The actor does not list outputs whose actor is gone;
-  `FolderOutputStore` and `ObjectOutputStore` expire them, as below, and a store of your own lists them
-  itself.
+- An actor deleted before its due time leaves its outputs until a new container takes the name: to free the space
+  sooner, call `OutputStore::remove` with the container's name (prefix plus key) when you delete it. A container actor
+  that a flow run created as its child goes with the run once the run's [keep](actors.md#removing-ended-runs) passed:
+  give the flow a keep at least as long as `output_retention`, or its outputs stay as a deleted actor's do. The actor
+  does not list outputs whose actor is gone; `FolderOutputStore` and `ObjectOutputStore` expire them, as below, and a
+  store of your own lists them itself.
 - A container removed by an actor without a store or a retention gets no due time. Neither does one whose end or
   `outputs.error` says that [another job took its name](#rules-for-hosts): what the store holds under that name can be
   the other job's.
@@ -1335,8 +1364,8 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   old end. This holds for a flow run's key too: once a run [removed itself](actors.md#removing-ended-runs), its key
   starts a new run, whose child keys repeat the old ones.
 - **Send `Remove` before you delete an actor whose container is not removed yet**, or the container stays. Use the
-  spec's labels and `sweep` for leftovers. With a store, also remove its stored outputs, or wait for its
-  [retention](#retention) first.
+  spec's labels and `sweep` for leftovers. With a store, what it stored stays until a new container takes the name; to
+  free the space, wait for its [retention](#retention) before the delete, or let the store expire it.
 - **Keep the target until the end.** A target deleted before it makes the poll's commit fail, which blocks the actor
   until the target exists again. With [`create_on_send`](core.md#create-an-actor) on the target's type nothing blocks:
   the end creates the target again. A target whose type is not registered does not block either: the end is
@@ -1520,7 +1549,8 @@ file under the SHA-256 of its path.
 - **Requests.** `log_end` 4 (1 when nothing is stored), 2 with a remembered end, 5 when another value appended after
   it; `append_logs` 6 (5 for the first), 3 with a remembered end; `read_logs` 3, one per page it reads and one list per
   block of 1000 pages crossed; `put_file` 2 (3 for a container's first write); `files` 2 and one per file (more for a
-  header over 4 KiB); `read_file` 2; `remove` 3 and the deletes (2 when nothing is stored). A running container costs
+  header over 4 KiB); `read_file` 2; `remove` 3 and the deletes (2 when nothing is stored), once before each new
+  container too. A running container costs
   2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a round that stores a page, and 3 for each
   further page in that round; the first round of a new value that stores a page costs 7.
 - **Expire.** Give the store a retention with `with_retention_days(days)` and call `expire()` from an app

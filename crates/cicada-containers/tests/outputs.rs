@@ -1490,6 +1490,12 @@ impl Flaky {
     fn failing(kinds: &[OutputErrorKind]) -> Arc<Self> {
         Arc::new(Self { remove_errors: Mutex::new(kinds.iter().copied().collect()), ..Self::default() })
     }
+
+    /// Fails the next removes with `kinds` and counts anew, so without the remove before the create.
+    fn fail_removes(&self, kinds: &[OutputErrorKind]) {
+        self.remove_errors.lock().unwrap().extend(kinds);
+        self.removes.store(0, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -1706,10 +1712,11 @@ async fn a_zero_retention_deletes_at_once_and_a_huge_one_is_capped() {
 #[tokio::test(start_paused = true)]
 async fn a_store_down_at_the_due_time_is_tried_again_with_the_backoff_and_then_deletes() {
     let fake = FakeRuntime::new();
-    let flaky = Flaky::failing(&[OutputErrorKind::Unavailable, OutputErrorKind::Other, OutputErrorKind::Unavailable]);
+    let flaky = Flaky::failing(&[]);
     let mut settings = retained(DAY);
     settings.max_errors = 2;
     let (test, job) = removed(&fake, flaky.clone(), settings).await;
+    flaky.fail_removes(&[OutputErrorKind::Unavailable, OutputErrorKind::Other, OutputErrorKind::Unavailable]);
     test.advance_time_by(DAY).await;
     assert_eq!(flaky.removes.load(Ordering::SeqCst), 1);
     let state: State = test.state(&job).await;
@@ -1730,8 +1737,9 @@ async fn a_store_down_at_the_due_time_is_tried_again_with_the_backoff_and_then_d
 #[tokio::test(start_paused = true)]
 async fn a_store_that_refuses_the_name_clears_the_due_time_without_retrying() {
     let fake = FakeRuntime::new();
-    let flaky = Flaky::failing(&[OutputErrorKind::Invalid]);
+    let flaky = Flaky::failing(&[]);
     let (test, job) = removed(&fake, flaky.clone(), retained(DAY)).await;
+    flaky.fail_removes(&[OutputErrorKind::Invalid]);
     test.advance_time_by(30 * DAY).await;
     assert_eq!(flaky.removes.load(Ordering::SeqCst), 1, "not retried");
     let state: State = test.state(&job).await;
@@ -1907,4 +1915,211 @@ async fn a_store_error_in_the_read_of_a_stored_file_backs_off() {
     started(&test, "j1").await;
     let reason = not_started(&test, &fake).await;
     assert!(reason.starts_with("the stored file /out/result.json of app-src cannot be read: invalid"), "{reason}");
+}
+
+/// The test job of a host that writes under a container's name before its start.
+struct Before;
+
+impl ContainerJob for Before {
+    const TYPE: &'static str = "test.before";
+    const CLEAR_STORE: bool = false;
+    type Request = Run;
+
+    fn spec(&self, name: &str, run: &Run) -> Result<ContainerSpec, String> {
+        Ok(ContainerSpec::new(name, run.image.clone()))
+    }
+}
+
+/// Deletes the actor of `j1` and makes it again under its key, started and running.
+async fn made_again(test: &TestActors, job: &Container<Job>) -> Container<Job> {
+    test.system().delete_actor(&job.address().unwrap()).await.unwrap();
+    started(test, "j1").await
+}
+
+/// A job that ended, was deleted and is made again under its key: the store holds the log and the files of the new
+/// container only, also after a log that was cut, which nothing could be added to.
+#[tokio::test(start_paused = true)]
+async fn a_container_made_again_under_its_key_starts_with_an_empty_store() {
+    for (old, cut) in [("old 1\nold 2", false), ("old 1\nold 2\nold 3\nold 4", true)] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let mut settings = defaults();
+        settings.stored_log_lines = 3;
+        let shared: Arc<dyn OutputStore> = Arc::new(store.clone());
+        let test = harness_on(Arc::new(fake.clone()), Some(shared), settings, Job::out()).await;
+        let job = started(&test, "j1").await;
+        fake.set_logs(NAME, old);
+        write(&fake, "/work/out/old", "old");
+        exit(&test, &fake).await;
+        assert_eq!(store.log_end(NAME).await.unwrap().cut, cut);
+        assert_eq!(stored_files(&store, NAME).await, ["/work/out/old"]);
+
+        made_again(&test, &job).await;
+        assert!(!kept(&store).await, "empty while the new container runs");
+        fake.set_logs(NAME, "new 1\nnew 2");
+        write(&fake, "/work/out/new", "new");
+        exit(&test, &fake).await;
+        assert_eq!(stored_log(&store, NAME).await, ["new 1", "new 2"]);
+        assert_eq!(stored_files(&store, NAME).await, ["/work/out/new"]);
+        let ends = ends(&test).await;
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[1].end.outputs, Some(report(1, 3, &[], None)), "not cut");
+    }
+}
+
+/// The log and a file of an old job under the name of `j1`.
+async fn old_outputs(store: &MemoryOutputStore) {
+    let old = FakeRuntime::new();
+    old.create(&ContainerSpec::new(NAME, "alpine:3")).await.unwrap();
+    old.set_logs(NAME, "old 1");
+    store.append_logs(NAME, None, &old.logs_since(NAME, None, 1).await.unwrap()).await.unwrap();
+    store.put_file(NAME, &CopyFile::new("/work/out/old", "old")).await.unwrap();
+}
+
+/// A job made again under its key that ends before it has a container does not show the old log and files either: it
+/// was stopped or removed first, also with a `Start` before that in the same moment, or its inputs were refused.
+#[tokio::test(start_paused = true)]
+async fn a_job_made_again_that_never_gets_a_container_has_an_empty_store_too() {
+    for (last, outcome) in [(ContainerMsg::Stop, Phase::Ended), (ContainerMsg::Remove, Phase::Removed)] {
+        for start in [false, true] {
+            let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+            let shared: Arc<dyn OutputStore> = Arc::new(store.clone());
+            let test = harness_on(Arc::new(fake.clone()), Some(shared), settings(), Job::out()).await;
+            let job = started(&test, "j1").await;
+            fake.set_logs(NAME, "old 1");
+            write(&fake, "/work/out/old", "old");
+            exit(&test, &fake).await;
+            test.send(&job, ContainerMsg::Remove).await;
+            test.run_until_idle().await;
+            assert!(kept(&store).await);
+            test.system().delete_actor(&job.address().unwrap()).await.unwrap();
+
+            let creates = count(&fake, |call| matches!(call, Call::Create(_)));
+            test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+            if start {
+                test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+            }
+            test.send(&job, last.clone()).await;
+            test.run_until_idle().await;
+            let state: State = test.state(&job).await;
+            assert_eq!((state.phase, state.end.unwrap().outcome), (outcome, Outcome::Stopped));
+            assert_eq!(count(&fake, |call| matches!(call, Call::Create(_))), creates, "no new container");
+            assert!(!kept(&store).await, "{last:?}, start: {start}");
+        }
+    }
+
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    old_outputs(&store).await;
+    let test = harness(&fake, &store, Job::copying(vec![prev(8)])).await;
+    started(&test, "j1").await;
+    not_started(&test, &fake).await;
+    assert!(!kept(&store).await, "refused");
+}
+
+/// A `Stop` that finds the container of a lost commit keeps its stored log and collects the rest.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_finds_the_jobs_container_keeps_its_stored_log() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let mut spec = ContainerSpec::new(NAME, "alpine:3");
+    spec.labels.insert(PREFIX_LABEL.to_owned(), "app-".to_owned());
+    fake.create(&spec).await.unwrap();
+    fake.start(NAME).await.unwrap();
+    fake.set_logs(NAME, "one\ntwo");
+    let page = fake.logs_since(NAME, None, 1).await.unwrap();
+    store.append_logs(NAME, None, &page).await.unwrap();
+
+    let test = harness(&fake, &store, Job::out()).await;
+    let job = Container::<Job>::named("j1");
+    test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+    test.send(&job, ContainerMsg::Stop).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await.end.unwrap().outcome, Outcome::Stopped);
+    assert_eq!(stored_log(&store, NAME).await, ["one", "two"]);
+}
+
+/// A `Stop` of a started container that went missing keeps its stored log: it is this job's own, not an old one's.
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_a_started_container_that_went_missing_keeps_its_stored_log() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = harness(&fake, &store, Job::out()).await;
+    let job = started(&test, "j1").await;
+    fake.set_logs(NAME, "one");
+    let page = fake.logs_since(NAME, None, 1).await.unwrap();
+    store.append_logs(NAME, None, &page).await.unwrap();
+    fake.remove(NAME).await.unwrap();
+
+    test.send(&job, ContainerMsg::Stop).await;
+    test.run_until_idle().await;
+    let end = test.state::<_, State>(&job).await.end.unwrap();
+    assert_eq!((end.outcome, end.reason.as_str()), (Outcome::Stopped, "stopped; no container was found"));
+    assert_eq!(stored_log(&store, NAME).await, ["one"]);
+}
+
+/// A container that is adopted keeps its stored log: that of a lost commit, still running, and one that was created
+/// and not started yet.
+#[tokio::test(start_paused = true)]
+async fn an_adopted_container_keeps_its_stored_log() {
+    for running in [true, false] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let mut spec = ContainerSpec::new(NAME, "alpine:3");
+        spec.labels.insert(PREFIX_LABEL.to_owned(), "app-".to_owned());
+        fake.create(&spec).await.unwrap();
+        if running {
+            fake.start(NAME).await.unwrap();
+        }
+        fake.set_logs(NAME, "one\ntwo");
+        let page = fake.logs_since(NAME, None, 1).await.unwrap();
+        store.append_logs(NAME, None, &page).await.unwrap();
+
+        let test = harness(&fake, &store, Job::out()).await;
+        started(&test, "j1").await;
+        assert_eq!(stored_log(&store, NAME).await, ["one"], "running: {running}");
+        exit(&test, &fake).await;
+        assert_eq!(stored_log(&store, NAME).await, ["one", "two"], "running: {running}");
+    }
+}
+
+/// A job with `CLEAR_STORE` off keeps what its host stored under the name before the start.
+#[tokio::test(start_paused = true)]
+async fn a_job_that_turns_the_clearing_off_keeps_what_was_stored_before_its_start() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    store.put_file(NAME, &CopyFile::new("/host/note", "x")).await.unwrap();
+    let actor = ContainerActor::new(Before, Arc::new(fake.clone()), settings()).with_store(Arc::new(store.clone()));
+    let test = TestActors::builder().with(|node| node.host(actor).host(WatcherActor)).build().await.unwrap();
+    test.create(&Watcher, &Got::default()).await;
+    let job = Container::<Before>::named("j1");
+    test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+    test.send(&job, ContainerMsg::start(&Watcher, "Ended").unwrap()).await;
+    test.run_until_idle().await;
+    assert_eq!(fake.inspect(NAME).await.unwrap(), ContainerStatus::Running);
+    assert_eq!(stored_files(&store, NAME).await, ["/host/note"]);
+
+    store.put_file("app-j2", &CopyFile::new("/host/note", "x")).await.unwrap();
+    let job = Container::<Before>::named("j2");
+    test.create(&job, &ContainerState::new(Run { image: "alpine:3".into() })).await;
+    test.send(&job, ContainerMsg::Stop).await;
+    test.run_until_idle().await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Ended);
+    assert_eq!(stored_files(&store, "app-j2").await, ["/host/note"], "stopped before its start");
+}
+
+/// A store that cannot remove holds up the create as a runtime error does, so a new container never runs on the old
+/// log; a name the store refuses has nothing stored, and does not.
+#[tokio::test(start_paused = true)]
+async fn a_store_error_before_the_create_backs_off_and_a_refused_name_does_not() {
+    let fake = FakeRuntime::new();
+    let flaky = Flaky::failing(&[OutputErrorKind::Unavailable]);
+    let test = harness_on(Arc::new(fake.clone()), Some(flaky), settings(), Job::out()).await;
+    let job = started(&test, "j1").await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.errors, state.phase), (1, Phase::New));
+    assert_eq!(count(&fake, |call| matches!(call, Call::Create(_))), 0, "nothing made yet");
+    test.advance_time_by(4 * SECOND).await;
+    let state: State = test.state(&job).await;
+    assert_eq!((state.errors, state.phase), (0, Phase::Started));
+
+    let fake = FakeRuntime::new();
+    let flaky = Flaky::failing(&[OutputErrorKind::Invalid]);
+    let test = harness_on(Arc::new(fake.clone()), Some(flaky), settings(), Job::out()).await;
+    let job = started(&test, "j1").await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
 }

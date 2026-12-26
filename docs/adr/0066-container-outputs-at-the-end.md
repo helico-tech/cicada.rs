@@ -5,6 +5,10 @@ Date: 2026-11-25
 ## Status
 
 Accepted for container-output-collect. Builds on ADR 0057, ADR 0062 and ADR 0065.
+Amended 2026-12-26 (task `M18`): before the create step makes a new container it removes what the store has under the
+container's name, and so does a stop of a job that has made no container yet, so a job made again under its key does not
+mix with the old one. An adopted container keeps what is stored, and a job whose host writes under the name before the
+start turns it off (`ContainerJob::CLEAR_STORE`).
 
 ## Context
 

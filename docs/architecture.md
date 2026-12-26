@@ -1063,6 +1063,10 @@ host's `ContainerJob` type name.
   turn limit, ends the job `runtimeErrors` or, in a removal, arms a new one.
 - It ensures the job's own networks before the create and removes them after the container, the last container of a
   shared one removing it.
+- When there is no container of its name yet, it removes what its output store has under that name before it makes one,
+  or before it ends a job that was stopped first, so a job made again under its key starts with an empty store. An
+  adopted container keeps its stored log, and a job can turn this off (`ContainerJob::CLEAR_STORE`), as the agent
+  container does for the run's record.
 - It copies in files of its output store (`Inputs::stored`).
 - Its single end, with a failure kind, goes to a target, or through a flow's reply route (ADR 0085), in the commit that
   records it. After that it removes a container that was collected or never started (`remove_on_end`, on by default). A

@@ -18,11 +18,11 @@ never stored. This is so today for every host with a store, and with M22 it woul
 
 ## Done when
 
-- [ ] A test that fails before the change: a job with a store ends, is deleted and made again under its key; only the
+- [x] A test that fails before the change: a job with a store ends, is deleted and made again under its key; only the
       new lines and files are there. Once with a log that was cut.
-- [ ] A test: an adopted container keeps its stored log.
-- [ ] The tests of `cicada-agents` pass; the record of a run stays.
-- [ ] The advice in `docs/guide/containers.md` to remove stored outputs by hand is gone or right.
+- [x] A test: an adopted container keeps its stored log.
+- [x] The tests of `cicada-agents` pass; the record of a run stays.
+- [x] The advice in `docs/guide/containers.md` to remove stored outputs by hand is gone or right.
 
 ## Check
 

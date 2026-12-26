@@ -74,10 +74,10 @@ impl Actor for WatcherActor {
 /// What is wrong with a [`Faulty`] store; every text has two lines.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
-    /// `put_file` and `remove` always fail with `Unavailable`.
+    /// `put_file` and `remove` always fail with `Unavailable`, but for the first `remove`.
     Down,
-    /// `put_file` always panics, `files` fails with `Unavailable`, and `remove` panics 6 times, so that a poll's tries
-    /// run out, and then refuses the name.
+    /// `put_file` always panics, `files` fails with `Unavailable`, and `remove` after the first panics 6 times, so that
+    /// a poll's tries run out, and then refuses the name.
     Panics,
     /// `put_file` never returns.
     PutHangs,
@@ -85,7 +85,8 @@ enum Fault {
     FilesHangToo,
 }
 
-/// The memory store with a fault, and how often `remove` was called.
+/// The memory store with a fault, and how often `remove` was called. The first `remove`, before the container is made,
+/// works.
 struct Faulty(MemoryOutputStore, Fault, AtomicU32);
 
 impl Faulty {
@@ -131,11 +132,15 @@ impl OutputStore for Faulty {
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
         self.0.read_file(container, path).await
     }
-    async fn remove(&self, _: &str) -> Result<(), OutputError> {
+    async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        let removes = self.2.fetch_add(1, Ordering::SeqCst);
+        if removes == 0 {
+            return self.0.remove(container).await;
+        }
         if self.1 != Fault::Panics {
             return Err(unavailable());
         }
-        if self.2.fetch_add(1, Ordering::SeqCst) < 6 {
+        if removes <= 6 {
             panic!("no removal\n  today");
         }
         Err(OutputError::new(OutputErrorKind::Invalid, "a bad\n  name"))

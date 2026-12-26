@@ -186,6 +186,9 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
     const TYPE: &'static str = R::CONTAINER_TYPE;
     const VERSION: u32 = R::VERSION + AGENTS_VERSION;
     const MAX_TURN: Option<Duration> = Some(CONTAINER_MAX_TURN);
+    /// The run writes its record, `/cicada/run.json`, under the container's name before the start, and its name is
+    /// random, so nothing old is under it.
+    const CLEAR_STORE: bool = false;
     type Request = ContainerRequest;
 
     fn spec(&self, name: &str, request: &ContainerRequest) -> Result<ContainerSpec, String> {

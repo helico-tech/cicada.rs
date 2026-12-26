@@ -195,6 +195,17 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// file system and a tmpfs on `/tmp`, set this to a path on a volume.
     const PROGRESS_FILE: &'static str = "/tmp/cicada-progress";
 
+    /// Whether a new container starts with an empty output store ([`ContainerActor::with_store`]); on. When there is no
+    /// container of its name yet, the job's first step removes what the store has under that name
+    /// ([`OutputStore::remove`]), before it builds the spec and makes the container, or ends a job that was stopped
+    /// before that. So a job made again under an old key does not show the log and the files of the old one. A container
+    /// that is there already is adopted and keeps what is stored. A store error a retry can cure counts and backs off
+    /// as a runtime error does.
+    ///
+    /// Turn it off when the host itself stores something under a container's name before the start, and then never use
+    /// a key twice.
+    const CLEAR_STORE: bool = true;
+
     /// The spec of the container `name` for `request`, built at each create, so secrets never reach the store. The
     /// actor sets the spec's name to `name` whatever it returns. An `Err` ends the container `failed` with its text and
     /// the kind `notStarted`, and nothing is made. It is sync: load what it needs before the actor runs.
@@ -412,7 +423,8 @@ pub struct Inputs {
     /// of at most 64 KiB.
     pub secret_files: Vec<CopyFile>,
     /// Files of the actor's output store ([`ContainerActor::with_store`]), such as another container's outputs, read
-    /// before anything is made and written with the other files, each with mode `0o644`.
+    /// before anything is made and written with the other files, each with mode `0o644`. Not what is stored under this
+    /// container's own name: that is removed first ([`ContainerJob::CLEAR_STORE`]).
     pub stored: Vec<StoredCopy>,
 }
 
@@ -564,8 +576,11 @@ pub struct ContainerSettings {
     /// [`LogArchiver`](crate::LogArchiver) read before the end does not count.
     pub stored_log_bytes: u64,
     /// How long a container's stored outputs stay in the actor's store after its removal; none: kept until the host
-    /// deletes them. With a store ([`ContainerActor::with_store`]), the step that removes the container saves the time
-    /// of the deletion, now plus this, capped at the largest instant, and the actor deletes them then with
+    /// deletes them. Either way a new container of the same name empties the store under it first
+    /// ([`ContainerJob::CLEAR_STORE`]).
+    ///
+    /// With a store ([`ContainerActor::with_store`]), the step that removes the container saves the time of the
+    /// deletion, now plus this, capped at the largest instant, and the actor deletes them then with
     /// [`OutputStore::remove`]. The saved time decides: changing or unsetting this later does not move it. Zero
     /// deletes them in the poll after the removal.
     ///
@@ -735,7 +750,8 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// The store keeps what the actor put there until the host deletes it, or, with the settings'
     /// [`output_retention`](ContainerSettings::output_retention), until the actor deletes it that long after the
     /// container's removal. An actor deleted before then leaves its outputs in the store: call
-    /// [`OutputStore::remove`] with the container's name when deleting it.
+    /// [`OutputStore::remove`] with the container's name when deleting it, or let the store expire them. A new
+    /// container under the same name starts with an empty store ([`ContainerJob::CLEAR_STORE`]).
     ///
     /// ```
     /// # use cicada::prelude::*;
@@ -1067,22 +1083,41 @@ impl<J: ContainerJob> ContainerActor<J> {
         self.runtime.has_label(name, &Label::new(PREFIX_LABEL, &self.settings.prefix)).await
     }
 
-    /// Adopts a container an earlier step started; else builds the spec and the inputs, creates the container, puts
-    /// the inputs in, starts it and sets the deadline.
+    /// Removes what an earlier container of the name `name` left in the store, for a job that has no container yet: the
+    /// old log's cursor, or its cut, would hold up the new log. Nothing with the job's `CLEAR_STORE` off.
+    async fn empty_store(&self, name: &str) -> Result<(), OutputError> {
+        let (true, Some(store)) = (J::CLEAR_STORE, &self.store) else { return Ok(()) };
+        match store.remove(name).await {
+            // A name the store refuses has nothing stored.
+            Err(e) if e.kind != OutputErrorKind::Invalid => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Adopts a container an earlier step started; else removes what the store has under its name when there is no
+    /// container yet, builds the spec and the inputs, creates the container, puts the inputs in, starts it and sets the
+    /// deadline.
     async fn create(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let status = match self.runtime.inspect(name).await {
             Ok(status) => status,
             Err(e) => return self.error(turn, e).await,
         };
-        if status != ContainerStatus::Missing {
+        let missing = if status == ContainerStatus::Missing {
+            true
+        } else {
             match self.owns(name).await {
                 // Started by an earlier run of this step, whose commit was lost: its spec and inputs are not built again.
                 Ok(Some(true)) if status != ContainerStatus::Created => return self.started(turn),
-                // Still to be started, or removed since the inspect.
-                Ok(Some(true) | None) => {}
+                // Still to be started.
+                Ok(Some(true)) => false,
+                // Removed since the inspect.
+                Ok(None) => true,
                 Ok(Some(false)) => return self.taken(turn, name).await,
                 Err(e) => return self.error(turn, e).await,
             }
+        };
+        if missing && let Err(e) = self.empty_store(name).await {
+            return self.count(turn, "the output store", &e).await;
         }
         let request = &turn.state().request;
         let progress = progress_type(turn.state()).is_some();
@@ -1292,7 +1327,8 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// Stops the container and records its end: `stopped`, or `timedOut` past its deadline; `stopped` without logs when
-    /// it is missing, as nothing was made or it is gone. Another's container of that name is left alone (`taken`).
+    /// it is missing, as nothing was made or it is gone; when nothing was made, the store is emptied first, as before a
+    /// create. Another's container of that name is left alone (`taken`).
     async fn stop(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let status = match self.owns(name).await {
             Ok(Some(true)) => {
@@ -1309,6 +1345,11 @@ impl<J: ContainerJob> ContainerActor<J> {
             Err(e) => return self.error(turn, e).await,
         };
         if status == ContainerStatus::Missing {
+            if turn.state().phase == Phase::New
+                && let Err(e) = self.empty_store(name).await
+            {
+                return self.count(turn, "the output store", &e).await;
+            }
             let reason = "stopped; no container was found".to_owned();
             let log = Log::unseen(turn.state().phase);
             return self.end(turn, Outcome::Stopped, None, None, reason, log).await;

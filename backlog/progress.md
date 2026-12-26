@@ -684,3 +684,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M01. the TypeScript client has a method for every route but the lease routes and the registration of a
   type: nodes, workers, running turns, projections with their change stream, watches, stats and the bulk calls. A
   test compares it with the OpenAPI document. Two review rounds.
+- 2026-12-26, M18. a container job that is made again under its key starts with an empty log and no old files, also
+  when it is stopped before it has a container; `ContainerJob::CLEAR_STORE` turns this off. Two review rounds.
