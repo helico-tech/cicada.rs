@@ -58,13 +58,13 @@ pub use dead_letters::{
 pub use debouncer::{DebouncedMessage, Debouncer, DebouncerActor, DebouncerMsg, DebouncerState, InvalidDebounce};
 pub use error::EncodeError;
 pub use event::{Event, EventActor, EventMsg, EventState};
+#[cfg(feature = "http")]
+pub use flow::flow_routes;
 pub use flow::{
     Cleanup, CreateKind, Flow, FlowActor, FlowHandle, FlowMsg, FlowOutcome, FlowReply, FlowRun, FlowSignal, FlowState,
     FlowStatus, JournalEntry, MainReply, ReplyTo, Request, Step, StepFailure, StepOptions, Target, WaitMode,
     WaitOutcome, Waited,
 };
-#[cfg(feature = "http")]
-pub use flow::{flow_openapi_document, flow_routes};
 pub use flow_runs::{FlowRunRow, FlowRunStatus, FlowRuns};
 pub use heartbeat_watch::{
     HeartbeatStatus, HeartbeatWatch, HeartbeatWatchActor, HeartbeatWatchMsg, HeartbeatWatchState, InvalidHeartbeat,

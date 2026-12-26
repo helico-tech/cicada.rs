@@ -3,8 +3,8 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{MatchedPath, Request};
@@ -19,7 +19,7 @@ use cicada::{ActorApiError, Store};
 use cicada_actors::{
     Flow, FlowActor, FlowOutcome, FlowRun, FlowStatus, Permits, PermitsActor, PermitsState, Step, flow_routes,
 };
-use cicada_axum::{Scope, actor_api, route_scope};
+use cicada_axum::{ApiConfig, ApiRoutes, Scope, actor_api, actor_api_documenting};
 use cicada_client::ActorClient;
 use common::*;
 use serde_json::json;
@@ -103,7 +103,7 @@ async fn a_client_alone_signals_a_run() {
 #[tokio::test]
 async fn a_worker_token_starts_and_cancels_a_run_and_does_not_read_it() {
     let system = node_with(|node| node.host(FlowActor::new(Count))).await;
-    let client = ActorClient::new(serve(for_a_worker(actor_api(system.clone()))).await);
+    let client = ActorClient::new(serve(for_a_worker(api(&system))).await);
     let run = FlowRun::<Count>::named("c1").start(&client, "ask".to_owned()).await.unwrap();
     for refused in [run.status().await.unwrap_err(), run.result(WAIT).await.unwrap_err()] {
         assert!(matches!(&refused, ActorApiError::Fatal(why) if why.contains("403")), "{refused:?}");
@@ -137,15 +137,23 @@ async fn a_client_alone_sets_up_a_pool_with_ensure() {
 
 // ---- the flow routes (ADR 0122) ----
 
-/// The routes a token of the scope `worker` reaches, as `serve` answers by the same table.
-fn for_a_worker(router: axum::Router) -> axum::Router {
-    router.layer(middleware::from_fn(async |request: Request, next: Next| {
-        let template = request.extensions().get::<MatchedPath>().map_or("", |path| path.as_str());
-        if route_scope(request.method(), template) == Some(Scope::Operator) {
-            return (StatusCode::FORBIDDEN, "the token has not the scope operator").into_response();
+/// `routes` as a token of the scope `worker` reaches them: `serve` checks each part by its own scopes too.
+fn for_a_worker(routes: ApiRoutes) -> axum::Router {
+    let scopes = Arc::new(routes.scopes());
+    axum::Router::from(routes).layer(middleware::from_fn(move |request: Request, next: Next| {
+        let scopes = scopes.clone();
+        async move {
+            let template = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+            if scopes.needed(request.method(), template) == Some(Scope::Operator) {
+                return (StatusCode::FORBIDDEN, "the token has not the scope operator").into_response();
+            }
+            next.run(request).await
         }
-        next.run(request).await
     }))
+}
+
+fn api(system: &ActorSystem) -> ApiRoutes {
+    actor_api_documenting(system.clone(), ApiConfig::default(), &[]).unwrap()
 }
 
 fn address(run: &str) -> ActorAddress {
@@ -156,8 +164,8 @@ fn address(run: &str) -> ActorAddress {
 #[tokio::test]
 async fn with_the_flow_routes_a_worker_token_reads_and_retries_a_run() {
     let system = node_with(|node| node.host(FlowActor::new(Count))).await;
-    let app = actor_api(system.clone()).merge(flow_routes(system));
-    let client = ActorClient::new(serve(for_a_worker(app)).await);
+    let app = for_a_worker(api(&system)).merge(for_a_worker(flow_routes(system)));
+    let client = ActorClient::new(serve(app).await);
 
     let run = FlowRun::<Count>::named("r1").start(&client, "ask".to_owned()).await.unwrap();
     assert_eq!(run.status().await.unwrap(), FlowStatus::Running);
@@ -236,7 +244,7 @@ async fn waits_hold_nothing_of_the_store_and_end_with_their_client() {
         let _held = Held;
         next.run(request).await
     });
-    let client = ActorClient::new(serve(flow_routes(system).layer(counted)).await);
+    let client = ActorClient::new(serve(axum::Router::from(flow_routes(system)).layer(counted)).await);
     let run = address("count/c1");
     client.start_run(&run, json!("ask")).await.unwrap();
 

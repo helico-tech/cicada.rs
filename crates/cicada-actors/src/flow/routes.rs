@@ -1,4 +1,4 @@
-//! Flow runs over HTTP (ADR 0122): [`flow_routes`], which a host merges next to the actor API, and their OpenAPI
+//! Flow runs over HTTP (ADR 0122): [`flow_routes`], which a host merges next to the actor API, with their OpenAPI
 //! document. A run is an actor, so the routes create it, send it the messages of [`FlowMsg`] and read its state, for
 //! every registered type whose contract is a flow's; the node needs no Rust type of it.
 
@@ -9,10 +9,10 @@ use aide::axum::ApiRouter;
 use aide::axum::routing::{get_with, post_with};
 use aide::openapi::ReferenceOr;
 use aide::transform::TransformOperation;
+use axum::Json;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::Response;
-use axum::{Json, Router};
 use cicada::api::flows::{
     FLOW_RUN_CONFLICT, FlowRunView, MAX_FLOW_RUN_WAIT, RetryFlowRunResponse, SignalFlowRunRequest, StartFlowRunRequest,
     StartFlowRunResponse,
@@ -25,6 +25,7 @@ use cicada::store::StoreError;
 use cicada::time::parse_duration;
 use cicada::{ActorAddress, CreateOptions, OpError, SendOptions};
 use cicada_axum::support::{self, ApiError, ApiProblem, Params, described, json, no_such_instance, run};
+use cicada_axum::{ApiRoutes, Scope};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -51,30 +52,22 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 ///
 /// Each is a `404` for a type that is not registered or is no flow, and all but the start for a run that does not
 /// exist. The errors are the problem documents of `cicada-axum`; the bodies are in [`cicada::api::flows`]. Under
-/// `serve` with tokens a `worker` token is enough ([`cicada_axum::FLOW_ROUTES`]).
+/// `serve` with tokens a `worker` token is enough.
 ///
-/// An `App` of `cicada-app` takes them with `App::routes(cicada_actors::flow_routes)`, behind its token check.
-/// A host with a server of its own merges them, and its own authentication must cover them, as they start work:
+/// An `App` of `cicada-app` takes them with `App::routes(cicada_actors::flow_routes)`, behind its token check, and
+/// describes them in its `GET /openapi.json`. A host with a server of its own merges them, and its own authentication
+/// must cover them, as they start work; with [`cicada_axum::actor_api_documenting`] its document has them too:
 ///
 /// ```
 /// # fn example(system: cicada::ActorSystem) -> axum::Router {
 /// cicada_axum::actor_api(system.clone()).merge(cicada_actors::flow_routes(system)) // .layer(your_auth_layer)
 /// # }
 /// ```
-pub fn flow_routes(system: ActorSystem) -> Router {
-    routes().finish_api(&mut document()).with_state(system)
-}
-
-/// The OpenAPI 3.1 document of [`flow_routes`]; `docs/openapi-flows.json` is a copy.
-pub fn flow_openapi_document() -> Value {
-    let mut document = document();
-    let _: Router<ActorSystem> = routes().finish_api(&mut document);
+pub fn flow_routes(system: ActorSystem) -> ApiRoutes {
+    let mut document = support::empty_document();
+    let router = routes().finish_api(&mut document).with_state(system);
     let types: Vec<&str> = problem_types::ALL.iter().copied().chain([FLOW_RUN_CONFLICT]).collect();
-    support::secure(document, &types)
-}
-
-fn document() -> aide::openapi::OpenApi {
-    support::empty_document("Cicada flow runs")
+    ApiRoutes::new(router, support::secure(document, &types))
 }
 
 #[allow(dead_code)]
@@ -96,6 +89,8 @@ struct FlowRunQuery {
     retries: Option<u32>,
 }
 
+/// All five take a `worker` token (ADR 0122): one can create and send to any actor and leases turns with their state, so
+/// they give it nothing new.
 fn routes() -> ApiRouter<ActorSystem> {
     ApiRouter::new()
         .api_route(
@@ -103,6 +98,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             get_with(read, |op| {
                 described(
                     op,
+                    Some(Scope::Worker),
                     "getFlowRun",
                     "A flow run: its status, its output or failure, and what it waits for. With wait, the answer comes \
                      when the run has ended, or with the run as it is when that time is over or the node stops: look \
@@ -114,6 +110,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             .put_with(start, |op| {
                 described(
                     op,
+                    Some(Scope::Worker),
                     "startFlowRun",
                     "Starts a flow run with an input, which must match the flow's registered contract. A run that \
                      exists goes on as it is, and the input is not used.",
@@ -131,6 +128,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             post_with(signal, |op| {
                 described(
                     op,
+                    Some(Scope::Worker),
                     "signalFlowRun",
                     "Sends a run a signal, which it keeps until it waits for one of that name. 409 when the run has \
                      ended. Idempotent on its id.",
@@ -145,6 +143,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             post_with(cancel, |op| {
                 described(
                     op,
+                    Some(Scope::Worker),
                     "cancelFlowRun",
                     "Asks a run to stop: it cleans up and is then cancelled. A run that has ended keeps its end.",
                 )
@@ -157,6 +156,7 @@ fn routes() -> ApiRouter<ActorSystem> {
             post_with(retry, |op| {
                 described(
                     op,
+                    Some(Scope::Worker),
                     "retryFlowRun",
                     "Runs a failed run again from where it failed. 409, with the reason, when it has not failed or \
                      cannot be retried.",

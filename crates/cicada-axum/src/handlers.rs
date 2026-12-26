@@ -896,6 +896,10 @@ pub(crate) async fn complete_turn(State(api): Shared, req: Request) -> Response 
     .await
 }
 
+pub(crate) async fn openapi(State(api): Shared) -> Response {
+    json(StatusCode::OK, &api.document)
+}
+
 pub(crate) async fn health(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {

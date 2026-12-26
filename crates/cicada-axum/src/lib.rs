@@ -1,6 +1,7 @@
 //! The Cicada HTTP API as axum routers: [`actor_api`] serves all of it for a node's [`ActorSystem`], [`actor_api_read`]
 //! only what reads, and [`actor_health`] a public readiness check. Both API routers serve their OpenAPI 3.1 document at
-//! `GET /openapi.json`; [`openapi_document`] gives the document of the full API, and `docs/openapi.json` is a copy.
+//! `GET /openapi.json`. [`actor_api_documenting`] merges into it the documents of other routes, each an [`ApiRoutes`],
+//! as a node of `App` does; `docs/openapi.json` is that document with the routes of flow runs.
 //!
 //! | Method and path | Success | Errors |
 //! | --- | --- | --- |
@@ -45,6 +46,7 @@
 //! | `POST /leases/release` body `{actor, epoch}` | 204, also when nothing was held | 400, 413 |
 //! | `POST /leases/complete` body `{actor, epoch, messageId, report}` | 200 `{result: "completed", outcome, cause, version, sent, cancelled}`, `{result: "rejected", failure}` or `{result: "leaseLost"}` | 400, 413 |
 //! | `GET /health` | 200 | 503 |
+//! | `GET /openapi.json` | 200 | |
 //!
 //! Every endpoint also answers `400` for a malformed body, path or query parameter, `503` when the store is unavailable
 //! (worth retrying) and `500` for an unexpected error, a panic included (a bug; not worth retrying as such). Error
@@ -118,6 +120,7 @@
 //! ```
 
 mod changes;
+mod document;
 mod handlers;
 mod problem;
 mod request;
@@ -133,10 +136,11 @@ use axum::Router;
 use axum::routing::get;
 use cicada::ActorSystem;
 
+pub use document::{ApiRoutes, DocumentClash};
 use routes::Access;
 pub use routes::openapi_document;
 pub use schema_check::{assert_message_sample, assert_state_sample};
-pub use scopes::{FLOW_ROUTES, OPEN_ROUTES, Scope, WORKER_ROUTES, route_scope};
+pub use scopes::{RouteScopes, Scope};
 
 /// Largest accepted `limit` of a paged listing.
 pub const MAX_PAGE_SIZE: usize = 1000;
@@ -164,6 +168,8 @@ impl Default for ApiConfig {
 pub(crate) struct Api {
     system: ActorSystem,
     max_body: usize,
+    /// What `GET /openapi.json` answers.
+    document: serde_json::Value,
 }
 
 /// The whole actor HTTP API, served by `system`, with the default [`ApiConfig`]. See the crate documentation.
@@ -177,14 +183,46 @@ pub fn actor_api(system: ActorSystem) -> Router {
 ///
 /// When `config.max_request_body_bytes` is zero.
 pub fn actor_api_with(system: ActorSystem, config: ApiConfig) -> Router {
+    actor_api_documenting(system, config, &[]).expect("one document clashes with nothing").into()
+}
+
+/// As [`actor_api_with`], with a document at `GET /openapi.json` that also describes `others`: the routes that the host
+/// merges next to these. It does not merge them itself, so a host can put a layer of its own on each. `App` does all of
+/// this for the routes of `App::routes`.
+///
+/// ```no_run
+/// # fn flow_routes(_: cicada::ActorSystem) -> cicada_axum::ApiRoutes { axum::Router::new().into() }
+/// # fn example(system: cicada::ActorSystem) -> Result<axum::Router, cicada_axum::DocumentClash> {
+/// use axum::Router;
+/// use cicada_axum::{ApiConfig, actor_api_documenting};
+///
+/// let flows = [flow_routes(system.clone())]; // of cicada-actors
+/// let api = actor_api_documenting(system, ApiConfig::default(), &flows)?;
+/// Ok(flows.into_iter().fold(Router::from(api), |app, routes| app.merge(routes))) // .layer(your_auth_layer)
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// A [`DocumentClash`] when two of them describe one route, or give one schema name to different schemas.
+///
+/// # Panics
+///
+/// When `config.max_request_body_bytes` is zero.
+pub fn actor_api_documenting(
+    system: ActorSystem,
+    config: ApiConfig,
+    others: &[ApiRoutes],
+) -> Result<ApiRoutes, DocumentClash> {
     assert!(config.max_request_body_bytes > 0, "max_request_body_bytes must be positive");
-    routes::router(Access::Full, Arc::new(Api { system, max_body: config.max_request_body_bytes }))
+    routes::router(Access::Full, system, config.max_request_body_bytes, others)
 }
 
 /// Only the routes of the actor HTTP API that read, served by `system`. It has no route that changes anything, so it is
 /// safe to expose more widely than [`actor_api`]; authentication stays the host's.
 pub fn actor_api_read(system: ActorSystem) -> Router {
-    routes::router(Access::Read, Arc::new(Api { system, max_body: DEFAULT_MAX_REQUEST_BODY_BYTES }))
+    let routes = routes::router(Access::Read, system, DEFAULT_MAX_REQUEST_BODY_BYTES, &[]);
+    routes.expect("one document clashes with nothing").into()
 }
 
 /// A readiness check at `path` (e.g. `/ready`): `200` with the body of the API's `GET /health` while the node is
@@ -196,6 +234,7 @@ pub fn actor_api_read(system: ActorSystem) -> Router {
 /// nodes would not bring the store back.
 pub fn actor_health(system: ActorSystem, path: &str) -> Router {
     let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
-    let api = Arc::new(Api { system, max_body: DEFAULT_MAX_REQUEST_BODY_BYTES });
+    let document = serde_json::Value::Null; // no route of this router reads it
+    let api = Arc::new(Api { system, max_body: DEFAULT_MAX_REQUEST_BODY_BYTES, document });
     Router::new().route(&path, get(handlers::health)).with_state(api)
 }

@@ -41,5 +41,15 @@ cicada-core = { path = "../cicada-core", default-features = false }
 cicada-otel = { workspace = true, optional = true }
 cicada-test = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+axum.workspace = true
+
+[[test]]
+name = "openapi"
+required-features = ["actors", "axum", "testing"]
+
 [lints]
 workspace = true

@@ -1,20 +1,20 @@
 //! Scoped bearer tokens for `serve` (ADR 0087, ADR 0090): the lines of `App::tokens`, parsed once at the start, and
 //! the check that wraps the API. A line is `<scope> sha256:<64 hex digits>`; a presented token is hashed with SHA-256
-//! and compared with every stored hash in constant time. A `worker` token reaches the routes a worker needs
-//! ([`WORKER_ROUTES`]), an `operator` token every route, and `GET /health` needs none; the route lists are
-//! `cicada-axum`'s, which also give the OpenAPI document its scopes. A route is matched by its method and its route template, also under a prefix a host
-//! nests the API under; a request that matches no route needs `operator`.
+//! and compared with every stored hash in constant time. A `worker` token reaches the routes a worker needs, an
+//! `operator` token every route, and `GET /health` needs none: each route states its scope next to its description, and
+//! the check reads it from the OpenAPI document of the routes ([`RouteScopes`]). A route is matched by its method and its
+//! route template, also under a prefix a host nests the API under; a request that matches no route needs `operator`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::api::{Problem, problem_types};
-use cicada_axum::{FLOW_ROUTES, OPEN_ROUTES, Scope, WORKER_ROUTES};
+use cicada_axum::{ApiRoutes, RouteScopes, Scope};
 use sha2::{Digest, Sha256};
 use subtle::{Choice, ConstantTimeEq};
 
@@ -173,45 +173,12 @@ pub(crate) fn log_start(auth: &Auth, listen: SocketAddr, dev: bool) {
     }
 }
 
-/// `api`, the routes of `cicada-axum`, behind the token check.
-pub(crate) fn guard(api: Router, tokens: &Arc<Tokens>) -> Router {
-    api.layer(middleware::from_fn_with_state((tokens.clone(), needs as Needs), check))
-}
-
-/// A router of `App::routes` behind the token check: the routes of flow runs take a `worker` token, and every other one
-/// needs `operator`.
-pub(crate) fn guard_merged(routes: Router, tokens: &Arc<Tokens>) -> Router {
-    routes.layer(middleware::from_fn_with_state((tokens.clone(), needs_merged as Needs), check))
-}
-
-/// The scope that a request needs, by its method and the route template that axum matched.
-type Needs = fn(&Method, Option<&str>) -> Option<Scope>;
-
-/// [`needs`] of a route merged with `App::routes`. A host's own route can end as a worker or an open route of the API
-/// does, such as `/tenants/health`, so only the templates of [`FLOW_ROUTES`] count here, under a prefix too.
-fn needs_merged(method: &Method, matched: Option<&str>) -> Option<Scope> {
-    let is_flow = |t: &str| FLOW_ROUTES.iter().any(|(m, flow)| m == method && t.ends_with(flow));
-    Some(if matched.is_some_and(is_flow) { Scope::Worker } else { Scope::Operator })
-}
-
-/// The scope a request needs: none for an open route, `worker` for a worker route, else `operator`. `matched` is the
-/// route template axum matched, with any prefix a host nests the API under; `None` (no route) needs `operator`.
-///
-/// The suffix match cannot take another route of the API for a worker or open one: no other template of the API ends
-/// with one of theirs. A host's prefix can join with a shorter template to look like one, such as the prefix
-/// `/actors/{type}/{key}` with `GET /messages`, which reads as the worker's `POST /actors/{type}/{key}/messages`; that
-/// is harmless because the method must match too, and no route of the API that ends a worker or open template has that
-/// template's method. Tests check both.
-fn needs(method: &Method, matched: Option<&str>) -> Option<Scope> {
-    let Some(matched) = matched else { return Some(Scope::Operator) };
-    let is = |routes: &[(Method, &str)]| routes.iter().any(|(m, t)| m == method && matched.ends_with(t));
-    if is(&OPEN_ROUTES) {
-        None
-    } else if is(&WORKER_ROUTES) {
-        Some(Scope::Worker)
-    } else {
-        Some(Scope::Operator)
-    }
+/// `routes`, the API's or those of one `App::routes`, behind the token check by the scopes that they state. Each part has
+/// its own table: a template is matched by its end, and one table for all would let a host's `/tenants/health` pass as
+/// the open `/health` of the API. A route without a description needs `operator`.
+pub(crate) fn guard(routes: ApiRoutes, tokens: &Arc<Tokens>) -> Router {
+    let state = (tokens.clone(), Arc::new(routes.scopes()));
+    Router::from(routes).layer(middleware::from_fn_with_state(state, check))
 }
 
 /// Why a request has no known token; holds neither the header nor the token.
@@ -236,9 +203,13 @@ fn bearer_token(request: &Request) -> Result<&str, &'static str> {
 }
 
 /// The check: `401` without a known token, `403` for a known token whose scope lacks the route.
-async fn check(State((tokens, needs)): State<(Arc<Tokens>, Needs)>, request: Request, next: Next) -> Response {
-    let matched = request.extensions().get::<MatchedPath>().map(|m| m.as_str().to_owned());
-    let Some(needed) = needs(request.method(), matched.as_deref()) else { return next.run(request).await };
+async fn check(
+    State((tokens, scopes)): State<(Arc<Tokens>, Arc<RouteScopes>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let matched = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+    let Some(needed) = scopes.needed(request.method(), matched) else { return next.run(request).await };
     let path = request.uri().path().to_owned();
     let scope = match bearer_token(&request) {
         Ok(token) => tokens.scope_of(token).ok_or("Unknown bearer token"),
@@ -277,6 +248,8 @@ pub(crate) fn problem(status: StatusCode, problem_type: &str, title: &str, detai
 
 #[cfg(test)]
 mod tests {
+    use axum::http::Method;
+
     use super::*;
 
     /// `dev` says by itself that it checks no tokens; the log warns of it only when other machines can reach the node.
@@ -362,8 +335,15 @@ mod tests {
         assert_eq!(tokens.scope_of(&token), Some(Scope::Operator));
     }
 
+    /// The scopes of the API, as `serve` gives them to its check.
+    fn api_scopes() -> RouteScopes {
+        ApiRoutes::new(Router::new(), cicada_axum::openapi_document()).scopes()
+    }
+
     #[test]
     fn needs_matches_method_and_template_also_under_a_prefix() {
+        let scopes = api_scopes();
+        let needs = |method: &Method, matched: Option<&str>| scopes.needed(method, matched);
         assert_eq!(needs(&Method::GET, Some("/health")), None);
         assert_eq!(needs(&Method::GET, Some("/api/health")), None);
         assert_eq!(needs(&Method::HEAD, Some("/health")), None, "a HEAD probe");
@@ -375,51 +355,19 @@ mod tests {
         assert_eq!(needs(&Method::GET, None), Some(Scope::Operator));
     }
 
-    /// Only the flow routes take a worker token among what a host merges, whatever its own routes end with.
+    /// A router without a document, as a host merges its own: `operator`, whatever its routes end with.
     #[test]
-    fn a_merged_route_needs_operator_unless_it_is_a_flow_route() {
-        for (method, template) in &FLOW_ROUTES {
-            assert_eq!(needs_merged(method, Some(template)), Some(Scope::Worker), "{method} {template}");
-            assert_eq!(needs_merged(method, Some(&format!("/api{template}"))), Some(Scope::Worker));
+    fn a_route_without_a_description_needs_operator() {
+        let scopes = ApiRoutes::from(Router::new()).scopes();
+        for (method, template) in [
+            (Method::GET, "/health"),
+            (Method::HEAD, "/tenants/health"),
+            (Method::GET, "/tenants/types"),
+            (Method::POST, "/tenants/leases"),
+            (Method::PUT, "/flows/{type}/{key}"),
+        ] {
+            assert_eq!(scopes.needed(&method, Some(template)), Some(Scope::Operator), "{method} {template}");
         }
-        assert_eq!(needs_merged(&Method::DELETE, Some("/flows/{type}/{key}")), Some(Scope::Operator));
-        for (method, template) in WORKER_ROUTES.iter().chain(&OPEN_ROUTES) {
-            assert_eq!(needs_merged(method, Some(&format!("/tenants{template}"))), Some(Scope::Operator));
-        }
-        assert_eq!(needs_merged(&Method::GET, None), Some(Scope::Operator));
-    }
-
-    /// A host prefix joined with a shorter template of the API can read as a worker or open template, but never with
-    /// its method: no route of the API whose template is a proper suffix of one of theirs has that method.
-    #[test]
-    fn a_prefix_joined_with_a_shorter_template_never_has_a_worker_route_s_method() {
-        let document = cicada_axum::openapi_document();
-        let paths = document["paths"].as_object().unwrap();
-        for (method, template) in WORKER_ROUTES.iter().chain(&OPEN_ROUTES) {
-            for (other, item) in paths.iter().filter(|(p, _)| p.as_str() != *template && template.ends_with(p.as_str()))
-            {
-                let key = method.as_str().to_lowercase();
-                assert!(item.get(&key).is_none(), "a prefix + {method} {other} reads as {method} {template}");
-            }
-        }
-    }
-
-    /// Every worker route exists with its method in the OpenAPI document, and no other template of the API ends with a
-    /// worker template, so the suffix match under a prefix cannot take another route for a worker route.
-    #[test]
-    fn the_worker_routes_exist_and_no_other_template_ends_with_one() {
-        let document = cicada_axum::openapi_document();
-        let paths = document["paths"].as_object().unwrap();
-        for (method, template) in &WORKER_ROUTES {
-            let item = paths.get(*template).unwrap_or_else(|| panic!("{template} is no route"));
-            let key = method.as_str().to_lowercase();
-            assert!(item.get(&key).is_some(), "{method} {template} is no route");
-        }
-        for (method, template) in WORKER_ROUTES.iter().chain(&OPEN_ROUTES) {
-            assert!(paths.contains_key(*template), "{method} {template}");
-            for other in paths.keys().filter(|p| p.as_str() != *template) {
-                assert!(!other.ends_with(template), "{other} ends with the worker or open route {template}");
-            }
-        }
+        assert_eq!(scopes.needed(&Method::GET, None), Some(Scope::Operator));
     }
 }

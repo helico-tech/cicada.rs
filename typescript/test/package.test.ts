@@ -39,7 +39,6 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "version",
       "wait",
       "wire",
-      "wire-flows.gen",
       "wire.gen",
       ...["actor", "canonical", "index", "leases", "notifications", "source", "t", "worker"].map(name => `worker/${name}`),
       ...["containers", "contract", "definition", "engine", "index", "play", "pools", "state", "step", "time"].map(name => `flow/${name}`),

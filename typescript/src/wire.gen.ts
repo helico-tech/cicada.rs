@@ -419,6 +419,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The OpenAPI 3.1 document of every described route that this node serves, those of flow runs among them when the host added them. */
+        get: operations["getOpenapiDocument"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/actors/{type}/{key}/messages": {
         parameters: {
             query?: never;
@@ -657,6 +674,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/flows/{type}/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A flow run: its status, its output or failure, and what it waits for. With wait, the answer comes when the run has ended, or with the run as it is when that time is over or the node stops: look at status, and ask again. */
+        get: operations["getFlowRun"];
+        /** Starts a flow run with an input, which must match the flow's registered contract. A run that exists goes on as it is, and the input is not used. */
+        put: operations["startFlowRun"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/{type}/{key}/signals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends a run a signal, which it keeps until it waits for one of that name. 409 when the run has ended. Idempotent on its id. */
+        post: operations["signalFlowRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/{type}/{key}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks a run to stop: it cleans up and is then cancelled. A run that has ended keeps its end. */
+        post: operations["cancelFlowRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/flows/{type}/{key}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Runs a failed run again from where it failed. 409, with the reason, when it has not failed or cannot be retried. */
+        post: operations["retryFlowRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -695,6 +781,7 @@ export interface components {
              * @example urn:cicada:problem:invalid-contract
              * @example urn:cicada:problem:store-unavailable
              * @example urn:cicada:problem:unhealthy
+             * @example urn:cicada:problem:flow-run-conflict
              */
             type: string;
             /** @description Short, human-readable summary of the kind of problem. */
@@ -714,12 +801,6 @@ export interface components {
              * @default null
              */
             instance?: string | null;
-        };
-        ActorPath: {
-            /** @description The type name, e.g. `sync`. */
-            type: string;
-            /** @description The key: one name, percent-encoded, e.g. `acme`, `acme:7` or `jan%40example.com`; `_` for a singleton. */
-            key: string;
         };
         /** @description Response of `GET /actors/{type}/{key}`: an instance snapshot. */
         ActorView: {
@@ -772,15 +853,6 @@ export interface components {
              * @default null
              */
             lastTurnAt?: string | null;
-        };
-        PageQuery: {
-            /** @description The `next` of the previous page. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
         };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
@@ -923,10 +995,6 @@ export interface components {
         };
         /** @description Where a message is in its life cycle, as served by `GET /messages/{id}`. */
         MessageState: "pending" | "running" | "done" | "failed" | "cancelled" | "purged";
-        MessagePath: {
-            /** @description The message id. */
-            id: string;
-        };
         /** @description Response of `GET /messages/{id}`. */
         MessageStatusView: {
             /** @description The message id. */
@@ -1049,10 +1117,6 @@ export interface components {
              */
             notification?: boolean;
         };
-        TypePath: {
-            /** @description The type name, e.g. `sync`. */
-            name: string;
-        };
         /** @description A registered type's contract, as served by `GET /types`. */
         TypeView: {
             /** @description The type's name, e.g. `sync`. */
@@ -1084,19 +1148,6 @@ export interface components {
              */
             createOnSend?: unknown;
         };
-        WatchesQuery: {
-            /** @description Only the watches of this watcher, `type/key`. */
-            watcher?: string | null;
-            /** @description Only the watches stored with exactly this target: an address, a type prefix or `*`. */
-            target?: string | null;
-            /** @description The `next` of the previous page. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
-        };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
          *     `GET /messages`, `GET /outcomes`, `GET /turns`, `GET /watches`).
@@ -1119,27 +1170,6 @@ export interface components {
             target: string;
             /** @description The actor that is told. */
             watcher: string;
-        };
-        ProjectionPath: {
-            /** @description The projection's name, e.g. `code-findings`. */
-            name: string;
-        };
-        ProjectionRowsQuery: {
-            /**
-             * @description Only rows whose field is the value, `field=value`, split at the first `=`, so a value may hold `=`. Repeat it
-             *     for more fields, all of which must match, each field once. A field the serving node does not declare as a filter
-             *     is `400`, naming those it declares.
-             */
-            filter?: string[] | null;
-            /** @description `asc` (by default) or `desc`: the order of `ord`, then source and key. */
-            order?: string | null;
-            /** @description The `next` of the previous page, read with the same filters and order. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
         };
         /**
          * @description Response of `GET /projections/{name}`: one page of rows of the version reads serve.
@@ -1191,12 +1221,6 @@ export interface components {
             /** @description What to watch: an address, a type prefix or `*`; anything else is `400`. */
             target: string;
             /** @description The actor to tell. */
-            watcher: string;
-        };
-        WatchQuery: {
-            /** @description The target of the watch: an address, a type prefix or `*`. */
-            target: string;
-            /** @description The watcher, `type/key`. */
             watcher: string;
         };
         /**
@@ -1257,23 +1281,6 @@ export interface components {
             /** @description True when this request created the instance. */
             created: boolean;
         };
-        ActorListQuery: {
-            /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
-            prefix?: string | null;
-            /**
-             * @description A label the actor must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:
-             *     the actor must have all of them. At most 16, each name once; the answer then has the header
-             *     `Cicada-Label-Filter: applied`.
-             */
-            label?: string[] | null;
-            /** @description The `next` of the previous page. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
-        };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
          *     `GET /messages`, `GET /outcomes`, `GET /turns`, `GET /watches`).
@@ -1303,21 +1310,6 @@ export interface components {
             /** @description True when an operator asked to cancel this turn. */
             cancelRequested: boolean;
         };
-        ChangesQuery: {
-            /** @description A literal prefix of the address, as for `GET /actors` (`sync/`, `sync/ac`); all actors when absent or empty. */
-            prefix?: string | null;
-        };
-        ListQuery: {
-            /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
-            prefix?: string | null;
-            /** @description The `next` of the previous page. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
-        };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
          *     `GET /messages`, `GET /outcomes`, `GET /turns`, `GET /watches`).
@@ -1343,25 +1335,6 @@ export interface components {
             items: components["schemas"]["MessageStatusView"][];
             /** @description Opaque cursor of the next page, or null when this is the last one. */
             next?: string | null;
-        };
-        OutcomesQuery: {
-            /** @description Only outcomes of this status: `done`, `failed`, `cancelled` or `purged`; all by default. */
-            status?: string | null;
-            /** @description The one actor, `type/key`, without the longer addresses that a prefix matches. Not together with `prefix`. */
-            address?: string | null;
-            /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
-            prefix?: string | null;
-            /** @description Only messages that finished at or after this instant. */
-            since?: string | null;
-            /** @description `asc` (by default) for the oldest first, or `desc` for the newest first. */
-            order?: string | null;
-            /** @description The `next` of the previous page, read with the same filters and order. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
         };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
@@ -1393,10 +1366,6 @@ export interface components {
             finishedAt: string;
             /** @description The envelope as it left the mailbox. */
             message: components["schemas"]["MessageView"];
-        };
-        StatsQuery: {
-            /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
-            prefix?: string | null;
         };
         /** @description Response of `GET /stats`: what is stored under an address prefix. */
         StatsView: {
@@ -1467,10 +1436,6 @@ export interface components {
          *     more rule ([`WorkerInfo::status`]).
          */
         NodeHealth: "alive" | "suspect" | "dead";
-        NodePath: {
-            /** @description The node id. */
-            node: string;
-        };
         /** @description Response of `GET /nodes/{node}`. */
         NodeDetailView: {
             /** @description The node. */
@@ -1540,19 +1505,6 @@ export interface components {
              * @description The number of valid leases it holds now.
              */
             runningTurns: number;
-        };
-        TurnsQuery: {
-            /** @description Only turns held by this node. */
-            node?: string | null;
-            /** @description A prefix of the address: `sync/` is one type, `sync/ac` a key prefix. */
-            prefix?: string | null;
-            /** @description The `next` of the previous page. */
-            cursor?: string | null;
-            /**
-             * Format: uint32
-             * @description Items per page, 1 to 1000; 100 by default.
-             */
-            limit?: number | null;
         };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
@@ -2143,6 +2095,88 @@ export interface components {
             /** @description The reason. */
             reason: string;
         };
+        /**
+         * @description Response of `GET /flows/{type}/{key}`: a run without its input and its journal, which `GET /actors/{type}/{key}`
+         *     has.
+         */
+        FlowRunView: {
+            /** @description The run's canonical address. */
+            run: string;
+            /** @description The run's status. */
+            status: components["schemas"]["FlowRunStatus"];
+            /** @description What the flow returned, `null` included; absent on a run that is not done. */
+            output?: unknown;
+            /**
+             * @description Why the run failed, or why the main code of a cancelling run failed, at most 1000 characters; null on every
+             *     other run.
+             */
+            failure?: string | null;
+            /** @description The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included. */
+            waiting?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time of the run's creation.
+             */
+            startedAt: string;
+            /**
+             * Format: date-time
+             * @description When the run ended; null while it runs or cleans up, and for a run that ended before 0.37.0.
+             */
+            endedAt?: string | null;
+            /**
+             * Format: uint32
+             * @description How often the run was retried after a failure.
+             */
+            retries: number;
+            /** @description Why this failed run cannot be retried; absent on every other run and on one that can. */
+            notRetryable?: string | null;
+        };
+        /** @description The status of a flow run, as [`FlowRunView`] and a row of the projection `cicada.flow-runs` have it. */
+        FlowRunStatus: "running" | "cancelling" | "done" | "cancelled" | "failed";
+        /** @description Body of `PUT /flows/{type}/{key}`; an empty body is an input of `null`. */
+        StartFlowRunRequest: {
+            /**
+             * @description The input of the run, which must match the flow's registered contract; absent: `null`, the input of a flow that
+             *     takes none. A run that exists keeps the input it was started with.
+             * @default null
+             */
+            input?: unknown;
+        };
+        /** @description Response of `PUT /flows/{type}/{key}`: `201` when [`Self::created`], `200` when the run existed. */
+        StartFlowRunResponse: {
+            /** @description The run's canonical address. */
+            run: string;
+            /** @description True when this request created the run; false: it existed, and this input is not used. */
+            created: boolean;
+        };
+        /** @description Body of `POST /flows/{type}/{key}/signals`. */
+        SignalFlowRunRequest: {
+            /** @description The name that a wait of the flow asks for: 1 through 100 characters of `A-Za-z0-9._~-:`. */
+            name: string;
+            /** @description The signal's value, `null` included; required. */
+            value: unknown;
+            /**
+             * @description The id of the signal's message. A signal repeated with its id counts once, so a caller that got no answer can
+             *     send it again; absent or null: a new one.
+             */
+            id?: string | null;
+        };
+        /** @description Response of `POST /flows/{type}/{key}/retry`. */
+        RetryFlowRunResponse: {
+            /** @description The id of the message that retries the run. */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When it is delivered.
+             */
+            deliverAt?: string | null;
+            /**
+             * Format: uint32
+             * @description The number of retries that the run has once it has handled this one: the `retries` of a `GET` that waits for the
+             *     new end, and not for the failure that is there now.
+             */
+            retries: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -2151,9 +2185,7 @@ export interface components {
     pathItems: never;
 }
 export type Problem = components['schemas']['Problem'];
-export type ActorPath = components['schemas']['ActorPath'];
 export type ActorView = components['schemas']['ActorView'];
-export type PageQuery = components['schemas']['PageQuery'];
 export type ActorAddressPage = components['schemas']['ActorAddressPage'];
 export type MailboxMessageViewPage = components['schemas']['MailboxMessageViewPage'];
 export type MailboxMessageView = components['schemas']['MailboxMessageView'];
@@ -2162,44 +2194,31 @@ export type Backoff = components['schemas']['Backoff'];
 export type Retention = components['schemas']['Retention'];
 export type Keep = components['schemas']['Keep'];
 export type MessageState = components['schemas']['MessageState'];
-export type MessagePath = components['schemas']['MessagePath'];
 export type MessageStatusView = components['schemas']['MessageStatusView'];
 export type MessageView = components['schemas']['MessageView'];
-export type TypePath = components['schemas']['TypePath'];
 export type TypeView = components['schemas']['TypeView'];
-export type WatchesQuery = components['schemas']['WatchesQuery'];
 export type WatchViewPage = components['schemas']['WatchViewPage'];
 export type WatchView = components['schemas']['WatchView'];
-export type ProjectionPath = components['schemas']['ProjectionPath'];
-export type ProjectionRowsQuery = components['schemas']['ProjectionRowsQuery'];
 export type ProjectionRowsView = components['schemas']['ProjectionRowsView'];
 export type ProjectedRowView = components['schemas']['ProjectedRowView'];
 export type RemoveProjectionResponse = components['schemas']['RemoveProjectionResponse'];
 export type WatchRequest = components['schemas']['WatchRequest'];
-export type WatchQuery = components['schemas']['WatchQuery'];
 export type RegisterTypeRequest = components['schemas']['RegisterTypeRequest'];
 export type CreateActorRequest = components['schemas']['CreateActorRequest'];
 export type CreateActorResponse = components['schemas']['CreateActorResponse'];
-export type ActorListQuery = components['schemas']['ActorListQuery'];
 export type ActorViewPage = components['schemas']['ActorViewPage'];
 export type RunningTurnView = components['schemas']['RunningTurnView'];
-export type ChangesQuery = components['schemas']['ChangesQuery'];
-export type ListQuery = components['schemas']['ListQuery'];
 export type MessageViewPage = components['schemas']['MessageViewPage'];
 export type MessageStatusViewPage = components['schemas']['MessageStatusViewPage'];
-export type OutcomesQuery = components['schemas']['OutcomesQuery'];
 export type OutcomeViewPage = components['schemas']['OutcomeViewPage'];
 export type OutcomeView = components['schemas']['OutcomeView'];
-export type StatsQuery = components['schemas']['StatsQuery'];
 export type StatsView = components['schemas']['StatsView'];
 export type NodeListView = components['schemas']['NodeListView'];
 export type NodeView = components['schemas']['NodeView'];
 export type NodeHealth = components['schemas']['NodeHealth'];
-export type NodePath = components['schemas']['NodePath'];
 export type NodeDetailView = components['schemas']['NodeDetailView'];
 export type WorkerListView = components['schemas']['WorkerListView'];
 export type WorkerView = components['schemas']['WorkerView'];
-export type TurnsQuery = components['schemas']['TurnsQuery'];
 export type RunningTurnViewPage = components['schemas']['RunningTurnViewPage'];
 export type TypeListView = components['schemas']['TypeListView'];
 export type ProjectionListView = components['schemas']['ProjectionListView'];
@@ -2232,6 +2251,12 @@ export type ControlEffectView = components['schemas']['ControlEffectView'];
 export type CompleteTurnResponse = components['schemas']['CompleteTurnResponse'];
 export type TurnOutcomeView = components['schemas']['TurnOutcomeView'];
 export type TurnFailureView = components['schemas']['TurnFailureView'];
+export type FlowRunView = components['schemas']['FlowRunView'];
+export type FlowRunStatus = components['schemas']['FlowRunStatus'];
+export type StartFlowRunRequest = components['schemas']['StartFlowRunRequest'];
+export type StartFlowRunResponse = components['schemas']['StartFlowRunResponse'];
+export type SignalFlowRunRequest = components['schemas']['SignalFlowRunRequest'];
+export type RetryFlowRunResponse = components['schemas']['RetryFlowRunResponse'];
 export type $defs = Record<string, never>;
 export interface operations {
     listActors: {
@@ -3909,6 +3934,55 @@ export interface operations {
             };
         };
     };
+    getOpenapiDocument: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The OpenAPI document. A route that the host added without a description is not in it. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     sendMessage: {
         parameters: {
             query?: never;
@@ -4587,6 +4661,260 @@ export interface operations {
             };
             /** @description The token's scope does not reach this route. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getFlowRun: {
+        parameters: {
+            query?: {
+                /** @description How long the answer may wait for the run's end, e.g. `30s` or `PT30S`, at most 60 s; none by default. */
+                wait?: string;
+                /**
+                 * @description Only with `wait`: an end counts once the run was retried this often. Give the `retries` of a retry's answer, or
+                 *     the wait may return the failure from before it.
+                 */
+                retries?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The flow's type name, e.g. `flows.onboarding`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `user-42` or `jan%40example.com`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /**
+             * @description Response of `GET /flows/{type}/{key}`: a run without its input and its journal, which `GET /actors/{type}/{key}`
+             *     has.
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowRunView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startFlowRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The flow's type name, e.g. `flows.onboarding`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `user-42` or `jan%40example.com`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        /** @description Body of `PUT /flows/{type}/{key}`; an empty body is an input of `null`. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartFlowRunRequest"];
+            };
+        };
+        responses: {
+            /** @description It existed, and keeps the input it was started with. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartFlowRunResponse"];
+                };
+            };
+            /** @description Started. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartFlowRunResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    signalFlowRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The flow's type name, e.g. `flows.onboarding`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `user-42` or `jan%40example.com`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        /** @description Body of `POST /flows/{type}/{key}/signals`. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignalFlowRunRequest"];
+            };
+        };
+        responses: {
+            /** @description That id was already accepted. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResponse"];
+                };
+            };
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancelFlowRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The flow's type name, e.g. `flows.onboarding`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `user-42` or `jan%40example.com`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    retryFlowRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The flow's type name, e.g. `flows.onboarding`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `user-42` or `jan%40example.com`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetryFlowRunResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -27,10 +27,10 @@ Operations, as `openapi.json` of the design has them (`operationId`): `getOpenap
 
 ## Done when
 
-- [ ] The token tests of today pass with their expectations as they were: no route changes its scope here.
-- [ ] A test: a node with `flow_routes` serves a document with the flow routes, one without them does not.
-- [ ] A test: two crates with one schema name and different contents fail the start.
-- [ ] The TypeScript package builds from the one document, and its public type names are as before.
+- [x] The token tests of today pass with their expectations as they were: no route changes its scope here.
+- [x] A test: a node with `flow_routes` serves a document with the flow routes, one without them does not.
+- [x] A test: two crates with one schema name and different contents fail the start.
+- [x] The TypeScript package builds from the one document, and its public type names are as before.
 
 ## Check
 

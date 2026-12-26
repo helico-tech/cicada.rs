@@ -22,7 +22,7 @@ use cicada::observer::TurnObserver;
 use cicada::runtime::{ActorSystemBuilder, SourceError, TurnSource, Worker, WorkerBuilder, WorkerConfig};
 use cicada::store::StoreError;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType, Store};
-use cicada_axum::{ApiConfig, actor_api_with, actor_health};
+use cicada_axum::{ApiConfig, ApiRoutes, DocumentClash, actor_api_documenting, actor_health};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use tokio::net::TcpListener;
@@ -167,7 +167,7 @@ pub(crate) struct HostTask {
 }
 
 /// A function of `App::routes`.
-pub(crate) type RoutesFn = Box<dyn FnOnce(ActorSystem) -> Router + Send>;
+pub(crate) type RoutesFn = Box<dyn FnOnce(ActorSystem) -> ApiRoutes + Send>;
 
 /// What the host gave `App` for a node.
 pub(crate) struct Parts {
@@ -455,13 +455,17 @@ pub(crate) async fn serve(
     };
     let context = HttpContext { listen: address, token_check: tokens.is_some(), dev: is_dev, allowed_hosts };
     let system = build(parts.types, parts.projections, parts.observers, &settings, &store, is_dev);
-    // A route of the host that clashes with one of the API makes axum panic here, before the node started.
+    // Before the node started: documents that clash, and a route of the host that the API has, which makes axum panic.
     let routes = || routes(parts.routes, parts.http, &system, config, tokens, open, &context);
-    let routes = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
+    let built = match std::panic::catch_unwind(AssertUnwindSafe(routes)) {
+        Ok(routes) => routes.map_err(|clash| clash.to_string()),
+        Err(panic) => Err(panic_text(panic.as_ref())),
+    };
+    let routes = match built {
         Ok(routes) => routes,
-        Err(panic) => {
+        Err(why) => {
             store.close().await;
-            return Err(AppError::Failed(anyhow!("the HTTP routes cannot be built: {}", panic_text(panic.as_ref()))));
+            return Err(AppError::Failed(anyhow!("the HTTP routes cannot be built: {why}")));
         }
     };
     if !start(&system, &store, parts.on_start, &stop).await? {
@@ -790,10 +794,10 @@ fn build(
     }
 }
 
-/// The routes of `serve`, from the inside out: the API of `config` with the host's `merged` routes; the token check on
-/// both, when there are `tokens`; the host's functions, in order, with `context`; the check for web pages, when the
-/// node is `open`, without auth. `App` answers `/ready` outside all of it: no layer of the host covers it, and a route
-/// `/ready` of the host is never reached.
+/// The routes of `serve`, from the inside out: the API of `config` with the host's `merged` routes, all of them in its
+/// document; the token check on each, when there are `tokens`; the host's functions, in order, with `context`; the check
+/// for web pages, when the node is `open`, without auth. `App` answers `/ready` outside all of it: no layer of the host
+/// covers it, and a route `/ready` of the host is never reached.
 fn routes(
     merged: Vec<RoutesFn>,
     http: Vec<HttpFn>,
@@ -802,16 +806,18 @@ fn routes(
     tokens: Option<Tokens>,
     open: bool,
     context: &HttpContext,
-) -> Router {
-    let api = actor_api_with(system.clone(), config);
-    let merged = merged.into_iter().fold(Router::new(), |router, f| router.merge(f(system.clone())));
-    let api = match tokens.map(Arc::new) {
-        Some(tokens) => tokens::guard(api, &tokens).merge(tokens::guard_merged(merged, &tokens)),
-        None => api.merge(merged),
+) -> Result<Router, DocumentClash> {
+    let merged: Vec<ApiRoutes> = merged.into_iter().map(|f| f(system.clone())).collect();
+    let api = actor_api_documenting(system.clone(), config, &merged)?;
+    let tokens = tokens.map(Arc::new);
+    let guarded = |routes: ApiRoutes| match &tokens {
+        Some(tokens) => tokens::guard(routes, tokens),
+        None => routes.into(),
     };
+    let api = merged.into_iter().fold(guarded(api), |router, routes| router.merge(guarded(routes)));
     let api = http.into_iter().fold(api, |router, f| f(router, system, context));
     let api = if open { web_check::guard(api, context.allowed_hosts.clone()) } else { api };
-    actor_health(system.clone(), "/ready").fallback_service(api)
+    Ok(actor_health(system.clone(), "/ready").fallback_service(api))
 }
 
 /// The node as the functions of `on_start` and the tasks get it.

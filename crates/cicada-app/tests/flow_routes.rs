@@ -13,6 +13,7 @@ use axum::routing::get;
 use cicada::prelude::*;
 use cicada_actors::{Flow, FlowActor, Step, flow_routes};
 use cicada_app::App;
+use cicada_axum::ApiRoutes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -339,4 +340,120 @@ async fn a_merged_route_that_the_api_has_fails_the_start() {
     let app = app().routes(|_| Router::new().route("/actors", get(|| async { "mine" })));
     let error = run(app, &db.env(), &OPEN).await.unwrap_err();
     assert!(error.to_string().contains("the HTTP routes cannot be built") && error.exit_code() == 1, "{error}");
+}
+
+/// `GET /openapi.json` of a node of `app`.
+async fn served_document(app: App) -> Value {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app, &db.env(), &OPEN).await;
+    let document = reqwest::get(format!("{base}/openapi.json")).await.unwrap().json().await.unwrap();
+    node.stop().await.unwrap();
+    document
+}
+
+/// The document of a node describes the routes it serves: those of flow runs only when the app added them, and none of
+/// a plain router.
+#[tokio::test]
+async fn the_document_of_a_node_has_the_flow_routes_when_the_app_added_them() {
+    let with = served_document(app().routes(own_routes)).await;
+    assert_eq!(with["paths"]["/flows/{type}/{key}"]["put"]["operationId"], "startFlowRun");
+    assert!(with["components"]["schemas"]["FlowRunView"].is_object());
+    assert!(with["paths"]["/actors"].is_object() && with["paths"].get("/reports").is_none());
+    let without = served_document(App::new().host(CounterActor)).await;
+    let paths = without["paths"].as_object().unwrap();
+    assert!(paths.contains_key("/actors") && paths.keys().all(|path| !path.starts_with("/flows")), "{paths:?}");
+    assert!(without["components"]["schemas"].get("FlowRunView").is_none());
+}
+
+/// Routes of a host with a document of their own, whose schema `name` is a string.
+fn described(name: &'static str) -> impl FnOnce(ActorSystem) -> ApiRoutes + Send + 'static {
+    move |_| {
+        let schema = json!({"$ref": format!("#/components/schemas/{name}")});
+        let ok = json!({"description": "ok", "content": {"application/json": {"schema": schema}}});
+        let operation =
+            |scope: Value| json!({"get": {"operationId": "x", "responses": {"200": ok.clone()}, "security": scope}});
+        let document = json!({
+            "paths": {
+                "/described/open": operation(json!([])),
+                "/described/worker": operation(json!([{"bearer": ["worker"]}])),
+                "/described/operator": operation(json!([{"bearer": ["operator"]}])),
+            },
+            "components": {"schemas": {name: {"type": "string"}}},
+        });
+        let router = Router::new()
+            .route("/described/open", get(|| async { "open" }))
+            .route("/described/worker", get(|| async { "worker" }))
+            .route("/described/operator", get(|| async { "operator" }));
+        ApiRoutes::new(router, document)
+    }
+}
+
+/// Two crates with one schema name for two things: the start fails with the name, before the node is there.
+#[tokio::test]
+async fn one_schema_name_with_two_contents_fails_the_start_with_the_name() {
+    let db = TempDb::new();
+    let error = run(app().routes(described("FlowRunView")), &db.env(), &OPEN).await.unwrap_err();
+    assert!(error.to_string().contains("the HTTP routes cannot be built") && error.exit_code() == 1, "{error}");
+    assert!(error.to_string().contains("`FlowRunView`"), "{error}");
+}
+
+/// The token check takes the scope of a host's described route from its description.
+#[tokio::test]
+async fn a_described_route_of_the_host_needs_the_scope_it_states() {
+    let db = TempDb::new();
+    let lines = sha256_line("worker", WORKER_TOKEN) + &sha256_line("operator", OPERATOR_TOKEN);
+    let guarded = app().routes(described("Report")).tokens(lines);
+    let (node, base) = Running::serve(guarded, &db.env(), &OPEN[..4]).await;
+    let (worker, operator) = (format!("Bearer {WORKER_TOKEN}"), format!("Bearer {OPERATOR_TOKEN}"));
+    let (ok, unauthorized, forbidden) = (StatusCode::OK, StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN);
+    for (path, expected) in [
+        ("/described/open", [ok, ok, ok]),
+        ("/described/worker", [unauthorized, ok, ok]),
+        ("/described/operator", [unauthorized, forbidden, ok]),
+    ] {
+        let tokens = [&[][..], &[("authorization", worker.as_str())], &[("authorization", operator.as_str())]];
+        for (headers, expected) in tokens.into_iter().zip(expected) {
+            assert_eq!(status(&base, "GET", path, "", headers).await, expected, "{path} {headers:?}");
+        }
+    }
+    node.stop().await.unwrap();
+}
+
+/// What the description of the flow routes gives them, and what they lose without it: added by a call of their own next
+/// to a router of the host, also under a prefix of `ApiRoutes::nest`, a `worker` token reaches them and the document has
+/// them; merged or nested into a plain `Router`, they work, need `operator` and are in no document.
+#[tokio::test]
+async fn the_flow_routes_keep_their_scope_and_document_unless_a_plain_router_takes_them_in() {
+    let lines = sha256_line("worker", WORKER_TOKEN) + &sha256_line("operator", OPERATOR_TOKEN);
+    let app = || App::new().host(FlowActor::new(Onboarding)).tokens(lines.clone());
+    let own_call = app().routes(own_routes).routes(flow_routes);
+    let prefixed = app().routes(own_routes).routes(|system| flow_routes(system).nest("/v1"));
+    let merged = app().routes(|system| own_routes(system.clone()).merge(flow_routes(system)));
+    let nested = app().routes(|system| Router::new().nest("/v1", flow_routes(system).into()));
+    for (case, app, prefix, described) in [
+        ("a call", own_call, "", true),
+        ("nest", prefixed, "/v1", true),
+        ("merged", merged, "", false),
+        ("nested", nested, "/v1", false),
+    ] {
+        let db = TempDb::new();
+        let (node, base) = Running::serve(app, &db.env(), &OPEN[..4]).await;
+        let (worker, operator) = (format!("Bearer {WORKER_TOKEN}"), format!("Bearer {OPERATOR_TOKEN}"));
+        let (worker, operator) = ([("authorization", worker.as_str())], [("authorization", operator.as_str())]);
+        for (method, below, body, expected) in CALLS {
+            let path = format!("{prefix}/flows/flows.onboarding/u1{below}");
+            assert_eq!(status(&base, method, &path, body, &[]).await, StatusCode::UNAUTHORIZED, "{case}: {path}");
+            let by_worker = if described { expected } else { StatusCode::FORBIDDEN };
+            assert_eq!(status(&base, method, &path, body, &worker).await, by_worker, "{case}: {method} {path}");
+            if !described {
+                assert_eq!(status(&base, method, &path, body, &operator).await, expected, "{case}: {method} {path}");
+            }
+        }
+        let request = reqwest::Client::new().get(format!("{base}/openapi.json")).bearer_auth(OPERATOR_TOKEN);
+        let document: Value = request.send().await.unwrap().json().await.unwrap();
+        let paths = document["paths"].as_object().unwrap();
+        assert_eq!(paths.contains_key(&format!("{prefix}/flows/{{type}}/{{key}}")), described, "{case}");
+        assert_eq!(paths.keys().any(|path| path.contains("/flows/")), described, "{case}: {:?}", paths.keys());
+        node.stop().await.unwrap();
+    }
 }

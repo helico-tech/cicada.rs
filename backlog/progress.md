@@ -721,3 +721,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   `test_an_interrupted_typescript_check_stops_its_node`, which needs `pkill`: the Mac's own services fail (see For the
   owner). No finding about the batch. The last green full checks are those of `8b9b796a`; no E2E run is green since
   0.41.0.
+- 2026-12-26, M03. a node serves one OpenAPI document of all its routes, those of flows and of the host too, and the
+  scope of a token follows from it. `docs/openapi-flows.json` is gone. Two review rounds. Third task without a green
+  gate.

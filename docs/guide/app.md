@@ -354,7 +354,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
 | `worker` | `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
-| `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route |
+| `operator` | Every route, `GET /openapi.json` and routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
 
 - **What a worker token can do.** Workers have trusted write authority
   ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
@@ -377,9 +377,10 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 - **Rotation.** There is no reload and no expiry. List both hashes, restart the servers, move the clients, remove the
   old hash and restart again.
 - **With `App::routes`.** `App::routes(|system| router)` merges routes of your own next to the API, behind the check:
-  each needs an `operator` token. Only the [routes of flow runs](http.md#flow-runs-over-http), which are added the same
-  way, take a `worker` token too. On a node without auth the check for [web
-  pages](#web-pages-and-a-node-without-auth) covers them.
+  each needs an `operator` token, unless [its description](http.md#add-your-own-routes-to-the-document) states another
+  scope, as those of the [routes of flow runs](http.md#flow-runs-over-http) do: they take a `worker` token. Add these
+  in a `routes` call of their own, as they lose the description inside a plain `Router`. On a node without auth the
+  check for [web pages](#web-pages-and-a-node-without-auth) covers them all.
 - **With `App::http`.** The check wraps the API router before the host's functions fold over it: a host's layers wrap
   outside and run first, and routes the host merges are not checked. `/ready` is public outside both; a host route named
   `/ready` cannot replace it. For your own layer, apply it after merging the routes it must protect; see [HTTP

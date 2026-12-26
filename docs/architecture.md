@@ -979,8 +979,8 @@ and read its state, so no node needs the flow's Rust type. A start checks the wh
 contract. On a run that exists it changes nothing, except that it sends the `Continue` when no turn began the run and no
 `Continue` or `Start` is pending: a start that was cut off between its two commits. A read waits at most 60 s, polls as
 above, holds nothing of the store between reads, and answers `200` with the run as it is when the time is over or the
-node stops. A signal to an ended run and a retry that the flow would refuse are `409 flow-run-conflict`. Their document
-is [openapi-flows.json](openapi-flows.json).
+node stops. A signal to an ended run and a retry that the flow would refuse are `409 flow-run-conflict`. `flow_routes`
+returns an `ApiRoutes`, so its document becomes part of the node's (ADR 0125).
 
 `FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102) of the runs of the flow types a host names: one
 row per run with its type, status, failure, start, end (ADR 0106), open wait, parent and labels, filtered by type and
@@ -1287,7 +1287,14 @@ runs' doors, as the MCP server `app`, behind a secret of the host's.
 
 ## HTTP contract
 
-See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document; the routes of flow runs, which a host merges, have [their own](openapi-flows.json) (ADR 0122). Durations are written as ISO-8601 strings (`PT5S`); a request may also give a short form (`5s`) or a whole number of milliseconds ([ADR 0012](adr/0012-slimmer-api-and-wire-format.md)), and the store holds ISO-8601. Instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
+**One document (ADR 0125).** `GET /openapi.json` describes every described route that the node serves. A crate or a host
+gives its routes as an `ApiRoutes`, a router with its OpenAPI document; the node merges the documents once, before it
+starts, and drops the schemas that nothing refers to. One schema name with two contents, and one route described twice,
+fail the start with that name. A plain `Router` works and is in no document. Each route states its token scope next to
+its description, as the `security` of its operation, and the token check of `serve` reads it there, for each part on its
+own; a route without a description needs `operator`.
+
+See [the HTTP guide](guide/http.md#http-api) for the endpoints and [openapi.json](openapi.json) for the OpenAPI document, with the routes of flow runs, which a host merges (ADR 0122). Durations are written as ISO-8601 strings (`PT5S`); a request may also give a short form (`5s`) or a whole number of milliseconds ([ADR 0012](adr/0012-slimmer-api-and-wire-format.md)), and the store holds ISO-8601. Instants are ISO-8601 in UTC. Errors are `application/problem+json` (RFC 9457) with `type` `urn:cicada:problem:<slug>`. The routes are an
 axum `Router` that the host nests into its own router and wraps in its own authentication layers. The bodies are the
 types of `cicada::api`, used by both `cicada-axum` and `cicada-client`; request envelopes decode strictly (an unknown
 key is `400`). The limits of an envelope and of a value come first, on every send and create, also one from code: a

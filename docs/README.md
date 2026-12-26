@@ -53,8 +53,7 @@ The guides assume you know Rust, serde and async functions.
 | [Flow cases](flow-cases.md) | The form of `fixtures/flows.json`, the rules of the flow engine as data |
 | [CLI](reference/cli.md), [of the stock server](reference/server.md) | Generated command help |
 | [Actor contracts](reference/contracts/) | Checked state and message wire formats |
-| [OpenAPI](openapi.json) | Generated HTTP schema |
-| [OpenAPI of flow runs](openapi-flows.json) | Generated schema of the routes a host adds with `flow_routes` |
+| [OpenAPI](openapi.json) | Generated HTTP schema, with the routes of flow runs that a host adds with `flow_routes` |
 | [ADRs](adr/README.md) | Decisions and their rationale |
 | [Examples](guide/core.md#examples) | Complete implementations with tests |
 

@@ -19,6 +19,13 @@ moves: a correction is a new version.
   (with `changes`, the hints of a projection) and `watches`. A test compares the routes of `docs/openapi.json` with the
   client, so a new route needs a call or a reason. See "Look at the node, and act on it" in the TypeScript guide.
 
+- `cicada-axum`, `cicada-app` — `GET /openapi.json` of a node describes every described route it serves, those of flow
+  runs among them when the app adds `flow_routes`, and itself (`getOpenapiDocument`). So a client generated from a live
+  node has the flows. A host can describe its own routes: return an `ApiRoutes`, a router with its OpenAPI document, from
+  `App::routes`, and give each route the token scope it needs. Without `App`, `actor_api_documenting` gives the API with
+  the merged document ([describe your routes](docs/guide/http.md#add-your-own-routes-to-the-document),
+  [ADR 0125](docs/adr/0125-one-openapi-document-per-node.md)).
+
 ### Changed
 
 - `cicada-containers` — **BREAKING** With an output store, the actor removes what is stored under a container's name
@@ -41,6 +48,26 @@ moves: a correction is a new version.
 ### Changed
 
 - `cicada` — A commit that leaves an actor's rows of a projection as they were writes no rows and sends no hint.
+- **BREAKING** `cicada-app`, `cicada-actors` — Inside `App::routes`, flow routes that you merge or nest into a router of
+  your own need an `operator` token, where a `worker` token was enough, and are not in the document: a plain `Router`
+  drops their description. Give them a call of their own, `.routes(flow_routes)`, beside the one of your router. For a
+  prefix write `.routes(|system| flow_routes(system).nest("/v1"))`. An app that has `App::routes(flow_routes)` already
+  needs no edit.
+- **BREAKING** `cicada-actors` — `flow_routes` returns an `ApiRoutes`. In a server of your own, without `App`,
+  `router.merge(flow_routes(system))` works as before. To put a layer on it, write
+  `Router::from(flow_routes(system)).layer(…)`. `flow_openapi_document()` is gone: use
+  `flow_routes(system).document()`, or `docs/openapi.json`, which now has these routes. `docs/openapi-flows.json` is gone.
+- **BREAKING** `cicada-axum` — `WORKER_ROUTES`, `OPEN_ROUTES`, `FLOW_ROUTES` and `route_scope` are gone, as each route
+  states its scope in its description. A host with a token check of its own takes `scopes()` of an `ApiRoutes`, such as
+  the one of `actor_api_documenting`, and asks it `needed(method, matched_path)`. The routes of the API keep
+  their scopes.
+- **BREAKING** `cicada-axum` — The OpenAPI document has the title `Cicada HTTP API` and no longer the 15 schemas that
+  nothing referred to, such as `PageQuery` and `ActorPath`. The parameters are in each operation, as before.
+- **BREAKING** `cicada-app` — Two routes of `App::routes` whose documents give one schema name to different schemas fail
+  the start, with the name in the error. The type of the closure's result is a parameter now, so `|_| todo!()` needs a
+  type.
+- `@helico-tech/cicada` — The types in `wire` come from one document. All names are as before; the types of query
+  parameters, such as `wire.PageQuery`, no longer allow `null`, which no route took.
 
 ### Fixed
 

@@ -1,33 +1,32 @@
-//! The two routers and the OpenAPI document: what is served, and that the committed copy is current.
+//! The two routers and their OpenAPI document. `crates/cicada/tests/openapi.rs` checks the committed copy, which has the
+//! routes of the other crates too.
 
 mod common;
 
-use std::path::PathBuf;
-
 use axum::http::{Method, StatusCode};
-use cicada_axum::{OPEN_ROUTES, WORKER_ROUTES, actor_api, actor_api_read, openapi_document};
+use cicada_axum::{ApiConfig, ApiRoutes, actor_api, actor_api_documenting, actor_api_read, openapi_document};
 use common::*;
 use serde_json::{Value, json};
 
-const WRITES: [&str; 4] = ["put", "post", "delete", "patch"];
+/// The routes a `worker` token reaches: what a worker needs, with create, send and watch.
+const WORKER_ROUTES: [(&str, &str); 10] = [
+    ("GET", "/types"),
+    ("GET", "/types/{name}"),
+    ("PUT", "/types/{name}"),
+    ("POST", "/leases"),
+    ("POST", "/leases/renew"),
+    ("POST", "/leases/release"),
+    ("POST", "/leases/complete"),
+    ("PUT", "/actors/{type}/{key}"),
+    ("POST", "/actors/{type}/{key}/messages"),
+    ("PUT", "/watches"),
+];
 
-fn committed() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi.json"))
-}
+const WRITES: [&str; 4] = ["put", "post", "delete", "patch"];
 
 fn operations(document: &Value) -> Vec<(String, String)> {
     let paths = document["paths"].as_object().unwrap();
     paths.iter().flat_map(|(p, item)| item.as_object().unwrap().keys().map(|m| (m.clone(), p.clone()))).collect()
-}
-
-#[test]
-fn the_committed_document_is_current() {
-    let current = serde_json::to_string_pretty(&openapi_document()).unwrap() + "\n";
-    if std::env::var("CICADA_UPDATE_OPENAPI").is_ok_and(|v| v == "true") {
-        std::fs::write(committed(), &current).unwrap();
-    }
-    let on_disk = std::fs::read_to_string(committed()).unwrap_or_default();
-    assert!(on_disk == current, "docs/openapi.json is out of date; run the tests with CICADA_UPDATE_OPENAPI=true");
 }
 
 #[test]
@@ -362,9 +361,9 @@ fn scope_of(operation: &Value) -> Option<String> {
 }
 
 /// management-api, Scenarios: A client generated from the document knows the token; An operator route describes both
-/// refusals; The document and the check use one table; The health check is open.
+/// refusals; The health check is open.
 #[tokio::test(start_paused = true)]
-async fn the_documents_name_each_route_s_scope_and_refusals_from_the_route_table() {
+async fn the_documents_name_each_route_s_scope_and_refusals() {
     let system = node_with(memory_store(), |b| b).await;
     let full = get_json(&actor_api(system.clone()), "/openapi.json").await;
     assert_eq!(full, openapi_document());
@@ -393,17 +392,10 @@ async fn the_documents_name_each_route_s_scope_and_refusals_from_the_route_table
         found.sort();
         found
     };
-    let table = |routes: &[(Method, &str)]| {
-        let mut routes: Vec<(String, String)> = routes
-            .iter()
-            .filter(|(m, _)| *m != Method::HEAD)
-            .map(|(m, t)| (m.as_str().to_owned(), (*t).to_owned()))
-            .collect();
-        routes.sort();
-        routes
-    };
-    assert_eq!(with(Some("worker")), table(&WORKER_ROUTES));
-    assert_eq!(with(None), table(&OPEN_ROUTES), "HEAD is not a documented operation");
+    let mut worker = WORKER_ROUTES.map(|(method, path)| (method.to_owned(), path.to_owned())).to_vec();
+    worker.sort();
+    assert_eq!(with(Some("worker")), worker);
+    assert_eq!(with(None), [("GET".to_owned(), "/health".to_owned())]);
     assert_eq!(scope_of(&full["paths"]["/leases"]["post"]).as_deref(), Some("worker"));
     assert!(full["paths"]["/leases"]["post"]["responses"].get("403").is_none());
     assert_eq!(scope_of(&full["paths"]["/actors/{type}/{key}"]["delete"]).as_deref(), Some("operator"));
@@ -420,4 +412,80 @@ fn the_problem_type_lists_every_problem_type_as_examples_without_an_enum() {
     assert_eq!(problem_type["examples"], json!(cicada::api::problem_types::ALL));
     assert_eq!(problem_type["type"], "string");
     assert!(problem_type.get("enum").is_none(), "an enum would break an older client on a new type");
+}
+
+/// A document describes itself, and holds no schema that nothing refers to.
+#[test]
+fn the_document_has_its_own_route_and_only_schemas_that_are_used() {
+    let document = openapi_document();
+    let get = &document["paths"]["/openapi.json"]["get"];
+    assert_eq!(get["operationId"], "getOpenapiDocument");
+    assert_eq!(scope_of(get).as_deref(), Some("operator"));
+    let schema = &get["responses"]["200"]["content"]["application/json"]["schema"];
+    assert_eq!((&schema["type"], &schema["additionalProperties"]), (&json!("object"), &json!(true)), "{schema}");
+    let text = document.to_string();
+    for name in document["components"]["schemas"].as_object().unwrap().keys() {
+        assert!(text.contains(&format!("\"#/components/schemas/{name}\"")), "nothing refers to {name}");
+    }
+}
+
+/// The routes of another crate or of a host: a document that `actor_api_documenting` serves with its own.
+#[tokio::test(start_paused = true)]
+async fn the_routes_of_others_are_in_the_served_document_and_a_clash_is_an_error() {
+    let system = node_with(memory_store(), |b| b).await;
+    let documenting = |others: &[ApiRoutes]| actor_api_documenting(system.clone(), ApiConfig::default(), others);
+    let part = |path: &str, schemas: Value| {
+        let schema = json!({"$ref": "#/components/schemas/Report"});
+        let ok = json!({"description": "ok", "content": {"application/json": {"schema": schema}}});
+        let document = json!({
+            "paths": {path: {"get": {"operationId": "getReport", "responses": {"200": ok}}}},
+            "components": {"schemas": schemas},
+        });
+        ApiRoutes::new(axum::Router::new(), document)
+    };
+    let report = json!({"Report": {"type": "string"}});
+    let others = [part("/reports", report.clone()), axum::Router::new().into()];
+    let served = get_json(&documenting(&others).unwrap().into(), "/openapi.json").await;
+    assert_eq!(served["paths"]["/reports"]["get"]["security"], json!([{"bearer": ["operator"]}]), "states no scope");
+    assert_eq!(served["components"]["schemas"]["Report"], report["Report"]);
+    assert!(served["paths"]["/actors"].is_object());
+
+    let other = part("/other", json!({"Report": {"type": "integer"}}));
+    let clash = documenting(&[others[0].clone(), other]).unwrap_err().to_string();
+    assert!(clash.contains("`Report`"), "{clash}");
+    let taken = documenting(&[part("/actors", report)]).unwrap_err().to_string();
+    assert!(taken.contains("GET /actors"), "{taken}");
+}
+
+/// A host that answers its errors with `cicada::api::Problem` has that schema as `schemars` writes it, in its own
+/// document by a generator or by `schema_for!`; the node's says more of `type`.
+#[tokio::test(start_paused = true)]
+async fn a_host_route_that_answers_with_the_problem_of_cicada_is_no_clash() {
+    let system = node_with(memory_store(), |b| b).await;
+    let mut settings = schemars::generate::SchemaSettings::draft2020_12();
+    settings.definitions_path = "/components/schemas".into();
+    let mut generator = settings.into_generator();
+    generator.subschema_for::<cicada::api::Problem>();
+    let generated = json!(generator.take_definitions(true)["Problem"]);
+    let mut own_types = json!(schemars::schema_for!(cicada::api::Problem));
+    own_types["properties"]["type"]["examples"] = json!(["https://shop.example/out-of-stock"]);
+
+    for problem in [generated, own_types] {
+        let schema = json!({"$ref": "#/components/schemas/Problem"});
+        let failed = json!({"description": "no", "content": {"application/problem+json": {"schema": schema}}});
+        let document = json!({
+            "paths": {"/orders": {"get": {"operationId": "getOrders", "responses": {"default": failed}}}},
+            "components": {"schemas": {"Problem": problem}},
+        });
+        let host = ApiRoutes::new(axum::Router::new(), document);
+        let api = actor_api_documenting(system.clone(), ApiConfig::default(), &[host]).unwrap();
+        let served = get_json(&api.into(), "/openapi.json").await;
+        assert!(served["paths"]["/orders"].is_object());
+        let merged = &served["components"]["schemas"]["Problem"]["properties"]["type"];
+        let node = &openapi_document()["components"]["schemas"]["Problem"]["properties"]["type"];
+        assert_eq!(merged["description"], node["description"], "what the node says of it stays");
+        let mut types = node["examples"].as_array().unwrap().clone();
+        types.extend(problem["properties"]["type"]["examples"].as_array().into_iter().flatten().cloned());
+        assert_eq!(merged["examples"], json!(types));
+    }
 }

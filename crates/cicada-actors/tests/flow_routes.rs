@@ -2,7 +2,6 @@
 //! commands are tested in `cicada-client` and `cicada-app`.
 #![cfg(feature = "http")]
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Router;
@@ -12,8 +11,7 @@ use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::RegisterContractResult;
 use cicada_actors::{
-    Cleanup, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowState, ReplyRoute, Step, flow_openapi_document,
-    flow_routes,
+    Cleanup, Flow, FlowActor, FlowMsg, FlowOutcome, FlowRun, FlowState, ReplyRoute, Step, flow_routes,
 };
 use cicada_test::TestActors;
 use serde::{Deserialize, Serialize};
@@ -106,7 +104,7 @@ async fn node() -> (TestActors, Router) {
         .build()
         .await
         .unwrap();
-    let routes = flow_routes(test.system().clone());
+    let routes = flow_routes(test.system().clone()).into();
     (test, routes)
 }
 
@@ -410,27 +408,16 @@ async fn a_start_leaves_a_run_that_another_message_starts() {
 
 // ---- the document ----
 
-fn committed() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi-flows.json"))
+/// The document of the routes.
+async fn document() -> Value {
+    let (test, _) = node().await;
+    flow_routes(test.system().clone()).document().clone()
 }
 
-#[test]
-fn the_committed_document_is_current() {
-    let current = serde_json::to_string_pretty(&flow_openapi_document()).unwrap() + "\n";
-    if std::env::var("CICADA_UPDATE_OPENAPI").is_ok_and(|v| v == "true") {
-        std::fs::write(committed(), &current).unwrap();
-    }
-    let on_disk = std::fs::read_to_string(committed()).unwrap_or_default();
-    assert!(
-        on_disk == current,
-        "docs/openapi-flows.json is out of date; run the tests with CICADA_UPDATE_OPENAPI=true"
-    );
-}
-
-/// The document holds the routes of the scope table and no other, each with the scope `worker`.
-#[test]
-fn the_document_and_the_scope_table_name_the_same_routes() {
-    let document = flow_openapi_document();
+/// The document holds the five routes and no other, each with the scope `worker`.
+#[tokio::test(start_paused = true)]
+async fn the_document_names_the_five_routes_with_the_scope_worker() {
+    let document = document().await;
     let mut described: Vec<(String, String)> = Vec::new();
     for (path, item) in document["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
@@ -438,17 +425,24 @@ fn the_document_and_the_scope_table_name_the_same_routes() {
             described.push((method.to_uppercase(), path.clone()));
         }
     }
-    let mut listed: Vec<(String, String)> =
-        cicada_axum::FLOW_ROUTES.iter().map(|(m, t)| (m.to_string(), (*t).to_owned())).collect();
+    let mut listed: Vec<(String, String)> = [
+        ("PUT", "/flows/{type}/{key}"),
+        ("GET", "/flows/{type}/{key}"),
+        ("POST", "/flows/{type}/{key}/signals"),
+        ("POST", "/flows/{type}/{key}/cancel"),
+        ("POST", "/flows/{type}/{key}/retry"),
+    ]
+    .map(|(method, path)| (method.to_owned(), path.to_owned()))
+    .to_vec();
     described.sort();
     listed.sort();
     assert_eq!(described, listed);
 }
 
 /// A start needs no body, for a flow without an input; a signal needs one.
-#[test]
-fn the_document_marks_only_the_body_of_a_signal_as_required() {
-    let paths = &flow_openapi_document()["paths"];
+#[tokio::test(start_paused = true)]
+async fn the_document_marks_only_the_body_of_a_signal_as_required() {
+    let paths = &document().await["paths"];
     let required = |body: &Value| body.get("required").and_then(Value::as_bool).unwrap_or(false);
     let start = &paths["/flows/{type}/{key}"]["put"]["requestBody"];
     assert!(start["content"].is_object() && !required(start), "{start}");

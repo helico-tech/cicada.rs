@@ -49,7 +49,7 @@ mod routes;
 
 pub use handle::FlowHandle;
 #[cfg(feature = "http")]
-pub use routes::{flow_openapi_document, flow_routes};
+pub use routes::flow_routes;
 
 /// The most entries a journal may hold.
 const MAX_ENTRIES: usize = 1_000;

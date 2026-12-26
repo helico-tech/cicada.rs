@@ -7,7 +7,8 @@ Date: 2026-11-29
 Accepted for `server-token-scopes`. Adds to [ADR 0042](0042-app-workers-over-http.md) (a client token still never
 protects a server: `serve --token` stays refused) and [ADR 0040](0040-remote-turns-over-http.md) (the host's
 authentication must cover `/leases`; `serve` can now give it). No guarantee changes; two problem types are added to
-`cicada::api::problem_types`.
+`cicada::api::problem_types`. Amended by [ADR 0125](0125-one-openapi-document-per-node.md) (2026-12-26): each route
+states its scope next to its description and the check reads it from there, so the public route table is gone.
 
 ## Context
 

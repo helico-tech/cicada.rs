@@ -37,6 +37,7 @@ For complete middleware and lifecycle wiring, see [sample-service/src/main.rs](.
 | `actor_api_read(system)` | Read routes only; still requires the host’s access policy |
 | `actor_health(system, path)` | Readiness outside the protected API |
 | `actor_api_with(system, ApiConfig { .. })` | Customize the body limit (default 1 MiB) |
+| `actor_api_documenting(system, config, &others)` | As `actor_api_with`, with [the documents of other routes](#add-your-own-routes-to-the-document) in `GET /openapi.json` |
 
 On SIGTERM/Ctrl-C, stop the node **inside** axum’s shutdown future while HTTP can still answer. Close the store after
 the node stops, so SSE responses end before axum waits for open responses. Alternatively bound the HTTP drain as App
@@ -184,7 +185,9 @@ Sends retry I/O failures and 503 responses with the **same id** (3 attempts by d
 ## HTTP API
 
 The [OpenAPI document](../openapi.json) contains the exact request and response schemas.
-`GET /openapi.json` serves the live copy. Payload/state schemas for each actor type come from `GET /types/{name}`.
+`GET /openapi.json` serves the live copy: the routes that this node has, those of [flow runs](#flow-runs-over-http) only
+when the host added them. Generate a client from either. Payload/state schemas for each actor type come from
+`GET /types/{name}`.
 
 The document names each route's token scope: the scheme `bearer` and, per operation, `worker`,
 `operator` or none (`GET /health`). A client generated from it sends `Authorization: Bearer <token>` where the
@@ -192,9 +195,9 @@ operation's security asks for it; a server without a token check ignores the hea
 problems of type `urn:cicada:problem:unauthorized` and `urn:cicada:problem:forbidden`. `Problem.type` lists the known
 types as examples, not as an enum: classify an unknown one, which a later version may add, by its HTTP status. A host
 that mounts the routers in its own server applies its own check, so the scopes there describe `serve`, not the host;
-the route table is public as `cicada::axum::WORKER_ROUTES`, `OPEN_ROUTES` and `route_scope` for a host that wants the
-same split. The scopes are role names on a bearer scheme, not OAuth scopes, so a generator that only understands
-OAuth scopes may ignore them. `/openapi.json` itself needs an `operator` token under `serve` with tokens.
+`scopes()` of an [`ApiRoutes`](#add-your-own-routes-to-the-document) gives the same split to a host that checks tokens
+itself. The scopes are role names on a bearer scheme, not OAuth scopes, so a generator that only understands OAuth
+scopes may ignore them. `/openapi.json` itself needs an `operator` token under `serve` with tokens.
 Use `{type}/{key}` from the canonical address, preserving its percent-encoded key.
 
 | Task | Routes |
@@ -332,12 +335,73 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 - **Tokens.** With `App::tokens` the five routes take a [`worker` token](app.md#authentication).
 - **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
 
-The routes have an OpenAPI document of their own, [openapi-flows.json](../openapi-flows.json), which
-`cicada::actors::flow_openapi_document()` returns. In Rust, `ActorClient` has `start_run`, `get_run`, `wait_run`,
-`signal_run`, `cancel_run` and `retry_run`, by address and JSON. Code that has the flow's type uses [its
-handle](actors.md#start-a-run-and-await-its-result). In TypeScript, [`cicada.flow`](typescript.md#run-a-flow-from-a-client)
-starts, signals and awaits a run. On the command line there are
+The routes are in the node's [OpenAPI document](#http-api) when the host added them. In Rust, `ActorClient` has
+`start_run`, `get_run`, `wait_run`, `signal_run`, `cancel_run` and `retry_run`, by address and JSON. Code that has the
+flow's type uses [its handle](actors.md#start-a-run-and-await-its-result). In TypeScript,
+[`cicada.flow`](typescript.md#run-a-flow-from-a-client) starts, signals and awaits a run. On the command line there are
 [`run` and `get run`](app.md#flow-runs-on-the-command-line).
+
+### Add your own routes to the document
+
+`App::routes` takes a plain axum `Router`: its routes work, are in no document, and need an `operator` token. To describe
+them, return an `ApiRoutes`, of the feature `axum`: the router with an OpenAPI document of its paths and schemas.
+
+```rust,no_run
+use axum::Router;
+use axum::routing::get;
+use cicada::app::App;
+use cicada::axum::ApiRoutes;
+use serde_json::json;
+
+fn main() -> std::process::ExitCode {
+    App::new()
+        .routes(|_system| {
+            let router = Router::new().route("/reports/latest", get(|| async { "\"all good\"" }));
+            let document = json!({
+                "paths": {"/reports/latest": {"get": {
+                    "operationId": "getLatestReport",
+                    "security": [{"bearer": ["worker"]}],
+                    "responses": {"200": {"description": "The report.", "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Report"},
+                    }}}},
+                }}},
+                "components": {"schemas": {"Report": {"type": "string"}}},
+            });
+            ApiRoutes::new(router, document)
+        })
+        .run()
+}
+```
+
+- **`security` is the token that the route needs**, and the token check reads it there: `[{"bearer": ["worker"]}]`,
+  `[{"bearer": ["operator"]}]`, or `[]` for a route that everyone may call without a token. Without `security` it is
+  `operator`.
+- **Describe every route of that router.** The check finds a route by its method and the end of its path, so a route that
+  you left out and that ends as a described one, such as `/tenants/reports/latest`, would get the scope of that one.
+- **Give each `ApiRoutes` a call of its own**: `.routes(|_| my_router()).routes(cicada::actors::flow_routes)`. Merged or
+  nested into a plain `Router` it loses its description: the routes still work, but need an `operator` token and are in
+  no document.
+- **For a prefix use `nest` of `ApiRoutes`**: `.routes(|system| flow_routes(system).nest("/v1"))` serves
+  `/v1/flows/{type}/{key}` with its scope and its description. The command line and the clients look for the flow routes
+  next to those of the API, so they do not find them there.
+- **A schema name has one meaning in a node.** Two documents that give one name to different schemas fail the start, and
+  the error has the name. Give your schemas names of your own, as `ActorView` and others are taken. For errors use
+  `cicada::api::Problem` with its name `Problem`: its schema fits, and your problem types are added to the node's.
+
+Without `App`, `actor_api_documenting(system, config, &others)` gives the API with the merged document. It does not merge
+the routes themselves:
+
+```rust,no_run
+use axum::Router;
+use cicada::ActorSystem;
+use cicada::axum::{ApiConfig, DocumentClash, actor_api_documenting};
+
+fn api(system: ActorSystem) -> Result<Router, DocumentClash> {
+    let flows = [cicada::actors::flow_routes(system.clone())];
+    let api = actor_api_documenting(system, ApiConfig::default(), &flows)?;
+    Ok(flows.into_iter().fold(Router::from(api), |app, routes| app.merge(routes))) // .layer(your_auth_layer)
+}
+```
 
 ### List outcomes
 

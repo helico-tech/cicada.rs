@@ -90,7 +90,7 @@ use cicada::observer::{TurnLog, TurnObserver};
 use cicada::projection::Projection;
 use cicada::runtime::NodeConfig;
 use cicada::{Actor, ActorApi, ActorSystem, ActorType};
-use cicada_axum::ApiConfig;
+use cicada_axum::{ApiConfig, ApiRoutes};
 
 use crate::command::{Extras, HostCommand, Parsed};
 pub use crate::config::CommandContext;
@@ -267,13 +267,31 @@ impl App {
     /// cicada_app::App::new().routes(cicada_actors::flow_routes);
     /// ```
     ///
-    /// `f` gets the node and returns the routes. With [`Self::tokens`] every one of them needs an `operator` token, but
-    /// for the routes of flow runs, which a `worker` token reaches too (ADR 0122); without tokens the check for web
-    /// pages covers them (ADR 0112). A layer that [`Self::http`] puts on the router covers them as it covers the API.
-    /// That is the difference from a route merged in [`Self::http`], which no token check covers. A path that the API
-    /// has already fails the command, as described there. Routes of several calls are all merged.
-    pub fn routes(mut self, f: impl FnOnce(ActorSystem) -> Router + Send + 'static) -> Self {
-        self.routes.push(Box::new(f));
+    /// `f` gets the node and returns the routes: a plain [`Router`], or [`ApiRoutes`], a router with its OpenAPI
+    /// document, as `flow_routes` returns. The node merges such a document into the one at `GET /openapi.json`; the
+    /// routes of a plain router are in no document. With [`Self::tokens`] a route needs the token that its description
+    /// states, a `worker` token for those of flow runs (ADR 0122), and one without a description needs an `operator`
+    /// token; without tokens the check for web pages covers them (ADR 0112). A layer that [`Self::http`] puts on the
+    /// router covers them as it covers the API. That is the difference from a route merged in [`Self::http`], which no
+    /// token check covers.
+    ///
+    /// An [`ApiRoutes`] that is merged or nested into a plain [`Router`] loses its description: the routes work, but need
+    /// an `operator` token and are in no document. So give `flow_routes` a call of its own beside that of your router,
+    /// and use [`ApiRoutes::nest`] for a prefix:
+    ///
+    /// ```
+    /// # use axum::Router;
+    /// # fn reports() -> Router { Router::new() }
+    /// cicada_app::App::new()
+    ///     .routes(|_system| reports())
+    ///     .routes(|system| cicada_actors::flow_routes(system).nest("/v1"));
+    /// ```
+    ///
+    /// A path that the API has already fails the command, as described there, and so do two
+    /// documents that give one schema name to different schemas, with that name in the error. Routes of several calls
+    /// are all merged.
+    pub fn routes<R: Into<ApiRoutes>>(mut self, f: impl FnOnce(ActorSystem) -> R + Send + 'static) -> Self {
+        self.routes.push(Box::new(|system| f(system).into()));
         self
     }
 

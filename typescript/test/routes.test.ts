@@ -62,10 +62,16 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
   cancelMessage: c => c.cancel("m1"),
   retryMessage: c => c.retry("m1"),
   deliverMessageNow: c => c.deliverNow("m1"),
+  startFlowRun: c => c.flow({ type: "flow" }, "a").start(1),
+  getFlowRun: c => c.flow({ type: "flow" }, "a").get(),
+  signalFlowRun: c => c.flow({ type: "flow" }, "a").signal("go", true),
+  cancelFlowRun: c => c.flow({ type: "flow" }, "a").cancel(),
+  retryFlowRun: c => c.flow({ type: "flow" }, "a").retry(),
 };
 
 /** The routes that the client has no method for, and why. */
 const exceptions: Record<string, string> = {
+  getOpenapiDocument: "a generator of clients reads the document; the types of `wire` come from it",
   registerType: "a node registers the contracts of the types it hosts; a script does not",
   leaseTurns: "the worker of `@helico-tech/cicada/worker` has the lease routes",
   renewTurn: "the worker of `@helico-tech/cicada/worker` has the lease routes",
