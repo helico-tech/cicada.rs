@@ -463,6 +463,8 @@ Problems seen outside the task at hand that did not become a task.
   document, as `crates/cicada/tests/scopes.rs:83` compiles it in. The next run passes.
 - 2026-12-26, M19. For the upgrade section of 0.42.0: the container jobs have base contract version 2, so the nodes and
   workers that host one type are upgraded together.
+- 2026-12-26, M08. For M27: take out "Do not retry a `Reply`: ..." at "These runs are not stuck" in
+  `docs/guide/actors.md`, and "A retry of the `Reply` does not: ..." in ADR 0133.
 
 ## Log
 
