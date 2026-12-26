@@ -230,10 +230,6 @@ Questions, blocked tasks, and what waits for a yes.
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
   sample service. The builder of T02 had run such a node on that port 20 minutes earlier, with a throwaway store; that
   it was still up is likely, not proven. If you had a sample node of your own on that port, it now has that actor.
-- 2026-12-26: may Colima be restarted (`colima restart`)? Its port forwarding is broken for new containers of every
-  project (see Machine). The loop works around it for its own tests. The Mac's own services (`pgrep`, `pkill`, the
-  user lookup) failed too, from about 09:10 to 09:23, and came back without a restart; whether the two have one cause
-  is not known.
 
 ## Machine
 
@@ -268,11 +264,10 @@ What the owner's machine gives the loop, checked on 2026-12-24.
   program frees them, without a restart. Count them: `lsof -nP -U | awk '{print $1,$2}' | sort | uniq -c | sort -rn`.
 - PostgreSQL in Colima is about 0.65 ms away from the host while the gate and three builders run, against 0.04 ms inside
   the container. A test that makes tens of thousands of round trips fails here on time alone; A15 has the one that does.
-- 2026-12-26: new containers run, but their ports cannot be reached from the host, and `ha.stderr.log` of Colima says
-  `failed to set up forwarding` with exit status 255 for each. Its host agent fails so for every container since 07:52
-  that day; ports forwarded before that keep working. A restart of Colima should mend it, on the owner's word, as
-  other projects use that VM. Until then the gate runs beside `~/.cache/cicada-tmp/forward.py`, which forwards the
-  ports of new containers through Colima's own ssh connection and cancels them after.
+- 2026-12-26: from 07:52 to 10:51 the ports of new containers could not be reached from the host: Colima's host agent
+  failed at every `failed to set up forwarding` (exit status 255, in `~/.colima/_lima/colima/ha.stderr.log`). `colima
+  restart`, on the owner's word, mended it. When it comes back, `~/.cache/cicada-tmp/gate.sh` runs the gate beside
+  `forward.py`, which forwards the ports of new containers through Colima's own ssh connection and cancels them after.
 
 ## Found
 
