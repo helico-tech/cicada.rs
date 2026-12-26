@@ -20,8 +20,8 @@ the last 200 lines.
   `cicada-client`. `cicada-app`, `cicada-client` and `cicada-axum` may not depend on `cicada-containers`, not even for
   tests (`scripts/ci/dependency-trees.sh`): test the commands and the client against the real routes in the tests of
   `cicada-containers` or `cicada-server`.
-- From the store to the runtime a reader goes on at `LogEnd::read_from()` (landed with M18), not at `end.cursor`: the
-  cursor alone loses the lines of the same moment.
+- From the store to the runtime a reader goes on at `LogEnd::read_from()` (landed with M24), not at `end.cursor`:
+  a log that was started and has no page yet has a cursor that no runtime made.
 - `cicada logs <type>/<key> [-f] [--tail N]`, and `cicada.containers.log` and `.followLog`, which connects again from
   its last position. An ADR if the runtime trait or the transcript changes for a host.
 
