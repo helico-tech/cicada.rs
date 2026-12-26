@@ -226,8 +226,11 @@ Questions, blocked tasks, and what waits for a yes.
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
   sample service. The builder of T02 had run such a node on that port 20 minutes earlier, with a throwaway store; that
   it was still up is likely, not proven. If you had a sample node of your own on that port, it now has that actor.
-- 2026-12-26: may Colima be restarted (`colima restart`)? Its port forwarding is broken for new containers of every
-  project (see Machine). The loop works around it for its own tests.
+- 2026-12-26: please restart the Mac. From about 09:10 its `launchd` answers no lookups (`Reentrancy avoided`):
+  `pgrep` and `pkill` fail with `sysmond service not found`, and `id -un` does not know the user. The gate cannot pass
+  so, as `scripts/ci/typescript.sh` stops its commands with `pkill`. Colima's broken port forwarding (see Machine) is
+  likely of the same cause, not proven; when it stays after the restart, `colima restart` is next. The loop lands at
+  most five tasks without a green gate, M24 and M25 being the first two, and then stops.
 
 ## Machine
 
@@ -712,3 +715,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, gate on `8b9b796a` (P03, M01, M02, M06, M18): the full checks green. E2E red in its first class, on
   `node-1 healthy`: the node ran, but Colima no longer forwards new ports (see Machine). Not the batch's doing; it
   runs again with the workaround.
+- 2026-12-26, gate on `4756ca19` (with M24 and M25): stopped at the script tests, at
+  `test_an_interrupted_typescript_check_stops_its_node`, which needs `pkill`: the Mac's own services fail (see For the
+  owner). No finding about the batch. The last green full checks are those of `8b9b796a`; no E2E run is green since
+  0.41.0.
