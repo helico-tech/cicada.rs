@@ -566,6 +566,43 @@ async fn both_listings_filter_by_labels_refuse_a_malformed_filter_and_say_they_a
     }
 }
 
+/// Both listings give the paused actors, or the others, also with labels, and say that they applied the filter.
+#[tokio::test(start_paused = true)]
+async fn both_listings_filter_by_paused_and_say_they_applied_it() {
+    let app = app().await;
+    for actor in ["counter/a", "counter/b", "ping/a"] {
+        put(&app, &format!("/actors/{actor}"), r#"{"state": {}, "labels": {"repo": "monorepo"}}"#).await;
+    }
+    put(&app, "/actors/ping/b", r#"{"state": {}}"#).await;
+    for actor in ["counter/b", "ping/a", "ping/b"] {
+        assert_eq!(post(&app, &format!("/actors/{actor}/mailbox/pause"), "").await.status, StatusCode::NO_CONTENT);
+    }
+    let paused_filter = |reply: &common::Reply| {
+        reply.headers.get(cicada::api::PAUSED_FILTER_HEADER).map(|v| v.to_str().unwrap() == "applied")
+    };
+    for listing in ["/actors", "/actors/states"] {
+        let listed = async |query: &str| {
+            let reply = get(&app, &format!("{listing}?{query}")).await;
+            assert_eq!(paused_filter(&reply), Some(true), "{listing}?{query}: {}", reply.text);
+            let page = reply.json();
+            items(&page).iter().map(|i| i.as_str().or(i["address"].as_str()).unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(listed("paused=true").await, ["counter/b", "ping/a", "ping/b"]);
+        assert_eq!(listed("paused=false").await, ["counter/a"]);
+        assert_eq!(listed("paused=true&prefix=ping/").await, ["ping/a", "ping/b"]);
+        assert_eq!(listed("paused=true&label=repo=monorepo").await, ["counter/b", "ping/a"]);
+        assert_eq!(listed("paused=true&limit=1&cursor=counter%2Fb").await, ["ping/a"]);
+
+        let plain = get(&app, listing).await;
+        assert_eq!((paused_filter(&plain), items(&plain.json()).len()), (None, 4), "without the filter");
+        for bad in ["paused=yes", "paused="] {
+            let reply = get(&app, &format!("{listing}?{bad}")).await;
+            assert_problem(&reply, 400, pt::BAD_REQUEST);
+            assert_eq!(paused_filter(&reply), None, "{bad}");
+        }
+    }
+}
+
 // ---- POST /actors/{path}/messages ----
 
 #[tokio::test(start_paused = true)]
@@ -1111,7 +1148,11 @@ async fn the_outcome_of_a_message_keeps_its_lost_claims() {
 async fn stats_count_actors_and_pending_messages_and_name_the_oldest_due_one() {
     let app = app().await;
     let empty = get_json(&app, "/stats").await;
-    assert_eq!(empty, json!({"actors": 0, "pending": 0, "oldestDue": null, "failed": 0}));
+    let none = json!({
+        "actors": 0, "paused": 0, "running": 0, "pending": 0, "due": 0, "oldestDue": null, "failed": 0, "openFailed": 0,
+        "types": [],
+    });
+    assert_eq!(empty, none);
     put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
     put(&app, "/actors/counter/b", r#"{"state": {}}"#).await;
     post(&app, "/actors/counter/b/messages", r#"{"type": "Fail", "payload": {"reason": "boom"}}"#).await;
@@ -1127,6 +1168,29 @@ async fn stats_count_actors_and_pending_messages_and_name_the_oldest_due_one() {
     assert_eq!((one["actors"].as_u64(), one["pending"].as_u64()), (Some(1), Some(1)));
     assert_eq!(one["failed"], 0);
     assert_eq!(get_json(&app, "/stats?prefix=other/").await["actors"], 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stats_count_per_type_also_one_that_is_no_longer_registered() {
+    let app = app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
+    put(&app, "/actors/ping/a", r#"{"state": {}}"#).await;
+    let failed =
+        send_id(&app, "/actors/counter/a/messages", r#"{"type": "Fail", "payload": {"reason": "boom"}}"#).await;
+    eventually(async || get_json(&app, &format!("/messages/{failed}")).await["status"] == "failed").await;
+    assert_eq!(post(&app, "/actors/ping/a/mailbox/pause", "").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(delete(&app, "/actors/counter/a").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(delete(&app, "/types/counter").await.status, StatusCode::NO_CONTENT);
+
+    let expected = json!([
+        {"type": "counter", "actors": 0, "paused": 0, "running": 0, "pending": 0, "due": 0, "oldestDue": null,
+         "failed": 1, "openFailed": 1},
+        {"type": "ping", "actors": 1, "paused": 1, "running": 0, "pending": 0, "due": 0, "oldestDue": null,
+         "failed": 0, "openFailed": 0},
+    ]);
+    let all = get_json(&app, "/stats").await;
+    assert_eq!(all["types"], expected);
+    assert_eq!((&all["actors"], &all["paused"], &all["openFailed"]), (&json!(1), &json!(1), &json!(1)));
 }
 
 // ---- /types ----

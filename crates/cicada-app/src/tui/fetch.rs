@@ -1,5 +1,7 @@
 //! What the TUI asks the API: the data of a screen, the header summary, and actions.
 
+use std::collections::BTreeSet;
+
 use anyhow::{anyhow, bail};
 use chrono::Utc;
 use cicada::api::{
@@ -8,7 +10,7 @@ use cicada::api::{
 use cicada::runtime::NodeHealth;
 use cicada::store::RemoveTypeResult;
 use cicada::time::{Timestamp, format_instant};
-use cicada::{ActorAddress, OutcomesQuery};
+use cicada::{ActorAddress, ActorFilter, OutcomesQuery};
 use cicada_client::{ActorClient, CancelOutcome, ClientError, ClientResult};
 use serde_json::{Value, json};
 
@@ -46,6 +48,22 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
         Target::List { kind, prefix, status } => ScreenData::Grid(match kind {
             Kind::Actors => {
                 page_rows(&client.list_actors(prefix, None, limit).await?, false, |a| Item::Actor(a.clone()))
+            }
+            Kind::Paused => {
+                let paused = ActorFilter::prefix(prefix).paused(true);
+                page_rows(&client.list_actors(paused, None, limit).await?, false, |a| Item::Actor(a.clone()))
+            }
+            Kind::Stats => {
+                let (stats, types) = tokio::try_join!(client.stats(prefix), client.types())?;
+                let registered: BTreeSet<_> = types.into_iter().map(|t| t.name).collect();
+                rows(&stats.types, false, |t| {
+                    if registered.contains(&t.type_name) {
+                        return Item::Type(t.type_name.parse().expect("a served type name parses"));
+                    }
+                    // No screen of its type to open: its failures, those that this row counts.
+                    let of_type = format!("{}/", t.type_name);
+                    Item::Failures(if prefix.starts_with(&of_type) { prefix.clone() } else { of_type })
+                })
             }
             Kind::Messages => {
                 page_rows(&client.list_pending(prefix, None, limit).await?, false, |m| Item::Message(m.id.clone()))
@@ -319,15 +337,16 @@ async fn describe(client: &ActorClient, item: &Item) -> anyhow::Result<Value> {
         Item::Node(id) => client.node(id).await?.map(serde_json::to_value),
         Item::Worker(id) => Some(serde_json::to_value(operator::worker(client, id).await?)),
         Item::Type(name) => client.get_type(name).await?.map(serde_json::to_value),
+        Item::Failures(_) => bail!("the failures are shown as a list"),
         Item::Schema(_) => bail!("a schema is shown on its type's screen"),
     };
     Ok(value.ok_or_else(|| anyhow!("{} not found", super::app::label(item)))??)
 }
 
-/// The header summary.
+/// The header summary; the nodes also when only the counts fail.
 pub async fn summary(client: &ActorClient) -> anyhow::Result<Summary> {
-    let (stats, nodes) = tokio::try_join!(client.stats(""), client.nodes())?;
-    Ok(Summary { stats, nodes })
+    let (stats, nodes) = tokio::join!(client.stats(""), client.nodes());
+    Ok(Summary { nodes: nodes?, stats: stats.map_err(|e| operator::error_text(&e.into())) })
 }
 
 /// Runs `action`; what it did.
@@ -390,9 +409,11 @@ mod tests {
     use axum::extract::Request;
     use axum::middleware::{self, Next};
     use cicada::contract::Contract;
-    use cicada::runtime::{CreateActorResult, RegisterContractResult, SendResult};
+    use cicada::runtime::{
+        CreateActorResult, LeaseTurnsResult, RegisterContractResult, SendResult, TurnFailure, TurnReport,
+    };
     use cicada::store::{MessageId, NodeId};
-    use cicada::{ActorSystem, SendOptions, Store};
+    use cicada::{ActorSystem, FailureCause, SendOptions, Store};
 
     use super::*;
 
@@ -506,6 +527,71 @@ mod tests {
             assert!(actor.facts.iter().any(|fact| fact.value.ends_with(pending)), "{:?}", actor.facts);
             assert_eq!(tabs[0].more, more, "the mailbox tab");
         }
+    }
+
+    /// `:paused` lists the paused actors alone, and `:stats` the counts of each type; Enter opens the actor or the
+    /// type.
+    #[tokio::test]
+    async fn the_paused_actors_and_the_counts_per_type_are_listed() {
+        let (system, client, _) = node().await;
+        let (paused, _) = (order(&system, "7").await, order(&system, "71").await);
+        system.pause_mailbox(&paused).await.unwrap();
+        let list = async |kind, prefix: &str| {
+            let target = Target::List { kind, prefix: prefix.into(), status: None };
+            let ScreenData::Grid(rows) = screen(&client, &target).await.unwrap() else { panic!("a list") };
+            rows.rows.into_iter().map(|row| (row.item, row.cells)).collect::<Vec<_>>()
+        };
+        let shown = list(Kind::Paused, "").await;
+        assert_eq!(shown.iter().map(|(item, _)| item).collect::<Vec<_>>(), [&Item::Actor(paused.clone())]);
+        assert!(list(Kind::Paused, "order/71").await.is_empty());
+        let (item, cells) = list(Kind::Stats, "").await.remove(0);
+        assert_eq!(
+            (item, &cells[..3]),
+            (Item::Type("order".parse().unwrap()), &["order", "2", "1"].map(String::from)[..])
+        );
+        assert!(list(Kind::Stats, "other/").await.is_empty());
+    }
+
+    /// A type that is no longer registered has no screen, so its row in `:stats` stands for the failures it counts.
+    #[tokio::test]
+    async fn the_counts_of_a_type_that_is_no_longer_registered_open_its_failures() {
+        let (system, client, _) = node().await;
+        let types = [("order".parse().unwrap(), system.types().await.unwrap()[0].definition.contract_hash.clone())];
+        let actor = order(&system, "7").await;
+        let message = send(&system, &actor).await;
+        let owner = NodeId::new("w").unwrap();
+        let LeaseTurnsResult::Leased(leases) = system.lease_turns(&owner, &types.into(), 1).await.unwrap() else {
+            panic!("a lease")
+        };
+        let failure =
+            TurnFailure { cause: FailureCause::Handler, retryable: false, reason: "boom".into(), default_retry: None };
+        system.complete_turn(&actor, leases[0].epoch, &message, TurnReport::Failed(failure)).await.unwrap();
+        system.delete_actor(&actor).await.unwrap();
+        let removed = system.remove_type(&"order".parse().unwrap()).await.unwrap();
+        assert_eq!(removed, RemoveTypeResult::Removed);
+
+        for (prefix, opened) in [("", "order/"), ("order/7", "order/7")] {
+            let target = Target::List { kind: Kind::Stats, prefix: prefix.into(), status: None };
+            let ScreenData::Grid(counts) = screen(&client, &target).await.unwrap() else { panic!("a list") };
+            assert_eq!(counts.rows[0].item, Item::Failures(opened.into()));
+            let status = Some(cicada::store::OutcomeStatus::Failed);
+            let failures = Target::List { kind: Kind::Outcomes, prefix: opened.into(), status };
+            let ScreenData::Grid(failures) = screen(&client, &failures).await.unwrap() else { panic!("a list") };
+            assert_eq!(failures.rows.iter().map(|r| &r.item).collect::<Vec<_>>(), [&Item::Message(message.clone())]);
+        }
+    }
+
+    /// Against a server that lacks the counts per type the header keeps the nodes.
+    #[tokio::test]
+    async fn the_header_keeps_the_nodes_when_only_the_counts_fail() {
+        let router = axum::Router::new()
+            .route("/nodes", axum::routing::get(async || axum::Json(json!({"items": []}))))
+            .route("/stats", axum::routing::get(async || axum::Json(json!({"actors": 1, "pending": 0, "failed": 0}))));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ActorClient::new(format!("http://{}", listener.local_addr().unwrap()));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let shown = summary(&client).await.unwrap();
+        assert!(shown.nodes.is_empty() && shown.stats.is_err(), "{shown:?}");
     }
 
     /// The first page of `GET /turns` names a next one: what it holds is not all.

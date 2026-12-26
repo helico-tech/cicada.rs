@@ -31,7 +31,7 @@ Commands:
   pause        Pause an actor's mailbox: messages queue up, no turn starts
   resume       Resume a paused actor
   purge        Give outcome `purged` to every pending message of an actor
-  stats        Count actors, pending messages and visible failed outcomes under a prefix
+  stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total
   health       Whether the node runs and its store answers
   config       Read and change the config file
   tui          Browse and act in a terminal UI
@@ -140,6 +140,11 @@ Options:
 
       --label <NAME=VALUE>
           Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once. Needs a server of 0.34.0 or later: an older one ignores the filter, and the command fails rather than list every actor
+
+      --paused[=<PAUSED>]
+          Only paused actors, or with `--paused=false` only those that are not. A server that does not know the filter ignores it, and the command fails rather than list every actor
+          
+          [possible values: true, false]
 
       --limit <LIMIT>
           Items per page (1..1000)
@@ -1110,11 +1115,16 @@ Global options:
 ## `cicada get projections`
 
 ```text
-The projections the server declares, with their state on that server
+The projections the server declares, with their state on that server.
+
+When the store also holds projections that the server does not declare, a line on standard error says how many.
 
 Usage: cicada get projections [OPTIONS]
 
 Options:
+      --undeclared
+          The projections that are stored and that this server does not declare, with their versions and when each was first stored. `delete projection` removes one; first check that no other node declares it
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -2730,7 +2740,9 @@ Global options:
 ## `cicada stats`
 
 ```text
-Count actors, pending messages and visible failed outcomes under a prefix
+Count actors, running turns, pending messages and failures under a prefix, per type and in total.
+
+The last row, of type `*`, is the total. PAUSED counts paused actors, DUE the pending messages whose delivery time has come, and OPEN the failures that were neither retried nor dismissed. A type that is no longer registered has a row while it has failures.
 
 Usage: cicada stats [OPTIONS]
 

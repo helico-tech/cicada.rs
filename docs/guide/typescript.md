@@ -168,7 +168,7 @@ and no such reason. The calls about one subject sit in a group on the client:
 
 | Call | What it gives |
 | --- | --- |
-| `stats({ prefix })` | The number of actors, of pending messages (the running one included) and of failed ones under a prefix, and the oldest due message |
+| `stats({ prefix })` | [The counts](http.md#count-what-is-stored) under a prefix, in total and per type in `types`: actors, paused ones, running turns, waiting and due messages, and failures with the open ones |
 | `node()` | The [node that answers](http.md#ask-a-node-what-it-is): its versions, the operations it serves, its settings, and what your token may do |
 | `nodes.list()`, `nodes.get(id)` | The nodes with their status and settings, and one with its running turns; `null` for an unknown id |
 | `workers.list()` | The workers that lease turns over HTTP |
@@ -180,6 +180,7 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `bulkRetry(selection)`, `bulkDismiss(selection)` | `{ affected, more }`: sends failures again, or [marks them as seen](../operations.md#dismiss-a-failure). `selection` has `ids`, or filters of `outcomes`: `actor`, `prefix`, `messageType`, `errorContains`, `since`, `until`. A filter takes only failures that were neither retried nor dismissed; a retry by `ids` sends another copy each time |
 | `removeType(name)` | `false` when absent; a `ConflictError` while actors of the type exist |
 | `projections.list()`, `projections.schema(name)` | The projections that the node declares, and the schema of a row |
+| `projections.undeclared()` | The projections that are stored and that the node does not declare, with their versions |
 | `projections.remove(name)` | The number of versions removed, `null` when none is stored; a `ConflictError` while the node declares it |
 | `projections.changes(name, { signal })` | Hints to read the rows again, as [`changes`](#follow-changes) gives them |
 | `watches.list({ watcher, target })`, `watches.remove(watcher, target)` | The stored watches; `false` when there is none to remove |
@@ -198,7 +199,9 @@ if (!node.operations.includes("startFlowRun")) console.log("this node has no rou
 if (node.caller.scopes.includes("operator")) console.log("this token may change everything");
 
 const overview = await cicada.stats({ prefix: "counter/" });
-console.log(`${overview.actors} actors, ${overview.pending} waiting, ${overview.failed ?? 0} failed`);
+console.log(`${overview.actors} actors, ${overview.pending} waiting, ${overview.openFailed} open failures`);
+for (const of of overview.types) console.log(of.type, of.due, "due since", of.oldestDue);
+for await (const address of cicada.list({ prefix: "counter/", paused: true })) console.log(address, "is paused");
 
 for await (const running of cicada.turns.list({ prefix: "counter/" })) {
   if (running.cancelRequested) continue;

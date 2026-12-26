@@ -155,15 +155,18 @@ impl<T> Page<T> {
     }
 }
 
-/// Which instances a listing of actors returns: those whose address starts with [`Self::prefix`] and that have every
-/// label of [`Self::labels`] with that value. A prefix converts into a filter without labels, so
-/// `system.list_actors("runs.", None, 100)` lists as before.
+/// Which instances a listing of actors returns: those whose address starts with [`Self::prefix`], that have every label
+/// of [`Self::labels`] with that value and that are paused as [`Self::paused`] asks. A prefix converts into a filter
+/// without labels, so `system.list_actors("runs.", None, 100)` lists as before.
 ///
 /// ```
 /// use cicada::ActorFilter;
 ///
 /// let filter = ActorFilter::prefix("runs.").label("repo", "monorepo").label("finding", "fafe3eb5");
 /// assert_eq!(filter.labels.len(), 2);
+///
+/// // The actors that somebody paused and forgot.
+/// let paused = ActorFilter::new().paused(true);
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -175,6 +178,8 @@ pub struct ActorFilter {
     /// [`MAX_LABEL_VALUE_LENGTH`](crate::runtime::limits::MAX_LABEL_VALUE_LENGTH) characters; at most
     /// [`MAX_LABELS`](crate::runtime::limits::MAX_LABELS). A listing refuses a filter beyond these bounds.
     pub labels: BTreeMap<String, String>,
+    /// `true` for only the instances whose mailbox is paused, `false` for only the others; `None` for all.
+    pub paused: Option<bool>,
 }
 
 impl ActorFilter {
@@ -185,7 +190,13 @@ impl ActorFilter {
 
     /// The instances whose address starts with `prefix`.
     pub fn prefix(prefix: impl Into<String>) -> Self {
-        Self { prefix: prefix.into(), labels: BTreeMap::new() }
+        Self { prefix: prefix.into(), ..Self::default() }
+    }
+
+    /// Only the instances whose mailbox is paused, or with `false` only the others.
+    pub fn paused(mut self, paused: bool) -> Self {
+        self.paused = Some(paused);
+        self
     }
 
     /// Also requires the label `name` with `value`; replaces the value of a `name` given before.
@@ -199,10 +210,12 @@ impl ActorFilter {
         crate::runtime::limits::check_labels(&self.labels)
     }
 
-    /// True when `address` and `labels` pass the filter.
+    /// True when an instance with this `address`, `labels` and pause passes the filter.
     #[cfg_attr(not(feature = "testing"), allow(dead_code))]
-    pub(crate) fn matches(&self, address: &str, labels: &BTreeMap<String, String>) -> bool {
-        address.starts_with(&self.prefix) && self.labels.iter().all(|(name, value)| labels.get(name) == Some(value))
+    pub(crate) fn matches(&self, address: &str, labels: &BTreeMap<String, String>, paused: bool) -> bool {
+        address.starts_with(&self.prefix)
+            && self.paused.is_none_or(|wanted| wanted == paused)
+            && self.labels.iter().all(|(name, value)| labels.get(name) == Some(value))
     }
 }
 
@@ -954,18 +967,69 @@ pub struct ActorRecord {
     pub last_turn_at: Option<Timestamp>,
 }
 
-/// What [`ActorSystem::stats`](crate::ActorSystem::stats) counts under an address prefix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [`ActorSystem::stats`](crate::ActorSystem::stats) counts under an address prefix, in total and per type.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StoreStats {
     /// The number of instances.
     pub actors: u64,
+    /// The number of instances whose mailbox is paused.
+    pub paused: u64,
+    /// The number of turns running at store now.
+    pub running: u64,
     /// The number of pending messages, including one being handled and delayed ones.
     pub pending: u64,
+    /// The number of pending messages due at store now, including one being handled and those of paused instances.
+    pub due: u64,
     /// The earliest `deliver_at` of a pending message that is due at store now; `None` when none is due.
     pub oldest_due: Option<Timestamp>,
     /// The number of failed outcomes visible in the outcome listing at store now.
     pub failed: u64,
+    /// The number of those that were neither retried nor dismissed.
+    pub open_failed: u64,
+    /// The same counts of each type with an instance, a pending message or a visible failure under the prefix, also of
+    /// one that is no longer registered.
+    pub types: BTreeMap<TypeName, TypeStats>,
+}
+
+impl StoreStats {
+    /// The counts of `types` and their total.
+    pub(crate) fn of(types: BTreeMap<TypeName, TypeStats>) -> Self {
+        let mut total = Self::default();
+        for counts in types.values() {
+            total.actors += counts.actors;
+            total.paused += counts.paused;
+            total.running += counts.running;
+            total.pending += counts.pending;
+            total.due += counts.due;
+            total.oldest_due = total.oldest_due.into_iter().chain(counts.oldest_due).min();
+            total.failed += counts.failed;
+            total.open_failed += counts.open_failed;
+        }
+        Self { types, ..total }
+    }
+}
+
+/// The counts of one type in [`StoreStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TypeStats {
+    /// The number of instances.
+    pub actors: u64,
+    /// The number of instances whose mailbox is paused.
+    pub paused: u64,
+    /// The number of turns running at store now.
+    pub running: u64,
+    /// The number of pending messages, including one being handled and delayed ones.
+    pub pending: u64,
+    /// The number of pending messages due at store now, including one being handled and those of paused instances.
+    pub due: u64,
+    /// The earliest `deliver_at` of a pending message that is due at store now; `None` when none is due.
+    pub oldest_due: Option<Timestamp>,
+    /// The number of failed outcomes visible in the outcome listing at store now.
+    pub failed: u64,
+    /// The number of those that were neither retried nor dismissed.
+    pub open_failed: u64,
 }
 
 /// The row of one node in the node table: display only, never used to decide who runs what.

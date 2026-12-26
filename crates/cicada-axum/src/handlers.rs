@@ -17,8 +17,8 @@ use cicada::api::{
     HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
     OutcomeView, PageView, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse,
     RegisterTypeRequest, RemoveProjectionResponse, RequestError, RunningTurnView, SendRequest, SendResponse,
-    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView,
-    problem_types,
+    ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView,
+    WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
@@ -357,9 +357,11 @@ pub(crate) async fn list_actors(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let params = Params::of(req.uri())?;
-        let (filter, labelled) = params.actor_filter()?;
+        let (mut filter, labelled) = params.actor_filter()?;
+        filter.paused = params.flag("paused")?;
+        let applied = (labelled, filter.paused.is_some());
         let page = api.system.list_actors(filter, params.cursor().as_ref(), params.limit()?).await?;
-        Ok(label_filter_applied(json(StatusCode::OK, &PageView::of(page, |a| a)), labelled))
+        Ok(filters_applied(json(StatusCode::OK, &PageView::of(page, |a| a)), applied))
     })
     .await
 }
@@ -368,26 +370,31 @@ pub(crate) async fn list_actor_states(State(api): Shared, req: Request) -> Respo
     let instance = request::instance(&req);
     run(instance, async move {
         let params = Params::of(req.uri())?;
-        let (filter, labelled) = params.actor_filter()?;
+        let (mut filter, labelled) = params.actor_filter()?;
+        filter.paused = params.flag("paused")?;
+        let applied = (labelled, filter.paused.is_some());
         let page = api.system.list_actors_with_state(filter, params.cursor().as_ref(), params.limit()?).await?;
-        Ok(label_filter_applied(json(StatusCode::OK, &PageView::of(page, ActorView::from)), labelled))
+        Ok(filters_applied(json(StatusCode::OK, &PageView::of(page, ActorView::from)), applied))
     })
     .await
 }
 
-/// `response` with `Cicada-Label-Filter: applied` when the request had a `label`, so that a client can tell this
-/// server from an older one that ignores the parameter.
-fn label_filter_applied(mut response: Response, labelled: bool) -> Response {
-    if labelled {
-        response
-            .headers_mut()
-            .insert(HeaderName::from_static(LABEL_FILTER), HeaderValue::from_static(cicada::api::LABEL_FILTER_APPLIED));
+/// `response` with `Cicada-Label-Filter: applied` when the request had a `label`, and `Cicada-Paused-Filter: applied`
+/// when it had `paused`, so that a client can tell this server from an older one that ignores the parameter.
+fn filters_applied(mut response: Response, (labelled, paused): (bool, bool)) -> Response {
+    for (header, asked) in [(LABEL_FILTER, labelled), (PAUSED_FILTER, paused)] {
+        if asked {
+            let applied = HeaderValue::from_static(cicada::api::LABEL_FILTER_APPLIED);
+            response.headers_mut().insert(HeaderName::from_static(header), applied);
+        }
     }
     response
 }
 
 /// [`cicada::api::LABEL_FILTER_HEADER`] in lower case, as a static header name must be.
 const LABEL_FILTER: &str = "cicada-label-filter";
+/// [`cicada::api::PAUSED_FILTER_HEADER`] in lower case.
+const PAUSED_FILTER: &str = "cicada-paused-filter";
 
 /// `GET /changes?prefix=`: the change hints under the first `prefix` as Server-Sent Events, subscribed before the `200`
 /// with no store query, so a closed store gives an empty body and an unready one keep-alive comments.
@@ -701,7 +708,9 @@ pub(crate) async fn projections(State(api): Shared, req: Request) -> Response {
                 items.push(ProjectionView::of(&projection, status));
             }
         }
-        Ok(json(StatusCode::OK, &ProjectionListView { items }))
+        let undeclared =
+            api.system.undeclared_projections().await?.into_iter().map(StoredProjectionView::from).collect();
+        Ok(json(StatusCode::OK, &ProjectionListView { items, undeclared }))
     })
     .await
 }
@@ -998,10 +1007,11 @@ mod tests {
     }
 
     #[test]
-    fn the_label_filter_header_is_the_one_of_the_wire_model() {
-        assert_eq!(
-            HeaderName::from_static(LABEL_FILTER),
-            HeaderName::try_from(cicada::api::LABEL_FILTER_HEADER).unwrap()
-        );
+    fn the_filter_headers_are_those_of_the_wire_model() {
+        for (header, name) in
+            [(LABEL_FILTER, cicada::api::LABEL_FILTER_HEADER), (PAUSED_FILTER, cicada::api::PAUSED_FILTER_HEADER)]
+        {
+            assert_eq!(HeaderName::from_static(header), HeaderName::try_from(name).unwrap());
+        }
     }
 }

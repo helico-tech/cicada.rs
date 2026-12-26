@@ -79,6 +79,7 @@ mod retention;
 mod retry;
 mod robustness;
 mod s1_to_s10;
+mod stats;
 mod turn_cancel;
 mod type_versions;
 mod watch_existing;
@@ -109,6 +110,7 @@ pub mod cases {
     pub use super::retry::*;
     pub use super::robustness::*;
     pub use super::s1_to_s10::*;
+    pub use super::stats::*;
     pub use super::turn_cancel::*;
     pub use super::type_versions::*;
     pub use super::watch_existing::*;
@@ -429,6 +431,10 @@ macro_rules! for_each_case {
             projections_a_scan_across_the_removal_completes_with_rows_missing,
             projections_a_removal_against_a_completion_leaves_no_removed_row,
             projections_a_write_against_a_removal_records_only_its_rows,
+            projections_the_stored_ones_are_listed_with_their_versions,
+            // stats.rs
+            stats_count_per_type_also_for_one_that_is_no_longer_registered,
+            paused_filter_lists_the_paused_actors_or_the_others,
             // changes.rs
             changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit,
             changes_a_turn_reports_its_new_state_even_an_equal_one_its_creates_controls_and_restarts_once_each,
@@ -507,6 +513,7 @@ fn every_case_is_generated() {
         include_str!("retention.rs"),
         include_str!("retry.rs"),
         include_str!("robustness.rs"),
+        include_str!("stats.rs"),
         include_str!("turn_cancel.rs"),
         include_str!("type_versions.rs"),
         include_str!("watch_existing.rs"),

@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 25: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 26: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -45,7 +45,8 @@
 //! correlation id. A node of version 19 that keeps running writes its outcomes without a node and a start. While nodes
 //! older than 0.42.0 still run, a turn that such a node claimed has no start, or the start of an earlier turn of that
 //! actor; from the moment that every node is on 0.42.0, each turn that starts has its own. The indexes are built inside
-//! the migration's transaction, so every write waits until they are done. Start the new nodes before stopping the old
+//! the migration's transaction, so every write waits until they are done. Migration 26 is additive: it adds the index
+//! of the paused actors (ADR 0137), which a node of version 25 never uses. Start the new nodes before stopping the old
 //! ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
@@ -340,6 +341,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     &["CREATE INDEX messages_correlation_id ON messages (correlation_id) WHERE correlation_id IS NOT NULL"],
     &["CREATE INDEX outcomes_correlation_id ON outcomes (json_extract(envelope, '$.correlationId'))
     WHERE json_extract(envelope, '$.correlationId') IS NOT NULL"],
+    // 26: the paused actors (ADR 0137), in the order of the listing, which states the pause literally. Additive (see the
+    // module docs).
+    &["CREATE INDEX actors_paused ON actors (address) WHERE paused = 1"],
 ];
 
 /// The schema version this code writes.

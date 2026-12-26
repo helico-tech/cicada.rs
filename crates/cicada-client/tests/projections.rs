@@ -140,6 +140,13 @@ async fn the_client_removes_a_projection_and_tells_its_refusals_apart() {
     assert_eq!(here.remove_projection("balances").await.unwrap(), RemoveProjectionResult::Declared);
 
     let elsewhere = ActorClient::new(serve(actor_api(ActorSystem::builder(store).build())).await);
+    assert!(here.undeclared_projections().await.unwrap().is_empty());
+    let undeclared = elsewhere.undeclared_projections().await.unwrap();
+    let [balances] = undeclared.as_slice() else { panic!("one projection: {undeclared:?}") };
+    assert_eq!((balances.name.as_str(), balances.versions.len()), ("balances", 1));
+    assert_eq!((balances.versions[0].version, balances.versions[0].complete), (1, true));
+    let list = elsewhere.projection_list().await.unwrap();
+    assert_eq!((list.items, list.undeclared), (vec![], undeclared));
     let removed = elsewhere.remove_projection("balances").await.unwrap();
     assert_eq!(removed, RemoveProjectionResult::Removed { versions: 1 });
     assert_eq!(elsewhere.remove_projection("nosuch").await.unwrap(), RemoveProjectionResult::Absent);

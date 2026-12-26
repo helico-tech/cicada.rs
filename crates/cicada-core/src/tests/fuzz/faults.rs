@@ -940,6 +940,10 @@ impl Backend for FaultStore {
         self.inner.projection_versions(name).await
     }
 
+    async fn stored_projections(&self) -> StoreResult<Vec<crate::store::projection::StoredProjection>> {
+        self.inner.stored_projections().await
+    }
+
     async fn remove_projection(&self, name: &str) -> StoreResult<crate::store::projection::RemoveResult> {
         self.inner.remove_projection(name).await
     }

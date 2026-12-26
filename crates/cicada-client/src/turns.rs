@@ -274,7 +274,7 @@ mod tests {
                 String::new(),
             ] {
                 let answer =
-                    Answer { status: StatusCode::from_u16(status).unwrap(), text, label_filter_applied: false };
+                    Answer { status: StatusCode::from_u16(status).unwrap(), text, applied: Default::default() };
                 let error = unexpected("Calling", &answer);
                 assert_eq!(kind(&error), expected, "HTTP {status} with {}: {error}", answer.text);
             }

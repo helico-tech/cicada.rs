@@ -703,6 +703,8 @@ label, or more than 16, is `OpError::Invalid`.
 
 - **SQLite has no index for labels.** A filtered listing scans its prefix range, and a filter without a prefix scans
   the whole table on every page: give a prefix where one fits. PostgreSQL uses the GIN index of migration 12.
+- **Paused actors.** `ActorFilter::new().paused(true)` lists the paused actors alone, and `.paused(false)` the others,
+  with a prefix and labels or without. The paused ones have an index of their own on both stores.
 - **Equality only.** There is no not-equal, set of values or label-present filter. The children listing, `stats`, the
   change feed, messages and outcomes do not filter by labels.
 
@@ -832,7 +834,8 @@ let page = system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50).pa
 - **The status.** `system.projections()` gives a `ProjectionStatus` per declared projection: its `version`, the
   `served_version`, `state` (`Building`, `Complete` or `Stopped`), `behind` (the actors the last scan found behind),
   `failing` with up to 10 `failing_actors` (each with its error and `next_try`), `last_scan_at`, and `sources`, the
-  types it names and those the last scan found that it takes.
+  types it names and those the last scan found that it takes. `system.undeclared_projections()` lists the projections
+  that are stored and that this node does not declare, with their versions.
 - **Connections.** A node needs one PostgreSQL connection more per declared projection; the pool warning at start
   counts them, also on a node that hosts no type.
 

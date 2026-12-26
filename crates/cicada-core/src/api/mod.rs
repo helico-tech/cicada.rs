@@ -754,23 +754,62 @@ pub struct OutcomeView {
     pub message: MessageView,
 }
 
-/// Response of `GET /stats`: what is stored under an address prefix.
+/// Response of `GET /stats`: what is stored under an address prefix, in total and per type.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct StatsView {
     /// The number of actors.
     pub actors: u64,
+    /// The number of actors whose mailbox is paused.
+    pub paused: u64,
+    /// The number of turns running now.
+    pub running: u64,
     /// The number of pending messages, including one being handled and delayed ones.
     pub pending: u64,
+    /// The number of pending messages whose delivery time has come, including one being handled and those of paused
+    /// actors.
+    pub due: u64,
     /// The earliest delivery time of a pending message that is due now; null when none is due.
     #[schemars(with = "Option<Timestamp>")]
     #[serde(default, with = "serde_instant::option")]
     pub oldest_due: Option<Timestamp>,
-    /// The number of failed outcomes currently listed by `GET /outcomes` under the prefix.
-    /// `None` when an older server omits the count.
-    #[serde(default)]
-    pub failed: Option<u64>,
+    /// The number of failed outcomes that `GET /outcomes` lists.
+    pub failed: u64,
+    /// The number of those that were neither retried nor dismissed.
+    pub open_failed: u64,
+    /// The same counts per type, by name: every type with an actor, a pending message or a failure under the prefix,
+    /// also one that is no longer registered.
+    pub types: Vec<TypeStatsView>,
+}
+
+/// The counts of one type in a [`StatsView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TypeStatsView {
+    /// The type name, e.g. `sync`.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// The number of actors.
+    pub actors: u64,
+    /// The number of actors whose mailbox is paused.
+    pub paused: u64,
+    /// The number of turns running now.
+    pub running: u64,
+    /// The number of pending messages, including one being handled and delayed ones.
+    pub pending: u64,
+    /// The number of pending messages whose delivery time has come, including one being handled and those of paused
+    /// actors.
+    pub due: u64,
+    /// The earliest delivery time of a pending message that is due now; null when none is due.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub oldest_due: Option<Timestamp>,
+    /// The number of failed outcomes that `GET /outcomes` lists.
+    pub failed: u64,
+    /// The number of those that were neither retried nor dismissed.
+    pub open_failed: u64,
 }
 
 /// A registered type's contract, as served by `GET /types`.
@@ -902,6 +941,32 @@ pub struct FailingActorView {
 pub struct ProjectionListView {
     /// Every projection the serving node declares, in the order declared.
     pub items: Vec<ProjectionView>,
+    /// Every projection that is stored and that the serving node does not declare, by name. Delete one with `DELETE
+    /// /projections/{name}` once no node declares it.
+    pub undeclared: Vec<StoredProjectionView>,
+}
+
+/// A stored projection that the serving node does not declare.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoredProjectionView {
+    /// Its name, e.g. `code-findings`.
+    pub name: String,
+    /// Its stored versions, the lowest first.
+    pub versions: Vec<StoredProjectionVersionView>,
+}
+
+/// One stored version of a projection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredProjectionVersionView {
+    /// The version number.
+    pub version: u32,
+    /// True when the version was built completely.
+    pub complete: bool,
+    /// Store time at which the version was first recorded.
+    #[schemars(with = "Timestamp")]
+    #[serde(with = "serde_instant")]
+    pub created_at: Timestamp,
 }
 
 /// A row of a projection, as `GET /projections/{name}` serves it.
@@ -975,6 +1040,11 @@ pub const LABEL_FILTER_HEADER: &str = "Cicada-Label-Filter";
 
 /// The value of [`LABEL_FILTER_HEADER`].
 pub const LABEL_FILTER_APPLIED: &str = "applied";
+
+/// The response header with which `GET /actors` and `GET /actors/states` say that they applied the `paused` filter of
+/// the request, with the value `applied`. A server before 0.42.0 ignores `paused` and lists the other actors too, so a
+/// client that sent it treats an answer without this header as an error.
+pub const PAUSED_FILTER_HEADER: &str = "Cicada-Paused-Filter";
 
 /// The problem `type` URIs the HTTP API uses.
 pub mod problem_types {

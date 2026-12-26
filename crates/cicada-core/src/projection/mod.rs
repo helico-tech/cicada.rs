@@ -81,6 +81,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::contract::Contract;
 use crate::runtime::{ActorSystem, OpError};
 use crate::store::projection::{self as stored, ProjectionRow};
+pub use crate::store::projection::{StoredProjection, StoredProjectionVersion};
 use crate::store::{ActorRecord, Store};
 use crate::time::Timestamp;
 use crate::turn::HandlerError;

@@ -372,17 +372,17 @@ logs a warning. **The first node of 0.42.0 builds the list again**, beside the o
 `complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new fields. In Rust their
 `phase` is `None`.
 
-**The database moves to schema version 25, and the first new node builds three indexes while writes wait.** They are on
-the outcomes (the open failures, and the correlation id) and on the pending messages (the correlation id). A node builds
-them at its start, before it takes work.
+**The database moves to schema version 26, and the first new node builds four indexes while writes wait.** They are on
+the outcomes (the open failures, and the correlation id), on the pending messages (the correlation id) and on the actors
+(the paused ones). A node builds them at its start, before it takes work.
 
 On PostgreSQL, sends, claims and commits wait while an index is built on their table; reads go on. Each index takes one
 read of its table: with a million outcomes less than a second in our measurement, and longer on a slow disk. A send, a
 claim or a commit on a running node that waits longer than the socket timeout (30 s by default) fails as unavailable.
-The nodes go on by themselves once the index is there. On SQLite every write waits until all three are built. So:
+The nodes go on by themselves once the index is there. On SQLite every write waits until all four are built. So:
 
 - With some thousand rows you notice nothing.
-- To see how much there is, run `SELECT count(*) FROM outcomes`, and the same for `messages`. With
+- To see how much there is, run `SELECT count(*) FROM outcomes`, and the same for `messages` and `actors`. With
   `PostgresOptions::schema` set, put the schema in front, as in `FROM orders.outcomes`.
 - With millions of rows, start the first new node at a quiet moment.
 - With so many that an index can take 30 s, do not roll: stop every old node, start one new node, wait until it is
@@ -401,6 +401,19 @@ earlier turn of that actor; from the moment that every node is on 0.42.0, each t
 empty while there are more ([list outcomes](../guide/http.md#list-outcomes)). Listings without the new filters answer as
 before. Upgrade the nodes before the clients: an older node ignores these filters. `ActorClient` and the TypeScript
 client fail when an answer shows that it did.
+
+**`GET /stats` always has every count, and has them per type** ([ADR
+0137](../adr/0137-counts-per-type-and-the-paused-actors.md)). Upgrade the nodes before the clients and before the
+`cicada` command line: against an older node `stats` and `get projections` fail, and the header of the terminal UI
+shows the nodes and says `no counts`. In TypeScript `cicada.stats` and `cicada.projections.undeclared` throw a
+`ResponseError`. In your code:
+
+- `StatsView::failed` in Rust is a `u64`. Write `stats.failed` in place of `stats.failed.unwrap_or(0)`.
+- `StoreStats` is no longer `Copy`: borrow it, or write `.clone()`. If you build one in a test, start from
+  `StoreStats::default()`.
+- `ProjectionListView` has the field `undeclared`. If you build one, add `undeclared: vec![]`.
+- A script that reads the table of `cicada stats` finds a row per type now, and the total in the last one, under `*`.
+  `cicada stats -o json` has the total at the top level as before.
 
 **The permit pool, the placement pool and the dead letters have a new contract**: `cicada.permits` and
 `cicada.placement` version 3, `cicada.dead-letters` version 2

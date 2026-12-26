@@ -47,7 +47,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     let logo_width = if area.width >= 110 { LOGO_LINES[0].chars().count() as u16 + 2 } else { 0 };
     let [info, hints, logo] =
-        Layout::horizontal([Constraint::Length(50), Constraint::Min(0), Constraint::Length(logo_width)]).areas(area);
+        Layout::horizontal([Constraint::Length(60), Constraint::Min(0), Constraint::Length(logo_width)]).areas(area);
     frame.render_widget(Paragraph::new(info_lines(app)), info);
     frame.render_widget(Paragraph::new(hint_lines(&hints_for(app), area.height as usize)), hints);
     if logo_width > 0 {
@@ -58,11 +58,6 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn info_lines(app: &App) -> Vec<Line<'static>> {
-    let row = |label: &'static str, value: Vec<Span<'static>>| {
-        let mut spans = vec![Span::styled(format!("{label:<9}"), Style::new().fg(LABEL))];
-        spans.extend(value);
-        Line::from(spans)
-    };
     let (nodes, load, queue) = match &app.summary {
         None => (vec!["…".dim()], vec!["…".dim()], vec!["…".dim()]),
         Some(Err(error)) => {
@@ -79,8 +74,14 @@ fn info_lines(app: &App) -> Vec<Line<'static>> {
             if nodes.is_empty() {
                 nodes.push(Span::styled("none", Tone::Warn.style()));
             }
-            let turns: usize = summary.nodes.iter().map(|n| n.running_turns).sum();
-            let stats = &summary.stats;
+            let stats = match &summary.stats {
+                Ok(stats) => stats,
+                Err(error) => {
+                    let missing = Span::styled(format!("no counts: {error}"), Tone::Bad.style());
+                    return header_rows(app, nodes, vec![missing], vec!["-".dim()]);
+                }
+            };
+            let turns = stats.running;
             let load = vec![
                 Span::styled(stats.actors.to_string(), theme::bold()),
                 " actors · ".dim(),
@@ -89,14 +90,33 @@ fn info_lines(app: &App) -> Vec<Line<'static>> {
                 Span::styled(turns.to_string(), if turns > 0 { Tone::Info.style().bold() } else { theme::bold() }),
                 " turns".dim(),
             ];
-            let queue = match stats.oldest_due {
+            let mut queue = match stats.oldest_due {
                 Some(t) => {
-                    vec![Span::styled(format!("oldest due {} ago", age(t, chrono::Utc::now())), Tone::Warn.style())]
+                    let oldest = age(t, chrono::Utc::now());
+                    vec![Span::styled(format!("{} due, oldest {oldest}", stats.due), Tone::Warn.style())]
                 }
                 None => vec![Span::styled("nothing due", Tone::Good.style())],
             };
+            for (count, what, tone) in
+                [(stats.paused, "paused", Tone::Warn), (stats.open_failed, "open failures", Tone::Bad)]
+            {
+                if count > 0 {
+                    queue.extend([" · ".dim(), Span::styled(format!("{count} {what}"), tone.style())]);
+                }
+            }
             (nodes, load, queue)
         }
+    };
+    header_rows(app, nodes, load, queue)
+}
+
+type Spans = Vec<Span<'static>>;
+
+fn header_rows(app: &App, nodes: Spans, load: Spans, queue: Spans) -> Vec<Line<'static>> {
+    let row = |label: &'static str, value: Spans| {
+        let mut spans = vec![Span::styled(format!("{label:<9}"), Style::new().fg(LABEL))];
+        spans.extend(value);
+        Line::from(spans)
     };
     vec![
         row("Context:", vec![Span::styled(app.context.clone().unwrap_or_else(|| "-".into()), theme::bold())]),
@@ -125,7 +145,7 @@ fn hints_for(app: &App) -> Vec<(&'static str, &'static str)> {
     let mut hints =
         vec![(":", "command"), ("/", "filter"), ("?", "help"), ("esc", "back"), ("enter", "open"), ("d", "describe")];
     let specific: &[(&str, &str)] = match &screen.target {
-        Target::List { kind: Kind::Actors, .. } => &[
+        Target::List { kind: Kind::Actors | Kind::Paused, .. } => &[
             ("m", "mailbox"),
             ("p", "pause"),
             ("u", "resume"),
@@ -137,7 +157,7 @@ fn hints_for(app: &App) -> Vec<(&'static str, &'static str)> {
         Target::Mailbox(_) => &[("c", "cancel"), ("n", "deliver now"), ("p", "pause"), ("u", "resume"), ("x", "purge")],
         Target::List { kind: Kind::Outcomes, .. } => &[("r", "retry")],
         Target::List { kind: Kind::Turns, .. } | Target::Node(_) | Target::Worker(_) => &[("ctrl-k", "stop turn")],
-        Target::List { kind: Kind::Types, .. } | Target::Type(_) => &[("ctrl-d", "remove")],
+        Target::List { kind: Kind::Types | Kind::Stats, .. } | Target::Type(_) => &[("ctrl-d", "remove")],
         Target::Actor(_) => &[
             ("tab", "switch tab"),
             ("P", "parent"),
@@ -464,6 +484,8 @@ const HELP: [Section; 4] = [
         "RESOURCES",
         &[
             (":actors [prefix]", "actors"),
+            (":paused [prefix]", "paused actors"),
+            (":stats [prefix]", "counts per type"),
             (":messages [prefix]", "pending messages"),
             (":outcomes [status] [prefix]", "finished messages"),
             (":turns [prefix]", "running turns"),
@@ -575,8 +597,11 @@ mod tests {
         let mut app = App::new(Some("local".into()), "http://localhost:8080".into());
         let seq = app.start().iter().find_map(|e| if let Effect::Fetch { seq, .. } = e { Some(*seq) } else { None });
         app.on_result(Fetched::Screen { seq: seq.unwrap(), data });
-        let stats: StatsView = serde_json::from_value(json!({"actors": 11, "pending": 4, "failed": 2})).unwrap();
-        app.on_result(Fetched::Summary(Ok(Summary { stats, nodes: vec![] })));
+        let stats: StatsView = serde_json::from_value(json!({
+            "actors": 11, "paused": 3, "running": 1, "pending": 4, "due": 0, "failed": 2, "openFailed": 1, "types": []
+        }))
+        .unwrap();
+        app.on_result(Fetched::Summary(Ok(Summary { stats: Ok(stats), nodes: vec![] })));
         app
     }
 
@@ -598,12 +623,26 @@ mod tests {
     fn the_list_screen_has_header_logo_table_and_crumbs() {
         let mut app = loaded(ScreenData::Grid(outcome_rows()));
         let text = screen(&mut app, 140, 24);
-        let expected =
-            ["Context: local", "http://localhost:8080", "11 actors · 4 pending", "nothing due", "<ctrl-d>", "╔═╗╦╔═╗"];
+        let expected = [
+            "Context: local",
+            "http://localhost:8080",
+            "11 actors · 4 pending · 1 turns",
+            "nothing due · 3 paused · 1 open failures",
+            "<ctrl-d>",
+            "╔═╗╦╔═╗",
+        ];
         for part in expected.into_iter().chain(["actors(all)[2]", "● failed", "<actors>"]) {
             assert!(text.contains(part), "{part} missing:\n{text}");
         }
         assert!(app.hit.is_some(), "the table records where it is");
+    }
+
+    #[test]
+    fn the_header_shows_the_nodes_without_the_counts() {
+        let mut app = loaded(ScreenData::Grid(outcome_rows()));
+        app.on_result(Fetched::Summary(Ok(Summary { stats: Err("no field `types`".into()), nodes: vec![] })));
+        let text = screen(&mut app, 140, 24);
+        assert!(text.contains("no counts: no field `types`") && !text.contains("unreachable"), "{text}");
     }
 
     #[test]

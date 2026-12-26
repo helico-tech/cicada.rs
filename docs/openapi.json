@@ -7,7 +7,7 @@
   "paths": {
     "/actors": {
       "get": {
-        "summary": "Actor addresses, by prefix and labels.",
+        "summary": "Actor addresses, by prefix, labels and paused mailbox.",
         "operationId": "listActors",
         "parameters": [
           {
@@ -30,6 +30,16 @@
               "items": {
                 "type": "string"
               }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "paused",
+            "description": "`true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has\nthe header `Cicada-Paused-Filter: applied`.",
+            "schema": {
+              "description": "`true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has\nthe header `Cicada-Paused-Filter: applied`.",
+              "type": "boolean"
             },
             "style": "form"
           },
@@ -77,6 +87,14 @@
                   "type": "string",
                   "const": "applied"
                 }
+              },
+              "Cicada-Paused-Filter": {
+                "description": "`applied` when the request had `paused`: the listing is filtered by it. A server before 0.42.0 ignores `paused` and answers without this header; treat that answer as unfiltered.",
+                "style": "simple",
+                "schema": {
+                  "type": "string",
+                  "const": "applied"
+                }
               }
             },
             "content": {
@@ -119,7 +137,7 @@
     },
     "/actors/states": {
       "get": {
-        "summary": "Actors with their state, by prefix and labels: the view of each actor GET /actors/{type}/{key} returns, with the order, filter and paging of listActors. A page is one read of the store; there is no snapshot across pages. Large states make large pages: pick a smaller limit for them.",
+        "summary": "Actors with their state, by prefix, labels and paused mailbox: the view of each actor GET /actors/{type}/{key} returns, with the order, filter and paging of listActors. A page is one read of the store; there is no snapshot across pages. Large states make large pages: pick a smaller limit for them.",
         "operationId": "listActorStates",
         "parameters": [
           {
@@ -142,6 +160,16 @@
               "items": {
                 "type": "string"
               }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "paused",
+            "description": "`true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has\nthe header `Cicada-Paused-Filter: applied`.",
+            "schema": {
+              "description": "`true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has\nthe header `Cicada-Paused-Filter: applied`.",
+              "type": "boolean"
             },
             "style": "form"
           },
@@ -184,6 +212,14 @@
             "headers": {
               "Cicada-Label-Filter": {
                 "description": "`applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 ignores `label` and answers without this header; treat that answer as unfiltered.",
+                "style": "simple",
+                "schema": {
+                  "type": "string",
+                  "const": "applied"
+                }
+              },
+              "Cicada-Paused-Filter": {
+                "description": "`applied` when the request had `paused`: the listing is filtered by it. A server before 0.42.0 ignores `paused` and answers without this header; treat that answer as unfiltered.",
                 "style": "simple",
                 "schema": {
                   "type": "string",
@@ -1305,7 +1341,8 @@
     },
     "/stats": {
       "get": {
-        "summary": "Counts of actors, pending messages and visible failed outcomes, and the oldest due message.",
+        "summary": "Counts of actors, turns, pending messages and failures under a prefix, in total and per type.",
+        "description": "The cost grows with the number of rows under the prefix: ask every ten seconds or less often. The counts share one clock but not one snapshot.",
         "operationId": "getStats",
         "parameters": [
           {
@@ -1331,7 +1368,7 @@
             }
           },
           "200": {
-            "description": "Response of `GET /stats`: what is stored under an address prefix.",
+            "description": "Response of `GET /stats`: what is stored under an address prefix, in total and per type.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1948,7 +1985,8 @@
     },
     "/projections": {
       "get": {
-        "summary": "Every projection the serving node declares (ADR 0102), in the order declared, with its status on this node and the version reads serve.",
+        "summary": "Every projection the serving node declares (ADR 0102), in the order declared, with its status on this node and the version reads serve, and every stored projection it does not declare.",
+        "description": "The store does not record which nodes declare a projection: one listed as undeclared here may still be built by another node.",
         "operationId": "listProjections",
         "responses": {
           "default": {
@@ -6177,7 +6215,7 @@
         ]
       },
       "StatsView": {
-        "description": "Response of `GET /stats`: what is stored under an address prefix.",
+        "description": "Response of `GET /stats`: what is stored under an address prefix, in total and per type.",
         "type": "object",
         "properties": {
           "actors": {
@@ -6186,8 +6224,26 @@
             "format": "uint64",
             "minimum": 0
           },
+          "paused": {
+            "description": "The number of actors whose mailbox is paused.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "running": {
+            "description": "The number of turns running now.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
           "pending": {
             "description": "The number of pending messages, including one being handled and delayed ones.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "due": {
+            "description": "The number of pending messages whose delivery time has come, including one being handled and those of paused\nactors.",
             "type": "integer",
             "format": "uint64",
             "minimum": 0
@@ -6202,19 +6258,105 @@
             "default": null
           },
           "failed": {
-            "description": "The number of failed outcomes currently listed by `GET /outcomes` under the prefix.\n`None` when an older server omits the count.",
-            "type": [
-              "integer",
-              "null"
-            ],
+            "description": "The number of failed outcomes that `GET /outcomes` lists.",
+            "type": "integer",
             "format": "uint64",
-            "minimum": 0,
-            "default": null
+            "minimum": 0
+          },
+          "openFailed": {
+            "description": "The number of those that were neither retried nor dismissed.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "types": {
+            "description": "The same counts per type, by name: every type with an actor, a pending message or a failure under the prefix,\nalso one that is no longer registered.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypeStatsView"
+            }
           }
         },
         "required": [
           "actors",
-          "pending"
+          "paused",
+          "running",
+          "pending",
+          "due",
+          "failed",
+          "openFailed",
+          "types"
+        ]
+      },
+      "TypeStatsView": {
+        "description": "The counts of one type in a [`StatsView`].",
+        "type": "object",
+        "properties": {
+          "type": {
+            "description": "The type name, e.g. `sync`.",
+            "type": "string"
+          },
+          "actors": {
+            "description": "The number of actors.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "paused": {
+            "description": "The number of actors whose mailbox is paused.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "running": {
+            "description": "The number of turns running now.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "pending": {
+            "description": "The number of pending messages, including one being handled and delayed ones.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "due": {
+            "description": "The number of pending messages whose delivery time has come, including one being handled and those of paused\nactors.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "oldestDue": {
+            "description": "The earliest delivery time of a pending message that is due now; null when none is due.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
+          "failed": {
+            "description": "The number of failed outcomes that `GET /outcomes` lists.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "openFailed": {
+            "description": "The number of those that were neither retried nor dismissed.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "type",
+          "actors",
+          "paused",
+          "running",
+          "pending",
+          "due",
+          "failed",
+          "openFailed"
         ]
       },
       "ServingNodeView": {
@@ -6794,10 +6936,18 @@
             "items": {
               "$ref": "#/components/schemas/ProjectionView"
             }
+          },
+          "undeclared": {
+            "description": "Every projection that is stored and that the serving node does not declare, by name. Delete one with `DELETE\n/projections/{name}` once no node declares it.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredProjectionView"
+            }
           }
         },
         "required": [
-          "items"
+          "items",
+          "undeclared"
         ]
       },
       "ProjectionView": {
@@ -6921,6 +7071,53 @@
           "source",
           "error",
           "nextTry"
+        ]
+      },
+      "StoredProjectionView": {
+        "description": "A stored projection that the serving node does not declare.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "description": "Its name, e.g. `code-findings`.",
+            "type": "string"
+          },
+          "versions": {
+            "description": "Its stored versions, the lowest first.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredProjectionVersionView"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "versions"
+        ]
+      },
+      "StoredProjectionVersionView": {
+        "description": "One stored version of a projection.",
+        "type": "object",
+        "properties": {
+          "version": {
+            "description": "The version number.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "complete": {
+            "description": "True when the version was built completely.",
+            "type": "boolean"
+          },
+          "createdAt": {
+            "description": "Store time at which the version was first recorded.",
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "version",
+          "complete",
+          "createdAt"
         ]
       },
       "ProjectionSchemaView": {

@@ -178,8 +178,18 @@ and GitHub Release. Pushes and tags start no automatic Actions; Linux CI is avai
 
 Start with `health`, `get nodes`, `get workers`, `get turns`, `get outcomes --status failed --handled false --desc` for
 the latest [open failures](#open-failures), `get messages --overdue` for [what waits](#what-waits-for-a-node), and
-`stats --prefix TYPE/`.
-Stats scans rows under the prefix: avoid frequent unfiltered polling on large stores. The ready-made actors' own
+`stats`, which has a row per type: `DUE` and `OLDEST-DUE` say where work waits, and `OPEN` where failures do.
+
+```text
+$ cicada stats
+TYPE      ACTORS  PAUSED  RUNNING  PENDING  DUE  OLDEST-DUE  FAILED  OPEN
+order     120     1       4        37       9    48s         3       0
+order.v1  0       0       0        0        0    -           3       2
+*         120     1       4        37       9    48s         6       2
+```
+
+The last row is the total. A type that is no longer registered keeps its row while it has failures.
+Stats reads every row under the prefix: ask every ten seconds or less often. The ready-made actors' own
 timers leave no outcome when they end `done` ([timers without outcomes](#timers-without-outcomes)).
 
 To see one piece of work at once, `cicada get tree ADDR --root` prints the whole tree it belongs to, from
@@ -190,11 +200,11 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Symptom | Check | Action |
 | --- | --- | --- |
 | Every node unready, HTTP 503 | Store connectivity/pool | Restore the store; nodes retry automatically. One broken new connection to PostgreSQL is no outage: the call tries again by itself |
-| Mailbox grows | [What waits](#what-waits-for-a-node), hosted types, paused flag, pin, turn duration, concurrency | Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
+| Mailbox grows | [What waits](#what-waits-for-a-node), hosted types, paused flag, pin, turn duration, concurrency | `get actors --paused` lists the paused ones. Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
 | Process run shows `NeedsReconciliation` | Old host process, restart or another live host sharing the node id | [Check and clean up the outside process](#process-runs-needing-reconciliation), then explicitly replace the run if needed |
 | Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |
 | `claim limit: N lost claims` | Node crashes, pauses, blocked handlers, uncertain commits | Fix cause, then retry selected messages |
-| Failures under a type | `cicada stats --prefix TYPE/` for the count still visible (`-` or `null` when an older server omits it); `cicada get outcomes --status failed --handled false --prefix TYPE/` for each one that is [open](#open-failures) | Fix the cause, then retry or redrive the failed messages, and [dismiss](#dismiss-a-failure) the others; the count drops as outcomes expire |
+| Failures under a type | `cicada stats --prefix TYPE/` for the count still visible, and `OPEN` for those that need work; `cicada get outcomes --status failed --handled false --prefix TYPE/` for each one that is [open](#open-failures) | Fix the cause, then retry or redrive the failed messages, and [dismiss](#dismiss-a-failure) the others; the count drops as outcomes expire |
 | Failed send at commit | Target exists, or its type has [`create_on_send`](guide/core.md#create-an-actor); child-parent/control conflicts | Repair the target/configuration before retrying |
 | Timer chain stopped | Cancelled/purged/exhausted timer | Scheduler: Start; debounce/batcher: Flush; flow: Continue to recover, or `FlowMsg::Cancel` to end the run |
 | Heartbeat watch stays alive without an alarm | `armed` timer missing/failed, target type/instance and outcomes | Fix the cause; send `HeartbeatWatchMsg::Rearm` at the original deadline. Retry/redrive copies are ignored; Beat claims new activity. See [heartbeat recovery](guide/actors.md#heartbeat-watch) |
@@ -440,12 +450,18 @@ one address, a paged read can meet `409 projection-version-changed` until one ve
 ### Remove a projection
 
 A projection the app no longer declares keeps its rows in the store: no node runs it, and nothing removes it. Remove
-it once every node runs without it, after the rollout that dropped `App::project`:
+it once every node runs without it, after the rollout that dropped `App::project`. `get projections --undeclared` lists
+what the server does not declare:
 
 ```text
+cicada get projections --undeclared
+NAME          VERSIONS           CREATED
+old-findings  1, 2 (incomplete)  90d, 30d
 cicada delete projection old-findings
 projection old-findings removed: 2 versions
 ```
+
+A version that says `(incomplete)` was never built to the end; the one before it was still served.
 
 Every version goes, with its rows and what each version had handled, in one transaction. On PostgreSQL it must end
 within the 30-second socket time-out; on SQLite it holds the only writer while it runs. One that times out removes
@@ -589,7 +605,7 @@ shows what goes. Over HTTP it is `POST /messages/bulk-dismiss`, with the body of
 - **Nothing is deleted.** The outcome stays until its retention ends, and `get outcomes --handled true` still shows it.
   So a client that sends the id again still gets its duplicate, and nothing runs twice.
 - **There is no undo.** A dismissed message can still be sent again by its id: `retry message ID`.
-- The count of failures in `cicada stats` stays: it counts every failure that is kept.
+- In `cicada stats` it leaves `OPEN` and stays in `FAILED`, which counts every failure that is kept.
 - A flow run whose failed message you dismissed is still [stuck](guide/actors.md#find-a-stuck-run-and-move-it-on), and
   `retry run ADDR` still moves it on.
 - A letter in the [dead letters](guide/actors.md#dead-letters) stays: `Discard` forgets it.

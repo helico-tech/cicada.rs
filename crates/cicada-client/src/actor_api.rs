@@ -349,7 +349,7 @@ mod tests {
                 let claimed = if unavailable.contains(&status) { 400 } else { 503 };
                 let text = json!({"type": problem_type, "title": "T", "status": claimed, "detail": "d"}).to_string();
                 let answer =
-                    Answer { status: StatusCode::from_u16(status).unwrap(), text, label_filter_applied: false };
+                    Answer { status: StatusCode::from_u16(status).unwrap(), text, applied: Default::default() };
                 let error = unexpected("Calling", &answer);
                 assert_eq!(name(kind(status, problem_type)), expected, "HTTP {status} {problem_type}");
                 let got = match error {

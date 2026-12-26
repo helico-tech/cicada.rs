@@ -1145,6 +1145,30 @@ async fn a_database_of_schema_version_19_is_opened_and_its_outcomes_are_found_by
     .await;
 }
 
+/// Migration 26 adds the index of the paused actors (ADR 0137), with those that were paused before, and a node of
+/// schema version 25 that keeps running keeps it current.
+#[tokio::test]
+async fn a_database_of_schema_version_25_is_opened_and_its_paused_actors_are_listed() {
+    Old::run(25, async |db| {
+        db.exec(
+            "INSERT INTO {s}.actors (address, type, state, created_at, paused)
+                VALUES ('notes/a', 'notes', '{}', now(), false), ('notes/b', 'notes', '{}', now(), true),
+                    ('notes/c', 'notes', '{}', now(), false)",
+        )
+        .await
+        .unwrap();
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let paused = crate::store::ActorFilter::new().paused(true);
+        assert_eq!(store.list(&paused, None, 10).await.unwrap().items, [address("notes/b")]);
+        db.exec("UPDATE {s}.actors SET paused = true WHERE address = 'notes/c'").await.unwrap();
+        assert_eq!(store.list(&paused, None, 10).await.unwrap().items, [address("notes/b"), address("notes/c")]);
+        assert_eq!(store.stats("").await.unwrap().paused, 2);
+        store.close().await;
+    })
+    .await;
+}
+
 /// Nodes of 0.41.0 claim turns beside new ones, with the statement of that version.
 #[tokio::test]
 async fn a_turn_that_a_node_of_schema_version_19_claims_has_no_start_of_an_earlier_one() {

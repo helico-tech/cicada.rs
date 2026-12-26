@@ -20,11 +20,11 @@ Operations, as `openapi.json` of the design has them (`operationId`): `getStats`
 
 ## Done when
 
-- [ ] Conformance cases for the counts on every store, with a type that is no longer registered but has failures.
-- [ ] The query plan of `paused=true` uses the index on both stores.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] Conformance cases for the counts on every store, with a type that is no longer registered but has failures.
+- [x] The query plan of `paused=true` uses the index on both stores.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/http.md` says it, with an example.
+- [x] `docs/guide/http.md` says it, with an example.
 
 ## Check
 

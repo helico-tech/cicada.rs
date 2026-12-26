@@ -25,6 +25,10 @@ const ERROR_TICKS: u64 = 40;
 pub enum Kind {
     /// `GET /actors`.
     Actors,
+    /// `GET /actors?paused=true`.
+    Paused,
+    /// `GET /stats`, a row per type.
+    Stats,
     /// `GET /messages`.
     Messages,
     /// `GET /outcomes`.
@@ -46,6 +50,8 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Actors => "actors",
+            Kind::Paused => "paused",
+            Kind::Stats => "stats",
             Kind::Messages => "messages",
             Kind::Outcomes => "outcomes",
             Kind::Turns => "turns",
@@ -58,9 +64,9 @@ impl Kind {
 }
 
 /// The `:` commands, for completion.
-pub const COMMANDS: [&str; 16] = [
-    "actors", "actor", "mailbox", "messages", "message", "outcomes", "turns", "nodes", "node", "types", "type",
-    "watches", "workers", "worker", "help", "quit",
+pub const COMMANDS: [&str; 18] = [
+    "actors", "actor", "paused", "stats", "mailbox", "messages", "message", "outcomes", "turns", "nodes", "node",
+    "types", "type", "watches", "workers", "worker", "help", "quit",
 ];
 const STATUSES: [&str; 4] = ["done", "failed", "cancelled", "purged"];
 
@@ -79,6 +85,8 @@ pub enum Item {
     Worker(NodeId),
     /// A registered type.
     Type(TypeName),
+    /// The failures under an address prefix: what is left of a type that is no longer registered.
+    Failures(String),
     /// The state schema (`state`) or a message schema of a type.
     Schema(String),
 }
@@ -92,6 +100,7 @@ pub fn label(item: &Item) -> String {
         Item::Node(id) => format!("node {id}"),
         Item::Worker(id) => format!("worker {id}"),
         Item::Type(name) => format!("type {name}"),
+        Item::Failures(prefix) => format!("failures under {prefix}"),
         Item::Schema(name) => format!("schema {name}"),
     }
 }
@@ -290,8 +299,8 @@ impl Screen {
 /// The header's view of the whole system.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
-    /// Actors and pending messages.
-    pub stats: StatsView,
+    /// The counts, or why they are missing: a server before 0.42.0 does not have them all.
+    pub stats: Result<StatsView, String>,
     /// Every node.
     pub nodes: Vec<NodeView>,
 }
@@ -552,7 +561,9 @@ impl App {
             self.toast = None;
         }
         let mut effects = Vec::new();
-        if self.tick.is_multiple_of(TICKS_PER_REFRESH) && !self.loading() {
+        let counts = matches!(self.screen().target, Target::List { kind: Kind::Stats, .. });
+        let refresh = if counts { TICKS_PER_SUMMARY } else { TICKS_PER_REFRESH };
+        if self.tick.is_multiple_of(refresh) && !self.loading() {
             effects.extend(self.fetch());
         }
         if self.tick.is_multiple_of(TICKS_PER_SUMMARY) {
@@ -604,6 +615,8 @@ impl App {
                 return vec![];
             }
             "actors" | "a" => list(Kind::Actors),
+            "paused" | "p" => list(Kind::Paused),
+            "stats" | "s" => list(Kind::Stats),
             "messages" | "msgs" | "m" => list(Kind::Messages),
             "turns" | "t" => list(Kind::Turns),
             "nodes" | "no" => list(Kind::Nodes),
@@ -768,7 +781,10 @@ impl App {
             KeyCode::Char('w') => self.wide = !self.wide,
             KeyCode::Enter => return self.drill(),
             KeyCode::Char('d') => {
-                let item = self.selected().filter(|i| !matches!(i, Item::Schema(_))).or(overview.map(|o| o.subject));
+                let item = self
+                    .selected()
+                    .filter(|i| !matches!(i, Item::Schema(_) | Item::Failures(_)))
+                    .or(overview.map(|o| o.subject));
                 return item.map(|i| self.push(Target::Describe(i))).unwrap_or_default();
             }
             KeyCode::Char('m') => {
@@ -813,6 +829,9 @@ impl App {
             Some(Item::Node(id)) => Target::Node(id),
             Some(Item::Worker(id)) => Target::Worker(id),
             Some(Item::Type(name)) => Target::Type(name),
+            Some(Item::Failures(prefix)) => {
+                Target::List { kind: Kind::Outcomes, prefix, status: Some(OutcomeStatus::Failed) }
+            }
             Some(Item::Schema(_)) | None => return vec![],
         };
         self.push(target)
@@ -1131,6 +1150,25 @@ mod tests {
         assert!(effects.contains(&Effect::Summary));
         assert!(app.toast.is_none());
         assert!(app.on_tick().is_empty(), "no new fetch while one is running");
+    }
+
+    #[test]
+    fn enter_on_the_failures_of_a_removed_type_lists_them() {
+        let row = Item::Failures("order/".into());
+        let mut app = showing(Target::list(Kind::Stats), ScreenData::Grid(rows(vec![row], false)));
+        assert!(app.on_key(key(KeyCode::Char('d'))).is_empty(), "nothing to describe");
+        app.on_key(key(KeyCode::Enter));
+        let failed = Some(OutcomeStatus::Failed);
+        assert_eq!(app.screen().target, Target::List { kind: Kind::Outcomes, prefix: "order/".into(), status: failed });
+    }
+
+    /// The counts read every row of the store, so their screen is as rare as the header.
+    #[test]
+    fn the_counts_are_fetched_less_often_than_a_listing() {
+        let mut app = showing(Target::list(Kind::Stats), ScreenData::Grid(rows(vec![], false)));
+        app.on_result(Fetched::Summary(Err("down".into())));
+        let effects: Vec<Effect> = (0..TICKS_PER_SUMMARY).flat_map(|_| app.on_tick()).collect();
+        assert_eq!(effects.iter().filter(|e| matches!(e, Effect::Fetch { .. })).count(), 1);
     }
 
     #[test]

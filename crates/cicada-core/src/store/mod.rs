@@ -27,7 +27,7 @@ pub use handle::Store;
 pub use model::{
     ActorCreate, ActorFilter, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageFilter,
     MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor, RunningTurn,
-    StoreStats, TurnOutcome, TypeDef,
+    StoreStats, TurnOutcome, TypeDef, TypeStats,
 };
 pub(crate) use model::{
     Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, RetryUnless, StateChange, WorkerRecord,
@@ -47,7 +47,7 @@ use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
 use projection::{
     Behind, CompleteResult, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
-    RowsFilter,
+    RowsFilter, StoredProjection,
 };
 
 /// A failed store operation.
@@ -194,9 +194,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// once.
     async fn next_turns(&self, asked: &[NextTurnOf]) -> StoreResult<BTreeMap<ActorAddress, NextTurn>>;
 
-    /// Instance URIs that pass `filter`: they start with its prefix (a plain string prefix of the canonical URI) and
-    /// the instance has every label of it with that value, in ascending URI order, at most `limit` per page. The labels
-    /// of `filter` were checked by the caller.
+    /// Instance URIs that pass `filter`: they start with its prefix (a plain string prefix of the canonical URI), the
+    /// instance has every label of it with that value and is paused as it asks, in ascending URI order, at most `limit`
+    /// per page. The labels of `filter` were checked by the caller.
     async fn list(
         &self,
         filter: &ActorFilter,
@@ -375,10 +375,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
         limit: usize,
     ) -> StoreResult<Page<MessageStatus>>;
 
-    /// Counts instances, pending messages and visible failed outcomes whose actor URI starts with `prefix` (empty:
-    /// all), and finds the earliest `deliver_at` among those messages that is due at store now. The cost grows with
-    /// the number of rows under the prefix. The counts share a read transaction and its clock. On PostgreSQL each
-    /// query sees its own committed snapshot.
+    /// Counts instances, running turns, pending messages and visible failed outcomes whose actor URI starts with
+    /// `prefix` (empty: all), per type of that URI and in total, and finds the earliest `deliver_at` among those
+    /// messages that is due at store now. The cost grows with the number of rows under the prefix. The counts share a
+    /// read transaction and its clock. On PostgreSQL each query sees its own committed snapshot.
     async fn stats(&self, prefix: &str) -> StoreResult<StoreStats>;
 
     /// Removes outcomes past retention and strips hidden records; returns how many outcomes were removed. An SQL store
@@ -517,6 +517,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// The recorded versions of projection `name`, in ascending order.
     async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>>;
+
+    /// Every recorded projection, by name, each with its recorded versions in ascending order.
+    async fn stored_projections(&self) -> StoreResult<Vec<StoredProjection>>;
 
     /// Removes every version of projection `name`: its rows, then its handled snapshots, then its records, the order
     /// of a completion, in one transaction; [`RemoveResult::Absent`] when no version is recorded. On PostgreSQL under

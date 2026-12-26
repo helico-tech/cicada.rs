@@ -206,7 +206,7 @@ canonical address, preserving its percent-encoded key.
 | Task | Routes |
 | --- | --- |
 | Create, inspect, delete | `PUT`, `GET`, `DELETE /actors/{type}/{key}` |
-| List addresses or state, by prefix and [labels](#list-actors-with-their-state) | `GET /actors`, `GET /actors/states` |
+| List addresses or state, by prefix, [labels](#list-actors-with-their-state) or [pause](#list-the-paused-actors) | `GET /actors`, `GET /actors/states` |
 | List direct children | `GET /actors/{type}/{key}/children` |
 | Send | `POST /actors/{type}/{key}/messages` |
 | Inspect/control mailbox | `GET /actors/{type}/{key}/mailbox`; `POST …/mailbox/pause`, `resume`, `purge` |
@@ -216,7 +216,8 @@ canonical address, preserving its percent-encoded key.
 | Control a message | `POST /messages/{id}/cancel`, `retry`, `deliver-now` |
 | Cancel, [retry](../operations.md#retry-after-an-incident) or [dismiss](../operations.md#dismiss-a-failure) many messages | `POST /messages/bulk-cancel`, `bulk-retry`, `bulk-dismiss` |
 | [Ask a node what it is](#ask-a-node-what-it-is) | `GET /node` |
-| Inspect nodes/counts | `GET /nodes`, `GET /nodes/{node}`, `GET /stats` |
+| Inspect nodes | `GET /nodes`, `GET /nodes/{node}` |
+| [Count per type](#count-what-is-stored) | `GET /stats` |
 | Inspect workers | `GET /workers` |
 | Inspect/register/remove types | `GET /types`; `GET`, `PUT`, `DELETE /types/{name}` |
 | Manage watches | `GET`, `PUT`, `DELETE /watches` |
@@ -262,11 +263,46 @@ Anything else, such as `-1`, `1.5` or `"1 week"`, is a `400` that names these fo
 duration inside a payload or a state is kept as you sent it and follows the schema of its type: where that says
 `string`, a number is a `422`.
 
-`GET /stats?prefix=counter/` returns `actors`, `pending`, `oldestDue` and `failed`: the failed outcomes
-that `GET /outcomes?status=failed&prefix=counter/` would list now, without a `since` filter. An omitted or empty prefix
-counts across all addresses. A failure stays visible as long as its message's keep policy, by default the store's
-retention, keeps it, so the count can go down. The server includes `failed` also when it is zero; `ActorClient`
-reads a missing field from an older server as `None`.
+### Count what is stored
+
+`GET /stats` counts what is stored, in total and per type:
+
+```sh
+curl 'http://localhost:8080/stats?prefix=order' -H "authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "actors": 120, "paused": 1, "running": 4, "pending": 37, "due": 9,
+  "oldestDue": "2026-01-07T09:09:12Z", "failed": 6, "openFailed": 2,
+  "types": [
+    {
+      "type": "order", "actors": 120, "paused": 1, "running": 4, "pending": 37, "due": 9,
+      "oldestDue": "2026-01-07T09:09:12Z", "failed": 3, "openFailed": 0
+    },
+    {
+      "type": "order.v1", "actors": 0, "paused": 0, "running": 0, "pending": 0, "due": 0,
+      "oldestDue": null, "failed": 3, "openFailed": 2
+    }
+  ]
+}
+```
+
+| Field | What it counts |
+| --- | --- |
+| `actors`, `paused` | The actors, and those that are paused |
+| `running` | The turns that run now |
+| `pending` | The messages that wait, with the one being handled and the delayed ones |
+| `due`, `oldestDue` | Those whose delivery time has come, also of paused actors, and the earliest such time. When both grow, work waits: [see which](#list-pending-messages) |
+| `failed` | The failures that `GET /outcomes?status=failed` lists now. One leaves when its message's keep policy, by default the store's retention, ends |
+| `openFailed` | Those that nobody [retried](../operations.md#retry-after-an-incident) or [dismissed](../operations.md#dismiss-a-failure): `GET /outcomes?status=failed&handled=false` |
+
+`types` has every type with an actor, a waiting message or a failure under the prefix. A type that is no longer
+registered is there too, as `order.v1` above, so its failures are not forgotten. Without `prefix` it counts everything.
+
+The node reads every row under the prefix for it, so ask every ten seconds or less often. In Rust this is
+`ActorClient::stats`, in TypeScript `cicada.stats`. Upgrade the servers before a client: an older server does not send
+these counts, and both clients then fail instead of showing zeros.
 
 ### Ask a node what it is
 
@@ -1035,6 +1071,26 @@ actor under the prefix, and so may an old node behind a load balancer during a r
 such an answer, but a hand-written HTTP caller checks the header itself before it acts on the list, for example by
 deleting what it lists.
 
+### List the paused actors
+
+A paused actor takes messages and runs none until somebody resumes it. `paused=true` finds them, on both listings and
+together with a prefix and labels; `paused=false` lists the others:
+
+```text
+GET /actors?prefix=order/&paused=true
+```
+
+```json
+{"items": ["order/1042"], "next": null}
+```
+
+In Rust, `client.list_actors(ActorFilter::prefix("order/").paused(true), None, None)`. The server reads the paused
+actors from an index of their own, so this is fast on a large store too.
+
+An older server ignores `paused` and lists every actor. One that applied it answers with the header
+`Cicada-Paused-Filter: applied`. `ActorClient` and the TypeScript client fail without it; check it yourself in a client
+of your own. Upgrade every server first.
+
 ### Follow changes over HTTP
 
 Subscribe to `GET /changes?prefix=…`, then reload the prefix on `resync` and reread each address on `changed`:
@@ -1091,10 +1147,13 @@ GET /projections/code-findings?filter=repo=monorepo&filter=state=proposed&limit=
   (`building`, `complete` or `stopped`), `behind`, `failing` (`count` and up to 10 `actors`, each with `source`,
   `error` and `nextTry`) and `lastScanAt`. `sources` are the types it names and those the last scan found that it
   [takes by their contract](core.md#types-found-by-their-contract).
+  `undeclared` lists what is stored and that this node does not declare: `name` and `versions`, each with `version`,
+  `complete` and `createdAt`. Another node may still declare it; if none does, [remove it](#remove-a-projection).
 
 From Rust, `ActorClient::rows` reads a page, with `cicada::client::RowsQuery`; it answers `None` for
-`no-such-projection`, and a plain `404` (a server without the routes) is an error. `ActorClient::projections` and
-`projection_schema` read the other two routes.
+`no-such-projection`, and a plain `404` (a server without the routes) is an error. `ActorClient::projections`,
+`undeclared_projections` and `projection_schema` read the other two routes; `projection_list` gives the first two of one
+answer.
 
 <!-- doctest
 # async fn example(actors: cicada::client::ActorClient) -> cicada::client::ClientResult<()> {

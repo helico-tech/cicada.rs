@@ -36,7 +36,7 @@ use crate::message::{self, MessageFamily};
 use crate::observer::{Observers, TurnObserver};
 use crate::projection::{
     self, Declared, DeclaredProjection, Hub, Projection, ProjectionStatus, RemoveProjectionResult, RowsQuery, Runner,
-    Work,
+    StoredProjection, Work,
 };
 use crate::schema::SchemaCheck;
 use crate::store::projection::RemoveResult;
@@ -1656,10 +1656,11 @@ impl ActorSystem {
         Ok(Some(self.inner.store.children(address, cursor, limit).await?))
     }
 
-    /// Instance URIs that pass `filter`, paged (`GET /actors?prefix=&label=`): they start with its prefix and the
-    /// instance has every label of it with that value. A prefix converts into a filter without labels, so
-    /// `list_actors("runs.", None, 100)` lists by prefix alone; [`ActorFilter::label`] adds labels. A label beyond the
-    /// bounds of a label, or more than 16, is refused with [`OpError::Invalid`].
+    /// Instance URIs that pass `filter`, paged (`GET /actors?prefix=&label=&paused=`): they start with its prefix and
+    /// the instance has every label of it with that value. A prefix converts into a filter without labels, so
+    /// `list_actors("runs.", None, 100)` lists by prefix alone; [`ActorFilter::label`] adds labels, and
+    /// [`ActorFilter::paused`] asks for the paused actors alone. A label beyond the bounds of a label, or more than 16,
+    /// is refused with [`OpError::Invalid`].
     pub async fn list_actors(
         &self,
         filter: impl Into<ActorFilter>,
@@ -1671,7 +1672,7 @@ impl ActorSystem {
     }
 
     /// The instances [`Self::list_actors`] pages, each with the snapshot [`Self::get_actor`] returns
-    /// (`GET /actors/states?prefix=&label=`; ADR 0033): the same order, filter, cursors and limit rule (zero is
+    /// (`GET /actors/states?prefix=&label=&paused=`; ADR 0033): the same order, filter, cursors and limit rule (zero is
     /// refused). The stored state is returned as it is, without an actor or a schema, so the node need not host the
     /// types. A page is one read of the store: its rows share one committed snapshot, each state with its version. There
     /// is no snapshot across pages: a later page shows later commits, misses an actor created before its cursor and
@@ -1730,6 +1731,15 @@ impl ActorSystem {
         let index = self.inner.projections.iter().position(|p| p.name() == name)?;
         let (declared, hub) = (self.inner.projections[index].clone(), self.inner.hubs[index].clone());
         Some(DeclaredProjection::new(self.clone(), self.inner.store.clone(), declared, hub))
+    }
+
+    /// Every stored projection that this node does not declare, by name, with its stored versions: what a removed or
+    /// renamed projection left behind. [`Self::remove_projection`] removes one. The store does not know what other
+    /// nodes declare, so another node may still build it.
+    pub async fn undeclared_projections(&self) -> Result<Vec<StoredProjection>, OpError> {
+        let mut stored = self.inner.store.stored_projections().await?;
+        stored.retain(|p| self.inner.projections.iter().all(|declared| declared.name() != p.name));
+        Ok(stored)
     }
 
     /// Removes every version of the projection `name` from the store (`DELETE /projections/{name}`): its rows, the
@@ -2242,8 +2252,9 @@ impl ActorSystem {
         Ok(self.inner.store.outcomes(query).await?)
     }
 
-    /// The number of actors, pending messages and visible failed outcomes under `prefix`, and the delivery time of
-    /// the oldest due message (`GET /stats?prefix=`).
+    /// The number of actors, running turns, pending messages and visible failed outcomes under `prefix`, and the
+    /// delivery time of the oldest due message, in total and per type (`GET /stats?prefix=`). A type that is no longer
+    /// registered is counted too, as long as it has failures. The cost grows with the number of rows under the prefix.
     pub async fn stats(&self, prefix: &str) -> Result<StoreStats, OpError> {
         Ok(self.inner.store.stats(prefix).await?)
     }

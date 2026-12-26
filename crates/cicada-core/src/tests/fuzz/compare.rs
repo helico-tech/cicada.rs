@@ -35,11 +35,11 @@ use crate::retention::{Keep, Retention};
 use crate::retry::{Backoff, RetryPolicy};
 use crate::store::sqlite::{SqliteOptions, SqliteStore};
 use crate::store::{
-    ActorCreate, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, Control, ControlEffect,
-    CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageFilter, MessageId,
-    MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, TurnOutcome,
-    TypeDef,
+    ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, Control,
+    ControlEffect, CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageFilter,
+    MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor,
+    RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult,
+    TurnOutcome, TypeDef,
 };
 use crate::testing::{InMemoryStore, VirtualClock};
 use crate::time::{self, Timestamp};
@@ -199,6 +199,7 @@ pub enum Op {
     },
     List {
         prefix: usize,
+        paused: Option<bool>,
         limit: usize,
     },
     Children {
@@ -618,7 +619,8 @@ pub fn op() -> BoxedStrategy<Op> {
         1 => Just(Op::ListTypes),
         3 => (address(), states(), pin()).prop_map(|(to, state, pin)| Op::Create { to, state, pin }),
         2 => address().prop_map(|to| Op::Get { to }),
-        2 => (prefix(), limit()).prop_map(|(prefix, limit)| Op::List { prefix, limit }),
+        2 => (prefix(), prop::option::of(any::<bool>()), limit())
+            .prop_map(|(prefix, paused, limit)| Op::List { prefix, paused, limit }),
         2 => (address(), limit()).prop_map(|(to, limit)| Op::Children { to, limit }),
         1 => address().prop_map(|to| Op::Delete { to }),
         2 => (target(), address()).prop_map(|(target, watcher)| Op::Watch { target, watcher }),
@@ -1165,7 +1167,17 @@ impl Side {
                 Some(record) => Self::record(&record),
                 None => Value::Null,
             }),
-            Op::List { prefix, limit } => self.listing(0, None, PREFIXES[*prefix], *limit).await,
+            Op::List { prefix, paused, limit } => {
+                let store_ref = store;
+                let filter = &ActorFilter { paused: *paused, ..PREFIXES[*prefix].into() };
+                let this = &mut *self;
+                paged!(
+                    this,
+                    None,
+                    |c: Option<PageCursor>| async move { store_ref.list(filter, c.as_ref(), *limit).await },
+                    |_: &mut Side, a: &ActorAddress| json!(a.as_str())
+                )
+            }
             Op::Children { to, limit } => {
                 let store_ref = store;
                 let parent = address_at(*to);
@@ -1334,10 +1346,13 @@ impl Side {
                     |s: &mut Side, m: &MessageStatus| s.status(m)
                 )
             }
-            Op::Stats { prefix } => answer(
-                store.stats(PREFIXES[*prefix]).await,
-                |s| json!({"actors": s.actors, "pending": s.pending, "oldestDue": opt_instant(s.oldest_due), "failed": s.failed}),
-            ),
+            Op::Stats { prefix } => answer(store.stats(PREFIXES[*prefix]).await, |s| {
+                let types = s.types.iter().map(|(name, t)| {
+                    let counts = [t.actors, t.paused, t.running, t.pending, t.due, t.failed, t.open_failed];
+                    json!([name.as_str(), counts, opt_instant(t.oldest_due)])
+                });
+                Value::from(types.collect::<Vec<_>>())
+            }),
             Op::SweepExpired => answer(store.sweep_expired().await, |n| json!(n)),
             Op::RunningTurns { node, prefix, limit } => {
                 let store_ref = store;
@@ -1456,7 +1471,7 @@ impl Side {
         let mut state = serde_json::Map::new();
         let steps: Vec<(&str, Op)> = vec![
             ("types", Op::ListTypes),
-            ("actors", Op::List { prefix: 0, limit: 2 }),
+            ("actors", Op::List { prefix: 0, paused: None, limit: 2 }),
             ("pending", Op::ListPending { prefix: 0, filter: 0, limit: 2 }),
             (
                 "outcomes",

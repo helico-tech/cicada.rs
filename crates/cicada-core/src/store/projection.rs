@@ -124,6 +124,43 @@ pub(crate) struct ProjectionVersion {
     pub complete: bool,
 }
 
+/// A projection that is stored, from
+/// [`ActorSystem::undeclared_projections`](crate::ActorSystem::undeclared_projections).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoredProjection {
+    /// Its name.
+    pub name: String,
+    /// Its stored versions, the lowest first.
+    pub versions: Vec<StoredProjectionVersion>,
+}
+
+/// One stored version of a [`StoredProjection`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StoredProjectionVersion {
+    /// The version.
+    pub version: u32,
+    /// Whether it was built completely.
+    pub complete: bool,
+    /// Store time at which the version was first recorded.
+    pub created_at: Timestamp,
+}
+
+impl StoredProjection {
+    /// The projections of `versions`, which are in the order of name and version.
+    pub(crate) fn group(versions: impl IntoIterator<Item = (String, StoredProjectionVersion)>) -> Vec<Self> {
+        let mut projections: Vec<Self> = Vec::new();
+        for (name, version) in versions {
+            match projections.last_mut() {
+                Some(last) if last.name == name => last.versions.push(version),
+                _ => projections.push(Self { name, versions: vec![version] }),
+            }
+        }
+        projections
+    }
+}
+
 /// An actor a projection version is behind on: never handled, or handled in another life or at another version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Behind {

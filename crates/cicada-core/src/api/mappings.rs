@@ -5,11 +5,15 @@ use serde_json::Value;
 use super::{
     ActorView, BulkResponse, FailingActorView, MailboxMessageView, MessageState, MessageStatusView, MessageView,
     NodeDetailView, NodeView, OutcomeView, PageView, ProjectedRowView, ProjectionFailingView, ProjectionRowsView,
-    ProjectionView, RequestError, RunningTurnView, SendRequest, StatsView, TypeView, WatchView, WorkerView,
+    ProjectionView, RequestError, RunningTurnView, SendRequest, StatsView, StoredProjectionVersionView,
+    StoredProjectionView, TypeStatsView, TypeView, WatchView, WorkerView,
 };
-use crate::projection::{DeclaredProjection, ProjectionState, ProjectionStatus, RowsPage};
+use crate::address::TypeName;
+use crate::projection::{DeclaredProjection, ProjectionState, ProjectionStatus, RowsPage, StoredProjection};
 use crate::runtime::{ActorSnapshot, BulkResult, MailboxEntry, NodeInfo, RegisteredType, WorkerInfo};
-use crate::store::{Delivery, Message, MessageStatus, OutcomeRecord, OutcomeStatus, Page, RunningTurn, StoreStats};
+use crate::store::{
+    Delivery, Message, MessageStatus, OutcomeRecord, OutcomeStatus, Page, RunningTurn, StoreStats, TypeStats,
+};
 use crate::watch::Watch;
 
 impl From<Message> for MessageView {
@@ -121,7 +125,33 @@ impl From<MessageStatus> for MessageStatusView {
 
 impl From<StoreStats> for StatsView {
     fn from(s: StoreStats) -> Self {
-        Self { actors: s.actors, pending: s.pending, oldest_due: s.oldest_due, failed: Some(s.failed) }
+        Self {
+            actors: s.actors,
+            paused: s.paused,
+            running: s.running,
+            pending: s.pending,
+            due: s.due,
+            oldest_due: s.oldest_due,
+            failed: s.failed,
+            open_failed: s.open_failed,
+            types: s.types.into_iter().map(TypeStatsView::from).collect(),
+        }
+    }
+}
+
+impl From<(TypeName, TypeStats)> for TypeStatsView {
+    fn from((name, s): (TypeName, TypeStats)) -> Self {
+        Self {
+            type_name: name.to_string(),
+            actors: s.actors,
+            paused: s.paused,
+            running: s.running,
+            pending: s.pending,
+            due: s.due,
+            oldest_due: s.oldest_due,
+            failed: s.failed,
+            open_failed: s.open_failed,
+        }
     }
 }
 
@@ -273,6 +303,17 @@ impl ProjectionView {
             },
             last_scan_at: status.last_scan_at,
         }
+    }
+}
+
+impl From<StoredProjection> for StoredProjectionView {
+    fn from(projection: StoredProjection) -> Self {
+        let versions = projection.versions.into_iter().map(|v| StoredProjectionVersionView {
+            version: v.version,
+            complete: v.complete,
+            created_at: v.created_at,
+        });
+        Self { name: projection.name, versions: versions.collect() }
     }
 }
 

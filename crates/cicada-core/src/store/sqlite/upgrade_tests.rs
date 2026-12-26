@@ -400,6 +400,7 @@ async fn the_indexes_of_sqlite_survive() {
         [
             "actors_due: CREATE INDEX actors_due ON actors (type, next_due_at) WHERE next_due_at IS NOT NULL AND paused = 0",
             "actors_parent: CREATE INDEX actors_parent ON actors (parent, address) WHERE parent IS NOT NULL",
+            "actors_paused: CREATE INDEX actors_paused ON actors (address) WHERE paused = 1",
             "actors_pinned_due: CREATE INDEX actors_pinned_due ON actors (pinned_to, type, next_due_at) WHERE next_due_at IS NOT NULL AND paused = 0",
             "actors_running: CREATE INDEX actors_running ON actors (address) WHERE lease_owner IS NOT NULL",
         ]
@@ -1426,6 +1427,25 @@ async fn a_database_of_schema_version_19_is_opened_and_its_outcomes_are_found_by
     let pending = MessageFilter::new().correlation_id("req-1");
     assert_eq!(store.list_pending(&pending, None, 10).await.unwrap().items.len(), 1);
     assert_eq!(store.running_turn(&address("notes/a")).await.unwrap().expect("it runs").started_at, None);
+    store.close().await;
+}
+
+/// Migration 26 adds the index of the paused actors (ADR 0137), with those that were paused before, and a node of
+/// schema version 25 that keeps running keeps it current.
+#[tokio::test]
+async fn a_database_of_schema_version_25_is_opened_and_its_paused_actors_are_listed() {
+    let db = Db::at_version(25).await;
+    let insert = "INSERT INTO actors (address, type, state, created_at, paused) VALUES (?, 'notes', '{}', 1, ?)";
+    for (address, paused) in [("notes/a", "0"), ("notes/b", "1"), ("notes/c", "0")] {
+        db.exec(insert, &[address, paused]).await.unwrap();
+    }
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let paused = crate::store::ActorFilter::new().paused(true);
+    assert_eq!(store.list(&paused, None, 10).await.unwrap().items, [address("notes/b")]);
+    db.exec("UPDATE actors SET paused = 1 WHERE address = ?", &["notes/c"]).await.unwrap();
+    assert_eq!(store.list(&paused, None, 10).await.unwrap().items, [address("notes/b"), address("notes/c")]);
+    assert_eq!(store.stats("").await.unwrap().paused, 2);
     store.close().await;
 }
 

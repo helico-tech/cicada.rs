@@ -13,7 +13,7 @@ use crate::retry::RetryPolicy;
 use crate::store::postgres::listing::{OutcomePage, PendingPage};
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
-    ReplaceResult, RowsFilter, StoredRow,
+    ReplaceResult, RowsFilter, StoredProjection, StoredProjectionVersion, StoredRow,
 };
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
@@ -21,7 +21,8 @@ use crate::store::{
     DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
     NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
     OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
-    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, TypeStats,
+    WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -1184,34 +1185,34 @@ async fn get_in(tx: &mut Tx, address: &str) -> Result<Option<ActorRecord>, TxErr
     row.as_ref().map(actor_record).transpose()
 }
 
-/// The `columns` of at most `limit + 1` instances whose URIs start with `prefix` (compared literally), in URI order,
-/// after `cursor` when it lies at or past the prefix, each decoded by `decode`: one `SELECT`.
-async fn prefix_page_in<T>(
-    tx: &mut Tx,
-    columns: &'static str,
+/// The page of the instances that pass `filter`, in URI order, after `cursor` when it lies at or past the prefix (which
+/// is compared literally): the `columns` of at most `limit + 1` of them.
+fn actors_page(
+    columns: &str,
     filter: &ActorFilter,
     cursor: Option<&PageCursor>,
     limit: usize,
-    decode: impl Fn(&PgRow) -> Result<T, TxError>,
-) -> Result<Vec<T>, TxError> {
+) -> QueryBuilder<Postgres> {
     let prefix = filter.prefix.as_str();
     let (lower_bound, op) = match cursor {
         Some(c) if c.0.as_str() >= prefix => (c.0.as_str(), ">"),
         _ => (prefix, ">="),
     };
+    let mut q = QueryBuilder::new(format!("SELECT {columns} FROM actors WHERE address {op} "));
+    q.push_bind(lower_bound.to_owned()).push(" AND address < ").push_bind(upper_bound(prefix));
+    q.push(" AND starts_with(address, ").push_bind(prefix.to_owned()).push(")");
     // The labels as one object that the row's must contain, through the GIN index of migration 12; only with labels.
-    let labels = if filter.labels.is_empty() { "" } else { " AND labels @> $5::jsonb" };
-    let sql = format!(
-        "SELECT {columns} FROM actors WHERE address {op} $1 AND address < $2 AND starts_with(address, $3){labels} \
-         ORDER BY address LIMIT $4"
-    );
-    let mut query =
-        sqlx::query(AssertSqlSafe(sql)).bind(lower_bound).bind(upper_bound(prefix)).bind(prefix).bind(limit as i64 + 1);
     if !filter.labels.is_empty() {
-        query = query.bind(labels_json(&filter.labels));
+        q.push(" AND labels @> ").push_bind(labels_json(&filter.labels));
     }
-    let rows = query.fetch_all(&mut *tx.c).await?;
-    rows.iter().map(decode).collect()
+    // A literal, as the planner cannot prove a parameter for the partial index `actors_paused`.
+    match filter.paused {
+        Some(true) => q.push(" AND paused"),
+        Some(false) => q.push(" AND NOT paused"),
+        None => &mut q,
+    };
+    q.push(" ORDER BY address LIMIT ").push_bind(limit as i64 + 1);
+    q
 }
 
 /// Locks the instance's row for the rest of the transaction and returns its type, or `None` when absent.
@@ -1979,8 +1980,9 @@ impl Backend for PostgresStore {
     ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
         transaction!(self, Access::Listing, |tx| -> Page<ActorAddress> {
-            let addresses =
-                prefix_page_in(tx, "address", filter, cursor, limit, |row| address(row.try_get("address")?)).await?;
+            let addresses: Vec<String> =
+                actors_page("address", filter, cursor, limit).build_query_scalar().fetch_all(&mut *tx.c).await?;
+            let addresses = addresses.into_iter().map(address).collect::<Result<Vec<_>, _>>()?;
             commit(support::page_of(addresses, limit, |a| PageCursor(a.to_string())))
         })
     }
@@ -1993,7 +1995,8 @@ impl Backend for PostgresStore {
     ) -> StoreResult<Page<ActorRecord>> {
         check_limit(limit)?;
         transaction!(self, Access::Listing, |tx| -> Page<ActorRecord> {
-            let records = prefix_page_in(tx, actor_columns!(), filter, cursor, limit, actor_record).await?;
+            let rows = actors_page(actor_columns!(), filter, cursor, limit).build().fetch_all(&mut *tx.c).await?;
+            let records = rows.iter().map(actor_record).collect::<Result<Vec<_>, _>>()?;
             commit(support::page_of(records, limit, |r: &ActorRecord| PageCursor(r.address.to_string())))
         })
     }
@@ -2591,37 +2594,63 @@ impl Backend for PostgresStore {
         transaction!(self, Access::Listing, |tx| -> StoreStats {
             let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
             let upper = upper_bound(prefix);
-            let actors: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM actors WHERE address >= $1 AND address < $2 AND starts_with(address, $3)",
+            let mut types: BTreeMap<TypeName, TypeStats> = BTreeMap::new();
+            // Each count from an index of its own, by the type in the address: a row of `actors` has the state in it.
+            for (which, count) in [
+                ("", (|t| &mut t.actors) as fn(&mut TypeStats) -> &mut u64),
+                (" AND paused", |t| &mut t.paused),
+                (" AND lease_owner IS NOT NULL AND lease_until > $4", |t| &mut t.running),
+            ] {
+                let sql = format!(
+                    "SELECT split_part(address, '/', 1), count(*) FROM actors
+                     WHERE address >= $1 AND address < $2 AND starts_with(address, $3){which} GROUP BY 1"
+                );
+                let mut query = sqlx::query_as(AssertSqlSafe(sql)).bind(prefix).bind(&upper).bind(prefix);
+                if which.contains("$4") {
+                    query = query.bind(now);
+                }
+                let rows: Vec<(String, i64)> = query.fetch_all(&mut *tx.c).await?;
+                for (name, n) in rows {
+                    *count(types.entry(type_name(name)?).or_default()) = n as u64;
+                }
+            }
+            let messages: Vec<(String, i64, i64, Option<Timestamp>)> = sqlx::query_as(
+                "SELECT split_part(actor_address, '/', 1), count(*), count(*) FILTER (WHERE deliver_at <= $4),
+                     min(deliver_at) FILTER (WHERE deliver_at <= $4)
+                 FROM messages
+                 WHERE actor_address >= $1 AND actor_address < $2 AND starts_with(actor_address, $3) GROUP BY 1",
             )
             .bind(prefix)
             .bind(&upper)
             .bind(prefix)
-            .fetch_one(&mut *tx.c)
+            .bind(now)
+            .fetch_all(&mut *tx.c)
             .await?;
-            let (pending, oldest): (i64, Option<Timestamp>) = sqlx::query_as(
-                "SELECT count(*), min(deliver_at) FROM messages
-                 WHERE actor_address >= $1 AND actor_address < $2 AND starts_with(actor_address, $3)",
-            )
-            .bind(prefix)
-            .bind(&upper)
-            .bind(prefix)
-            .fetch_one(&mut *tx.c)
-            .await?;
-            let failed: i64 = sqlx::query_scalar(concat!(
-                "SELECT count(*) FROM outcomes WHERE status = 'failed'
+            for (name, pending, due, oldest_due) in messages {
+                let counts = types.entry(type_name(name)?).or_default();
+                (counts.pending, counts.due) = (pending as u64, due as u64);
+                counts.oldest_due = oldest_due.map(time::truncate);
+            }
+            let failures: Vec<(String, i64, i64)> = sqlx::query_as(concat!(
+                "SELECT split_part(actor_address, '/', 1), count(*),
+                     count(*) FILTER (WHERE retried_by IS NULL AND dismissed_at IS NULL)
+                 FROM outcomes WHERE status = 'failed'
                  AND actor_address >= $1 AND actor_address < $2 AND starts_with(actor_address, $3) AND ",
                 visible!(4, 5),
+                " GROUP BY 1"
             ))
             .bind(prefix)
             .bind(&upper)
             .bind(prefix)
             .bind(cutoff)
             .bind(now)
-            .fetch_one(&mut *tx.c)
+            .fetch_all(&mut *tx.c)
             .await?;
-            let oldest_due = oldest.map(time::truncate).filter(|at| *at <= now);
-            commit(StoreStats { actors: actors as u64, pending: pending as u64, oldest_due, failed: failed as u64 })
+            for (name, failed, open) in failures {
+                let counts = types.entry(type_name(name)?).or_default();
+                (counts.failed, counts.open_failed) = (failed as u64, open as u64);
+            }
+            commit(StoreStats::of(types))
         })
     }
 
@@ -2859,6 +2888,25 @@ impl Backend for PostgresStore {
                 sqlx::query(sql).bind(name).bind(v).execute(&mut *tx.c).await?;
             }
             commit(CompleteResult::Completed)
+        })
+    }
+
+    async fn stored_projections(&self) -> StoreResult<Vec<StoredProjection>> {
+        transaction!(self, Access::Lookup, |tx| -> Vec<StoredProjection> {
+            let rows: Vec<(String, i64, bool, Timestamp)> =
+                sqlx::query_as("SELECT name, version, complete, created_at FROM projections ORDER BY name, version")
+                    .fetch_all(&mut *tx.c)
+                    .await?;
+            let versions = rows
+                .into_iter()
+                .map(|(name, version, complete, created_at)| {
+                    let version =
+                        u32::try_from(version).map_err(|_| corrupt(format!("projection version {version}")))?;
+                    let created_at = time::truncate(created_at);
+                    Ok((name, StoredProjectionVersion { version, complete, created_at }))
+                })
+                .collect::<Result<Vec<_>, TxError>>()?;
+            commit(StoredProjection::group(versions))
         })
     }
 

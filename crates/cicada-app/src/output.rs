@@ -9,7 +9,8 @@ use cicada::api::containers::{ContainerSummaryView, ContainerView};
 use cicada::api::flows::{FlowRunView, FlowStepView};
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
-    ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView, WorkerView,
+    ProjectedRowView, ProjectionView, RunningTurnView, StatsView, StoredProjectionVersionView, StoredProjectionView,
+    TypeStatsView, TypeView, WatchView, WorkerView,
 };
 use cicada::runtime::NodeSettings;
 use cicada::time::{Timestamp, format_instant};
@@ -539,16 +540,61 @@ impl Columns for TypeView {
     }
 }
 
-impl Columns for StatsView {
+impl Columns for TypeStatsView {
     fn headers(_: bool) -> Vec<&'static str> {
-        vec!["ACTORS", "PENDING", "OLDEST-DUE", "FAILED"]
+        vec!["TYPE", "ACTORS", "PAUSED", "RUNNING", "PENDING", "DUE", "OLDEST-DUE", "FAILED", "OPEN"]
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         vec![
+            self.type_name.clone(),
             self.actors.to_string(),
+            self.paused.to_string(),
+            self.running.to_string(),
             self.pending.to_string(),
+            self.due.to_string(),
             maybe_when(self.oldest_due, wide, now),
-            dash(self.failed),
+            self.failed.to_string(),
+            self.open_failed.to_string(),
+        ]
+    }
+}
+
+/// Writes `stats` in `format`; a table has a row per type and, as the last one, the total under the type `*`.
+pub fn stats(out: &mut (dyn Write + Send), format: Format, stats: &StatsView) -> anyhow::Result<()> {
+    if matches!(format, Format::Json | Format::Yaml) {
+        return structured(out, format, stats);
+    }
+    let (wide, now) = (format == Format::Wide, Utc::now());
+    let mut rows: Vec<_> = stats.types.iter().map(|of_type| of_type.cells(wide, now)).collect();
+    rows.push(vec![
+        "*".into(),
+        stats.actors.to_string(),
+        stats.paused.to_string(),
+        stats.running.to_string(),
+        stats.pending.to_string(),
+        stats.due.to_string(),
+        maybe_when(stats.oldest_due, wide, now),
+        stats.failed.to_string(),
+        stats.open_failed.to_string(),
+    ]);
+    out.write_all(table(&TypeStatsView::headers(wide), &rows).as_bytes())?;
+    Ok(())
+}
+
+/// One row per projection, with its versions and the age of each in the same order.
+impl Columns for StoredProjectionView {
+    fn headers(_: bool) -> Vec<&'static str> {
+        vec!["NAME", "VERSIONS", "CREATED"]
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        let version = |v: &StoredProjectionVersionView| match v.complete {
+            true => v.version.to_string(),
+            false => format!("{} (incomplete)", v.version),
+        };
+        vec![
+            self.name.clone(),
+            self.versions.iter().map(version).collect::<Vec<_>>().join(", "),
+            self.versions.iter().map(|v| when(v.created_at, wide, now)).collect::<Vec<_>>().join(", "),
         ]
     }
 }

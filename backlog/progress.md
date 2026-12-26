@@ -804,3 +804,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   the same filters, up to 1000 a call; `endedUntil` bounds a retry. `cicada cancel runs`, `cicada retry runs` and
   the TypeScript and Rust clients follow. A call stops after about 5 s, also the bulk retry of messages. Three
   review rounds.
+- 2026-12-26, M13. `GET /stats` counts per type: actors, paused, running, waiting, due, failed and still open; `GET
+  /actors?paused=true`; the stored projections that no node declares. `cicada stats`, the terminal UI and both
+  clients show them. Schema 26. Two review rounds.

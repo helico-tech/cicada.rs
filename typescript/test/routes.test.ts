@@ -22,8 +22,8 @@ const page = (listing: Listing<unknown>) => listing.page();
 
 /** The call of each route, with every parameter it can take: the fake checks their names against the document. */
 const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
-  listActors: c => page(c.list({ prefix: "counter/", labels: { a: "b" }, limit: 1 })),
-  listActorStates: c => page(c.listWithState({ prefix: "counter/", limit: 1 })),
+  listActors: c => page(c.list({ prefix: "counter/", labels: { a: "b" }, paused: true, limit: 1 })),
+  listActorStates: c => page(c.listWithState({ prefix: "counter/", paused: false, limit: 1 })),
   getActor: c => c.get(counter),
   createActor: c => c.create(counter, {}),
   deleteActor: c => c.delete(counter),
@@ -154,7 +154,7 @@ for (const operation of operations.filter(({ operationId }) => operationId in me
       ? new Response("event: resync\ndata: {}\n\n", { headers: { "content-type": "text/event-stream" } })
       : success === "204"
         ? empty()
-        : json({ items: [], next: null, version: 1, complete: true, id: "m1", status: "pending", message: {}, created: true }, Number(success), { "cicada-label-filter": "applied" });
+        : json({ items: [], types: [], next: null, version: 1, complete: true, id: "m1", status: "pending", message: {}, created: true }, Number(success), { "cicada-label-filter": "applied", "cicada-paused-filter": "applied" });
     const { cicada, seen } = fake(reply);
     await methods[operation.operationId]?.(cicada);
     const [sent] = seen as [Seen];

@@ -274,6 +274,25 @@ async fn the_list_has_each_declared_projection_with_its_status_on_both_routers()
     }
 }
 
+/// The list also names what is stored and not declared by the serving node, with the versions, until it is removed.
+#[tokio::test(start_paused = true)]
+async fn the_list_names_the_stored_projections_that_the_node_does_not_declare() {
+    let test = v1().await;
+    let declaring = get_json(&actor_api(test.system().clone()), "/projections").await;
+    assert_eq!(declaring["undeclared"], json!([]));
+
+    let other = actor_api(ActorSystem::builder(test.store().clone()).build());
+    let mut list = get_json(&other, "/projections").await;
+    assert!(items(&list).is_empty(), "{list}");
+    let created_at = list["undeclared"][0]["versions"][0]["createdAt"].take();
+    assert!(created_at.is_string(), "{created_at}");
+    let versions = json!([{"version": 1, "complete": true, "createdAt": null}]);
+    assert_eq!(list["undeclared"], json!([{"name": "code-findings", "versions": versions}]));
+
+    assert_eq!(delete(&other, "/projections/code-findings").await.status, 200);
+    assert_eq!(get_json(&other, "/projections").await["undeclared"], json!([]));
+}
+
 /// Scenario: A projection no longer declared. A node that does not declare it removes every version, with its rows;
 /// only the full router has the route.
 #[tokio::test(start_paused = true)]

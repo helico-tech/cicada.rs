@@ -1036,6 +1036,10 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.projection_versions(&self.inner, name).await
     }
 
+    async fn stored_projections(&self) -> StoreResult<Vec<crate::store::projection::StoredProjection>> {
+        self.inner.stored_projections().await
+    }
+
     async fn remove_projection(&self, name: &str) -> StoreResult<crate::store::projection::RemoveResult> {
         self.inner.remove_projection(name).await
     }

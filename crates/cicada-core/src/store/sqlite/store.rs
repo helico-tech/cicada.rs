@@ -12,7 +12,7 @@ use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
-    ReplaceResult, RowsFilter, StoredRow,
+    ReplaceResult, RowsFilter, StoredProjection, StoredProjectionVersion, StoredRow,
 };
 use crate::store::sqlite::listing::{self, OutcomePage, PendingPage};
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
@@ -21,7 +21,7 @@ use crate::store::{
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn,
     NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
     PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StateChange,
-    StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, TypeStats, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -275,6 +275,30 @@ fn admitted_types(n: usize) -> String {
 /// The SQL `substr(column, 1, n) = prefix` compares characters; this is `n`.
 pub(super) fn prefix_len(prefix: &str) -> i64 {
     prefix.chars().count() as i64
+}
+
+/// The page of the instances that pass `filter`, in URI order, after `cursor` when it lies at or past the prefix (which
+/// is compared literally): the `columns` of at most `limit + 1` of them.
+fn actors_page(columns: &str, filter: &ActorFilter, cursor: Option<&PageCursor>, limit: usize) -> QueryBuilder<Sqlite> {
+    let prefix = filter.prefix.as_str();
+    let (lower_bound, op) = match cursor {
+        Some(c) if c.0.as_str() >= prefix => (c.0.as_str(), ">"),
+        _ => (prefix, ">="),
+    };
+    // The index by name: SQLite has no statistics here that tell how few actors are paused.
+    let index = if filter.paused == Some(true) { " INDEXED BY actors_paused" } else { "" };
+    let mut q = QueryBuilder::new(format!("SELECT {columns} FROM actors{index} WHERE address {op} "));
+    q.push_bind(lower_bound.to_owned()).push(" AND substr(address, 1, ").push_bind(prefix_len(prefix));
+    q.push(") = ").push_bind(prefix.to_owned());
+    // One condition per label, its JSON path bound as a parameter: no index, so the prefix range is scanned.
+    for (name, value) in &filter.labels {
+        q.push(" AND json_extract(labels, ").push_bind(format!("$.\"{name}\"")).push(") = ").push_bind(value.clone());
+    }
+    if let Some(paused) = filter.paused {
+        q.push(if paused { " AND paused = 1" } else { " AND paused = 0" });
+    }
+    q.push(" ORDER BY address LIMIT ").push_bind(limit as i64 + 1);
+    q
 }
 
 /// Adds the conditions of `filter` to `q`, a statement over `projection_rows`, for a count, or for a page of rows in
@@ -905,34 +929,6 @@ impl SqliteStore {
         .await?
         .map(|row| rows::actor_record(&row))
         .transpose()
-    }
-
-    /// The `columns` of at most `limit + 1` instances whose URIs start with `prefix` (compared literally), in URI
-    /// order, after `cursor` when it lies at or past the prefix, each decoded by `decode`: one `SELECT`.
-    async fn prefix_page_in<T>(
-        c: &mut SqliteConnection,
-        columns: &'static str,
-        filter: &ActorFilter,
-        cursor: Option<&PageCursor>,
-        limit: usize,
-        decode: impl Fn(&SqliteRow) -> StoreResult<T>,
-    ) -> StoreResult<Vec<T>> {
-        let prefix = filter.prefix.as_str();
-        let (lower_bound, op) = match cursor {
-            Some(c) if c.0.as_str() >= prefix => (c.0.as_str(), ">"),
-            _ => (prefix, ">="),
-        };
-        // One condition per label, its JSON path bound as a parameter: no index, so the prefix range is scanned.
-        let labels = " AND json_extract(labels, ?) = ?".repeat(filter.labels.len());
-        let sql = format!(
-            "SELECT {columns} FROM actors WHERE address {op} ? AND substr(address, 1, ?) = ?{labels} \
-             ORDER BY address LIMIT ?"
-        );
-        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(lower_bound).bind(prefix_len(prefix)).bind(prefix);
-        for (name, value) in &filter.labels {
-            query = query.bind(format!("$.\"{name}\"")).bind(value.as_str());
-        }
-        fetch_all(c, query.bind(limit as i64 + 1), decode).await
     }
 
     async fn actor_exists(c: &mut SqliteConnection, addr: &str) -> StoreResult<bool> {
@@ -1871,10 +1867,6 @@ pub(super) async fn fetch_optional(c: &mut SqliteConnection, query: Query<'_>) -
     query.fetch_optional(&mut *c).await.map_err(db_error)
 }
 
-async fn fetch_one(c: &mut SqliteConnection, query: Query<'_>) -> StoreResult<SqliteRow> {
-    query.fetch_one(&mut *c).await.map_err(db_error)
-}
-
 async fn fetch_all<T>(
     c: &mut SqliteConnection,
     query: Query<'_>,
@@ -2012,7 +2004,7 @@ impl Backend for SqliteStore {
     ) -> StoreResult<Page<ActorAddress>> {
         check_limit(limit)?;
         let mut tx = self.read().await?;
-        let result = Self::prefix_page_in(tx.conn(), "address", filter, cursor, limit, |row| {
+        let result = fetch_all(tx.conn(), actors_page("address", filter, cursor, limit).build(), |row| {
             rows::address(&col::<String>(row, "address")?)
         })
         .await
@@ -2028,7 +2020,8 @@ impl Backend for SqliteStore {
     ) -> StoreResult<Page<ActorRecord>> {
         check_limit(limit)?;
         let mut tx = self.read().await?;
-        let result = Self::prefix_page_in(tx.conn(), actor_columns!(), filter, cursor, limit, rows::actor_record)
+        let mut query = actors_page(actor_columns!(), filter, cursor, limit);
+        let result = fetch_all(tx.conn(), query.build(), rows::actor_record)
             .await
             .map(|items| support::page_of(items, limit, |r: &ActorRecord| PageCursor(r.address.to_string())));
         tx.end(result).await
@@ -2413,53 +2406,74 @@ impl Backend for SqliteStore {
         let mut tx = self.read().await?;
         let now = tx.now;
         let result = async {
-            let actors: i64 = col(
-                &fetch_one(
-                    tx.conn(),
-                    sqlx::query("SELECT count(*) AS n FROM actors WHERE address >= ? AND address < ? AND substr(address, 1, ?) = ?")
-                        .bind(prefix)
-                        .bind(&upper)
-                        .bind(prefix_len(prefix))
-                        .bind(prefix),
-                )
-                .await?,
-                "n",
-            )?;
-            let row = fetch_one(
-                tx.conn(),
-                sqlx::query(
-                    "SELECT count(*) AS n, min(deliver_at) AS oldest FROM messages
-                     WHERE actor_address >= ? AND actor_address < ? AND substr(actor_address, 1, ?) = ?",
-                )
-                .bind(prefix)
-                .bind(&upper)
-                .bind(prefix_len(prefix))
-                .bind(prefix),
+            let mut types: BTreeMap<TypeName, TypeStats> = BTreeMap::new();
+            // Each count from an index of its own, by the type in the address: a row of `actors` has the state in it.
+            for (which, count) in [
+                ("", (|t| &mut t.actors) as fn(&mut TypeStats) -> &mut u64),
+                (" AND paused = 1", |t| &mut t.paused),
+                (" AND lease_owner IS NOT NULL AND lease_until > ?", |t| &mut t.running),
+            ] {
+                let sql = format!(
+                    "SELECT substr(address, 1, instr(address, '/') - 1) AS type, count(*) AS n FROM actors
+                     WHERE address >= ? AND address < ? AND substr(address, 1, ?) = ?{which} GROUP BY 1"
+                );
+                let mut query =
+                    sqlx::query(AssertSqlSafe(sql)).bind(prefix).bind(&upper).bind(prefix_len(prefix)).bind(prefix);
+                if which.contains('?') {
+                    query = query.bind(micros(now));
+                }
+                for (name, n) in fetch_all(tx.conn(), query, |row| {
+                    Ok((rows::type_name(&col::<String>(row, "type")?)?, col::<i64>(row, "n")?))
+                })
+                .await?
+                {
+                    *count(types.entry(name).or_default()) = n as u64;
+                }
+            }
+            let query = sqlx::query(
+                "SELECT substr(actor_address, 1, instr(actor_address, '/') - 1) AS type, count(*) AS n,
+                     count(*) FILTER (WHERE deliver_at <= ?1) AS due,
+                     min(deliver_at) FILTER (WHERE deliver_at <= ?1) AS oldest
+                 FROM messages WHERE actor_address >= ?2 AND actor_address < ?3 AND substr(actor_address, 1, ?4) = ?2
+                 GROUP BY 1",
             )
-            .await?;
-            let failed: i64 = col(
-                &fetch_one(
-                    tx.conn(),
-                    sqlx::query(concat!(
-                        "SELECT count(*) AS n FROM outcomes WHERE status = 'failed' AND ",
-                        visible!(),
-                        " AND substr(actor_address, 1, ?) = ?",
-                    ))
-                    .bind(self.cutoff(now))
-                    .bind(micros(now))
-                    .bind(prefix_len(prefix))
-                    .bind(prefix),
-                )
-                .await?,
-                "n",
-            )?;
-            let oldest = col::<Option<i64>>(&row, "oldest")?.map(instant).filter(|at| *at <= now);
-            Ok(StoreStats {
-                actors: actors as u64,
-                pending: col::<i64>(&row, "n")? as u64,
-                oldest_due: oldest,
-                failed: failed as u64,
-            })
+            .bind(micros(now))
+            .bind(prefix)
+            .bind(&upper)
+            .bind(prefix_len(prefix));
+            let messages = fetch_all(tx.conn(), query, |row| {
+                let oldest = col::<Option<i64>>(row, "oldest")?.map(instant);
+                Ok((
+                    rows::type_name(&col::<String>(row, "type")?)?,
+                    col::<i64>(row, "n")?,
+                    col::<i64>(row, "due")?,
+                    oldest,
+                ))
+            });
+            for (name, pending, due, oldest_due) in messages.await? {
+                let counts = types.entry(name).or_default();
+                (counts.pending, counts.due) = (pending as u64, due as u64);
+                counts.oldest_due = oldest_due;
+            }
+            let query = sqlx::query(concat!(
+                "SELECT substr(actor_address, 1, instr(actor_address, '/') - 1) AS type, count(*) AS n,
+                     count(*) FILTER (WHERE retried_by IS NULL AND dismissed_at IS NULL) AS open
+                 FROM outcomes WHERE status = 'failed' AND ",
+                visible!(),
+                " AND substr(actor_address, 1, ?) = ? GROUP BY 1",
+            ))
+            .bind(self.cutoff(now))
+            .bind(micros(now))
+            .bind(prefix_len(prefix))
+            .bind(prefix);
+            let failures = fetch_all(tx.conn(), query, |row| {
+                Ok((rows::type_name(&col::<String>(row, "type")?)?, col::<i64>(row, "n")?, col::<i64>(row, "open")?))
+            });
+            for (name, failed, open) in failures.await? {
+                let counts = types.entry(name).or_default();
+                (counts.failed, counts.open_failed) = (failed as u64, open as u64);
+            }
+            Ok(StoreStats::of(types))
         }
         .await;
         tx.end(result).await
@@ -2755,6 +2769,24 @@ impl Backend for SqliteStore {
             Ok(CompleteResult::Completed)
         }
         .await;
+        tx.end(result).await
+    }
+
+    async fn stored_projections(&self) -> StoreResult<Vec<StoredProjection>> {
+        let mut tx = self.read().await?;
+        let query = sqlx::query("SELECT name, version, complete, created_at FROM projections ORDER BY name, version");
+        let result = fetch_all(tx.conn(), query, |row| {
+            let version: i64 = col(row, "version")?;
+            let version = StoredProjectionVersion {
+                version: u32::try_from(version)
+                    .map_err(|_| StoreError::Corrupt(format!("projection version {version}")))?,
+                complete: col::<i64>(row, "complete")? != 0,
+                created_at: instant(col(row, "created_at")?),
+            };
+            Ok((col::<String>(row, "name")?, version))
+        })
+        .await
+        .map(StoredProjection::group);
         tx.end(result).await
     }
 

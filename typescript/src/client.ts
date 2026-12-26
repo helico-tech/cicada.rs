@@ -90,6 +90,8 @@ export interface ActorFilter extends PageOptions {
   prefix?: string;
   /** Only actors with all of these labels. */
   labels?: Record<string, string>;
+  /** True for only paused actors, false for only those that are not. */
+  paused?: boolean;
 }
 
 /** Which messages to list. */
@@ -550,9 +552,18 @@ export class Cicada {
     return this.#act("DELETE", `/types/${segment(name, "name of a type")}`, "no-such-type");
   }
 
-  /** Counts of actors and of pending and failed messages under an address prefix, or of all; and the oldest due message. */
+  /**
+   * Counts of actors, running turns, pending messages and failures under an address prefix, or of all, and the oldest due
+   * message: in total and per type in `types`. The node reads every row under the prefix for it. A `ResponseError` from
+   * a node before 0.42.0, which does not have these counts.
+   */
   async stats({ prefix }: { prefix?: string } = {}): Promise<wire.StatsView> {
-    return decode(await this.#http.request("GET", "/stats", { query: search({ prefix }) }));
+    const stats = decode<wire.StatsView>(await this.#http.request("GET", "/stats", { query: search({ prefix }) }));
+    // An older node leaves counts out, and what is missing would read as nothing to worry about.
+    if (!Array.isArray(stats.types)) {
+      throw new ResponseError("The node does not count per type; upgrade it to 0.42.0 or later");
+    }
+    return stats;
   }
 
   /**
@@ -614,12 +625,15 @@ export class Cicada {
     return (await this.#find(method, path, absent, { expect: [204] })) !== null;
   }
 
-  #listActors<T>(path: string, { prefix, labels, limit }: ActorFilter): Listing<T> {
+  #listActors<T>(path: string, { prefix, labels, paused, limit }: ActorFilter): Listing<T> {
     const label = pairs(labels);
-    return this.#list(path, { prefix, label, limit }, ({ headers }) => {
+    return this.#list(path, { prefix, label, paused, limit }, ({ headers }) => {
       // An older node ignores the filter and lists every actor: not something to loop over and delete.
       if (label.length > 0 && headers.get("cicada-label-filter") !== "applied") {
         throw new ResponseError("The node ignored the label filter; upgrade it to 0.34.0 or later");
+      }
+      if (paused !== undefined && headers.get("cicada-paused-filter") !== "applied") {
+        throw new ResponseError("The node ignored the filter `paused`; upgrade it to 0.42.0 or later");
       }
     });
   }

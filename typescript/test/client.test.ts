@@ -25,6 +25,8 @@ const worker = { id: "w1", hosted: ["counter"], firstSeen: "t", lastSeen: "t", s
 const serving = { id: "n1", operations: ["getServingNode"], caller: { auth: "tokens", scopes: ["read"], name: "shop" } };
 const turn = { actor: "counter/a", messageId: "m1", node: "n1", leaseUntil: "t", cancelRequested: false };
 const projection = { name: "code-findings", version: 2, servedVersion: 2, filters: [], sources: [], state: "ready", behind: 0, failing: null };
+const counts = { actors: 2, paused: 1, running: 1, pending: 3, due: 2, oldestDue: "t", failed: 1, openFailed: 0 };
+const undeclared = { name: "old", versions: [{ version: 1, complete: true, createdAt: "t" }] };
 const listed = { run: "flows.a/k", type: "flows.a", key: "k", status: "failed", failure: "why", waiting: null, startedAt: "t", endedAt: "t", retries: 0, labels: {}, parent: null };
 const read = async <T>(items: AsyncIterable<T>): Promise<T[]> => Array.fromAsync(items);
 
@@ -64,6 +66,13 @@ const calls: {
     request: "GET /actors?prefix=counter%2F&label=repo%3Dmono&label=expr%3Da%3Db&limit=5&cursor=c1",
     reply: json({ items: ["counter/a"], next: "c2" }, 200, { "cicada-label-filter": "applied" }),
     gives: { items: ["counter/a"], next: "c2" },
+  },
+  {
+    name: "list of the paused actors",
+    call: c => c.list({ paused: true }).page(),
+    request: "GET /actors?paused=true",
+    reply: json({ items: ["counter/a"] }, 200, { "cicada-paused-filter": "applied" }),
+    gives: { items: ["counter/a"], next: null },
   },
   {
     name: "listWithState",
@@ -304,10 +313,10 @@ const calls: {
     name: "stats",
     call: c => c.stats({ prefix: "counter/" }),
     request: "GET /stats?prefix=counter%2F",
-    reply: json({ actors: 2, pending: 3, oldestDue: null, failed: 1 }),
-    gives: { actors: 2, pending: 3, oldestDue: null, failed: 1 },
+    reply: json({ ...counts, types: [{ type: "counter", ...counts }] }),
+    gives: { ...counts, types: [{ type: "counter", ...counts }] },
   },
-  { name: "stats of everything", call: c => c.stats(), request: "GET /stats", reply: json({ actors: 0, pending: 0 }), gives: { actors: 0, pending: 0 } },
+  { name: "stats of everything", call: c => c.stats(), request: "GET /stats", reply: json({ ...counts, types: [] }), gives: { ...counts, types: [] } },
   { name: "node", call: c => c.node(), request: "GET /node", reply: json(serving), gives: serving },
   { name: "nodes.list", call: c => c.nodes.list(), request: "GET /nodes", reply: json({ items: [node] }), gives: [node] },
   { name: "nodes.get", call: c => c.nodes.get("host a"), request: "GET /nodes/host%20a", reply: json({ ...node, turns: [turn] }), gives: { ...node, turns: [turn] } },
@@ -369,6 +378,13 @@ const calls: {
   },
   { name: "removeType", call: c => c.removeType("counter"), request: "DELETE /types/counter", reply: empty(), gives: true },
   { name: "projections.list", call: c => c.projections.list(), request: "GET /projections", reply: json({ items: [projection] }), gives: [projection] },
+  {
+    name: "projections.undeclared",
+    call: c => c.projections.undeclared(),
+    request: "GET /projections",
+    reply: json({ items: [projection], undeclared: [undeclared] }),
+    gives: [undeclared],
+  },
   {
     name: "projections.schema",
     call: c => c.projections.schema("code-findings"),
@@ -509,6 +525,13 @@ test("a success that is not the API's is a ResponseError", async () => {
   await assert.rejects(fake(new Response(latin1, { status: 502 })).cicada.list().page(), UnavailableError);
   // An old node ignores the filter and would list every actor.
   await assert.rejects(fake(json({ items: ["counter/a"] })).cicada.list({ labels: { a: "b" } }).page(), ResponseError);
+  await assert.rejects(fake(json({ items: ["counter/a"] })).cicada.list({ paused: true }).page(), /ignored the filter `paused`; upgrade/);
+  await assert.rejects(fake(json({ items: [view] })).cicada.listWithState({ paused: false }).page(), ResponseError);
+  // It leaves out the counts per type and the undeclared projections, which must not read as none.
+  const oldCounts = json({ actors: 3, pending: 1, oldestDue: null, failed: 2 });
+  await assert.rejects(fake(oldCounts).cicada.stats(), (e: unknown) => e instanceof ResponseError && /0\.42\.0/.test(e.message));
+  const oldList = fake(json({ items: [projection] })).cicada;
+  await assert.rejects(oldList.projections.undeclared(), (e: unknown) => e instanceof ResponseError && /0\.42\.0/.test(e.message));
   // It ignores the address of an actor too.
   const others = fake(json({ items: [{ id: "m1", actor: "counter/ab" }] })).cicada;
   await assert.rejects(others.outcomes({ actor: "counter/a" }).page(), /ignored the address counter\/a; upgrade/);

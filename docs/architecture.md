@@ -161,7 +161,7 @@ checks creates and sends of the type like a node without it, and logs that once 
 with `ActorSystemBuilder::replace_contracts` replaced a contract that the version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 25. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 26. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -1453,9 +1453,17 @@ of it is one read of the store (one `SELECT` per read attempt on SQL, one lock i
 rows share one committed snapshot and each state comes with its own version; there is no snapshot across pages. It
 returns the stored JSON without an actor or a schema, and one row that does not decode fails the page. Both take an
 `ActorFilter`, a prefix and labels, all of which must match, across types, with the order, cursors and limit of a
-listing without labels (ADR 0098). `GET /actors` and `GET /actors/states` take `label=name=value`, repeated and split
-at the first `=`, and answer with the header `Cicada-Label-Filter: applied` when they applied one; a client that sent
-labels treats a `200` without it as an error, as an older server ignores the parameter.
+listing without labels (ADR 0098), and `paused`, which lists the paused actors through the partial index
+`actors_paused`, or the others (ADR 0137). `GET /actors` and `GET /actors/states` take `label=name=value`, repeated and
+split at the first `=`, and answer with the header `Cicada-Label-Filter: applied` when they applied one; a client that
+sent labels treats a `200` without it as an error, as an older server ignores the parameter. `paused=true` or `false`
+works the same way, with the header `Cicada-Paused-Filter: applied`.
+
+`GET /stats` and `ActorSystem::stats` count the actors, the paused ones, the turns with a valid lease, the pending and
+the due messages and the visible failures, and of these the open ones, under a prefix
+([ADR 0137](adr/0137-counts-per-type-and-the-paused-actors.md)). One read of the store groups them by the type in the
+address, so a type that is no longer registered counts while something of it is stored. The totals are the sums of the
+types. It reads every actor, pending message and failure under the prefix.
 
 `GET /outcomes` and `ActorSystem::outcomes` list the retained, visible outcomes by `(finishedAt, id)`, the oldest first;
 `order=desc` and `OutcomesQuery::newest_first` give the exact reverse
@@ -1505,7 +1513,8 @@ with the framing of `GET /changes`; it ends when that runner or the node stops (
 `200` while no runner runs, and `404 no-such-projection` for a name the node does not declare. `DELETE
 /projections/{name}`, on the full router only, removes every stored version of a projection the serving node does not
 declare in one transaction: `200 {"versions": n}`, `404 no-such-projection` when none is stored, `409
-projection-declared` while the node declares it, `503` when the store is unavailable.
+projection-declared` while the node declares it, `503` when the store is unavailable. `undeclared` in `GET /projections`
+lists the stored projections that the serving node does not declare, with their versions; another node may declare them.
 
 A contract is registered by the start of a node that hosts its type, or without hosting by
 `ActorSystem::register_contract` and `PUT /types/{name}` on the full router (ADR 0036), for a type that runs elsewhere.

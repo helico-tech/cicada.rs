@@ -32,7 +32,7 @@ Commands:
   pause        Pause an actor's mailbox: messages queue up, no turn starts
   resume       Resume a paused actor
   purge        Give outcome `purged` to every pending message of an actor
-  stats        Count actors, pending messages and visible failed outcomes under a prefix
+  stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total
   health       Whether the node runs and its store answers
   config       Read and change the config file
   tui          Browse and act in a terminal UI

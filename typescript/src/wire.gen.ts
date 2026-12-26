@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Actor addresses, by prefix and labels. */
+        /** Actor addresses, by prefix, labels and paused mailbox. */
         get: operations["listActors"];
         put?: never;
         post?: never;
@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Actors with their state, by prefix and labels: the view of each actor GET /actors/{type}/{key} returns, with the order, filter and paging of listActors. A page is one read of the store; there is no snapshot across pages. Large states make large pages: pick a smaller limit for them. */
+        /** Actors with their state, by prefix, labels and paused mailbox: the view of each actor GET /actors/{type}/{key} returns, with the order, filter and paging of listActors. A page is one read of the store; there is no snapshot across pages. Large states make large pages: pick a smaller limit for them. */
         get: operations["listActorStates"];
         put?: never;
         post?: never;
@@ -206,7 +206,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Counts of actors, pending messages and visible failed outcomes, and the oldest due message. */
+        /**
+         * Counts of actors, turns, pending messages and failures under a prefix, in total and per type.
+         * @description The cost grows with the number of rows under the prefix: ask every ten seconds or less often. The counts share one clock but not one snapshot.
+         */
         get: operations["getStats"];
         put?: never;
         post?: never;
@@ -344,7 +347,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every projection the serving node declares (ADR 0102), in the order declared, with its status on this node and the version reads serve. */
+        /**
+         * Every projection the serving node declares (ADR 0102), in the order declared, with its status on this node and the version reads serve, and every stored projection it does not declare.
+         * @description The store does not record which nodes declare a projection: one listed as undeclared here may still be built by another node.
+         */
         get: operations["listProjections"];
         put?: never;
         post?: never;
@@ -1607,7 +1613,7 @@ export interface components {
             /** @description The envelope as it left the mailbox. */
             message: components["schemas"]["MessageView"];
         };
-        /** @description Response of `GET /stats`: what is stored under an address prefix. */
+        /** @description Response of `GET /stats`: what is stored under an address prefix, in total and per type. */
         StatsView: {
             /**
              * Format: uint64
@@ -1616,9 +1622,25 @@ export interface components {
             actors: number;
             /**
              * Format: uint64
+             * @description The number of actors whose mailbox is paused.
+             */
+            paused: number;
+            /**
+             * Format: uint64
+             * @description The number of turns running now.
+             */
+            running: number;
+            /**
+             * Format: uint64
              * @description The number of pending messages, including one being handled and delayed ones.
              */
             pending: number;
+            /**
+             * Format: uint64
+             * @description The number of pending messages whose delivery time has come, including one being handled and those of paused
+             *     actors.
+             */
+            due: number;
             /**
              * Format: date-time
              * @description The earliest delivery time of a pending message that is due now; null when none is due.
@@ -1627,11 +1649,66 @@ export interface components {
             oldestDue?: string | null;
             /**
              * Format: uint64
-             * @description The number of failed outcomes currently listed by `GET /outcomes` under the prefix.
-             *     `None` when an older server omits the count.
+             * @description The number of failed outcomes that `GET /outcomes` lists.
+             */
+            failed: number;
+            /**
+             * Format: uint64
+             * @description The number of those that were neither retried nor dismissed.
+             */
+            openFailed: number;
+            /**
+             * @description The same counts per type, by name: every type with an actor, a pending message or a failure under the prefix,
+             *     also one that is no longer registered.
+             */
+            types: components["schemas"]["TypeStatsView"][];
+        };
+        /** @description The counts of one type in a [`StatsView`]. */
+        TypeStatsView: {
+            /** @description The type name, e.g. `sync`. */
+            type: string;
+            /**
+             * Format: uint64
+             * @description The number of actors.
+             */
+            actors: number;
+            /**
+             * Format: uint64
+             * @description The number of actors whose mailbox is paused.
+             */
+            paused: number;
+            /**
+             * Format: uint64
+             * @description The number of turns running now.
+             */
+            running: number;
+            /**
+             * Format: uint64
+             * @description The number of pending messages, including one being handled and delayed ones.
+             */
+            pending: number;
+            /**
+             * Format: uint64
+             * @description The number of pending messages whose delivery time has come, including one being handled and those of paused
+             *     actors.
+             */
+            due: number;
+            /**
+             * Format: date-time
+             * @description The earliest delivery time of a pending message that is due now; null when none is due.
              * @default null
              */
-            failed?: number | null;
+            oldestDue?: string | null;
+            /**
+             * Format: uint64
+             * @description The number of failed outcomes that `GET /outcomes` lists.
+             */
+            failed: number;
+            /**
+             * Format: uint64
+             * @description The number of those that were neither retried nor dismissed.
+             */
+            openFailed: number;
         };
         /** @description Response of `GET /node`: the node that answers. */
         ServingNodeView: {
@@ -1866,6 +1943,11 @@ export interface components {
         ProjectionListView: {
             /** @description Every projection the serving node declares, in the order declared. */
             items: components["schemas"]["ProjectionView"][];
+            /**
+             * @description Every projection that is stored and that the serving node does not declare, by name. Delete one with `DELETE
+             *     /projections/{name}` once no node declares it.
+             */
+            undeclared: components["schemas"]["StoredProjectionView"][];
         };
         /**
          * @description A projection the serving node declares (ADR 0102), as listed by `GET /projections`: this node's declaration and
@@ -1931,6 +2013,28 @@ export interface components {
              * @description Store time of its next try, about.
              */
             nextTry: string;
+        };
+        /** @description A stored projection that the serving node does not declare. */
+        StoredProjectionView: {
+            /** @description Its name, e.g. `code-findings`. */
+            name: string;
+            /** @description Its stored versions, the lowest first. */
+            versions: components["schemas"]["StoredProjectionVersionView"][];
+        };
+        /** @description One stored version of a projection. */
+        StoredProjectionVersionView: {
+            /**
+             * Format: uint32
+             * @description The version number.
+             */
+            version: number;
+            /** @description True when the version was built completely. */
+            complete: boolean;
+            /**
+             * Format: date-time
+             * @description Store time at which the version was first recorded.
+             */
+            createdAt: string;
         };
         /** @description Response of `GET /projections/{name}/schema`. */
         ProjectionSchemaView: {
@@ -3081,6 +3185,7 @@ export type MessageStatusViewPage = components['schemas']['MessageStatusViewPage
 export type OutcomeViewPage = components['schemas']['OutcomeViewPage'];
 export type OutcomeView = components['schemas']['OutcomeView'];
 export type StatsView = components['schemas']['StatsView'];
+export type TypeStatsView = components['schemas']['TypeStatsView'];
 export type ServingNodeView = components['schemas']['ServingNodeView'];
 export type NodeSettings = components['schemas']['NodeSettings'];
 export type CallerView = components['schemas']['CallerView'];
@@ -3098,6 +3203,8 @@ export type ProjectionListView = components['schemas']['ProjectionListView'];
 export type ProjectionView = components['schemas']['ProjectionView'];
 export type ProjectionFailingView = components['schemas']['ProjectionFailingView'];
 export type FailingActorView = components['schemas']['FailingActorView'];
+export type StoredProjectionView = components['schemas']['StoredProjectionView'];
+export type StoredProjectionVersionView = components['schemas']['StoredProjectionVersionView'];
 export type ProjectionSchemaView = components['schemas']['ProjectionSchemaView'];
 export type HealthView = components['schemas']['HealthView'];
 export type SendRequest = components['schemas']['SendRequest'];
@@ -3172,6 +3279,11 @@ export interface operations {
                  *     `Cicada-Label-Filter: applied`.
                  */
                 label?: string[];
+                /**
+                 * @description `true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has
+                 *     the header `Cicada-Paused-Filter: applied`.
+                 */
+                paused?: boolean;
                 /** @description The `next` of the previous page. */
                 cursor?: string;
                 /** @description Items per page, 1 to 1000; 100 by default. */
@@ -3194,6 +3306,8 @@ export interface operations {
                 headers: {
                     /** @description `applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 ignores `label` and answers without this header; treat that answer as unfiltered. */
                     "Cicada-Label-Filter"?: "applied";
+                    /** @description `applied` when the request had `paused`: the listing is filtered by it. A server before 0.42.0 ignores `paused` and answers without this header; treat that answer as unfiltered. */
+                    "Cicada-Paused-Filter"?: "applied";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3240,6 +3354,11 @@ export interface operations {
                  *     `Cicada-Label-Filter: applied`.
                  */
                 label?: string[];
+                /**
+                 * @description `true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has
+                 *     the header `Cicada-Paused-Filter: applied`.
+                 */
+                paused?: boolean;
                 /** @description The `next` of the previous page. */
                 cursor?: string;
                 /** @description Items per page, 1 to 1000; 100 by default. */
@@ -3262,6 +3381,8 @@ export interface operations {
                 headers: {
                     /** @description `applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 ignores `label` and answers without this header; treat that answer as unfiltered. */
                     "Cicada-Label-Filter"?: "applied";
+                    /** @description `applied` when the request had `paused`: the listing is filtered by it. A server before 0.42.0 ignores `paused` and answers without this header; treat that answer as unfiltered. */
+                    "Cicada-Paused-Filter"?: "applied";
                     [name: string]: unknown;
                 };
                 content: {
@@ -3992,7 +4113,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Response of `GET /stats`: what is stored under an address prefix. */
+            /** @description Response of `GET /stats`: what is stored under an address prefix, in total and per type. */
             200: {
                 headers: {
                     [name: string]: unknown;

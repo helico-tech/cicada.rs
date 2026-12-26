@@ -7,7 +7,7 @@ use serde_json::{Map, json};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, AssertSqlSafe, Execute, Postgres, QueryBuilder};
 
-use super::{Access, NEXT_TURNS, Tx, TxError, TxResult, commit, count_rows_query, read_rows_query};
+use super::{Access, NEXT_TURNS, Tx, TxError, TxResult, actors_page, commit, count_rows_query, read_rows_query};
 use crate::address::{ActorAddress, TypeName};
 use crate::store::postgres::listing::{OutcomePage, PendingPage};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
@@ -137,6 +137,35 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
         let plan = &steps[&format!("a parent of three, {page}")];
         let by_children = plan.contains("using actors_parent") && plan.contains("using projection_rows_source");
         assert!(by_children && !plan.contains("Seq Scan on projection_rows"), "{page}: {plan}");
+    }
+    db.cleanup().await;
+}
+
+/// The paused actors come from their own index in the order of the listing, also a later page and one with labels, so a
+/// page reads no actor that runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_paused_actors_use_their_index() {
+    let db = test_db!("paused_plans");
+    let store = db.open().await;
+    // One actor in 200 is paused, and every tenth has the label.
+    db.sql(&format!(
+        "SET search_path TO \"{}\";
+         INSERT INTO actors (address, type, state, version, created_at, paused, labels)
+             SELECT 'x/' || lpad(n::text, 5, '0'), 'x', '{{}}', 0, now(), n % 200 = 0, jsonb_build_object('team', 't' || n % 10)
+             FROM generate_series(0, {ROWS} - 1) AS n;
+         ANALYZE actors;",
+        db.schema
+    ))
+    .await;
+    let after = PageCursor("x/05000".into());
+    let paused = ActorFilter::prefix("x/").paused(true);
+    for filter in [ActorFilter::new().paused(true), paused.clone(), paused.label("team", "t0")] {
+        for cursor in [None, Some(&after)] {
+            for columns in ["address", "address, state"] {
+                let plan = explain(&store, || actors_page(columns, &filter, cursor, 100)).await.unwrap();
+                assert!(plan.contains("actors_paused") && !plan.contains("Seq Scan"), "{filter:?}: {plan}");
+            }
+        }
     }
     db.cleanup().await;
 }
@@ -328,6 +357,7 @@ async fn every_listing_and_count_is_planned_with_its_values() {
         "the actors": store.list(&ActorFilter::new(), Some(&after), 100);
         "the records of the actors": store.list_records(&ActorFilter::new(), None, 100);
         "the actors with a label": store.list_records(&labels, None, 100);
+        "the paused actors": store.list(&ActorFilter::prefix("x/").paused(true), None, 100);
         "the children": store.children(&actor, None, 100);
         "the watches": store.watches(Some(&actor), None, None, 100);
         "a mailbox": store.pending(&actor, None, 100);

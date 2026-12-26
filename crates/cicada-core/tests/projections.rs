@@ -100,6 +100,21 @@ async fn run_until_idle_leaves_the_rows_holding_the_state_the_turns_left() {
     assert_eq!(test.run_until_idle().await, 0, "and nothing more to do");
 }
 
+/// A stored projection that a node does not declare is named by that node alone.
+#[tokio::test(start_paused = true)]
+async fn a_node_names_the_stored_projections_that_it_does_not_declare() {
+    let test = test_with(&Arc::default()).await;
+    test.create(&Counter { id: "c1".into() }, &CounterState::default()).await;
+    test.run_until_idle().await;
+    let declared = test.system().projections().await.unwrap().remove(0);
+    assert!(test.system().undeclared_projections().await.unwrap().is_empty());
+
+    let other = cicada::ActorSystem::builder(test.store().clone()).build();
+    let [stored] = &other.undeclared_projections().await.unwrap()[..] else { panic!("one projection") };
+    assert_eq!((&stored.name, stored.versions.len()), (&declared.name, 1));
+    assert_eq!((stored.versions[0].version, stored.versions[0].complete), (declared.version, true));
+}
+
 /// Scenario: A failing actor in a test.
 #[tokio::test(start_paused = true)]
 async fn a_failing_actor_waits_out_its_back_off_on_virtual_time() {

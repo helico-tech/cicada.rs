@@ -231,7 +231,7 @@ async fn run_on(
             let purged = found(client.purge_mailbox(&actor).await?, || format!("actor {actor}"))?;
             done(out, format, &format!("{purged} messages of actor {actor} purged"), json!({"purged": purged}))
         }
-        Command::Stats { prefix } => one(out, format, &client.stats(&prefix).await?),
+        Command::Stats { prefix } => output::stats(out, format, &client.stats(&prefix).await?),
         Command::Health => {
             if !client.health().await? {
                 bail!("{} is unhealthy: the node is stopping or its store does not answer", target.server);
@@ -423,9 +423,9 @@ async fn get_command(
     out: &mut (dyn Write + Send),
 ) -> anyhow::Result<()> {
     match get {
-        Get::Actors { prefix, labels, page } => {
+        Get::Actors { prefix, labels, paused, page } => {
             let filter = Cli::labels(labels).into_iter().fold(ActorFilter::prefix(prefix), |f, (n, v)| f.label(n, v));
-            let filter = &filter;
+            let filter = &paused.into_iter().fold(filter, ActorFilter::paused);
             let items = pages(page, |c| async move {
                 Ok(client.list_actors(filter.clone(), c.as_deref(), Some(page.limit)).await?)
             });
@@ -584,7 +584,16 @@ async fn get_command(
             list(out, format, &items.await?)
         }
         Get::Type { name } => one(out, format, &found(client.get_type(&name).await?, || format!("type {name}"))?),
-        Get::Projections => list(out, format, &client.projections().await?),
+        Get::Projections { undeclared: true } => list(out, format, &client.undeclared_projections().await?),
+        Get::Projections { undeclared: false } => {
+            // One read: during a rollout two of them can be answered by nodes that declare something else.
+            let projections = client.projection_list().await?;
+            if !projections.undeclared.is_empty() {
+                let count = projections.undeclared.len();
+                eprintln!("stored and not declared by this server: {count}; `get projections --undeclared` lists them");
+            }
+            list(out, format, &projections.items)
+        }
         Get::Rows { name, filters, desc, page } => {
             let query = filters.into_iter().fold(RowsQuery::new(), |q, (f, v)| q.filter(f, v)).limit(page.limit);
             let query = if desc { query.descending() } else { query };

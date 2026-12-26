@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 25.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 26.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences: `message_seq` for the store-wide `seq` of a message, and `epoch_seq` for the epoch of a claim and the number
@@ -63,7 +63,9 @@
 //! a running node that waits longer than its socket timeout fails as unavailable, as at migration 15. A node of version
 //! 19 that keeps running writes its outcomes without a node and a start. While nodes older than 0.42.0 still run, a
 //! turn that such a node claimed has no start, or the start of an earlier turn of that actor; from the moment that
-//! every node is on 0.42.0, each turn that starts has its own. Start the new nodes before stopping the old ones.
+//! every node is on 0.42.0, each turn that starts has its own. Migration 26 is additive: it adds the index of the
+//! paused actors (ADR 0137), which a node of version 25 never uses, and holds writes to `actors` while it builds. Start
+//! the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -346,6 +348,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
         WHERE correlation_id IS NOT NULL"],
     &["CREATE INDEX outcomes_correlation_id ON {s}.outcomes (hashtextextended(envelope->>'correlationId', 0))
         WHERE envelope->>'correlationId' IS NOT NULL"],
+    // 26: the paused actors (ADR 0137), in the order of the listing, which states the pause as a literal. It holds
+    // writes to `actors` while it builds. Additive (see the module docs).
+    &["CREATE INDEX actors_paused ON {s}.actors (address) WHERE paused"],
 ];
 
 /// The schema version this code writes.
@@ -521,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_25() {
-        assert_eq!(VERSION, 25);
+    fn the_schema_is_at_version_26() {
+        assert_eq!(VERSION, 26);
     }
 }

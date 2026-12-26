@@ -271,7 +271,7 @@ fn main() -> std::process::ExitCode {
             } else {
                 ctx
             };
-            let failed = ctx.client(Duration::from_secs(30))?.stats("").await?.failed.unwrap_or(0);
+            let failed = ctx.client(Duration::from_secs(30))?.stats("").await?.failed;
             println!("{failed} failed");
             if failed == 0 { Ok(()) } else { Err(Exit(1).into()) }
         })
@@ -695,7 +695,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 
 | Task | Command |
 | --- | --- |
-| Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
+| Inspect | `get actors`, `get actors --paused`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
 | [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR`; for many `cancel runs`, `retry runs` |
 | [Container jobs](containers.md#see-container-jobs-over-http) | `get containers --status failed`, `get container ADDR` |
@@ -858,6 +858,10 @@ SOURCE                KEY     ORD  ROW
 sigrid.repo/monorepo  f-1042  3    {"repo":"monorepo","state":"proposed"}
 ```
 
+When the store also holds projections that the server does not declare, a line on standard error says how many.
+`get projections --undeclared` lists them, with their versions and ages, and `delete projection NAME`
+[removes one](../operations.md#remove-a-projection).
+
 `--filter FIELD=VALUE` repeats, each field once, and every field must be one of the projection's filters. `--desc`
 reverses the order; `--limit` and `--all` page as the other listings do, and `-o json` gives the items. A malformed
 name (`Balances`, `a/b`) is a usage error before any request. A page of a version still being built prints
@@ -916,7 +920,7 @@ comments, preserve symlinks and set Unix permissions to 0600.
 
 | Keys | What |
 | --- | --- |
-| `:actors`, `:messages`, `:outcomes [status]`, `:turns`, `:watches`, each with an optional prefix; `:nodes`, `:workers`, `:types` | A listing; Tab completes; Enter on a watch opens its watcher |
+| `:actors`, `:paused`, `:stats`, `:messages`, `:outcomes [status]`, `:turns`, `:watches`, each with an optional prefix; `:nodes`, `:workers`, `:types` | A listing; `:paused` has the paused actors and `:stats` the counts per type, where Enter opens the type, or the failures of one that is no longer registered; Tab completes; Enter on a watch opens its watcher |
 | `:actor ADDR`, `:mailbox ADDR`, `:message ID`, `:node ID`, `:worker ID`, `:type NAME` | One item |
 | `enter`, `esc`, `q` | Open the selected row; clear the filter or go back; `q` on the first screen and `ctrl-c` quit |
 | `j` `k` `↑` `↓`, `g` `G`, `pgup` `pgdn` | Move |

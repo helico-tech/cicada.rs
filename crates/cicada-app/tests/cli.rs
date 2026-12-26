@@ -275,37 +275,44 @@ fn rows(table: &str) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn stats_shows_the_failed_count_or_a_dash_when_the_server_omits_it() {
-    let s = server().await;
+async fn stats_has_a_row_per_type_and_the_total() {
+    let s = server_hosting(|node| node.host(AccountActor).host(DeadLettersActor), |app| app).await;
     cicada(&s, &["create", "actor", "account/acme:7", "--state", "{}"]).await;
+    cicada(&s, &["create", "actor", "dead-letters/_", "--state", "{}"]).await;
     let sent = json(&s, &["send", "account/acme:7", "--type", "Explode", "--payload", "{}"]).await;
     eventually_status(&s, sent["id"].as_str().unwrap(), "failed").await;
+    cicada(&s, &["pause", "account/acme:7"]).await;
+
+    let table = cicada(&s, &["stats"]).await;
+    let expected = "TYPE          ACTORS  PAUSED  RUNNING  PENDING  DUE  OLDEST-DUE  FAILED  OPEN\n\
+                    account       1       1       0        0        0    -           1       1\n\
+                    dead-letters  1       0       0        0        0    -           0       0\n\
+                    *             2       1       0        0        0    -           1       1\n";
+    assert_eq!(table, expected);
 
     let args = ["stats", "--prefix", "account/"];
-    let table = cicada(&s, &args).await;
-    assert_eq!(
-        table.split_whitespace().collect::<Vec<_>>(),
-        ["ACTORS", "PENDING", "OLDEST-DUE", "FAILED", "1", "0", "-", "1"]
-    );
-    assert_eq!(json(&s, &args).await["failed"], 1);
+    let counts = json(&s, &args).await;
+    assert_eq!((&counts["paused"], &counts["failed"], &counts["openFailed"]), (&1.into(), &1.into(), &1.into()));
+    assert_eq!(counts["types"][0]["type"], "account");
+    assert_eq!(rows(&cicada(&s, &args).await).len(), 2, "the row of its type and the total");
     let yaml = cicada(&s, &["stats", "--prefix", "account/", "-o", "yaml"]).await;
-    let yaml: Value = serde_norway::from_str(&yaml).unwrap();
-    assert_eq!(yaml["failed"], 1);
+    assert_eq!(serde_norway::from_str::<Value>(&yaml).unwrap(), counts);
+    assert_eq!(rows(&cicada(&s, &["stats", "--prefix", "nothing/"]).await).len(), 1, "only the total");
+}
 
-    let old = server_with(|_| {
-        Router::new().route(
-            "/stats",
-            axum::routing::get(|| async {
-                axum::Json(serde_json::json!({"actors": 1, "pending": 0, "oldestDue": null}))
-            }),
-        )
-    })
-    .await;
-    let table = cicada(&old, &args).await;
-    assert_eq!(
-        table.split_whitespace().collect::<Vec<_>>(),
-        ["ACTORS", "PENDING", "OLDEST-DUE", "FAILED", "1", "0", "-", "-"]
-    );
+#[tokio::test]
+async fn get_actors_lists_the_paused_ones_or_the_others() {
+    let s = server().await;
+    for id in ["1", "2", "3"] {
+        cicada(&s, &["create", "actor", &format!("account/{id}"), "--state", "{}"]).await;
+    }
+    cicada(&s, &["pause", "account/2"]).await;
+    let listed = async |args: &[&str]| json(&s, &[&["get", "actors"], args].concat()).await;
+    assert_eq!(listed(&["--paused"]).await, serde_json::json!(["account/2"]));
+    assert_eq!(listed(&["--paused=true"]).await, serde_json::json!(["account/2"]));
+    assert_eq!(listed(&["--paused=false"]).await, serde_json::json!(["account/1", "account/3"]));
+    assert_eq!(listed(&["--paused", "--prefix", "account/3"]).await, serde_json::json!([]));
+    assert!(usage_error(&["get", "actors", "--paused=maybe"]).await.contains("--paused"));
 }
 
 #[tokio::test]
@@ -1932,7 +1939,14 @@ async fn delete_projection_removes_what_the_server_does_not_declare_and_prints_t
     let error = cicada_fails(&here, &["delete", "projection", "balances"]).await;
     assert!(error.contains("projection balances is declared by the server"), "{error}");
 
+    let undeclared = ["get", "projections", "--undeclared"];
+    assert!(rows(&cicada(&here, &undeclared).await).is_empty(), "the server declares it");
+
     let elsewhere = server_on(store, |node| node, |app| app).await;
+    let listed = cicada(&elsewhere, &undeclared).await;
+    assert_eq!(listed.split_whitespace().take(5).collect::<Vec<_>>(), ["NAME", "VERSIONS", "CREATED", "balances", "1"]);
+    assert_eq!(json(&elsewhere, &undeclared).await[0]["versions"][0]["complete"], true);
+    assert!(rows(&cicada(&elsewhere, &["get", "projections"]).await).is_empty());
     let removed = cicada(&elsewhere, &["delete", "projection", "balances"]).await;
     assert_eq!(removed, "projection balances removed: 1 version\n");
     let error = cicada_fails(&elsewhere, &["delete", "projection", "balances"]).await;

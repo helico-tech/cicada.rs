@@ -19,7 +19,7 @@ use super::PostgresOptions;
 use super::SqliteOptions;
 use super::projection::{
     self, Behind, CompleteResult, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
-    ReplaceResult, RowsFilter,
+    ReplaceResult, RowsFilter, StoredProjection,
 };
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
@@ -461,6 +461,10 @@ impl Backend for Store {
     async fn projection_versions(&self, name: &str) -> StoreResult<Vec<ProjectionVersion>> {
         projection::check_name(name)?;
         self.backend.projection_versions(name).await
+    }
+
+    async fn stored_projections(&self) -> StoreResult<Vec<StoredProjection>> {
+        self.backend.stored_projections().await
     }
 
     async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult> {

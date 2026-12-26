@@ -9,7 +9,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
-    ReplaceResult, RowsFilter, StoredRow,
+    ReplaceResult, RowsFilter, StoredProjection, StoredProjectionVersion, StoredRow,
 };
 use crate::store::support::{self, Notice, Ran, Removal, check_limit};
 use crate::store::{
@@ -18,7 +18,7 @@ use crate::store::{
     NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
     OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
     RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
-    WorkerRecord,
+    TypeStats, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -126,8 +126,8 @@ struct State {
     last_now: Option<Timestamp>,
     /// The change hints of the operation running under the lock, published after it.
     changes: ChangeCollector,
-    /// The recorded versions of each projection, by `(name, version)`: whether complete (ADR 0102).
-    projections: BTreeMap<(String, u32), bool>,
+    /// The recorded versions of each projection, by `(name, version)` (ADR 0102).
+    projections: BTreeMap<(String, u32), StoredProjectionVersion>,
     /// The snapshot each projection version handled of each source, `(life, version)`, by `(name, version, source)`.
     projection_sources: BTreeMap<(String, u32, String), (Life, i64)>,
     /// The rows, by `(name, version, source, key)`.
@@ -221,13 +221,14 @@ impl InMemoryStore {
             .take_while(move |r| r.address.as_str().starts_with(prefix))
     }
 
-    /// The rows under the prefix of `filter` after `cursor` that have every label of it, in address order.
+    /// The rows under the prefix of `filter` after `cursor` that pass it, in address order.
     fn filtered_rows<'a>(
         s: &'a State,
         filter: &'a ActorFilter,
         cursor: Option<&PageCursor>,
     ) -> impl Iterator<Item = &'a ActorRow> + 'a {
-        Self::prefix_rows(s, &filter.prefix, cursor).filter(move |r| filter.matches(r.address.as_str(), &r.labels))
+        Self::prefix_rows(s, &filter.prefix, cursor)
+            .filter(move |r| filter.matches(r.address.as_str(), &r.labels, r.paused))
     }
 
     fn locked<T>(&self, f: impl FnOnce(&mut State, Timestamp) -> StoreResult<T>) -> StoreResult<T> {
@@ -626,7 +627,7 @@ fn filtered<'a>(
 
 /// Whether a version of projection `name` above `version` is complete.
 fn superseded(s: &State, name: &str, version: u32) -> bool {
-    s.projections.iter().any(|((n, v), complete)| n == name && *v > version && *complete)
+    s.projections.iter().any(|((n, v), stored)| n == name && *v > version && stored.complete)
 }
 
 /// True when `types` gives `name` the hash it is registered with (ADR 0100).
@@ -1156,23 +1157,25 @@ impl Backend for InMemoryStore {
 
     async fn stats(&self, prefix: &str) -> StoreResult<StoreStats> {
         self.locked(|s, now| {
-            let rows = || s.actors.values().filter(|r| r.address.has_prefix(prefix));
-            let oldest = rows().filter_map(|r| r.head().map(|(at, _, _)| *at)).min().filter(|at| *at <= now);
-            let failed = s
-                .outcomes
-                .values()
-                .filter(|r| {
-                    r.record.status == OutcomeStatus::Failed
-                        && r.record.actor.has_prefix(prefix)
-                        && self.is_visible(r, now)
-                })
-                .count() as u64;
-            Ok(StoreStats {
-                actors: rows().count() as u64,
-                pending: rows().map(|r| r.mailbox.len() as u64).sum(),
-                oldest_due: oldest,
-                failed,
-            })
+            let mut types: BTreeMap<TypeName, TypeStats> = BTreeMap::new();
+            for row in s.actors.values().filter(|r| r.address.has_prefix(prefix)) {
+                let counts = types.entry(row.address.type_name().clone()).or_default();
+                let due = row.mailbox.iter().map(|(at, _, _)| *at).take_while(|at| *at <= now);
+                counts.actors += 1;
+                counts.paused += u64::from(row.paused);
+                counts.running += u64::from(row.has_valid_lease(now));
+                counts.pending += row.mailbox.len() as u64;
+                counts.oldest_due = counts.oldest_due.into_iter().chain(due.clone().next()).min();
+                counts.due += due.count() as u64;
+            }
+            for OutcomeRow { record, .. } in s.outcomes.values().filter(|r| {
+                r.record.status == OutcomeStatus::Failed && r.record.actor.has_prefix(prefix) && self.is_visible(r, now)
+            }) {
+                let counts = types.entry(record.actor.type_name().clone()).or_default();
+                counts.failed += 1;
+                counts.open_failed += u64::from(record.retried_by.is_none() && record.dismissed_at.is_none());
+            }
+            Ok(StoreStats::of(types))
         })
     }
 
@@ -1406,7 +1409,7 @@ impl Backend for InMemoryStore {
         version_of_source: i64,
         rows: Vec<ProjectionRow>,
     ) -> StoreResult<ReplaceResult> {
-        self.locked(|s, _| {
+        self.locked(|s, now| {
             if superseded(s, name, version) {
                 return Ok(ReplaceResult::Superseded);
             }
@@ -1421,7 +1424,8 @@ impl Backend for InMemoryStore {
             {
                 return Ok(ReplaceResult::Stale);
             }
-            s.projections.entry((name.to_owned(), version)).or_insert(false);
+            let recorded = StoredProjectionVersion { version, complete: false, created_at: now };
+            s.projections.entry((name.to_owned(), version)).or_insert(recorded);
             s.projection_sources.insert(at.clone(), (life, version_of_source));
             if let Some(before) = written {
                 let old = s.projection_rows.iter().filter(|((n, v, src, _), _)| (n, *v, src) == (&at.0, at.1, &at.2));
@@ -1475,11 +1479,12 @@ impl Backend for InMemoryStore {
     }
 
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
-        self.locked(|s, _| {
+        self.locked(|s, now| {
             if superseded(s, name, version) {
                 return Ok(CompleteResult::Superseded);
             }
-            s.projections.insert((name.to_owned(), version), true);
+            let recorded = StoredProjectionVersion { version, complete: true, created_at: now };
+            s.projections.entry((name.to_owned(), version)).or_insert(recorded).complete = true;
             s.projection_rows.retain(|(n, v, _, _), _| n != name || *v >= version);
             s.projection_sources.retain(|(n, v, _), _| n != name || *v >= version);
             s.projections.retain(|(n, v), _| n != name || *v >= version);
@@ -1492,8 +1497,14 @@ impl Backend for InMemoryStore {
             Ok(s.projections
                 .iter()
                 .filter(|((n, _), _)| n == name)
-                .map(|((_, version), complete)| ProjectionVersion { version: *version, complete: *complete })
+                .map(|(_, stored)| ProjectionVersion { version: stored.version, complete: stored.complete })
                 .collect())
+        })
+    }
+
+    async fn stored_projections(&self) -> StoreResult<Vec<StoredProjection>> {
+        self.locked(|s, _| {
+            Ok(StoredProjection::group(s.projections.iter().map(|((name, _), stored)| (name.clone(), *stored))))
         })
     }
 

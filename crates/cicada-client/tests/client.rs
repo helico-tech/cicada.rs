@@ -740,6 +740,35 @@ async fn a_filtered_listing_fails_when_the_server_did_not_apply_the_filter_and_o
     assert_eq!(actors.list_actors_with_state(ActorFilter::new(), None, None).await.unwrap().items.len(), 1);
 }
 
+/// The paused actors, or the others, and an error when the server did not say that it applied the filter.
+#[tokio::test]
+async fn the_listings_filter_by_paused_and_fail_when_the_server_did_not_apply_it() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let other = account("other", 1);
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    actors.create(&other, &AccountState::default()).await.unwrap();
+    actors.pause_mailbox(&acme().address().unwrap()).await.unwrap();
+    let paused = ActorFilter::new().paused(true);
+    assert_eq!(actors.list_actors(paused.clone(), None, None).await.unwrap().items, [acme().address().unwrap()]);
+    let running = actors.list_actors_with_state(ActorFilter::new().paused(false), None, None).await.unwrap();
+    assert_eq!(running.items.iter().map(|a| &a.address).collect::<Vec<_>>(), [&other.address().unwrap()]);
+
+    let older = |router: Router| {
+        router.layer(middleware::from_fn(|req: Request, next: Next| async move {
+            let mut response = next.run(req).await;
+            response.headers_mut().remove(cicada::api::PAUSED_FILTER_HEADER);
+            response
+        }))
+    };
+    let (actors, _, _) = client_test(older).await;
+    for filter in [paused, ActorFilter::new().paused(false)] {
+        let e = actors.list_actors(filter, None, None).await.unwrap_err();
+        assert!(matches!(e, ClientError::Body(_)), "{e:?}");
+        assert!(e.to_string().contains("the server ignored"), "{e}");
+    }
+    assert!(actors.list_actors("", None, None).await.unwrap().items.is_empty(), "without the filter, no error");
+}
+
 /// Scenario: The generated contract and client describe the new route. Against a server without `GET /actors/states`
 /// (one before 0.16.9), the method returns that server's error after one request and reads no actor one by one.
 #[tokio::test]
@@ -1086,7 +1115,7 @@ async fn stats_count_what_is_stored() {
     let (actors, _, _) = client_test(|r| r).await;
     let none = actors.stats("").await.unwrap();
     assert_eq!((none.actors, none.pending, none.oldest_due), (0, 0, None));
-    assert_eq!(none.failed, Some(0));
+    assert_eq!((none.failed, none.types.len()), (0, 0));
     actors.create(&acme(), &AccountState::default()).await.unwrap();
     actors.create(&account("other", 1), &AccountState::default()).await.unwrap();
     actors.send_with(&acme(), AccountMsg::Deposit { amount: 1 }, hour()).await.unwrap();
@@ -1094,18 +1123,23 @@ async fn stats_count_what_is_stored() {
     assert_eq!((all.actors, all.pending, all.oldest_due), (2, 1, None), "the message is delayed");
     let mine = actors.stats("account/acme:").await.unwrap();
     assert_eq!((mine.actors, mine.pending), (1, 1));
+    assert!(actors.pause_mailbox(&acme().address().unwrap()).await.unwrap());
+    let paused = actors.stats("").await.unwrap();
+    let [of_account] = paused.types.as_slice() else { panic!("one type: {paused:?}") };
+    assert_eq!((of_account.type_name.as_str(), of_account.actors, of_account.paused), ("account", 2, 1));
+    assert_eq!((of_account.running, of_account.due, of_account.failed, of_account.open_failed), (0, 0, 0, 0));
     assert_eq!(actors.stats("beacon/").await.unwrap().actors, 0);
 }
 
 #[tokio::test]
-async fn stats_accepts_a_response_without_the_failed_count_from_an_older_server() {
+async fn stats_of_an_older_server_without_the_counts_per_type_are_an_error() {
     let app = Router::new().route(
         "/stats",
         axum::routing::get(|| async { axum::Json(json!({"actors": 3, "pending": 1, "oldestDue": null})) }),
     );
     let actors = ActorClient::new(serve(app).await);
-    let stats = actors.stats("").await.unwrap();
-    assert_eq!((stats.actors, stats.pending, stats.oldest_due, stats.failed), (3, 1, None, None));
+    let error = actors.stats("").await.unwrap_err();
+    assert!(matches!(error, ClientError::Body(_)), "not counts of zero: {error:?}");
 }
 
 #[tokio::test]

@@ -1,11 +1,11 @@
-//! Projections (ADR 0102): the reads [`ActorClient::projections`], [`ActorClient::rows`] and
-//! [`ActorClient::projection_schema`], and the removal [`ActorClient::remove_projection`]; the hints
-//! [`ActorClient::projection_changes`] are read with the actor change hints.
+//! Projections (ADR 0102): the reads [`ActorClient::projections`], [`ActorClient::undeclared_projections`],
+//! [`ActorClient::rows`] and [`ActorClient::projection_schema`], and the removal [`ActorClient::remove_projection`];
+//! the hints [`ActorClient::projection_changes`] are read with the actor change hints.
 
 use cicada::address::percent;
 use cicada::api::{
     ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, RemoveProjectionResponse,
-    problem_types,
+    StoredProjectionView, problem_types,
 };
 use cicada::projection::RemoveProjectionResult;
 use reqwest::{Method, StatusCode};
@@ -83,8 +83,19 @@ impl RowsQuery {
 impl ActorClient {
     /// Every projection the server declares, with its status on that server (`GET /projections`).
     pub async fn projections(&self) -> ClientResult<Vec<ProjectionView>> {
-        let list: ProjectionListView = self.call(Method::GET, self.url("/projections", &[])?, None).await?.ok()?;
-        Ok(list.items)
+        Ok(self.projection_list().await?.items)
+    }
+
+    /// Every stored projection that the server does not declare, by name, with its stored versions (`GET
+    /// /projections`): what a removed or renamed projection left behind. [`Self::remove_projection`] removes one, once
+    /// no node declares it: the server does not know what the other nodes declare.
+    pub async fn undeclared_projections(&self) -> ClientResult<Vec<StoredProjectionView>> {
+        Ok(self.projection_list().await?.undeclared)
+    }
+
+    /// [`Self::projections`] and [`Self::undeclared_projections`] of one answer, so of one server (`GET /projections`).
+    pub async fn projection_list(&self) -> ClientResult<ProjectionListView> {
+        self.call(Method::GET, self.url("/projections", &[])?, None).await?.ok()
     }
 
     /// One page of the rows of the projection `name` (`GET /projections/{name}`), or `None` when the server declares

@@ -114,6 +114,12 @@ test("listings page by page, with labels", live, async t => {
   const second = await cicada.listWithState<Counter>({ labels, limit: 1 }).page(first.next);
   assert.deepEqual(second.items.map(actor => actor.address), [both[1]]);
   assert.deepEqual(await Array.fromAsync(cicada.children(address)), []);
+
+  await cicada.pause(address);
+  assert.deepEqual(await Array.fromAsync(cicada.list({ labels, paused: true })), [address]);
+  assert.deepEqual(await Array.fromAsync(cicada.list({ labels, paused: false })), [other.address]);
+  const counts = await cicada.stats({ prefix: address });
+  assert.deepEqual([counts.actors, counts.paused, counts.types.map(of => of.type)], [1, 1, ["e2e.counter"]]);
 });
 
 test("types, health and what the node refuses", live, async t => {
@@ -184,6 +190,7 @@ test("the groups: nodes, workers, turns, projections and watches, and what a cou
 
   const projections = await cicada.projections.list();
   assert.ok(Array.isArray(projections));
+  assert.ok(Array.isArray(await cicada.projections.undeclared()));
   assert.equal(await cicada.projections.schema("no-such-projection"), null);
   assert.equal(await cicada.projections.remove("no-such-projection"), null);
   await assert.rejects(Array.fromAsync(cicada.projections.changes("no-such-projection")), NotFoundError);

@@ -12,15 +12,15 @@ use serde_json::json;
 use sqlx::sqlite::SqliteArguments;
 use sqlx::{Arguments, Connection, Execute, QueryBuilder, Row, Sqlite};
 
-use super::{HANDLED_TYPE, NEXT_TURNS, SqliteStore, count_rows_query, read_rows_query};
+use super::{HANDLED_TYPE, NEXT_TURNS, SqliteStore, actors_page, count_rows_query, read_rows_query};
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::projection::{CountRows, ReadRows, RowsFilter};
 use crate::store::sqlite::listing::{OutcomePage, PendingPage, SORTED_OUTCOMES, lists_by_actor};
 use crate::store::support::{PendingAfter, next_turns_asked};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, MessageFilter, NextTurnOf, NodeId,
-    OutcomeStatus, OutcomesQuery, OutgoingMessage, SqliteOptions, TurnOutcome,
+    ActorFilter, Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, MessageFilter, NextTurnOf, NodeId,
+    OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, SqliteOptions, TurnOutcome,
 };
 use crate::tests::conformance::type_def;
 use crate::tests::sqlite::common::TempDb;
@@ -193,6 +193,27 @@ async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_i
         assert_eq!(plan.reads[0], "SCAN actors USING INDEX actors_due", "{plan:?}");
         let mailbox = plan.reads.iter().filter(|step| step.contains("messages_"));
         assert!(mailbox.clone().count() == 2 && mailbox.clone().all(|s| s.starts_with("SEARCH")), "{plan:?}");
+    }
+    store.close().await;
+}
+
+/// The paused actors come from their own index in the order of the listing, also a later page and one with labels, so a
+/// page reads no actor that runs.
+#[tokio::test]
+async fn the_paused_actors_use_their_index() {
+    let db = TempDb::new();
+    let (store, _) = open(&db).await;
+    let after = PageCursor("x/a".into());
+    let paused = ActorFilter::prefix("x/").paused(true);
+    for filter in [ActorFilter::new().paused(true), paused.clone(), paused.label("team", "a")] {
+        for cursor in [None, Some(&after)] {
+            for (columns, covering) in [("address", "COVERING "), ("address, state", "")] {
+                let covering = if filter.labels.is_empty() { covering } else { "" };
+                let plan = plan_of_rows(&store, actors_page(columns, &filter, cursor, 100)).await;
+                let read = format!("SEARCH actors USING {covering}INDEX actors_paused (address>?)");
+                assert_eq!(plan, [read], "{filter:?}");
+            }
+        }
     }
     store.close().await;
 }

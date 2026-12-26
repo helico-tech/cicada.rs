@@ -60,6 +60,19 @@ moves: a correction is a new version.
   cancel by filter leaves out runs whose last cancel failed. It needs an `operator` token
   ([retry or cancel many flow runs](docs/operations.md#retry-or-cancel-many-flow-runs),
   [ADR 0136](docs/adr/0136-bulk-actions-on-flow-runs.md)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Counts per type. `GET /stats`,
+  `cicada stats` and `:stats` in the terminal UI give the counts of each type and the total, also of a type that is no
+  longer registered but still has failures. New are the paused actors, the running turns, the messages that are due and
+  the failures that nobody retried or dismissed ([count what is stored](docs/guide/http.md#count-what-is-stored),
+  [ADR 0137](docs/adr/0137-counts-per-type-and-the-paused-actors.md)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Find the paused actors:
+  `cicada get actors --paused`, `:paused` in the terminal UI, `GET /actors?paused=true`,
+  `ActorFilter::new().paused(true)` in Rust and `cicada.list({ paused: true })` in TypeScript
+  ([list the paused actors](docs/guide/http.md#list-the-paused-actors)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — See which projections are stored though
+  the node no longer declares them: `cicada get projections --undeclared`, `undeclared` in `GET /projections`,
+  `undeclared_projections` in Rust and `cicada.projections.undeclared()` in TypeScript
+  ([remove a projection](docs/operations.md#remove-a-projection)).
 - `cicada-actors` — A run over HTTP also has its `type`, `key`, `labels` and `parent`. A row of `cicada.flow-runs` also has
   `phase` (`active` or `ended`, a filter too), `armed`, `retries`, `tries` and `notRetryable`.
 - `cicada-actors` — The state of a permit pool and of a placement pool says since when each request waits or holds, in the
@@ -154,9 +167,15 @@ moves: a correction is a new version.
   turns of them. If you build a `PermitHolder`, `WaitingRequest`, `PlacementHolder` or `PlacementAsk` yourself, add
   `since: None`; a `match` on `DeadLettersMsg` without a wildcard needs an arm for `DiscardAll`
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
-- `cicada` — The database moves to schema version 25 with additive migrations. **The first new node builds three indexes
-  on the outcomes and the pending messages while writes wait**: with millions of rows, upgrade at a quiet time. Nodes of
-  0.41.0 keep running, but one cannot start again on the migrated database
+- **BREAKING** `cicada`, `cicada-client`, `cicada-app` — `StatsView::failed` is a `u64`: write `stats.failed` in place of
+  `stats.failed.unwrap_or(0)`. `StoreStats` is no longer `Copy`, and `ProjectionListView` has the field `undeclared`. The
+  table of `cicada stats` has a row per type, with the total in the last one. Upgrade the nodes before the clients:
+  against an older node `stats` and `projections` of `ActorClient` fail, with those commands, and `cicada.stats` of the
+  TypeScript client throws a `ResponseError`
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada` — The database moves to schema version 26 with additive migrations. **The first new node builds four indexes
+  on the outcomes, the pending messages and the actors while writes wait**: with millions of rows, upgrade at a quiet
+  time. Nodes of 0.41.0 keep running, but one cannot start again on the migrated database
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
 - **BREAKING** `cicada` — `OutcomeRecord`, `OutcomeView` and `MessageStatusView` have the new fields `retried_by`,
   `dismissed_at`, `node` and `started_at`, and `RunningTurn`, `RunningTurnView` and `MessageStatus::Running` have

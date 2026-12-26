@@ -198,20 +198,19 @@ struct ActorListQuery {
     /// the actor must have all of them. At most 16, each name once; the answer then has the header
     /// `Cicada-Label-Filter: applied`.
     label: Option<Vec<String>>,
+    /// `true` for only actors whose mailbox is paused, `false` for only the others; all by default. The answer then has
+    /// the header `Cicada-Paused-Filter: applied`.
+    paused: Option<bool>,
     /// The `next` of the previous page.
     cursor: Option<String>,
     /// Items per page, 1 to 1000; 100 by default.
     limit: Option<u32>,
 }
 
-/// The `Cicada-Label-Filter` header of an actor listing that had a `label`.
-fn label_filter_header() -> ReferenceOr<Header> {
+/// The header of an actor listing that says it applied a filter of the request.
+fn filter_header(description: &str) -> ReferenceOr<Header> {
     ReferenceOr::Item(Header {
-        description: Some(
-            "`applied` when the request had a `label`: the listing is filtered by its labels. A server before 0.34.0 \
-             ignores `label` and answers without this header; treat that answer as unfiltered."
-                .to_owned(),
-        ),
+        description: Some(description.to_owned()),
         style: HeaderStyle::Simple,
         required: false,
         deprecated: None,
@@ -226,10 +225,15 @@ fn label_filter_header() -> ReferenceOr<Header> {
     })
 }
 
-/// The `200` of an actor listing with `R` as its body and the `Cicada-Label-Filter` header.
+/// The `200` of an actor listing with `R` as its body and the headers that name the filters it applied.
 fn listed<'a, R: OperationOutput>(op: TransformOperation<'a>) -> TransformOperation<'a> {
     op.response_with::<200, R, _>(|mut r| {
-        r.inner().headers.insert(cicada::api::LABEL_FILTER_HEADER.to_owned(), label_filter_header());
+        let labels = "`applied` when the request had a `label`: the listing is filtered by its labels. A server before \
+                      0.34.0 ignores `label` and answers without this header; treat that answer as unfiltered.";
+        let paused = "`applied` when the request had `paused`: the listing is filtered by it. A server before 0.42.0 \
+                      ignores `paused` and answers without this header; treat that answer as unfiltered.";
+        r.inner().headers.insert(cicada::api::LABEL_FILTER_HEADER.to_owned(), filter_header(labels));
+        r.inner().headers.insert(cicada::api::PAUSED_FILTER_HEADER.to_owned(), filter_header(paused));
         r
     })
 }
@@ -523,7 +527,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/actors",
             get_with(handlers::list_actors, |op| {
-                let op = described(op, &[Read], "listActors", "Actor addresses, by prefix and labels.");
+                let op = described(op, &[Read], "listActors", "Actor addresses, by prefix, labels and paused mailbox.");
                 listed::<Json<PageView<cicada::ActorAddress>>>(op.input::<Query<ActorListQuery>>())
             }),
         )
@@ -534,9 +538,10 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                     op,
                     &[Read],
                     "listActorStates",
-                    "Actors with their state, by prefix and labels: the view of each actor GET /actors/{type}/{key} \
-                     returns, with the order, filter and paging of listActors. A page is one read of the store; there \
-                     is no snapshot across pages. Large states make large pages: pick a smaller limit for them.",
+                    "Actors with their state, by prefix, labels and paused mailbox: the view of each actor GET \
+                     /actors/{type}/{key} returns, with the order, filter and paging of listActors. A page is one read \
+                     of the store; there is no snapshot across pages. Large states make large pages: pick a smaller \
+                     limit for them.",
                 );
                 listed::<Json<PageView<ActorView>>>(op.input::<Query<ActorListQuery>>())
             }),
@@ -621,7 +626,11 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                     op,
                     &[Read],
                     "getStats",
-                    "Counts of actors, pending messages and visible failed outcomes, and the oldest due message.",
+                    "Counts of actors, turns, pending messages and failures under a prefix, in total and per type.",
+                )
+                .description(
+                    "The cost grows with the number of rows under the prefix: ask every ten seconds or less often. \
+                     The counts share one clock but not one snapshot.",
                 )
                 .input::<Query<StatsQuery>>()
                 .response::<200, Json<StatsView>>()
@@ -700,7 +709,11 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                     &[Read],
                     "listProjections",
                     "Every projection the serving node declares (ADR 0102), in the order declared, with its status on \
-                     this node and the version reads serve.",
+                     this node and the version reads serve, and every stored projection it does not declare.",
+                )
+                .description(
+                    "The store does not record which nodes declare a projection: one listed as undeclared here may still \
+                     be built by another node.",
                 )
                 .response::<200, Json<ProjectionListView>>()
             }),

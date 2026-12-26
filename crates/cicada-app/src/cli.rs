@@ -108,7 +108,11 @@ pub enum Command {
         #[arg(value_parser = address)]
         actor: ActorAddress,
     },
-    /// Count actors, pending messages and visible failed outcomes under a prefix.
+    /// Count actors, running turns, pending messages and failures under a prefix, per type and in total.
+    ///
+    /// The last row, of type `*`, is the total. PAUSED counts paused actors, DUE the pending messages whose delivery
+    /// time has come, and OPEN the failures that were neither retried nor dismissed. A type that is no longer
+    /// registered has a row while it has failures.
     Stats {
         /// Address prefix.
         #[arg(long, default_value = "")]
@@ -180,6 +184,10 @@ pub enum Get {
         /// and the command fails rather than list every actor.
         #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
         labels: Vec<(String, String)>,
+        /// Only paused actors, or with `--paused=false` only those that are not. A server that does not know the filter
+        /// ignores it, and the command fails rather than list every actor.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        paused: Option<bool>,
         /// Paging.
         #[command(flatten)]
         page: Page,
@@ -441,7 +449,14 @@ pub enum Get {
         name: TypeName,
     },
     /// The projections the server declares, with their state on that server.
-    Projections,
+    ///
+    /// When the store also holds projections that the server does not declare, a line on standard error says how many.
+    Projections {
+        /// The projections that are stored and that this server does not declare, with their versions and when each was
+        /// first stored. `delete projection` removes one; first check that no other node declares it.
+        #[arg(long)]
+        undeclared: bool,
+    },
     /// The rows of one projection, in its order: `ord`, then source and key.
     ///
     /// A row is printed as one line of JSON; `-o json` gives the items with their rows. A page of a version that is

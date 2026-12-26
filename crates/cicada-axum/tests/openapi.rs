@@ -32,14 +32,20 @@ fn operations(document: &Value) -> Vec<(String, String)> {
 }
 
 #[test]
-fn stats_documents_an_optional_failed_count() {
+fn stats_documents_the_same_counts_in_total_and_per_type() {
     let document = openapi_document();
     let response = &document["paths"]["/stats"]["get"]["responses"]["200"];
     assert_eq!(response["content"]["application/json"]["schema"]["$ref"], "#/components/schemas/StatsView");
     let stats = &document["components"]["schemas"]["StatsView"];
-    assert_eq!(stats["properties"]["failed"]["type"], serde_json::json!(["integer", "null"]));
-    assert_eq!(stats["properties"]["failed"]["minimum"], 0);
-    assert!(!stats["required"].as_array().unwrap().iter().any(|field| field == "failed"));
+    let per_type = &document["components"]["schemas"]["TypeStatsView"];
+    assert_eq!(stats["properties"]["types"]["items"]["$ref"], "#/components/schemas/TypeStatsView");
+    for count in ["actors", "paused", "running", "pending", "due", "failed", "openFailed"] {
+        for schema in [stats, per_type] {
+            assert_eq!(schema["properties"][count]["type"], "integer", "{count}");
+            assert!(schema["required"].as_array().unwrap().iter().any(|field| field == count), "{count}");
+        }
+        assert_eq!(stats["properties"][count], per_type["properties"][count], "{count}");
+    }
 }
 
 /// remote-turn-http, Scenarios: Documented limits match the checks; A limit changes without its documentation.
@@ -173,7 +179,7 @@ async fn both_routers_describe_the_state_listing_and_leave_the_address_listing_a
         assert_eq!(states["operationId"], "listActorStates");
         let parameters: Vec<&str> =
             states["parameters"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
-        assert_eq!(parameters, ["prefix", "label", "cursor", "limit"]);
+        assert_eq!(parameters, ["prefix", "label", "paused", "cursor", "limit"]);
         let ok = &states["responses"]["200"]["content"]["application/json"]["schema"]["$ref"];
         assert_eq!(ok, "#/components/schemas/ActorViewPage");
         let page = &document["components"]["schemas"]["ActorViewPage"]["properties"];
@@ -187,9 +193,9 @@ async fn both_routers_describe_the_state_listing_and_leave_the_address_listing_a
 }
 
 /// actor-labels, Requirement: A client knows that the server applied the filter. Both listings of either router's
-/// document take `label`, repeated, and name the `Cicada-Label-Filter` header of their `200`.
+/// document take `label`, repeated, and `paused`, and name the header of each filter on their `200`.
 #[tokio::test(start_paused = true)]
-async fn both_routers_describe_the_label_filter_and_its_header_on_both_listings() {
+async fn both_routers_describe_the_label_and_paused_filters_and_their_headers_on_both_listings() {
     let system = node_with(memory_store(), |b| b.host(CounterActor)).await;
     for app in [actor_api(system.clone()), actor_api_read(system.clone())] {
         let document = get_json(&app, "/openapi.json").await;
@@ -204,6 +210,10 @@ async fn both_routers_describe_the_label_filter_and_its_header_on_both_listings(
             );
             assert_eq!(label["style"], "form", "repeated: form style explodes an array");
             let header = &get["responses"]["200"]["headers"]["Cicada-Label-Filter"];
+            assert_eq!(header["schema"]["const"], "applied", "{path}: {header}");
+            let paused = parameters.iter().find(|p| p["name"] == "paused").expect("a paused parameter");
+            assert_eq!(paused["in"], "query");
+            let header = &get["responses"]["200"]["headers"]["Cicada-Paused-Filter"];
             assert_eq!(header["schema"]["const"], "applied", "{path}: {header}");
         }
     }

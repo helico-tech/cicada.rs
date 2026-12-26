@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::address::{ActorAddress, TypeName};
 use crate::store::projection::{
     Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
-    ReplaceResult, RowsFilter, StoredRow,
+    ReplaceResult, RowsFilter, StoredProjection, StoredRow,
 };
 use crate::store::{
     ActorCreate, Backend, CommitRequest, Control, ControlEffect, CreateResult, MessageId, Page, StateChange, Store,
@@ -1062,6 +1062,38 @@ pub async fn projections_a_write_against_a_removal_records_only_its_rows<B: Fixt
             }
             store.remove_projection(NAME).await.unwrap();
         }
+    })
+    .await
+}
+
+/// Projections - every stored projection is listed by name with its versions, since when each is stored and whether it
+/// was built, until it is removed.
+pub async fn projections_the_stored_ones_are_listed_with_their_versions<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        assert!(store.stored_projections().await.unwrap().is_empty());
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let start = store.now().await.unwrap();
+        store.complete_projection("conformance.other", 1).await.unwrap();
+        write(&*store, 2, &a, vec![row("k", 1, "open")]).await;
+        t.advance_ticks(1).await;
+        write(&*store, 10, &a, vec![row("k", 1, "open")]).await;
+        let listed = async || -> Vec<(String, Vec<(u32, bool)>)> {
+            let versions = |p: &StoredProjection| p.versions.iter().map(|v| (v.version, v.complete)).collect();
+            store.stored_projections().await.unwrap().iter().map(|p| (p.name.clone(), versions(p))).collect()
+        };
+        let other = ("conformance.other".to_owned(), vec![(1, true)]);
+        assert_eq!(listed().await, [(NAME.to_owned(), vec![(2, false), (10, false)]), other.clone()]);
+
+        let before = store.stored_projections().await.unwrap().remove(0).versions;
+        assert!(start <= before[0].created_at && before[0].created_at < before[1].created_at, "{before:?}");
+        t.advance_ticks(1).await;
+        store.complete_projection(NAME, 10).await.unwrap();
+        assert_eq!(listed().await, [(NAME.to_owned(), vec![(10, true)]), other.clone()]);
+        let completed = store.stored_projections().await.unwrap().remove(0).versions;
+        assert_eq!(completed[0].created_at, before[1].created_at, "the time of its first record stays");
+        store.remove_projection(NAME).await.unwrap();
+        assert_eq!(listed().await, [other]);
     })
     .await
 }

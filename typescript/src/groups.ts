@@ -1,5 +1,6 @@
 import { type ActorRef, addressOf, segment, watchTarget } from "./address.ts";
 import type { Listing, Page, PageOptions } from "./client.ts";
+import { ResponseError } from "./errors.ts";
 import { followProjection, type ProjectionChange } from "./events.ts";
 import { type Answer, type Call, decode, type Http, type Query, search } from "./http.ts";
 import { instant } from "./send.ts";
@@ -173,6 +174,18 @@ export class Projections {
   /** Every projection that the node declares, with its state and the version that reads serve. */
   async list(): Promise<wire.ProjectionView[]> {
     return decode<wire.ProjectionListView>(await this.#calls.http.request("GET", "/projections")).items;
+  }
+
+  /**
+   * Every projection that is stored and that this node does not declare, with its versions. {@link remove} takes one out
+   * once no other node declares it either. A `ResponseError` from a node before 0.42.0, which does not say.
+   */
+  async undeclared(): Promise<wire.StoredProjectionView[]> {
+    const { undeclared } = decode<wire.ProjectionListView>(await this.#calls.http.request("GET", "/projections"));
+    if (!Array.isArray(undeclared)) {
+      throw new ResponseError("The node does not list undeclared projections; upgrade it to 0.42.0 or later");
+    }
+    return undeclared;
   }
 
   /** The JSON Schema of a row, with the version it belongs to, or null when the node declares no such projection. */

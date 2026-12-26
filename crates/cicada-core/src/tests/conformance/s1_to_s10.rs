@@ -12,7 +12,7 @@ use crate::store::{
     ActorCreate, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult, Delivery,
     EnqueueResult, Message, MessageId, MessageStatus, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage,
     Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, StateChange, StoreError, StoreStats, TurnOutcome,
-    TypeDef,
+    TypeDef, TypeStats,
 };
 use crate::time::Timestamp;
 use serde_json::json;
@@ -1991,46 +1991,49 @@ pub async fn stats_count_actors_and_pending_messages_under_a_prefix_and_find_the
 ) {
     store_test(backend, async |t| {
         let store = t.store();
-        let none = StoreStats { actors: 0, pending: 0, oldest_due: None, failed: 0 };
-        assert_eq!(store.stats("").await.unwrap(), none);
+        let none = TypeStats::default();
+        // The counts of all types together; `stats.rs` has those per type.
+        let stats = async |prefix: &str| {
+            let s = store.stats(prefix).await.unwrap();
+            let StoreStats { actors, paused, running, pending, due, oldest_due, failed, open_failed, .. } = s;
+            TypeStats { actors, paused, running, pending, due, oldest_due, failed, open_failed }
+        };
+        assert_eq!(stats("").await, none);
         let a = t.new_actor(&TYPE, json!({})).await;
         let b = t.new_actor(&OTHER, json!({})).await;
-        assert_eq!(store.stats("").await.unwrap(), StoreStats { actors: 2, ..none });
+        assert_eq!(stats("").await, TypeStats { actors: 2, ..none });
         let first = t.send(&a).await;
         let second = t.send(&a).await;
         let later = t.send_at(&b, Delivery::After(t.ticks(10))).await;
         let oldest = Some(first.deliver_at);
-        assert_eq!(store.stats("").await.unwrap(), StoreStats { actors: 2, pending: 3, oldest_due: oldest, ..none });
+        assert_eq!(stats("").await, TypeStats { actors: 2, pending: 3, due: 2, oldest_due: oldest, ..none });
         assert_eq!(
-            store.stats("conformance/").await.unwrap(),
-            StoreStats { actors: 1, pending: 2, oldest_due: oldest, ..none }
+            stats("conformance/").await,
+            TypeStats { actors: 1, pending: 2, due: 2, oldest_due: oldest, ..none }
         );
-        assert_eq!(
-            store.stats(a.as_str()).await.unwrap(),
-            StoreStats { actors: 1, pending: 2, oldest_due: oldest, ..none }
-        );
-        assert_eq!(store.stats("other/").await.unwrap(), StoreStats { actors: 1, pending: 1, ..none });
-        assert_eq!(store.stats("nothing/").await.unwrap(), none);
+        assert_eq!(stats(a.as_str()).await, TypeStats { actors: 1, pending: 2, due: 2, oldest_due: oldest, ..none });
+        assert_eq!(stats("other/").await, TypeStats { actors: 1, pending: 1, ..none });
+        assert_eq!(stats("nothing/").await, none);
 
         // A message being handled is still pending; a finished one is not, and the next one is the oldest.
         let claim = t.claim_one().await;
-        assert_eq!(store.stats("conformance/").await.unwrap().pending, 2);
+        assert_eq!(stats("conformance/").await.pending, 2);
         t.commit_ok(done(&claim)).await;
         assert_eq!(
-            store.stats("conformance/").await.unwrap(),
-            StoreStats { actors: 1, pending: 1, oldest_due: Some(second.deliver_at), ..none }
+            stats("conformance/").await,
+            TypeStats { actors: 1, pending: 1, due: 1, oldest_due: Some(second.deliver_at), ..none }
         );
 
         // A delayed message counts as due once its time came.
         t.advance(t.ticks(10)).await;
         assert_eq!(
-            store.stats("other/").await.unwrap(),
-            StoreStats { actors: 1, pending: 1, oldest_due: Some(later.deliver_at), ..none }
+            stats("other/").await,
+            TypeStats { actors: 1, pending: 1, due: 1, oldest_due: Some(later.deliver_at), ..none }
         );
         assert_eq!(store.delete(&a, &MessageId::random()).await.unwrap(), DeleteResult::Deleted { purged: 1 });
         assert_eq!(
-            store.stats("").await.unwrap(),
-            StoreStats { actors: 1, pending: 1, oldest_due: Some(later.deliver_at), ..none }
+            stats("").await,
+            TypeStats { actors: 1, pending: 1, due: 1, oldest_due: Some(later.deliver_at), ..none }
         );
     })
     .await
