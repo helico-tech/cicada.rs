@@ -233,7 +233,7 @@ async fn a_redrive_sends_the_failed_message_again_once() {
     let again = pending.iter().find(|m| m.id == sent).expect("the new message");
     assert_eq!((again.message_type.as_str(), &again.payload), ("Fail", &json!({})));
     assert_eq!(again.correlation_id.as_deref(), Some("c-1"));
-    assert_eq!(again.from, Some(addr(&letters_actor())));
+    assert_eq!(again.from, None, "sent from outside, as the failed one");
 
     to_letters(&test, DeadLettersMsg::Redrive { message_id: failed.id.clone() }).await;
     assert_eq!(test.pending(&worker("w")).await.len(), pending_before + 1, "nothing is sent a second time");
@@ -525,7 +525,7 @@ async fn a_letter_keeps_a_payload_of_62_or_64_levels_as_json_text_and_redrives_i
         let again = redriven(&test, &failed).await;
         assert_eq!((again.message_type.as_str(), &again.payload), ("Deep", &captured), "{levels}");
         assert_eq!(again.correlation_id.as_deref(), Some("c-deep"));
-        assert_eq!(again.from, Some(addr(&letters_actor())));
+        assert_eq!(again.from, None, "the text of the payload is that of the failed message");
     }
 }
 

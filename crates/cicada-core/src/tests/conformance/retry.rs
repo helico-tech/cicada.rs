@@ -3,11 +3,13 @@
 use crate::ActorSystem;
 use crate::address::ActorAddress;
 use crate::prelude::*;
+use crate::runtime::{BulkSelection, RetryResult};
 use crate::store::{
     Backend, EnqueueResult, Message, MessageId, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor, Store,
     TurnOutcome,
 };
 use serde_json::json;
+use std::time::Duration;
 
 use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
@@ -161,6 +163,49 @@ pub async fn retry_of_an_absent_instance_or_outcome_marks_and_sends_nothing<B: F
         let refused = store.enqueue_retry(&original.id, copy_of(&original), true).await.unwrap();
         assert_eq!(refused, Some(EnqueueResult::NoSuchInstance));
         assert_eq!(unretried(&*store, "").await, [original.id], "it can be retried once the instance is back");
+    })
+    .await
+}
+
+/// retry - the copy keeps the sender of the original, its correlation id, headers and policies, and names the original
+/// as its cause; the store gives both back so in the mailbox and in the outcome, and one without a sender stays so
+pub async fn retry_the_copy_keeps_the_sender_and_all_that_was_sent_with_the_original<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let system = ActorSystem::builder(Store::from_backend(t.store())).build();
+        let (a, sender) = (t.new_actor(&TYPE, json!({})).await, t.new_actor(&TYPE, json!({})).await);
+        let sent = |from| OutgoingMessage {
+            from,
+            correlation_id: Some("c-1".to_owned()),
+            headers: [("trace".to_owned(), "t-1".to_owned())].into(),
+            retry: Some(RetryPolicy::fixed(3, Duration::from_secs(1))),
+            retention: Some(Retention::REMOVE_ON_DONE),
+            caused_by: Some(MessageId::random()),
+            ..OutgoingMessage::new(a.clone(), "Msg", json!({"n": 1}))
+        };
+        for from in [Some(sender), Some(a.clone()), None] {
+            let original = enqueue_ok(&*t.store(), sent(from.clone())).await;
+            end(t, &original, TurnOutcome::Failed("boom".into())).await;
+            let by_id = system.retry_message(&original.id).await.unwrap();
+            let RetryResult::Accepted(by_id) = by_id else { panic!("not retried: {by_id:?}") };
+            end(t, &by_id, TurnOutcome::Failed("again".into())).await;
+            let failures = BulkSelection::Filter { prefix: "conformance/".to_owned(), message_type: None };
+            assert_eq!(system.bulk_retry(failures).await.unwrap().affected, 1, "the copy that failed");
+            let by_filter = t.pending(&a).await.remove(0);
+            for (copy, of) in [(&by_id, &original), (&by_filter, &by_id)] {
+                let kept = Message {
+                    id: copy.id.clone(),
+                    seq: copy.seq,
+                    deliver_at: copy.deliver_at,
+                    caused_by: Some(of.id.clone()),
+                    ..original.clone()
+                };
+                assert_eq!((copy, &copy.from), (&kept, &from));
+                assert_ne!(copy.id, of.id);
+            }
+            let ended = outcome_record(&*t.store(), &by_id.id).await.expect("the outcome is kept");
+            assert_eq!(ended.envelope.from, from);
+            end(t, &by_filter, TurnOutcome::Done).await;
+        }
     })
     .await
 }

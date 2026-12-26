@@ -405,10 +405,10 @@ async fn a_check_made_due_early_arms_itself_again_at_the_same_time() {
     assert_eq!(notices(&test).await, [("mac-1".to_owned(), PlacementNoticeKind::Silent)]);
 }
 
-/// An operator's retry of a cancelled check comes under a new id and without a sender: it is refused for good and
-/// changes nothing.
+/// An operator's retry of a cancelled check comes from the pool under a new id, which is not the armed one: it changes
+/// nothing.
 #[tokio::test(start_paused = true)]
-async fn a_retried_check_is_refused_and_changes_nothing() {
+async fn a_retried_check_changes_nothing() {
     let test = node().await;
     offer(&test, "mac-1", &[], 1).await;
     let cancelled = armed_check(&test).await;
@@ -421,10 +421,11 @@ async fn a_retried_check_is_refused_and_changes_nothing() {
         panic!("not retried")
     };
     test.run_until_idle().await;
-    assert_eq!(status(&test, &copy).await, Some(OutcomeStatus::Failed));
+    assert_eq!(copy.from, Some(addr(&pool())));
+    assert_eq!(status(&test, &copy).await, None, "done, which a check leaves no outcome of");
     assert_eq!((held(&test).await, test.version(&pool()).await), (before, version));
     assert_eq!(test.pending(&pool()).await, pending, "no check armed or cancelled");
-    assert_eq!(failed(&test).await, [("Check".to_owned(), FailureCause::Refused)]);
+    assert_eq!(failed(&test).await, []);
 }
 
 /// A `Check` or an `Alert` from a client or another actor is refused for good and changes nothing.

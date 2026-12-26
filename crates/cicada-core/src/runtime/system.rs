@@ -1291,7 +1291,8 @@ impl ActorSystem {
     /// …`. These derived failures are committed in this call. A retryable failure reads the message once: when it is
     /// pending or running for `actor`, its retry policy, or without one the failure's `default_retry`, and its failures
     /// decide between a reschedule and `failed`, as for a local turn; a failed read is the store's error, with nothing
-    /// committed. Every send gets `actor` as sender and `message_id` as cause, and keeps its id.
+    /// committed. Every send gets `actor` as sender and `message_id` as cause, and keeps its id. Only a send that is a
+    /// failed message sent again ([`TurnSend::retry_of`]) keeps the sender of that message, which is read here too.
     ///
     /// Then exactly one commit attempt. [`CompleteTurnResult::Completed`] when it applied;
     /// [`CompleteTurnResult::LeaseLost`] when the epoch is no longer held, also for a report repeated after its commit
@@ -1335,7 +1336,8 @@ impl ActorSystem {
             _ => None,
         };
         let retry = snapshot.as_ref().map(|(own, failures)| (own.as_ref(), *failures));
-        let decision = completion::report_decision(report, actor, message_id, retry);
+        let senders = completion::kept_senders(&self.inner.store, &report).await?;
+        let decision = completion::report_decision(report, actor, message_id, retry, senders);
         let terminal_failure = matches!(decision.outcome, TurnOutcome::Failed(_));
         let (request, prepared) = completion::prepare(actor, epoch, message_id, decision);
         let refused = |refusal: Refusal<'_>| {
@@ -2010,11 +2012,12 @@ impl ActorSystem {
     }
 
     /// Sends a message that ended `failed` or `cancelled` again (`POST /messages/{id}/retry`): a new message with a new
-    /// id and `caused_by` the original, otherwise equal in target, type, payload, correlation id, headers, retry and
-    /// retention. A retry is not idempotent: every call sends another message. It marks the original as retried, so that
-    /// [`Self::bulk_retry`] with a filter skips it. A target that is gone is [`RetryResult::NoSuchInstance`], or is
-    /// created when its type has a first state ([`Actor::create_on_send`]). A stored payload nested deeper than
-    /// [`MAX_DEPTH`](super::limits::MAX_DEPTH) is not sent again: [`RetryResult::TooDeep`].
+    /// id and `caused_by` the original, otherwise equal in target, sender, type, payload, correlation id, headers,
+    /// retry and retention. A retry is not idempotent: every call sends another message. It marks the original as
+    /// retried, so that [`Self::bulk_retry`] with a filter skips it. A target that is gone is
+    /// [`RetryResult::NoSuchInstance`], or is created when its type has a first state ([`Actor::create_on_send`]). A
+    /// stored payload nested deeper than [`MAX_DEPTH`](super::limits::MAX_DEPTH) is not sent again:
+    /// [`RetryResult::TooDeep`].
     pub async fn retry_message(&self, id: &MessageId) -> Result<RetryResult, OpError> {
         let not_retryable = |state: &str| Ok(RetryResult::NotRetryable { state: state.to_owned() });
         let original = match self.inner.store.status(id).await? {
@@ -2055,6 +2058,7 @@ impl ActorSystem {
         }
         let to = original.to.clone();
         let copy = OutgoingMessage {
+            from: original.from,
             correlation_id: original.correlation_id,
             headers: original.headers,
             retry: original.retry,

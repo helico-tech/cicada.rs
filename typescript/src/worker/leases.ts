@@ -240,6 +240,7 @@ export const turnSend = checked(
     headers: defaulted(map(text), {}),
     retry: optional(retryPolicy),
     retention: optional(retention),
+    retryOf: optional(id),
   }),
   oneDelivery,
   "deliverAt or delay, not both",

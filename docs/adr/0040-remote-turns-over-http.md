@@ -6,6 +6,7 @@ Date: 2026-11-13
 
 Accepted for `remote-turns-over-http`. The owner chose unchanged Rust actors first over a language-neutral protocol,
 with any server sharing the database able to renew and finish. Technical decisions were delegated to Opus 5.5.
+Amended by [ADR 0134](0134-a-retry-keeps-the-sender.md): a send may have `retryOf`, the failed message it repeats.
 
 ## Context
 

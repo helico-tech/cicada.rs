@@ -511,6 +511,24 @@ impl<A: Actor> Turn<A> {
         Ok(id)
     }
 
+    /// As [`Self::send_raw`], for a message that sends the failed message `original` again with the same target, type
+    /// and payload: it keeps the sender of `original`, which the system reads in the store at the commit. When
+    /// `original` is no longer kept, or is another message, the sender is this instance. For the crates of Cicada, and
+    /// no part of the API.
+    #[doc(hidden)]
+    pub async fn send_retry_raw(
+        &mut self,
+        original: &MessageId,
+        to: &ActorAddress,
+        message_type: &str,
+        payload: Value,
+        options: SendOptions,
+    ) -> Result<MessageId, TurnError> {
+        let id = self.send_raw(to, message_type, payload, options).await?;
+        self.effects.retries.insert(id.clone(), original.clone());
+        Ok(id)
+    }
+
     /// Buffers an idempotent create of `r` with `initial_state`, as an independent actor: it has no parent, and
     /// removing this instance leaves it. Creates are applied before the turn's sends, so create-then-send in one turn
     /// works. An existing instance is left untouched. A state that encodes to `null` is refused with

@@ -2,7 +2,7 @@
   "messages": {
     "Escalate": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Fails, so that the watchers of the supervisor are told: as a handler fails when `restart` is set (a supervisor\nabove restarts this one), else refused for good. Sent by the supervisor to itself when it gives up on a child.",
+      "description": "Fails, so that the watchers of the supervisor are told: as a handler fails when `restart` is set (a supervisor\nabove restarts this one), else refused for good. Sent by the supervisor to itself when it gives up on a child;\nit changes nothing once the child is no longer given up, so an old one that is sent again restarts nothing.",
       "properties": {
         "actor": {
           "description": "The child it gave up on.",

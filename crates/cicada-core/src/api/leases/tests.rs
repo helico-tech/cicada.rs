@@ -116,6 +116,7 @@ fn full_report() -> TurnReport {
     send.headers = BTreeMap::from([("h".to_owned(), "1".to_owned())]);
     send.retry = Some(RetryPolicy::new(2, Backoff::fixed(Duration::from_secs(1)).unwrap()).unwrap());
     send.retention = Some(Retention { done: Some(Keep::Remove), failed: None });
+    send.retry_of = Some(id("f1"));
     let mut at_send = TurnSend::new(addr("other/y"), "Ping", json!({}));
     at_send.id = id("s2");
     at_send.delivery = Delivery::At(at("2027-01-01T00:00:00Z"));
@@ -580,7 +581,7 @@ fn null_is_a_value_of_a_nullable_field_and_not_of_others() {
     // A send's optional fields read null as their default; its headers cannot be null.
     let base = json!({"actor": "a/b", "epoch": 1, "messageId": "m", "report": {"kind": "returned",
         "state": {"kind": "unchanged"}, "effects": {"sends": [{"id": "s", "to": "c/d", "type": "T", "payload": {}}]}}});
-    for field in ["deliverAt", "delay", "correlationId", "retry", "retention"] {
+    for field in ["deliverAt", "delay", "correlationId", "retry", "retention", "retryOf"] {
         let mut v = base.clone();
         v["report"]["effects"]["sends"][0][field] = Value::Null;
         let request: CompleteTurnRequest = decode(v).unwrap_or_else(|e| panic!("{field}: {e}"));

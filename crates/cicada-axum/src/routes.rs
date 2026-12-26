@@ -875,7 +875,8 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                     op,
                     &[Operator],
                     "retryMessage",
-                    "Sends a failed or cancelled message again: a new message with a new id, caused by the original. A \
+                    "Sends a failed or cancelled message again: a new message with a new id, caused by the original \
+                     and otherwise as it was, its sender included. A \
                      target that no longer exists is a 404, or is created first when its type is registered with \
                      createOnSend.",
                 )

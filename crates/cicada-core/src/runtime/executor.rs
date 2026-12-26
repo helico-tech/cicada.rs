@@ -70,8 +70,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::completion::{
-    self, CompleteTurnResult, Decision, Refusal, StateReport, TurnFailure, TurnReport, fallback, prepare,
-    report_decision, run_report,
+    self, CompleteTurnResult, Decision, Refusal, Senders, StateReport, TurnEffects, TurnFailure, TurnReport, fallback,
+    kept_senders, prepare, report_decision, run_report,
 };
 use super::effects::EffectBuffer;
 use super::resolver::{RegisteredType, TypeResolver};
@@ -581,11 +581,36 @@ impl TurnExecutor {
         match &self.holder {
             Holder::Store { store, .. } => {
                 let retry = (claim.message.retry.as_ref(), claim.message.failures);
-                let decision = report_decision(report, &claim.actor, &claim.message.id, Some(retry));
+                let (report, senders) = match self.kept_senders(store, &report, guard).await {
+                    Ok(senders) => (report, senders),
+                    Err(e) => {
+                        let reason = format!("Turn failed after its handler ended: {e}");
+                        (failed(FailureCause::Node, reason), Senders::new())
+                    }
+                };
+                let decision = report_decision(report, &claim.actor, &claim.message.id, Some(retry), senders);
                 self.commit(store, claim, decision, guard, observed).await
             }
             Holder::Source(source) => self.complete(source.as_ref(), claim, report, guard, observed).await,
         }
+    }
+
+    /// [`kept_senders`] of the report, reading again while the lease is held when the store fails. A report that sends
+    /// nothing again reads nothing and never fails here, so it is committed whatever became of the lease.
+    async fn kept_senders(
+        &self,
+        store: &Store,
+        report: &TurnReport,
+        guard: &LeaseGuard,
+    ) -> Result<Senders, StoreError> {
+        let repeats = |effects: &TurnEffects| effects.sends.iter().any(|send| send.retry_of.is_some());
+        if !matches!(report, TurnReport::Returned { effects, .. } if repeats(effects)) {
+            return Ok(Senders::new());
+        }
+        let budget = Instant::now()
+            .checked_add(guard.ttl())
+            .ok_or_else(|| StoreError::unavailable("The budget of the read cannot be represented"))?;
+        self.retry_read(guard, budget, "messages that are sent again", || kept_senders(store, report)).await
     }
 
     /// Fails a message that reached the claim limit, without decoding or running it: commits `failed` with the error of

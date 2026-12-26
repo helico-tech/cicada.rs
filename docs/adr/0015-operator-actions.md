@@ -8,6 +8,7 @@ Accepted. Amended on 2026-12-24 (`backlog/briefs/A01-bulk-retry-sends-twice.md`)
 for a `causedBy` child, which is gone once the copy's retention hides its record. The store marks the outcome
 (`outcomes.retried_by`, migration 15) in the transaction that accepts the copy, for a retry by id too, and the filter
 walks only `failed` outcomes without a mark. So bulk retry has two store methods of its own.
+Amended by [ADR 0134](0134-a-retry-keeps-the-sender.md): the copy of a retry has the sender of the original.
 
 ## Context
 

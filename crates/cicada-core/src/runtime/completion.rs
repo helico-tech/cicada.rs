@@ -14,7 +14,8 @@ use crate::message;
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::{
-    ActorCreate, CommitRequest, Control, Delivery, Message, MessageId, OutgoingMessage, StateChange, TurnOutcome,
+    ActorCreate, Backend, CommitRequest, Control, Delivery, Message, MessageId, MessageStatus, OutcomeStatus,
+    OutgoingMessage, StateChange, Store, StoreError, TurnOutcome,
 };
 use crate::watch::{FailureCause, WatchChange};
 
@@ -70,8 +71,9 @@ pub struct TurnEffects {
     pub controls: Vec<Control>,
 }
 
-/// A message a returned handler sends. The serving system sets its sender to the leased actor and its `caused_by` to the
-/// leased message; the id is the executor's, so that a repeated report sends the same message.
+/// A message a returned handler sends. The serving system sets its sender to the leased actor, but for
+/// [`retry_of`](Self::retry_of), and its `caused_by` to the leased message; the id is the executor's, so that a
+/// repeated report sends the same message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnSend {
     /// The target.
@@ -92,6 +94,11 @@ pub struct TurnSend {
     pub retry: Option<RetryPolicy>,
     /// How long its record is kept once it finished.
     pub retention: Option<Retention>,
+    /// The failed message that this one sends again, as the dead letters do. The serving system reads that message:
+    /// when it ended `failed` and has this target, type and payload, the new one gets its sender, or none when it had
+    /// none. Otherwise, also when it is no longer kept, the sender is the leased actor. So a report names no sender
+    /// itself.
+    pub retry_of: Option<MessageId>,
 }
 
 impl TurnSend {
@@ -107,6 +114,7 @@ impl TurnSend {
             headers: BTreeMap::new(),
             retry: None,
             retention: None,
+            retry_of: None,
         }
     }
 }
@@ -213,14 +221,44 @@ pub(crate) fn failure_decision(failure: TurnFailure, retry: RetrySnapshot<'_>) -
     Decision { cause, handler_failure: Some(reason), ..Decision::of(outcome) }
 }
 
+/// The senders of the messages in a report that send a failed one again, by the id of the new message.
+pub(crate) type Senders = BTreeMap<MessageId, Option<ActorAddress>>;
+
+/// Reads the [`Senders`] of `report` ([`TurnSend::retry_of`]) from the failed messages. One that is no longer kept, did
+/// not fail or is another message gives none. A finished message never changes, so this can be read before the commit,
+/// each message once.
+pub(crate) async fn kept_senders(store: &Store, report: &TurnReport) -> Result<Senders, StoreError> {
+    let mut senders = Senders::new();
+    let TurnReport::Returned { effects, .. } = report else {
+        return Ok(senders);
+    };
+    let mut originals = BTreeMap::new();
+    for send in &effects.sends {
+        let Some(original) = &send.retry_of else { continue };
+        if !originals.contains_key(original) {
+            let failed = match store.status(original).await? {
+                Some(MessageStatus::Finished(o)) if o.status == OutcomeStatus::Failed => Some(o.envelope),
+                _ => None,
+            };
+            originals.insert(original, failed);
+        }
+        let Some(failed) = &originals[original] else { continue };
+        if (&failed.to, &failed.message_type, &failed.payload) == (&send.to, &send.message_type, &send.payload) {
+            senders.insert(send.id.clone(), failed.from.clone());
+        }
+    }
+    Ok(senders)
+}
+
 /// The decision of `report` for the turn of `actor` on `message_id`: a failure under `retry`, `cancelled`, or `done`
 /// with the new own state checked (one that cannot be stored fails the message, cause `handler`, without effects) and
-/// every send from `actor`, caused by `message_id`.
+/// every send caused by `message_id` and from `actor`, or from the sender that `senders` has for it.
 pub(crate) fn report_decision(
     report: TurnReport,
     actor: &ActorAddress,
     message_id: &MessageId,
     retry: RetrySnapshot<'_>,
+    mut senders: Senders,
 ) -> Decision {
     let (state, effects) = match report {
         TurnReport::Failed(failure) => return failure_decision(failure, retry),
@@ -243,11 +281,11 @@ pub(crate) fn report_decision(
         .sends
         .into_iter()
         .map(|s| OutgoingMessage {
+            from: senders.remove(&s.id).unwrap_or_else(|| Some(actor.clone())),
             to: s.to,
             message_type: s.message_type,
             payload: s.payload,
             id: s.id,
-            from: Some(actor.clone()),
             delivery: s.delivery,
             correlation_id: s.correlation_id,
             headers: s.headers,
@@ -273,7 +311,7 @@ pub(crate) fn report_decision(
 /// fails the message, cause `handler`, without retry. The sends lose the sender and cause that the turn gave them;
 /// [`report_decision`] gives them back.
 pub(crate) fn run_report(run: RunResult) -> TurnReport {
-    let effects = run.effects;
+    let mut effects = run.effects;
     let state = if effects.stop {
         StateReport::Stop
     } else {
@@ -291,6 +329,7 @@ pub(crate) fn run_report(run: RunResult) -> TurnReport {
         .sends
         .into_iter()
         .map(|s| TurnSend {
+            retry_of: effects.retries.remove(&s.id),
             to: s.to,
             message_type: s.message_type,
             payload: s.payload,

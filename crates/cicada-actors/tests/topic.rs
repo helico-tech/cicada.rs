@@ -126,6 +126,23 @@ async fn a_delivery_sent_by_a_client_ends_done_and_sends_nothing() {
     assert!(log(&test, "a").await.is_empty());
 }
 
+/// A delivery that is retried comes from the topic, as the first one did.
+#[tokio::test(start_paused = true)]
+async fn a_retried_delivery_reaches_its_subscriber() {
+    let test = node().await;
+    subscribe(&test, "worker/a").await;
+    test.send(&topic(), note("shipped")).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the publish");
+    let delivery = test.pending(&topic()).await.remove(0);
+    test.system().cancel(&delivery.id).await.unwrap();
+    test.run_until_idle().await;
+    assert!(log(&test, "a").await.is_empty());
+    let copy = test.system().retry_message(&delivery.id).await.unwrap();
+    assert!(matches!(copy, cicada::runtime::RetryResult::Accepted(_)), "{copy:?}");
+    test.run_until_idle().await;
+    assert_eq!(log(&test, "a").await, ["shipped"]);
+}
+
 /// Scenario: Subscribing twice.
 #[tokio::test(start_paused = true)]
 async fn an_actor_that_subscribes_twice_gets_a_message_once() {

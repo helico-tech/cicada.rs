@@ -64,8 +64,7 @@ its form.
   `reply: {run, request}`, where `request` is the message id of the parent's request step. It works also once the child
   has ended, until a child with a `Flow::keep` has removed itself.
 - A run in a wait whose `Reply` or `Signal` failed for good is not stuck: it still waits. That message is among the open
-  failures. A retry of the `Signal` brings it. A retry of the `Reply` does not: the copy has no sender, and a run takes
-  a reply only from the target of its request.
+  failures, and a retry brings it (for a `Reply` since [ADR 0134](0134-a-retry-keeps-the-sender.md)).
 - The search for the reason starts at the newest outcome of the run and reads each one until it finds the type. So it
   is slow for a run that got very many messages after its last turn: about 0.3 s after 200,000 signals.
 - An outcome that is marked while its copy is gone gives `unknown`. A retry sends that message once more.

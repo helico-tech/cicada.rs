@@ -379,9 +379,9 @@ export class Cicada {
   }
 
   /**
-   * Sends a failed or cancelled message again, as a new message with its own id. Null when there is no record of it; a
-   * `ConflictError` when it is not failed or cancelled. An actor that is gone is a `NotFoundError`, unless its type has
-   * a first state (`createOnSend`): then the retry creates it.
+   * Sends a failed or cancelled message again, as a new message with its own id and the same sender. Null when there is
+   * no record of it; a `ConflictError` when it is not failed or cancelled. An actor that is gone is a `NotFoundError`,
+   * unless its type has a first state (`createOnSend`): then the retry creates it.
    */
   async retry(id: string): Promise<Receipt | null> {
     const answer = await this.#find("POST", `${messagePath(id)}/retry`, "no-such-message", { expect: [202] });

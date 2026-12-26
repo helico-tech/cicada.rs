@@ -778,3 +778,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M08. `GET /flows/{type}/{key}` says which steps a run has and why it does not go on, `GET
   /flows?stuck=true` finds such runs, and a retry moves them on, a child with its waiting parent too; `labels` at
   the start; `cicada get run` and `cicada.flow` show it. Three review rounds and a check of the last text.
+- 2026-12-26, M27. A retried or redriven message keeps its sender, so a flow takes the reply of its child after a
+  retry; no route and no worker can choose a sender. Three review rounds.

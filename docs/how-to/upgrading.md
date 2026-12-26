@@ -417,10 +417,17 @@ every node and worker that hosts a type together. Running containers go on, and 
 upgrade has no times. If you [list the jobs](../guide/containers.md#see-container-jobs-over-http), add
 `.project(ContainerJobs)` and the routes in the same release or later.
 
+**A retry keeps the sender of a message now** ([ADR 0134](../adr/0134-a-retry-keeps-the-sender.md)). If a flow still
+waits for a `Reply` that failed and was retried before the upgrade, retry the failed `Reply` once more by its id. If a
+worker over HTTP hosts the dead letters, upgrade the nodes first: an older node refuses the redrive of a new worker.
+**Retry no messages of `cicada.supervisor` until every node and worker that hosts it is upgraded**, not in a bulk retry
+either. A retried old `Escalate` can restart a healthy supervisor when a host of 0.41.0 handles it.
+
 **Add the new fields where you build one of these structs yourself**, most often in a test:
 
 - `OutcomeRecord`, `OutcomeView` and `MessageStatusView`: `retried_by: None`, `dismissed_at: None`, `node: None` and
   `started_at: None`. A `MessageStatusView` has `node` already.
+- `TurnSend` and `TurnSendView`: `retry_of: None`.
 - `RunningTurn` and `RunningTurnView`: `started_at: None`. A pattern on `MessageStatus::Running` without `..` names
   `started_at` too.
 - `ContainerState`: `name: None`, `started_at: None` and `ended_at: None`; `ContainerState::new` has them.

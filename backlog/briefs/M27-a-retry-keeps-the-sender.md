@@ -29,12 +29,12 @@ If a copy with a sender breaks a rule of the store or a guarantee (G1 to G6, S1 
 
 ## Done when
 
-- [ ] A test: a parent waits for a child, the `Reply` fails for good, its retry ends the parent; by one id, by
+- [x] A test: a parent waits for a child, the `Reply` fails for good, its retry ends the parent; by one id, by
       `bulk-retry` and by the redrive of the dead letters, and for a parent in TypeScript.
-- [ ] A conformance case: the copy has the sender, the correlation id, the headers and the policies of the original, on
+- [x] A conformance case: the copy has the sender, the correlation id, the headers and the policies of the original, on
       every store.
-- [ ] A test: a message sent over HTTP cannot name a sender, also not through a retry.
-- [ ] The docs say what a copy keeps.
+- [x] A test: a message sent over HTTP cannot name a sender, also not through a retry.
+- [x] The docs say what a copy keeps.
 
 ## Check
 

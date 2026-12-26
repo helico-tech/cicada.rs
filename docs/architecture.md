@@ -379,6 +379,11 @@ message fails, and hands it to the store with the commit; the outcome and an obs
 `node` keeps a failure of the store apart from `handler`: every `send_raw` and `create_raw` reads the registry, and a
 handler that passes such an error on would otherwise look like a handler that failed.
 
+**A retry by an operator** sends a copy of a failed or cancelled message, by id, in bulk or of a failed flow run (ADR
+0015 and 0134). The copy keeps the target, the sender, the type, the payload, the correlation id, the headers, the retry
+policy and the retention. It gets a new id and names the original in `causedBy`. The core reads all of it from the
+outcome of the original: no request names a sender, and the copy of a message without one has none.
+
 ### How the runtime maps to tokio
 
 Each claimed turn is a task. It checks the claim limit first (a message at the limit is committed `failed` and only
@@ -463,6 +468,9 @@ an event id: the serving system derives them, with the policy the local executor
   it when that asks for more than one run. The read is not atomic with the commit: while the epoch is held nothing else
   changes them, and the epoch fences the commit. A failed read returns the store's error with nothing committed. Every
   send gets the actor as sender and the message as cause and keeps the executor's id; each call draws a new event id.
+  Only a send that names in `retry_of` the failed message it repeats gets the sender of that message: the serving system
+  reads it before the commit, and takes its sender when it ended `failed` with the same target, type and payload
+  (ADR 0134). The local executor does the same.
   Reasons get NUL replaced; a reschedule's error is cut to 1,000 characters.
 - **Validation.** A returned create with an out-of-bounds pin is `OpError::Invalid` before the store, leaving the
   lease held; it is not converted to a terminal failure. Otherwise the serving system checks storage limits, not types:
@@ -701,12 +709,14 @@ Each ready-made actor has a fixed type name. [Durable flows](#durable-flows) are
 
 #### Supervisor
 
-`cicada.supervisor` restarts a child at fault once per incident and escalates by failing a message of its own.
+`cicada.supervisor` restarts a child at fault once per incident and escalates by failing a message of its own. A copy of
+that message fails again only while the child is still given up (ADR 0134).
 
 #### Dead letters
 
 `cicada.dead-letters` is told of failures by a watch. It keeps a payload deeper than 61 levels as JSON text in
-`payloadJson` (ADR 0043). `Discard` forgets one letter, `DiscardAll` those recorded before a time or all (ADR 0129).
+`payloadJson` (ADR 0043). A `Redrive` sends the failed message again with its sender, as long as its outcome is kept
+(ADR 0134). `Discard` forgets one letter, `DiscardAll` those recorded before a time or all (ADR 0129).
 
 #### Topic
 

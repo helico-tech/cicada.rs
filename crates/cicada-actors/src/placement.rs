@@ -1371,13 +1371,13 @@ fn check_message_type(message_type: &str) -> Result<(), InvalidPlacement> {
 /// While a node is live, a contest is listed or the pool is marked full, the pool has one `Check` armed, with the
 /// crate's shared retry policy, at the earliest `heardAt` of a live node or `at` of a contest or of the `full` mark
 /// plus the silence, and keeps its time in `armed` and its id in `armedId`; the check that finds nothing left clears
-/// them. The armed check marks each live node whose silence ended as `silent` and queues one `Alert` to
-/// itself for each; its next offer makes the node live and queues a `back` alert. Each `Alert` sends a
-/// [`PlacementNotice`] to the target of the last `Alerts`, so a target that is gone or refuses the notice fails that
-/// alert and nothing else; the node stays silent. The armed check run early, made due by an operator, marks nothing and
-/// arms itself again at `armed`; any other `Check` the pool sent itself changes nothing, and one from another sender
-/// (an operator's retry or redrive comes without one) is refused. A check that is purged, cancelled or failed for good
-/// leaves the pool with a stale `armedId` and no timer until `Rearm`, which cancels it and arms a new one at `armed`.
+/// them. The armed check marks each live node whose silence ended as `silent` and queues one `Alert` to itself for
+/// each; its next offer makes the node live and queues a `back` alert. Each `Alert` sends a [`PlacementNotice`] to the
+/// target of the last `Alerts`, so a target that is gone or refuses the notice fails that alert and nothing else; the
+/// node stays silent. The armed check run early, made due by an operator, marks nothing and arms itself again at
+/// `armed`; any other `Check` the pool sent itself changes nothing, also one that an operator's retry or redrive sent
+/// again, and one from another sender is refused. A check that is purged, cancelled or failed for good leaves the pool
+/// with a stale `armedId` and no timer until `Rearm`, which cancels it and arms a new one at `armed`.
 ///
 /// Each `Ask` is answered in its own commit with a [`PlacementAnswer`], with the shared retry policy: `granted` with
 /// the next grant number and the node, `queued`, or `refused` with its reason, so a target that is gone fails the ask

@@ -3230,7 +3230,7 @@
     },
     "/messages/{id}/retry": {
       "post": {
-        "summary": "Sends a failed or cancelled message again: a new message with a new id, caused by the original. A target that no longer exists is a 404, or is created first when its type is registered with createOnSend.",
+        "summary": "Sends a failed or cancelled message again: a new message with a new id, caused by the original and otherwise as it was, its sender included. A target that no longer exists is a 404, or is created first when its type is registered with createOnSend.",
         "operationId": "retryMessage",
         "parameters": [
           {
@@ -7580,7 +7580,7 @@
         "additionalProperties": false
       },
       "TurnSendView": {
-        "description": "A message a returned handler sends ([`TurnSend`]). The server sets its sender to the leased actor and its cause to\nthe leased message; the id is the worker's and is never generated.",
+        "description": "A message a returned handler sends ([`TurnSend`]). The server sets its sender to the leased actor, but for\n`retryOf`, and its cause to the leased message; the id is the worker's and is never generated.",
         "type": "object",
         "properties": {
           "id": {
@@ -7658,6 +7658,14 @@
                 "type": "null"
               }
             ]
+          },
+          "retryOf": {
+            "description": "Optional id of the failed message that this one sends again. When that message ended `failed` and has this\ntarget, type and payload, the new one gets its sender, or none when it had none. Otherwise, also when it is no\nlonger kept, the sender is the leased actor. Left out when none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
           }
         },
         "additionalProperties": false,

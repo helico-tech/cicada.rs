@@ -13,8 +13,8 @@ use crate::address::{ActorAddress, TypeName};
 use crate::prelude::*;
 use crate::runtime::{CreateActorResult, NodeConfig, OpError, SendReceipt};
 use crate::store::{
-    Backend, Claim, CommitRequest, CommitResult, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage, RenewResult,
-    Store, StoreError, StoreResult, TurnOutcome, TypeDef,
+    Backend, Claim, CommitRequest, CommitResult, MessageId, MessageStatus, NodeId, OutcomeStatus, OutgoingMessage,
+    RenewResult, Store, StoreError, StoreResult, TurnOutcome, TypeDef,
 };
 use crate::{ActorSystem, ActorType};
 use async_trait::async_trait;
@@ -78,6 +78,8 @@ enum TallyMsg {
     Stall { millis: u64 },
     /// Sends `Bump` to itself with `headers` (`<NUL>` stands for a NUL character); a refused send is noted in the state.
     Tag { headers: BTreeMap<String, String> },
+    /// Counts a run and sends the failed message `original`, a `Nul` to itself, again.
+    Repeat { original: MessageId },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -141,6 +143,10 @@ impl<const MAX_TURN_MILLIS: u64> Actor for TallyActor<MAX_TURN_MILLIS> {
                     Err(e) => format!("refused: {e}"),
                 };
                 turn.state_mut().note = note;
+            }
+            TallyMsg::Repeat { original } => {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                turn.send_retry_raw(&original, &addr(&t()), "Nul", json!({}), SendOptions::new()).await?;
             }
         }
         Ok(())
@@ -231,6 +237,58 @@ async fn a_store_read_that_fails_briefly_after_the_handler_returned_is_retried()
     assert_eq!(f.runs(), 1);
     assert_eq!(system.run_due_turns(1).await.unwrap(), 1, "the child's Bump");
     assert_eq!(tally_state(&memory, &tally("child")).await.runs, 1);
+}
+
+/// Reading the status of a message fails while `failures` is positive (counting down).
+#[derive(Default)]
+struct FlakyStatus {
+    failures: AtomicI32,
+}
+
+#[async_trait]
+impl Faults for FlakyStatus {
+    async fn status(&self, inner: &dyn Backend, id: &MessageId) -> StoreResult<Option<MessageStatus>> {
+        if self.failures.fetch_sub(1, Ordering::SeqCst) > 0 {
+            return Err(StoreError::unavailable("status unreachable"));
+        }
+        self.failures.store(0, Ordering::SeqCst);
+        inner.status(id).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_read_of_a_kept_sender_is_retried_and_one_that_keeps_failing_fails_the_message_without_effects() {
+    for (failures, sent) in [(2, true), (i32::MAX, false)] {
+        let f = Fixture::new();
+        let memory = virtual_store();
+        let flaky = Faulty::new(memory.clone(), FlakyStatus::default());
+        let system = f.node(flaky.clone(), "n1");
+        system.create(&t(), &TallyState::default()).await.unwrap();
+        let sender = addr(&tally("sender"));
+        let mut nul = OutgoingMessage::new(addr(&t()), "Nul", json!({}));
+        nul.from = Some(sender.clone());
+        let original = enqueue(&memory, nul).await.id;
+        assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
+        assert_eq!(outcome_of(&memory, &original).await.map(|o| o.status), Some(OutcomeStatus::Failed));
+
+        let m = accepted_by(&system, TallyMsg::Repeat { original: original.clone() }).await;
+        flaky.faults.failures.store(failures, Ordering::SeqCst);
+        assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
+        flaky.faults.failures.store(0, Ordering::SeqCst);
+        let outcome = outcome_of(&memory, &m.id).await.expect("the turn ends with an outcome, it is not released");
+        assert_eq!(f.runs(), 2, "the failed message and one run of the redrive");
+        let copies = memory.pending(&addr(&t()), None, 10).await.unwrap().items;
+        if sent {
+            assert_eq!(outcome.status, OutcomeStatus::Done);
+            assert_eq!(copies.iter().map(|c| c.from.clone()).collect::<Vec<_>>(), [Some(sender)]);
+        } else {
+            assert_eq!(outcome.status, OutcomeStatus::Failed);
+            let error = outcome.error.unwrap();
+            assert!(error.contains("after its handler ended"), "{error}");
+            assert!(error.contains("status unreachable"), "{error}");
+            assert!(copies.is_empty(), "no effects");
+        }
+    }
 }
 
 /// Counts fresh reads once armed. The raw lookup in Pair runs under MAX_TURN. The two checks then

@@ -1068,15 +1068,23 @@ impl Actor for JobGraphActor {
     }
 }
 
-/// The send options of the run's messages: the shared retry policy and this message's correlation id.
+/// The send options of a job message, a cancel message or an end report: the shared retry policy and this message's
+/// correlation id, as this message is the run's own and has the stored headers, of which the observers of the node copy
+/// what the host chose. A redriven one lost those headers, and a `Report` from anyone else never had them: then
+/// [`step_options`].
 fn options(turn: &Turn<JobGraphActor>) -> SendOptions {
+    let message = turn.message();
+    let carries = |(name, value): (&String, &String)| message.headers.get(name) == Some(value);
+    if message.from.as_ref() != Some(turn.self_address()) || !turn.state().headers.iter().all(carries) {
+        return step_options(turn);
+    }
     let mut options = SendOptions::new().retry(retry_policy());
-    options.correlation_id = turn.message().correlation_id.clone();
+    options.correlation_id = message.correlation_id.clone();
     options
 }
 
-/// The send options of the run's own step messages and of a report sent in another's turn: the shared retry policy and
-/// the run's stored headers and correlation id.
+/// The send options of the run's own step messages: the shared retry policy and the run's stored headers and
+/// correlation id.
 fn step_options(turn: &Turn<JobGraphActor>) -> SendOptions {
     let state = turn.state();
     headers::step_options(&state.headers, state.correlation_id.as_deref())
@@ -1299,9 +1307,8 @@ fn fail_current(turn: &mut Turn<JobGraphActor>, i: usize, reason: String) -> Act
     entry.to.clone()
 }
 
-/// Sends the end report of an ended run to its report target; nothing on a running run. A `Report` from anyone but the
-/// run sends it with the run's stored headers and correlation id, not those of the sender's turn. A send the registry
-/// refuses is refused for good; a failed read of the store is tried again.
+/// Sends the end report of an ended run to its report target; nothing on a running run. A send the registry refuses is
+/// refused for good; a failed read of the store is tried again.
 async fn report(turn: &mut Turn<JobGraphActor>) -> HandlerResult {
     let state = turn.state();
     if state.status == JobGraphStatus::Running {
@@ -1322,9 +1329,7 @@ async fn report(turn: &mut Turn<JobGraphActor>) -> HandlerResult {
     let end =
         JobGraphEnd { run: turn.self_ref().run.clone(), end: state.ends, status: state.status, jobs: jobs.collect() };
     let (to, message_type) = (state.report_to.clone(), state.report_type.clone());
-    let options =
-        if turn.message().from.as_ref() == Some(turn.self_address()) { options(turn) } else { step_options(turn) };
-    send_with(turn, &to, &message_type, serde_json::to_value(end)?, options).await
+    send(turn, &to, &message_type, serde_json::to_value(end)?).await
 }
 
 /// The status a job takes from an attempt that ended so.
@@ -1336,22 +1341,11 @@ fn status_of(outcome: AttemptOutcome) -> JobStatus {
     }
 }
 
-/// Sends `payload` as `message_type` to `to` with the run's send options. A send the registry refuses (no registered
+/// Sends `payload` as `message_type` to `to` with the run's [`options`]. A send the registry refuses (no registered
 /// type, a type that does not take the message, or a field out of bounds) is refused for good; a failed read of the
 /// store is tried again by the retry policy of the incoming message.
 async fn send(turn: &mut Turn<JobGraphActor>, to: &ActorAddress, message_type: &str, payload: Value) -> HandlerResult {
     let options = options(turn);
-    send_with(turn, to, message_type, payload, options).await
-}
-
-/// [`send`] with `options`.
-async fn send_with(
-    turn: &mut Turn<JobGraphActor>,
-    to: &ActorAddress,
-    message_type: &str,
-    payload: Value,
-    options: SendOptions,
-) -> HandlerResult {
     match turn.send_raw(to, message_type, payload, options).await {
         Ok(_) => Ok(()),
         Err(e @ TurnError::Store(_)) => Err(e.into()),

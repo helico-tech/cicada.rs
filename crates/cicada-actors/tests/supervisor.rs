@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use cicada::prelude::*;
-use cicada::runtime::NodeConfig;
+use cicada::runtime::{NodeConfig, RetryResult};
 use cicada::store::OutcomeStatus;
 use cicada::{Failed, FailureCause, StopCause, Stopped, WatchTarget};
 use cicada_actors::{
@@ -832,4 +832,25 @@ async fn a_redrive_of_an_escalation_by_dead_letters_ends_done_and_restarts_nothi
     let outcome = test.system().outcome(&redriven).await.unwrap().expect("an outcome");
     assert_eq!(outcome.status, OutcomeStatus::Done, "the redriven Escalate ends done");
     assert_eq!(restarts(test.state(&outer).await), 1, "nothing is restarted");
+}
+
+/// A retried escalation fails again as long as the child is given up, and changes nothing once a `Start` took it back.
+#[tokio::test(start_paused = true)]
+async fn a_retry_of_an_escalation_fails_again_only_while_the_child_is_given_up() {
+    let test = node().await;
+    started(&test, SupervisorState::new().child(child("a", false))).await;
+    for _ in 0..4 {
+        to_worker(&test, "a", WorkerMsg::Fail).await;
+    }
+    let first = escalations(&test).await.remove(0).message_id;
+    for (given_up, expected) in [(true, OutcomeStatus::Failed), (false, OutcomeStatus::Done)] {
+        if !given_up {
+            test.send(&sup(), SupervisorMsg::Start).await;
+            test.run_until_idle().await;
+        }
+        assert_eq!(entry(&test, "a").await.given_up, given_up);
+        let RetryResult::Accepted(copy) = test.system().retry_message(&first).await.unwrap() else { panic!("retried") };
+        test.run_until_idle().await;
+        assert_eq!(status(&test, &copy).await, Some(expected));
+    }
 }

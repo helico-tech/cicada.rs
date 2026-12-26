@@ -282,6 +282,24 @@ async fn retry_answers_202_with_a_new_message_and_the_refusals() {
     assert_problem(&post(&app, &format!("/messages/{failed}/retry"), "").await, 404, pt::NO_SUCH_INSTANCE);
 }
 
+/// The sender of a message is the actor whose turn sent it. A message over HTTP has none, and no field for one, and a
+/// retry keeps it so, whatever its body says.
+#[tokio::test(start_paused = true)]
+async fn a_message_over_http_cannot_name_a_sender_also_not_through_a_retry() {
+    let (_, app) = system_and_app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
+    let forged = r#"{"type": "Fail", "payload": {"reason": "no"}, "from": "counter/b"}"#;
+    assert_problem(&post(&app, "/actors/counter/a/messages", forged).await, 400, pt::BAD_REQUEST);
+    let failed = send_id(&app, "/actors/counter/a/messages", r#"{"type": "Fail", "payload": {"reason": "no"}}"#).await;
+    eventually(async || get_json(&app, &format!("/messages/{failed}")).await["status"] == "failed").await;
+
+    let copy = post(&app, &format!("/messages/{failed}/retry"), r#"{"from": "counter/b"}"#).await;
+    let view = get_json(&app, &format!("/messages/{}", copy.json()["id"].as_str().unwrap())).await;
+    assert_eq!((&view["message"]["causedBy"], &view["message"]["from"]), (&json!(failed), &json!(null)));
+    let bulk = json!({"ids": [failed], "from": "counter/b"}).to_string();
+    assert_problem(&post(&app, "/messages/bulk-retry", &bulk).await, 400, pt::BAD_REQUEST);
+}
+
 #[tokio::test(start_paused = true)]
 async fn deliver_now_answers_200_with_the_message_and_409_for_running_or_finished() {
     let (_, app) = system_and_app().await;

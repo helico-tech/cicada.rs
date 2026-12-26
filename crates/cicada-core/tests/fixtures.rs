@@ -233,6 +233,7 @@ const VARIANTS: &[&str] = &[
     "TurnSendView(now)",
     "TurnSendView(deliverAt)",
     "TurnSendView(delay)",
+    "TurnSendView(retryOf)",
     "TurnEffectsView.creates(child)",
     "TurnEffectsView.creates(independent)",
     "TurnEffectsView.creates(pinned)",
@@ -383,6 +384,9 @@ impl Seen {
                         (None, Some(_)) => "TurnSendView(delay)",
                         (Some(_), Some(_)) => "TurnSendView(both)",
                     });
+                    if send.retry_of.is_some() {
+                        self.add("TurnSendView(retryOf)");
+                    }
                     send.retry.iter().for_each(|r| self.retry(r));
                     send.retention.iter().for_each(|r| self.retention(r));
                 }

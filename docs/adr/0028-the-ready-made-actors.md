@@ -7,6 +7,7 @@ Date: 2026-11-12
 Accepted. It changes the schema of `Failed` that ADR 0023 fixed, and the rule of ADR 0018 that a stored message
 holds an address. It outdates the consequence of ADR 0025 that a watcher tells a failure by the claim limit only by
 the start of its error: the cause says it.
+Amended by [ADR 0134](0134-a-retry-keeps-the-sender.md): a redrive keeps the sender of the failed message.
 
 ## Context
 

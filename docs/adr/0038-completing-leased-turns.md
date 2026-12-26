@@ -15,6 +15,8 @@ executor's check, so a worker of another release still ends its turns.
 
 Amended by [ADR 0119](0119-a-type-has-a-retry-policy.md): a failed report may name the retry policy of the actor's type,
 which counts for a message without one of its own.
+Amended by [ADR 0134](0134-a-retry-keeps-the-sender.md): a send that repeats a failed message gets the
+sender of that message.
 
 ## Context
 

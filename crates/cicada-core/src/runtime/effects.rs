@@ -1,5 +1,7 @@
 //! Buffered effects of a turn.
 
+use std::collections::BTreeMap;
+
 use crate::store::{ActorCreate, Control, MessageId, OutgoingMessage};
 use crate::watch::WatchChange;
 
@@ -8,6 +10,8 @@ use crate::watch::WatchChange;
 pub(crate) struct EffectBuffer {
     pub creates: Vec<ActorCreate>,
     pub sends: Vec<OutgoingMessage>,
+    /// The failed messages that some of the sends send again, by the id of the send.
+    pub retries: BTreeMap<MessageId, MessageId>,
     /// Pending messages of this instance to cancel at commit.
     pub cancels: Vec<MessageId>,
     /// The watches this instance sets and removes, in the order of the calls.

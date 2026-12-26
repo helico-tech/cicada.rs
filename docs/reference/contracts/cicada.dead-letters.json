@@ -138,7 +138,7 @@
     },
     "Redrive": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Sends the failed message of a letter again, once: to the same actor, with the same type, payload and\ncorrelation id. Its sender is the dead-letters actor.",
+      "description": "Sends the failed message of a letter again, once: to the same actor, with the same sender, type, payload and\ncorrelation id. Once the outcome of the failed message is no longer kept, the sender is the dead-letters actor.",
       "properties": {
         "messageId": {
           "description": "The id of the failed message.",

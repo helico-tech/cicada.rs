@@ -3492,10 +3492,10 @@ async fn a_reply_from_a_target_leased_by_a_remote_worker_passes_the_sender_check
     assert_eq!(probe.ids(), ["after"]);
 }
 
-/// Scenario: Sender boundary, of a dead-letter redrive. A reply that failed is redriven by the dead letters, whose
-/// address is the redrive's sender: the run ignores it, before checking its value, and writes nothing.
+/// Scenario: Sender boundary, of a dead-letter redrive. A reply that failed is redriven by the dead letters and keeps
+/// the target as its sender: the run takes it as the reply, so one that is too deep fails for good again.
 #[tokio::test(start_paused = true)]
-async fn a_reply_redriven_by_the_dead_letters_is_ignored() {
+async fn a_reply_redriven_by_the_dead_letters_comes_from_the_target() {
     let probe = Probe::default();
     let flow = ScriptFlow { probe: probe.clone() };
     let test = TestActors::builder()
@@ -3523,10 +3523,11 @@ async fn a_reply_redriven_by_the_dead_letters_is_ignored() {
     test.system().run_due_turns(1).await.unwrap(); // the redrive
     let redriven = test.pending(&run("k")).await;
     assert_eq!(redriven.len(), 1);
-    assert_eq!((redriven[0].message_type.as_str(), redriven[0].from.clone()), ("Reply", Some(letters)));
+    assert_eq!((redriven[0].message_type.as_str(), &redriven[0].from), ("Reply", &failed.from));
     let redriven = redriven[0].clone();
     test.run_until_idle().await;
-    assert_eq!(outcome(&test, &redriven.id).await.unwrap().status, OutcomeStatus::Done, "ignored, not failed");
+    let ended = outcome(&test, &redriven.id).await.unwrap();
+    assert_eq!(ended.status, OutcomeStatus::Failed, "taken and refused, not ignored");
     assert_eq!(unchanged(&test, "k").await, before, "nothing written");
     assert_parked(&test, "k", "done").await;
     assert!(probe.got().is_empty());
@@ -5699,7 +5700,7 @@ impl Actor for OldHost {
 
 /// Scenario: Refused Cancel recovery. A worker of the old release refuses a `Cancel` for good, although the contract
 /// is the same, and the run stays running. Once a worker of this release hosts the type, a fresh `Cancel`, an
-/// operator's retry of the failed one or its redrive by the dead letters, from another sender, cancels it.
+/// operator's retry of the failed one or its redrive by the dead letters cancels it.
 #[tokio::test(start_paused = true)]
 async fn a_cancel_refused_by_an_older_host_is_recovered_by_a_fresh_cancel_a_retry_or_a_redrive_after_the_upgrade() {
     for recovery in ["fresh", "retry", "redrive"] {
@@ -5744,7 +5745,8 @@ async fn a_cancel_refused_by_an_older_host_is_recovered_by_a_fresh_cancel_a_retr
                 let redriven = test.pending(&run("k")).await;
                 assert_eq!(
                     (redriven[0].message_type.as_str(), redriven[0].from.clone()),
-                    ("Cancel", Some(letters.clone()))
+                    ("Cancel", None),
+                    "sent from outside, as the refused one"
                 );
             }
         }

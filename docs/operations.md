@@ -486,6 +486,15 @@ It skips a message that was **already retried**: one for which a copy was accept
 outcome. What happens to the copy does not matter: it may be waiting, done, or gone because its retention removed it. So
 you can call it again, or from two places at once, and no message is sent twice.
 
+- The copy is the message as it was: the same actor, type, payload, sender, correlation id, headers, retry policy and
+  retention. Its id is new, and its `causedBy` is the id of the failed message. An actor that looks at the sender takes
+  it, so a flow that waits for a `Reply` goes on. A message that came over HTTP has no sender, and its copy has none.
+- A copy can be outdated. When a child flow failed and its `Reply` failed at the parent too, send the `Reply` again
+  first and then [retry the parent](guide/actors.md#retry-a-run-whose-child-failed), not the child. If the child was
+  retried first, the old `Reply` fails the parent, even when the child ends well. `retry run` on the parent repairs
+  that.
+- A message that the dead letters redrove is not marked as retried, so a later bulk retry sends it once more, and a
+  topic then delivers it twice.
 - A copy that fails again is a new failed message. The next call retries the copy, once.
 - A retry by id (`retry message ID`, or `--id`) does not look at the mark. Each call sends another copy.
 - Cancelled messages are not matched by a filter. Retry them by id.

@@ -127,7 +127,8 @@ supervisor message permanently instead. Start attempts use 7 attempts with waits
 
 Send `Start` again to recover a child that was given up or an interrupted restart. A child that stops/is deleted is
 forgotten until a later restart of its supervisor. Only real store notifications drive failure handling; internal
-messages count only when self-sent. Host the supervisor with its child types to validate entries before creation.
+messages count only when self-sent. A retry or a redrive of an old `Escalate` fails again while its child is still given
+up, and does nothing after that. Host the supervisor with its child types to validate entries before creation.
 See [the implementation](../../crates/cicada-actors/src/supervisor.rs) for incident and restart details.
 
 ## Dead letters
@@ -165,7 +166,10 @@ Letters keep the message, error, cause, attempts, recorded time and notification
 | `Discard { message_id }` | Forget the letter |
 | `DiscardAll { before }` | Forget the letters recorded before that time, or without `before` every letter |
 
-A successful redrive happens once per letter. It does not restore the original sender, retry policy or headers.
+A successful redrive happens once per letter. The new message has the sender of the failed one, so an actor that looks
+at the sender takes it: a flow ends its wait with a redriven `Reply`. It does not restore the retry policy or the
+headers. **Redrive while the outcome of the failed message is kept**, 7 days unless you [changed the
+retention](core.md#configuration): after that the sender is the dead-letters actor, and a flow ignores such a `Reply`.
 An invalid message/type or unreadable payload records `redriveError`; a missing target rejects the commit and leaves
 the letter unchanged. A redriven failure becomes a new letter.
 
@@ -1083,7 +1087,7 @@ many nodes were turned away.
 replaces the armed check at the old time, at once when that passed, so repeated `Rearm`s leave one check.
 `Placement::ensure` sends `Rearm` at every start, so a node start repairs a lost check too; on a pool with no live
 node, no contest and no `full` mark it does nothing. A `Check` or `Alert` from anyone but the pool is refused for good,
-an operator's retry or redrive of a `Check` included, and so are a `Notify` and a `TellGone`.
+and so are a `Notify` and a `TellGone`. An operator's retry or redrive of a `Check` ends `done` and changes nothing.
 
 The pool answers no query: read its state like any actor's, with `ActorSystem::get_actor`, the operator commands or
 the terminal UI. A message out of bounds is refused for good with the state unchanged; an offer from a new node to a
@@ -2001,9 +2005,10 @@ late replies. A timeout neither stops the target's work nor cleans it up; send a
 if needed.
 
 Only the **first eligible reply from the saved target address** counts. Unknown, duplicate, closed or wrong-sender
-replies write nothing. Direct HTTP sends have no sender; delegates, children and dead-letter redrives have their own
-addresses. Delegates must return results through the target. Trusted workers executing the target's leased turn send
-as that target. This checks actor addresses, not human identity; control who can make the target reply.
+replies write nothing. Direct HTTP sends have no sender; delegates and children have their own addresses. A retry or a
+redrive of a failed reply has the target as its sender, so it counts. Delegates must return results through the target.
+Trusted workers executing the target's leased turn send as that target. This checks actor addresses, not human identity;
+control who can make the target reply.
 
 | Situation | Recovery or limit |
 | --- | --- |
@@ -2583,9 +2588,11 @@ new error, and the next retry is for that one.
 - **No node or worker runs its type.** Its next turn is due and waits
   ([what waits for a node](../operations.md#what-waits-for-a-node)).
 - **The reply or the signal it waits for failed itself.** The run still waits for it. Find that message with
-  `get outcomes --address order/o1 --status failed --handled false`. Send a `Signal` again with `retry message ID`.
-  Do not retry a `Reply`: the copy has no sender, so the run ignores it and still waits, while the failure counts as
-  retried.
+  `get outcomes --address order/o1 --status failed --handled false`, mend its cause and send it again with
+  `retry message ID`. The run then goes on. **When it is the reply of a child that failed, do not retry the child
+  first.** Send the reply again, then [retry the parent](#retry-a-run-whose-child-failed), which retries the child. If
+  you retried the child already, the old reply still says that it failed, and the run fails with it, even when the child
+  ends well. A run that failed this way goes on with `retry run`.
 
 #### Start a child again
 

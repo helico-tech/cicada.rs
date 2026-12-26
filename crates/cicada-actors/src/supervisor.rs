@@ -56,7 +56,8 @@ pub enum SupervisorMsg {
         actor: ActorAddress,
     },
     /// Fails, so that the watchers of the supervisor are told: as a handler fails when `restart` is set (a supervisor
-    /// above restarts this one), else refused for good. Sent by the supervisor to itself when it gives up on a child.
+    /// above restarts this one), else refused for good. Sent by the supervisor to itself when it gives up on a child;
+    /// it changes nothing once the child is no longer given up, so an old one that is sent again restarts nothing.
     Escalate {
         /// The child it gave up on.
         actor: ActorAddress,
@@ -274,10 +275,13 @@ impl Actor for SupervisorActor {
                 restarted(turn, &actor);
                 Ok(())
             }
-            SupervisorMsg::Escalate { error, restart, .. } if own => {
+            // A retry or a redrive of an old one comes from the supervisor too: a child that is fine is not escalated.
+            SupervisorMsg::Escalate { actor, error, restart }
+                if own && turn.state().children.get(&actor).is_some_and(|entry| entry.given_up) =>
+            {
                 Err(if restart { HandlerError::msg(error) } else { HandlerError::permanent(error) })
             }
-            // Not sent by the supervisor itself: a client, or the redrive of a dead letter.
+            // Not sent by the supervisor itself, or an old escalation.
             SupervisorMsg::StartChild { .. } | SupervisorMsg::Restarted { .. } | SupervisorMsg::Escalate { .. } => {
                 Ok(())
             }

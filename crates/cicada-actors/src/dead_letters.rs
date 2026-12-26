@@ -66,8 +66,8 @@ impl ActorRef for DeadLetters {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 pub enum DeadLettersMsg {
-    /// Sends the failed message of a letter again, once: to the same actor, with the same type, payload and
-    /// correlation id. Its sender is the dead-letters actor.
+    /// Sends the failed message of a letter again, once: to the same actor, with the same sender, type, payload and
+    /// correlation id. Once the outcome of the failed message is no longer kept, the sender is the dead-letters actor.
     Redrive {
         /// The id of the failed message.
         message_id: MessageId,
@@ -311,8 +311,8 @@ pub struct DeadLettersState {
 ///
 /// A host creates the actor and sets its watch, on every type (`*`) or on the types it cares for, with
 /// [`ActorSystem::watch`], `PUT /watches` or `cicada create watch`. Its own failures (a redrive to an actor that is
-/// gone) make no letters. A `Failed` carries no headers, so a letter keeps none, and a redrive carries those of its own
-/// sender through `CopyHeaders`.
+/// gone) make no letters. A `Failed` carries no headers, so a letter keeps none, and a redrive carries those of the
+/// `Redrive` through `CopyHeaders`.
 ///
 /// ```
 /// # async fn node(store: cicada::Store) -> Result<(), Box<dyn std::error::Error>> {
@@ -450,7 +450,8 @@ async fn redrive(turn: &mut Turn<DeadLettersActor>, message_id: MessageId) -> Re
     options.correlation_id = letter.correlation_id.clone();
     // The type name, the depth and the text of the payload are checked now; an actor that is not there rejects the
     // commit, and the letter stays as it was.
-    let updated = match turn.send_raw(&letter.actor, &letter.message_type, payload, options).await {
+    let sent = turn.send_retry_raw(&message_id, &letter.actor, &letter.message_type, payload, options).await;
+    let updated = match sent {
         Ok(id) => DeadLetter { redriven_as: Some(id), redrive_error: None, ..letter },
         Err(e @ TurnError::Store(_)) => return Err(e),
         Err(e) => DeadLetter { redrive_error: Some(e.to_string()), ..letter },

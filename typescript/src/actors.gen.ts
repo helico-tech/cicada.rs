@@ -513,8 +513,8 @@ export namespace cicadaDeadLetters {
       payload: unknown;
     };
     /**
-     * Sends the failed message of a letter again, once: to the same actor, with the same type, payload and
-     * correlation id. Its sender is the dead-letters actor.
+     * Sends the failed message of a letter again, once: to the same actor, with the same sender, type, payload and
+     * correlation id. Once the outcome of the failed message is no longer kept, the sender is the dead-letters actor.
      */
     Redrive: {
       /** The id of the failed message. */
@@ -2360,7 +2360,8 @@ export namespace cicadaSupervisor {
   export type Messages = {
     /**
      * Fails, so that the watchers of the supervisor are told: as a handler fails when `restart` is set (a supervisor
-     * above restarts this one), else refused for good. Sent by the supervisor to itself when it gives up on a child.
+     * above restarts this one), else refused for good. Sent by the supervisor to itself when it gives up on a child;
+     * it changes nothing once the child is no longer given up, so an old one that is sent again restarts nothing.
      */
     Escalate: {
       /** The child it gave up on. */

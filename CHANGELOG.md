@@ -189,6 +189,14 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `cicada`, `cicada-actors` — A retry keeps the sender of a message: by id, in bulk, of a flow run, and as the redrive
+  of a dead letter. So a flow that waits for a `Reply` that failed goes on when you retry it. Before, the copy had no
+  sender: the flow ignored it and waited for ever, and the failure no longer showed as open. For such a flow, retry the
+  failed `Reply` once more by its id. An actor of yours that compares `turn.message().from` now takes a retried message
+  as one from that sender. No request can name a sender ([retry after an
+  incident](docs/operations.md#retry-after-an-incident), [ADR 0134](docs/adr/0134-a-retry-keeps-the-sender.md)).
+  **BREAKING** if you build a `TurnSend` or a `TurnSendView` field by field: add `retry_of: None`. Upgrade the nodes
+  before a worker that hosts the dead letters.
 - `cicada-containers` — A container job that is deleted and made again under its key shows only its new log and files. It
   showed those of the old job too, and when the old log was cut, the new one was never stored.
   A job that is stopped before it has a container shows nothing of the old one.

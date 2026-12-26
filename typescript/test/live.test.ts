@@ -9,6 +9,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type ActorRef, Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
+import { DeadLetters } from "../src/actors.ts";
 import { addressOf } from "../src/address.ts";
 import { defineFlow, type FlowState, replyTo, sendReply } from "../src/flow/index.ts";
 import { type Codec, defineActor, HttpTurnSource, notifications, PermanentFailure, t, Worker } from "../src/worker/index.ts";
@@ -625,6 +626,84 @@ test("a run of a flow is started, signalled, awaited, cancelled and retried over
   await cicada.delete(broken.ref);
   assert.equal((await broken.start({ email: "broken@example.test" })).created, true);
   assert.equal((await broken.result({ timeoutMs: 20_000 })).status, "failed");
+  stop.abort();
+  await running;
+});
+
+test("a flow ends with a failed reply sent again: by id, in bulk and by the dead letters", live, async context => {
+  const desk = defineActor({
+    type: "ts.reply-desk",
+    state: t.object({}),
+    messages: { Review: t.object({ reply: replyTo }) },
+    handle: (turn, { payload }) => void sendReply(turn, payload.reply, "approved"),
+  });
+  const order = defineFlow({
+    ...{ type: "ts.reply-order", input: t.object({}), output: t.string() },
+    async run(step) {
+      const asked = await step.request("ask", desk.ref(`${step.actor}`), "Review", reply => ({ reply }), t.string(), {
+        child: {},
+        pinnedTo: owner,
+      });
+      return step.wait("reviewed", asked);
+    },
+  });
+  // While the worker is broken, each reply to a flow fails for good.
+  const owner = `ts-${randomUUID()}`;
+  let broken = true;
+  const replies = new Set<string>();
+  const breaking: typeof fetch = async (url, init) => {
+    if (broken && String(url).endsWith("/leases/complete")) {
+      const body = JSON.parse(String(init?.body));
+      if (replies.has(body.messageId)) {
+        const report = { kind: "failed", cause: "handler", retryable: false, reason: "no database" };
+        return fetch(url, { ...init, body: JSON.stringify({ ...body, report }) });
+      }
+    }
+    const answer = await fetch(url, init);
+    if (String(url).endsWith("/leases")) {
+      const { leases = [] } = (await answer.clone().json()) as { leases?: { message: { id: string; type: string } }[] };
+      for (const { message } of leases) if (message.type === "Reply") replies.add(message.id);
+    }
+    return answer;
+  };
+  const source = new HttpTurnSource(server ?? "", { token, fetch: breaking });
+  const worker = new Worker({ source, owner, actors: [desk], flows: [order], pollIntervalMs: 50, log: () => {} });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+  context.after(() => stop.abort());
+
+  const cicada = new Cicada(server ?? "", { token });
+  const letters = DeadLetters("_");
+  const ways: Record<string, (id: string) => Promise<unknown>> = {
+    retry: id => cicada.retry(id),
+    bulkRetry: async id => assert.equal((await cicada.bulkRetry({ ids: [id] })).affected, 1),
+    async redrive(id) {
+      await cicada.waitState(letters, state => id in (state.letters ?? {}), { timeoutMs: 10_000 });
+      await cicada.sendAndWait(letters, "Redrive", { messageId: id }, { timeoutMs: 10_000 });
+    },
+  };
+  for (const [way, sendAgain] of Object.entries(ways)) {
+    broken = true;
+    const run = order.ref(randomUUID());
+    await cicada.create(run, order.initial({}), { pinnedTo: owner });
+    context.after(() => cicada.delete(run));
+    await cicada.send(run, "Continue");
+    const failures = cicada.outcomes({ actor: run, status: "failed" });
+    let failed = (await failures.page()).items[0];
+    for (let tries = 0; !failed && tries < 400; tries++) {
+      await sleep(25);
+      failed = (await failures.page()).items[0];
+    }
+    assert.ok(failed, way);
+    assert.equal(failed.error, "no database", way);
+    assert.ok(replies.has(failed.id), way);
+    assert.equal((await cicada.state(run))?.status, "running", way);
+    broken = false;
+    await sendAgain(failed.id);
+    const done = await cicada.waitState(run, state => state.status === "done", { timeoutMs: 10_000 });
+    assert.equal(done?.output, "approved", way);
+  }
   stop.abort();
   await running;
 });

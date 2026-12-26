@@ -298,6 +298,7 @@ macro_rules! for_each_case {
             retry_a_marked_failure_leaves_the_unretried_listing_and_a_copy_that_failed_enters_it,
             retry_once_racing_from_many_nodes_sends_one_copy,
             retry_of_an_absent_instance_or_outcome_marks_and_sends_nothing,
+            retry_the_copy_keeps_the_sender_and_all_that_was_sent_with_the_original,
             // children.rs
             children_a_commit_creates_a_child_of_the_committing_actor_and_other_creates_have_no_parent,
             children_are_listed_by_parent_in_address_order_with_paging_and_only_direct_ones,

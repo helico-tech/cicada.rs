@@ -5,13 +5,15 @@
 
 mod common;
 
-use cicada::observer::CopyHeaders;
+use std::collections::BTreeMap;
+
+use cicada::observer::{CopyHeaders, ObservedTurn, TurnObserver, TurnStart};
 use cicada::prelude::*;
 use cicada::store::{Message, OutcomeStatus};
 use cicada::{FailureCause, WatchTarget};
 use cicada_actors::{
-    AttemptOutcome, Job, JobCancel, JobGraph, JobGraphActor, JobGraphEnd, JobGraphMsg, JobGraphState, JobGraphStatus,
-    JobOutcome, JobStart, JobStatus,
+    AttemptOutcome, DeadLetters, DeadLettersActor, DeadLettersMsg, DeadLettersState, Job, JobCancel, JobGraph,
+    JobGraphActor, JobGraphEnd, JobGraphMsg, JobGraphState, JobGraphStatus, JobOutcome, JobStart, JobStatus,
 };
 use cicada_test::TestActors;
 use common::*;
@@ -1386,6 +1388,7 @@ async fn copying_node() -> TestActors {
                 .host(CiActor)
                 .host(WorkerActor)
                 .host(WitnessActor)
+                .host(DeadLettersActor::default())
                 .observe(CopyHeaders::new(["work-id"]).unwrap())
         })
         .build()
@@ -1473,6 +1476,92 @@ async fn an_outside_report_sends_the_end_with_the_headers_of_the_start() {
     let relay = BuilderMsg::Relay { run: "run-7".into(), result: JobGraphMsg::Report };
     test.send_with(&builder("b"), relay, as_work("o")).await;
     test.run_until_idle().await;
+    assert_eq!(pending_tags(&test, &addr(&ci("main"))).await, [tagged("GraphEnded", "r")]);
+}
+
+/// Writes the `b3` of the turn on its sends, as a propagator does.
+struct B3;
+
+impl TurnObserver for B3 {
+    fn turn_started(&self, turn: &mut TurnStart<'_>) -> Box<dyn ObservedTurn> {
+        let b3 = turn.message().id.to_string();
+        turn.add_send_header("b3", b3);
+        Box::new(())
+    }
+}
+
+/// Scenario: Only the observers of the node put headers on a job message, a cancel message and an end report. Without
+/// one they have none, though the run keeps those of the `Start`; with some, those that they copy or write themselves.
+#[tokio::test(start_paused = true)]
+async fn the_messages_of_a_run_carry_only_the_headers_that_the_observers_of_the_node_set() {
+    for observed in [false, true] {
+        let test = TestActors::builder()
+            .with(move |node| {
+                let node = node.host(JobGraphActor).host(BuilderActor).host(CiActor).host(WorkerActor);
+                if observed { node.observe(CopyHeaders::new(["work-id"]).unwrap()).observe(B3) } else { node }
+            })
+            .build()
+            .await
+            .unwrap();
+        test.create(&builder("a"), &Starts::default()).await;
+        test.create(&ci("main"), &Reports::default()).await;
+        test.system().pause_mailbox(&addr(&builder("a"))).await.unwrap();
+        test.system().pause_mailbox(&addr(&ci("main"))).await.unwrap();
+        create(&test, vec![job("a", &[]).with_cancel_type("CancelBuild")], 2).await;
+        let start = as_work("r").header("private", "p").header("cicada-slot", "s").header("b3", "of the start");
+        test.send_with(&run(), JobGraphMsg::Start, start).await;
+        test.run_until_idle().await;
+        assert_eq!(state(&test).await.headers.len(), 4);
+        test.send(&run(), cancel_all()).await;
+        test.run_until_idle().await;
+
+        let mut sent = test.pending_at(&addr(&builder("a"))).await;
+        sent.extend(test.pending_at(&addr(&ci("main"))).await);
+        assert_eq!(sent.iter().map(|m| &*m.message_type).collect::<Vec<_>>(), ["Build", "CancelBuild", "GraphEnded"]);
+        for m in sent {
+            let turn = m.caused_by.as_ref().unwrap().to_string();
+            let expected = [("b3".to_owned(), turn), ("work-id".to_owned(), "r".to_owned())];
+            let expected = if observed { expected.into_iter().collect() } else { BTreeMap::new() };
+            assert_eq!(m.headers, expected, "{}", m.message_type);
+            assert_eq!(m.correlation_id.as_deref(), Some("r-c"));
+        }
+    }
+}
+
+/// Scenario: A redriven report. The end report and a cancel message sent for a redriven message of the run itself carry
+/// the headers of the `Start`, not those of the operator's `Redrive`, which caused it.
+#[tokio::test(start_paused = true)]
+async fn a_redriven_report_and_cancel_carry_the_headers_of_the_start() {
+    let test = copying_node().await;
+    let letters = DeadLetters::default();
+    test.create(&letters, &DeadLettersState::default()).await;
+    test.system().watch(&WatchTarget::parse("cicada.job-graph").unwrap(), &addr(&letters)).await.unwrap();
+    create(&test, vec![job("a", &[]).with_cancel_type("CancelBuild")], 2).await;
+    test.send_with(&run(), JobGraphMsg::Start, as_work("r")).await;
+    test.run_until_idle().await;
+    assert_eq!(started(&test, "a").await, ["a"]);
+
+    // Both targets are gone when the run is cancelled, so its `SendCancel` and its `Report` fail for good.
+    test.system().pause_mailbox(&addr(&run())).await.unwrap();
+    test.send_with(&run(), cancel_all(), as_work("operator")).await;
+    for target in [addr(&builder("a")), addr(&ci("main"))] {
+        test.system().delete_actor(&target).await.unwrap();
+    }
+    test.system().resume_mailbox(&addr(&run())).await.unwrap();
+    test.run_until_idle().await;
+    assert_eq!(run_status(&test).await, JobGraphStatus::Cancelled);
+    test.create(&builder("a"), &Starts::default()).await;
+    test.create(&ci("main"), &Reports::default()).await;
+    test.system().pause_mailbox(&addr(&builder("a"))).await.unwrap();
+    test.system().pause_mailbox(&addr(&ci("main"))).await.unwrap();
+
+    let failed = test.state::<_, DeadLettersState>(&letters).await.letters;
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    for message_id in failed.into_keys() {
+        test.send_with(&letters, DeadLettersMsg::Redrive { message_id }, as_work("redrive")).await;
+    }
+    test.run_until_idle().await;
+    assert_eq!(pending_tags(&test, &addr(&builder("a"))).await, [tagged("CancelBuild", "r")]);
     assert_eq!(pending_tags(&test, &addr(&ci("main"))).await, [tagged("GraphEnded", "r")]);
 }
 

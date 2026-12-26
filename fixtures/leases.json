@@ -52,6 +52,13 @@
       "body": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[{\"id\":\"s\",\"to\":\"c/d\",\"type\":\"T\",\"payload\":{},\"headers\":{}}],\"creates\":[],\"cancels\":[],\"watches\":[],\"controls\":[]}}}"
     },
     {
+      "name": "complete-request-returned-retry-of-send",
+      "operation": "complete",
+      "direction": "request",
+      "status": null,
+      "body": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[{\"id\":\"s\",\"to\":\"c/d\",\"type\":\"T\",\"payload\":{},\"headers\":{},\"retryOf\":\"f\"}],\"creates\":[],\"cancels\":[],\"watches\":[],\"controls\":[]}}}"
+    },
+    {
       "name": "complete-request-returned-stop",
       "operation": "complete",
       "direction": "request",
@@ -317,6 +324,13 @@
       "operation": "complete",
       "direction": "request",
       "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[{\"id\":\"s\",\"to\":\"c/d\",\"type\":\"T\",\"payload\":{},\"deliverAt\":null,\"delay\":null,\"correlationId\":null,\"retry\":null,\"retention\":null}]}}}",
+      "expected": "complete-request-returned-minimal-send"
+    },
+    {
+      "name": "complete-request-send-retry-of-null",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[{\"id\":\"s\",\"to\":\"c/d\",\"type\":\"T\",\"payload\":{},\"headers\":{},\"retryOf\":null}],\"creates\":[],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
       "expected": "complete-request-returned-minimal-send"
     },
     {
@@ -901,6 +915,13 @@
       "direction": "request",
       "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[{\"id\":\"s\",\"to\":\"c/d\",\"type\":\"T\",\"payload\":{},\"headers\":{},\"deliverAt\":\"2026-01-01T00:00:00Z\",\"delay\":\"PT1S\"}],\"creates\":[],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
       "stage": "conversion"
+    },
+    {
+      "name": "complete-request-send-retry-of-number",
+      "operation": "complete",
+      "direction": "request",
+      "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[{\"id\":\"s\",\"to\":\"c/d\",\"type\":\"T\",\"payload\":{},\"headers\":{},\"retryOf\":7}],\"creates\":[],\"cancels\":[],\"watches\":[],\"controls\":[]}}}",
+      "stage": "decode"
     },
     {
       "name": "complete-response-rescheduled-both-delivery-times",

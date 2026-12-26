@@ -604,7 +604,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sends a failed or cancelled message again: a new message with a new id, caused by the original. A target that no longer exists is a 404, or is created first when its type is registered with createOnSend. */
+        /** Sends a failed or cancelled message again: a new message with a new id, caused by the original and otherwise as it was, its sender included. A target that no longer exists is a 404, or is created first when its type is registered with createOnSend. */
         post: operations["retryMessage"];
         delete?: never;
         options?: never;
@@ -2224,8 +2224,8 @@ export interface components {
             controls?: components["schemas"]["ControlView"][];
         };
         /**
-         * @description A message a returned handler sends ([`TurnSend`]). The server sets its sender to the leased actor and its cause to
-         *     the leased message; the id is the worker's and is never generated.
+         * @description A message a returned handler sends ([`TurnSend`]). The server sets its sender to the leased actor, but for
+         *     `retryOf`, and its cause to the leased message; the id is the worker's and is never generated.
          */
         TurnSendView: {
             /** @description The message id, drawn once by the worker and kept when it repeats the report. */
@@ -2259,6 +2259,12 @@ export interface components {
             retry?: components["schemas"]["RetryPolicy"] | null;
             /** @description Optional retention of the new message's record, as for a send. */
             retention?: components["schemas"]["Retention"] | null;
+            /**
+             * @description Optional id of the failed message that this one sends again. When that message ended `failed` and has this
+             *     target, type and payload, the new one gets its sender, or none when it had none. Otherwise, also when it is no
+             *     longer kept, the sender is the leased actor. Left out when none.
+             */
+            retryOf?: string | null;
         };
         /** @description An actor a returned handler creates ([`ActorCreate`]). */
         ActorCreateView: {

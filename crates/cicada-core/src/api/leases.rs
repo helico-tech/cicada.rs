@@ -294,8 +294,8 @@ pub struct TurnEffectsView via TurnEffectsViewWire = "TurnEffectsView" {
 }
 
 record! {
-/// A message a returned handler sends ([`TurnSend`]). The server sets its sender to the leased actor and its cause to
-/// the leased message; the id is the worker's and is never generated.
+/// A message a returned handler sends ([`TurnSend`]). The server sets its sender to the leased actor, but for
+/// `retryOf`, and its cause to the leased message; the id is the worker's and is never generated.
 #[derive(Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnSendView via TurnSendViewWire = "TurnSendView" {
@@ -329,6 +329,11 @@ pub struct TurnSendView via TurnSendViewWire = "TurnSendView" {
     /// Optional retention of the new message's record, as for a send.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "policy")]
     pub retention: Option<Retention>,
+    /// Optional id of the failed message that this one sends again. When that message ended `failed` and has this
+    /// target, type and payload, the new one gets its sender, or none when it had none. Otherwise, also when it is no
+    /// longer kept, the sender is the leased actor. Left out when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<MessageId>,
 }
 }
 
@@ -884,6 +889,7 @@ impl From<TurnSend> for TurnSendView {
             headers: s.headers,
             retry: s.retry,
             retention: s.retention,
+            retry_of: s.retry_of,
         }
     }
 }
@@ -903,6 +909,7 @@ impl TryFrom<TurnSendView> for TurnSend {
             headers: s.headers,
             retry: s.retry,
             retention: s.retention,
+            retry_of: s.retry_of,
         })
     }
 }

@@ -233,6 +233,61 @@ async fn a_peer_renews_and_completes_a_lease_another_server_granted_after_it_sto
     assert_eq!(heard.ended.load(Ordering::SeqCst) + peer_heard.ended.load(Ordering::SeqCst), 0, "no observer heard");
 }
 
+/// A worker names no sender. It may say that a send repeats a failed message (ADR 0134): the server then takes the
+/// sender from that message, when it is the same one.
+#[tokio::test(start_paused = true)]
+async fn a_worker_sends_a_failed_message_again_with_its_sender_and_cannot_name_another() {
+    let store = memory_store();
+    let system = server(&store, config(Duration::from_secs(30)), &Heard::default()).await;
+    let app = actor_api(system.clone());
+    let complete = async |report: Value| {
+        let lease = lease_one(&app).await;
+        let reply = post(&app, "/leases/complete", &complete_body(&lease, report)).await;
+        (lease, reply)
+    };
+    let sends = |sends: Value| returned(json!({"kind": "unchanged"}), json!({"sends": sends}));
+    let add = |id: &str, n: i32, more: Value| {
+        let mut send = json!({"id": id, "to": "counter/target", "type": "Add", "payload": {"n": n}});
+        send.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        send
+    };
+    // `counter/a` sends two messages; one fails for good, the other is done. A third failed one came from outside.
+    pending_add(&system, "a", 1).await;
+    system.create(&Counter { id: "target".into() }, &CounterState::default()).await.unwrap();
+    complete(sends(json!([add("failed", 1, json!({})), add("done", 1, json!({}))]))).await;
+    let failure = json!({"kind": "failed", "cause": "handler", "retryable": false, "reason": "boom"});
+    assert_eq!(complete(failure.clone()).await.0["message"]["id"], "failed");
+    assert_eq!(complete(sends(json!([]))).await.0["message"]["id"], "done");
+    let outside = pending_add(&system, "target", 1).await;
+    complete(failure).await;
+
+    pending_add(&system, "letters", 1).await;
+    let (held, forged) = complete(sends(json!([add("x", 1, json!({"from": "counter/a"}))]))).await;
+    assert_problem(&forged, 400, pt::BAD_REQUEST);
+    post(&app, "/leases/release", &identity(&held)).await;
+    let lease = lease_one(&app).await;
+    let report = sends(json!([
+        add("again", 1, json!({"retryOf": "failed"})),
+        add("from-outside", 1, json!({"retryOf": outside})),
+        add("another-payload", 2, json!({"retryOf": "failed"})),
+        add("not-failed", 1, json!({"retryOf": "done"})),
+        add("not-kept", 1, json!({"retryOf": "unknown"})),
+    ]));
+    let reply = post(&app, "/leases/complete", &complete_body(&lease, report)).await.json();
+    let sent: Vec<_> = reply["sent"].as_array().unwrap().iter().map(|m| (m["id"].clone(), m["from"].clone())).collect();
+    let own = json!("counter/letters");
+    assert_eq!(
+        sent,
+        [
+            (json!("again"), json!("counter/a")),
+            (json!("from-outside"), Value::Null),
+            (json!("another-payload"), own.clone()),
+            (json!("not-failed"), own.clone()),
+            (json!("not-kept"), own),
+        ]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn release_answers_204_also_when_repeated_or_stale_and_never_touches_a_later_lease() {
     let store = memory_store();
