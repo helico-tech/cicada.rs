@@ -15,16 +15,16 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::Response;
 use cicada::api::flows::{
-    FLOW_RUN_CONFLICT, FlowRunView, MAX_FLOW_RUN_WAIT, RetryFlowRunResponse, SignalFlowRunRequest, StartFlowRunRequest,
-    StartFlowRunResponse,
+    FLOW_RUN_CONFLICT, FlowRunInclude, FlowRunView, MAX_FLOW_RUN_WAIT, RetryFlowRunResponse, SignalFlowRunRequest,
+    StartFlowRunRequest, StartFlowRunResponse,
 };
 use cicada::api::{SendResponse, problem_types};
 use cicada::message;
 use cicada::projection::Projection;
 use cicada::runtime::wait::Wait;
-use cicada::runtime::{ActorApiError, ActorSnapshot, ActorSystem, NodeState};
-use cicada::store::StoreError;
-use cicada::time::parse_duration;
+use cicada::runtime::{ActorApiError, ActorSnapshot, ActorSystem, NodeState, RetryResult};
+use cicada::store::{EndedWake, MessageId, OutcomeStatus, StoreError};
+use cicada::time::{Timestamp, parse_duration};
 use cicada::{ActorAddress, CreateOptions, OpError, SendOptions};
 use cicada_axum::support::{self, ApiError, ApiProblem, Params, described, json, no_such_instance, run};
 use cicada_axum::{ApiRoutes, Scope};
@@ -32,7 +32,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{FlowMsg, FlowState, FlowStatus, is_flow, list};
+use super::look::Standing;
+use super::{FlowMsg, FlowState, is_flow, list, look, timeline};
 use crate::flow_runs::FlowRuns;
 
 /// The path before `{type}/{key}`.
@@ -47,12 +48,12 @@ const MAX_BODY: usize = cicada_axum::DEFAULT_MAX_REQUEST_BODY_BYTES;
 ///
 /// | Method and path | Success | Errors |
 /// | --- | --- | --- |
-/// | `PUT /flows/{type}/{key}` body `{input}` | 201 started, 200 it existed and keeps its input | 422 an input that does not fit the registered contract |
-/// | `GET /flows/{type}/{key}?wait=30s&retries=1` | 200 the run, once it ended or the wait is over | 400 a wait of more than 60 s |
+/// | `PUT /flows/{type}/{key}` body `{input, labels}` | 201 started, 200 it existed and keeps its input and labels | 400 a wrong label, 422 an input that does not fit the registered contract |
+/// | `GET /flows/{type}/{key}?wait=30s&retries=1&include=input&include=steps` | 200 the run, once it ended or the wait is over | 400 a wait of more than 60 s |
 /// | `POST /flows/{type}/{key}/signals` body `{name, value, id?}` | 202, 200 a repeated id | 409 the run has ended, 422 a name or a value that no run takes |
 /// | `POST /flows/{type}/{key}/cancel` | 202, also for a run that has ended | |
-/// | `POST /flows/{type}/{key}/retry` | 202 | 409 the run has not failed, or cannot be retried |
-/// | `GET /flows?type=&prefix=&label=&parent=&status=&startedSince=&startedUntil=&endedSince=&order=&cursor=&limit=` | 200 the runs of every flow, newest first | 404 the node declares no [`FlowRuns`], 409 a cursor from before an upgrade |
+/// | `POST /flows/{type}/{key}/retry` | 202 | 409 the run is neither failed nor stuck, or cannot be retried |
+/// | `GET /flows?type=&prefix=&label=&parent=&status=&startedSince=&startedUntil=&endedSince=&stuck=&order=&cursor=&limit=` | 200 the runs of every flow, newest first | 404 the node declares no [`FlowRuns`], 409 a cursor from before an upgrade |
 /// | `GET /flows/stats?type=&prefix=&label=&startedSince=&startedUntil=` | 200 the runs of every flow, counted by type and status | 404 the node declares no [`FlowRuns`] |
 /// | `GET /flows/types` | 200 every registered flow, with the JSON Schema of its input | |
 ///
@@ -103,6 +104,9 @@ struct FlowRunQuery {
     /// Only with `wait`: an end counts once the run was retried this often. Give the `retries` of a retry's answer, or
     /// the wait may return the failure from before it.
     retries: Option<u32>,
+    /// What to add to the run, which is left out as it can be large: `input`, its input; `steps`, its steps as a
+    /// timeline; `results`, those steps with what each gave. Repeat it for more.
+    include: Option<Vec<FlowRunInclude>>,
 }
 
 /// Those of one run take a `worker` token (ADR 0122): one can create and send to any actor and leases turns
@@ -116,9 +120,14 @@ fn routes() -> ApiRouter<ActorSystem> {
                     op,
                     &[Scope::Read, Scope::Worker],
                     "getFlowRun",
-                    "A flow run: its status, its output or failure, and what it waits for. With wait, the answer comes \
-                     when the run has ended, or with the run as it is when that time is over or the node stops: look \
-                     at status, and ask again.",
+                    "A flow run: its status, its output or failure, what it waits for and why it does not go on; with \
+                     include also its input and its steps. With wait, the answer comes when the run has ended, or with \
+                     the run as it is when that time is over or the node stops: look at status, and ask again.",
+                )
+                .description(
+                    "Live. GET /projections/cicada.flow-runs/changes says when to read again, and GET \
+                     /changes?prefix=<run> for one run. A failed attempt sends no hint, so stuck, failures, lastError \
+                     and nextTurnAt need a poll as well.",
                 )
                 .input::<(Path<FlowRunPath>, Query<FlowRunQuery>)>()
                 .response::<200, Json<FlowRunView>>()
@@ -128,14 +137,14 @@ fn routes() -> ApiRouter<ActorSystem> {
                     op,
                     &[Scope::Worker],
                     "startFlowRun",
-                    "Starts a flow run with an input, which must match the flow's registered contract. A run that \
-                     exists goes on as it is, and the input is not used.",
+                    "Starts a flow run with an input, which must match the flow's registered contract, and with labels \
+                     to find it by. A run that exists goes on as it is, and the input and the labels are not used.",
                 )
                 .input::<(Path<FlowRunPath>, Json<StartFlowRunRequest>)>()
                 .with(optional_body)
                 .response_with::<201, Json<StartFlowRunResponse>, _>(|r| r.description("Started."))
                 .response_with::<200, Json<StartFlowRunResponse>, _>(|r| {
-                    r.description("It existed, and keeps the input it was started with.")
+                    r.description("It existed, and keeps the input and the labels it was started with.")
                 })
             }),
         )
@@ -174,8 +183,12 @@ fn routes() -> ApiRouter<ActorSystem> {
                     op,
                     &[Scope::Worker],
                     "retryFlowRun",
-                    "Runs a failed run again from where it failed. 409, with the reason, when it has not failed or \
-                     cannot be retried.",
+                    "Runs a failed run again from where it failed, or moves a stuck run on from where it stopped. 409, \
+                     with the reason, when it is neither or cannot be retried.",
+                )
+                .description(
+                    "A stuck run gets its last message again, whose outcome is then marked as retried: it gets \
+                     retriedBy.",
                 )
                 .input::<Path<FlowRunPath>>()
                 .response_with::<202, Json<RetryFlowRunResponse>, _>(|r| r.description("Accepted."))
@@ -196,14 +209,21 @@ fn optional_body(mut op: TransformOperation<'_>) -> TransformOperation<'_> {
 async fn start(State(system): State<ActorSystem>, req: Request) -> Response {
     run(support::instance(&req), async move {
         let address = flow_run(&system, req.uri()).await?;
-        let StartFlowRunRequest { input } = support::body(req, MAX_BODY).await?.unwrap_or_default();
+        let StartFlowRunRequest { input, labels } = support::body(req, MAX_BODY).await?.unwrap_or_default();
         let state = serde_json::to_value(FlowState::<Value>::new(input)).expect("a state of JSON encodes");
-        let created = support::create(&system, &address, state, CreateOptions::new())
-            .await
-            .map_err(|e| about_input(&address, e))?;
+        let mut options = CreateOptions::new();
+        options.labels = labels;
+        let created = support::create(&system, &address, state, options).await.map_err(|e| about_input(&address, e))?;
         // The create and the `Continue` are two commits, so a start can end between them: the next one goes on there.
-        if created || never_began(&system, &address).await? {
+        // The first message of a run, also a `Start` of another caller, can be lost too.
+        if created {
             send(&system, &address, &FlowMsg::Continue, SendOptions::new()).await?;
+        } else {
+            let (run, state, turn) = look::look(&system, existing(&system, &address).await?).await?;
+            let turn = turn.filter(|turn| look::stuck(&state, run.version, turn).is_some());
+            if let Some(turn) = turn.filter(|_| Standing::of(&state) == Standing::New) {
+                move_on(&system, &address, turn.ended).await?;
+            }
         }
         let status = if created { StatusCode::CREATED } else { StatusCode::OK };
         Ok(json(status, &StartFlowRunResponse { run: address, created }))
@@ -217,13 +237,16 @@ async fn read(State(system): State<ActorSystem>, req: Request) -> Response {
         let params = Params::of(req.uri())?;
         let wait = params.get("wait").map(wait_of).transpose()?;
         let retries = params.get("retries").map(retries_of).transpose()?.unwrap_or(0);
-        if let Some(wait) = wait
-            && let Some(run) = ended(&system, &address, wait, retries).await
-        {
-            return Ok(json(StatusCode::OK, &view(run)?));
-        }
-        let run = existing(&system, &address).await?;
-        Ok(json(StatusCode::OK, &view(run)?))
+        let include: Vec<FlowRunInclude> = params.all("include").map(included).collect::<Result<_, _>>()?;
+        let ended = match wait {
+            Some(wait) => ended(&system, &address, wait, retries).await,
+            None => None,
+        };
+        let run = match ended {
+            Some(run) => run,
+            None => existing(&system, &address).await?,
+        };
+        Ok(json(StatusCode::OK, &view(&system, run, &include).await?))
     })
     .await
 }
@@ -264,7 +287,19 @@ async fn cancel(State(system): State<ActorSystem>, req: Request) -> Response {
 async fn retry(State(system): State<ActorSystem>, req: Request) -> Response {
     run(support::instance(&req), async move {
         let address = flow_run(&system, req.uri()).await?;
-        let state = state(&existing(&system, &address).await?)?;
+        let (run, state, turn) = look::look(&system, existing(&system, &address).await?).await?;
+        let turn = turn.ok_or_else(|| no_such_instance(&address))?;
+        if look::stuck(&state, run.version, &turn).is_some() {
+            let moved = move_on(&system, &address, turn.ended).await?;
+            let (id, deliver_at) =
+                moved.ok_or_else(|| conflict(format!("{address} was retried already and goes on")))?;
+            return Ok(json(StatusCode::ACCEPTED, &RetryFlowRunResponse { id, deliver_at, retries: state.retries }));
+        }
+        if !state.status.is_ended() {
+            let status = state.status.name();
+            let why = format!("{address} is {status} and goes on; only a failed or a stuck run can be retried");
+            return Err(conflict(why).into());
+        }
         if let Some(refusal) = state.retry_refusal(&address) {
             return Err(conflict(refusal).into());
         }
@@ -295,17 +330,27 @@ async fn existing(system: &ActorSystem, address: &ActorAddress) -> Result<ActorS
     Ok(system.get_actor(address).await?.ok_or_else(|| no_such_instance(address))?)
 }
 
-/// Whether no turn of the run at `address`, which exists, has begun it and no message is there that will: a start ended
-/// before its `Continue`. A run that began has an armed message or an entry in its journal, or has ended.
-async fn never_began(system: &ActorSystem, address: &ActorAddress) -> Result<bool, ApiError> {
-    // Read before the state: a `Continue` that is gone here has left its mark there.
-    let pending = system.mailbox(address, None, cicada_axum::MAX_PAGE_SIZE).await?;
-    let begins = |kind: &str| matches!(kind, "Continue" | "Start");
-    if pending.is_some_and(|page| page.items.iter().any(|m| begins(&m.message.message_type))) {
-        return Ok(false);
+/// Moves the run at `address` on, whose last message ended as `last` says, and gives the id of the message that does it
+/// and when that is due; `None` when another retry was first. The last message is sent again as it was, with the reply
+/// route of a `Start`, and its outcome is marked as retried. A run without one gets a `Continue`.
+pub(super) async fn move_on(
+    system: &ActorSystem,
+    address: &ActorAddress,
+    last: Option<EndedWake>,
+) -> Result<Option<(MessageId, Option<Timestamp>)>, ApiError> {
+    if let Some(last) = last.filter(|last| last.status != OutcomeStatus::Done) {
+        // One that is marked while no copy of it waits has lost that copy: it may be sent once more.
+        match system.retry_ended(address, &last.message, !last.retried).await? {
+            None => return Ok(None),
+            Some(RetryResult::Accepted(sent)) => return Ok(Some((sent.id, Some(sent.deliver_at)))),
+            Some(RetryResult::NoSuchInstance(_)) => return Err(no_such_instance(address).into()),
+            Some(RetryResult::TooDeep(why)) => return Err(conflict(why).into()),
+            // Its outcome went past its retention since.
+            Some(RetryResult::NotFound | RetryResult::NotRetryable { .. }) => {}
+        }
     }
-    let state = state(&existing(system, address).await?)?;
-    Ok(state.status == FlowStatus::Running && state.armed.is_none() && state.journal.is_empty())
+    let (_, sent) = send(system, address, &FlowMsg::Continue, SendOptions::new()).await?;
+    Ok(Some((sent.id, sent.deliver_at)))
 }
 
 /// The run at `address` once it has ended with at least `retries` retries; `None` when `wait` passed, the node stops or
@@ -339,15 +384,27 @@ async fn send(
 }
 
 /// The state of `run`, whose type is a flow's; one that does not decode is corrupt.
-fn state(run: &ActorSnapshot) -> Result<FlowState<Value, Value>, ApiError> {
+pub(super) fn state(run: &ActorSnapshot) -> Result<FlowState<Value, Value>, ApiError> {
     FlowState::deserialize(&run.state)
         .map_err(|e| OpError::Store(StoreError::Corrupt(format!("{} is no flow run's state: {e}", run.address))).into())
 }
 
-/// `run` as the wire has it.
-fn view(run: ActorSnapshot) -> Result<FlowRunView, ApiError> {
-    let state = state(&run)?;
+/// `run` as the wire has it, with what `include` names.
+async fn view(system: &ActorSystem, run: ActorSnapshot, include: &[FlowRunInclude]) -> Result<FlowRunView, ApiError> {
+    let (run, state, turn) = look::look(system, run).await?;
     let mut view = FlowRunView::new(run.address, state.status.into(), run.created_at);
+    view.paused = run.paused;
+    if let Some(turn) = &turn {
+        look::describe(&mut view, turn, state.tries);
+        view.stuck = look::stuck(&state, run.version, turn);
+    }
+    let results = include.contains(&FlowRunInclude::Results);
+    if results || include.contains(&FlowRunInclude::Steps) {
+        view.steps = Some(timeline::steps(&state, results, system.now().await?));
+    }
+    if include.contains(&FlowRunInclude::Input) {
+        view.input = Some(state.input.clone());
+    }
     view.waiting = state.open_wait().map(|wait| wait.id().to_owned());
     view.not_retryable = state.not_retryable(&view.run);
     view.labels = run.labels;
@@ -386,6 +443,11 @@ fn wait_of(raw: &str) -> Result<Duration, ApiProblem> {
         )));
     }
     Ok(wait)
+}
+
+fn included(raw: &str) -> Result<FlowRunInclude, ApiProblem> {
+    let known = FlowRunInclude::ALL.into_iter().find(|part| part.name() == raw);
+    known.ok_or_else(|| ApiProblem::bad_request(format!("include must be one of input, steps, results: '{raw}'")))
 }
 
 fn retries_of(raw: &str) -> Result<u32, ApiProblem> {

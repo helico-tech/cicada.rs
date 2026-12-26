@@ -88,9 +88,28 @@ moves: a correction is a new version.
   `ContainerRoutes`, and `AgentRuns::add_containers` adds the containers of agent runs
   ([see container jobs over HTTP](docs/guide/containers.md#see-container-jobs-over-http),
   [ADR 0132](docs/adr/0132-container-jobs-over-http.md)).
+- `cicada-actors`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — See why a flow run does not go on, and move it
+  on. A run whose turn failed for good still said `running`; it now has `stuck` with the reason, the error and the time.
+  `cicada get runs --stuck` or `GET /flows?stuck=true` finds these runs, and `cicada retry run ADDR` or `POST
+  /flows/{type}/{key}/retry` moves one on. A run also says when its next turn is due, how often its step failed with the
+  last error, and whether it is paused ([find a stuck run](docs/guide/actors.md#find-a-stuck-run-and-move-it-on), [ADR
+  0133](docs/adr/0133-why-a-flow-run-is-stuck.md)).
+- `cicada-actors`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — The steps of a flow run: `cicada get run ADDR`
+  prints them, and `GET /flows/{type}/{key}?include=steps` gives them; `include=results` adds what each returned and
+  `include=input` the input of the run. In Rust `ActorClient::get_run_with`, in TypeScript
+  `run.get({ include: "steps" })` ([flow runs over HTTP](docs/guide/http.md#flow-runs-over-http)).
+- `cicada-actors`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Labels at the start of a run over HTTP, to
+  find it by: `cicada run ADDR --label tenant=acme`, `ActorClient::start_run_with`, and `run.start(input, { labels })`.
 
 ### Changed
 
+- **BREAKING** `cicada` — `StartFlowRunRequest` has the field `labels`. If you build one yourself, add
+  `labels: Default::default()`. `ActorClient::start_run(&run, input)` is as before.
+- **A `worker` token reads more of a flow run**: also its input, its steps and their results, when it knows the key. It
+  could already lease the turns of the run with the whole state
+  ([authentication](docs/guide/app.md#authentication)).
+- `cicada-app` — The tables of `cicada get run` and `cicada get runs` have the column `STUCK`, before `STARTED`, and
+  `-o wide` has `NEXT-TURN` at the end. `get run` prints the steps below its table.
 - **BREAKING** `cicada` — The store needs PostgreSQL 12 or later. A node refuses to start on an older server, with both
   versions in the error, and leaves the database as it is. Check `SHOW server_version`, and move to 12 or later before
   the first new node starts ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).

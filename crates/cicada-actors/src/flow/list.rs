@@ -1,7 +1,7 @@
 //! The list of flow runs over HTTP (ADR 0128): the pages and the counts of the projection [`FlowRuns`], and the types
 //! that are flows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use cicada::ActorAddress;
 use cicada::api::flows::{
     FlowRunPage, FlowRunStatus, FlowRunView, FlowStatsView, FlowStatusCounts, FlowTypeListView, FlowTypeStatsView,
     FlowTypeView,
@@ -16,13 +17,16 @@ use cicada::api::flows::{
 use cicada::projection::{ProjectedRow, Projection, RowsError, RowsQuery};
 use cicada::runtime::ActorSystem;
 use cicada::schema::property_schema;
+use cicada::store::NextTurn;
 use cicada::time::Timestamp;
 use cicada_axum::support::{self, ApiError, ApiProblem, Params, described, json, listed, paged, rows_failed, run};
 use cicada_axum::{MAX_PAGE_SIZE, Scope};
 use schemars::JsonSchema;
 use serde_json::Value;
 
-use super::is_flow;
+use super::look::Standing;
+use super::routes::state;
+use super::{is_flow, look};
 use crate::flow_runs::{FlowRunRow, FlowRuns};
 
 #[allow(dead_code)]
@@ -47,6 +51,9 @@ struct FlowRunsQuery {
     started_until: Option<Timestamp>,
     /// Only runs that ended at or after this instant: the recent failures, also of runs that started long ago.
     ended_since: Option<Timestamp>,
+    /// `true`: only runs that have not ended and will not go on by themselves; see `stuck` of a run. Not with
+    /// `endedSince`. False by default: every run.
+    stuck: Option<bool>,
     /// `desc` (by default) for the runs that started last first, or `asc` for the oldest first.
     order: Option<String>,
     /// The `next` of the previous page, read with the same filters and order.
@@ -141,22 +148,41 @@ async fn list(State(system): State<ActorSystem>, req: Request) -> Response {
         query = paged(query, &params)?;
         let limit = params.limit()?;
         let ended_since = params.instant("endedSince")?;
-        // The list has no order by end, so the read looks through the ended runs, up to one full page of rows.
-        let query = match ended_since {
-            Some(_) => query.filter("phase", "ended").limit(MAX_PAGE_SIZE),
-            None => query.limit(limit),
+        let only_stuck = params.flag("stuck")?.unwrap_or(false);
+        if only_stuck && ended_since.is_some() {
+            return Err(
+                ApiProblem::bad_request("stuck and endedSince exclude each other: a stuck run has not ended").into()
+            );
+        }
+        // The list has no order by end and does not know which runs are stuck, so these reads look through the ended or
+        // the active runs, up to one full page of rows.
+        let query = match (ended_since, only_stuck) {
+            (Some(_), _) => query.filter("phase", "ended").limit(MAX_PAGE_SIZE),
+            (_, true) => query.filter("phase", "active").limit(MAX_PAGE_SIZE),
+            _ => query.limit(limit),
         };
         let page = query.page().await.map_err(failed)?;
-        let matches = |row: &FlowRunRow| ended_since.is_none_or(|since| row.ended_at.is_some_and(|at| at >= since));
-        let (mut items, mut next) = (Vec::new(), page.next.clone());
-        for (at, item) in page.items.iter().enumerate().filter(|(_, item)| matches(&item.row)) {
-            items.push(view(item));
-            if items.len() == limit {
+        let mut turns = if only_stuck { next_turns(&system, page.items.iter()).await? } else { BTreeMap::new() };
+        let matches = |item: &ProjectedRow<FlowRunRow>| match ended_since {
+            Some(since) => item.row.ended_at.is_some_and(|at| at >= since),
+            None => !only_stuck || turns.get(&item.source).is_some_and(|turn| may_be_stuck(&item.row, turn)),
+        };
+        let (mut chosen, mut next) = (Vec::new(), page.next.clone());
+        for (at, item) in page.items.iter().enumerate().filter(|(_, item)| matches(item)) {
+            chosen.push(item);
+            if chosen.len() == limit {
                 if at + 1 < page.items.len() {
                     next = Some(page.cursor_after(item));
                 }
                 break;
             }
+        }
+        if !only_stuck {
+            turns = next_turns(&system, chosen.iter().copied()).await?;
+        }
+        let mut items = views(&system, &chosen, &turns).await?;
+        if only_stuck {
+            items.retain(|run| run.stuck.is_some());
         }
         Ok(json(StatusCode::OK, &FlowRunPage { items, next: next.map(|cursor| cursor.0), complete: page.complete }))
     })
@@ -210,6 +236,68 @@ fn status(raw: &str) -> Result<&'static str, ApiProblem> {
 
 fn failed(error: RowsError) -> ApiError {
     rows_failed(FlowRuns::NAME, error)
+}
+
+/// The next turn of each run of `rows`, by what its row says of it.
+async fn next_turns(
+    system: &ActorSystem,
+    rows: impl Iterator<Item = &ProjectedRow<FlowRunRow>>,
+) -> Result<BTreeMap<ActorAddress, NextTurn>, ApiError> {
+    let asked: Vec<_> =
+        rows.map(|item| standing(&item.row).ask(&item.source, item.row.status == FlowRunStatus::Cancelling)).collect();
+    Ok(system.next_turns(&asked).await?)
+}
+
+fn standing(row: &FlowRunRow) -> Standing {
+    match row {
+        _ if row.status.is_ended() => Standing::Ended,
+        _ if row.armed.is_some() => Standing::Armed,
+        _ if row.waiting.is_some() => Standing::Waits,
+        _ => Standing::New,
+    }
+}
+
+fn may_be_stuck(row: &FlowRunRow, turn: &NextTurn) -> bool {
+    standing(row).may_be_stuck(turn)
+}
+
+/// The runs of `rows` with what `turns` says of them. Those that may be stuck are read once more, all in one call, as a
+/// row can be a moment behind its run: only the state and the mailbox of one moment tell.
+async fn views(
+    system: &ActorSystem,
+    rows: &[&ProjectedRow<FlowRunRow>],
+    turns: &BTreeMap<ActorAddress, NextTurn>,
+) -> Result<Vec<FlowRunView>, ApiError> {
+    let doubtful =
+        |item: &&&ProjectedRow<FlowRunRow>| turns.get(&item.source).is_some_and(|turn| may_be_stuck(&item.row, turn));
+    let doubtful: Vec<_> = rows.iter().filter(doubtful).map(|item| item.source.clone()).collect();
+    let mut read = HashMap::new();
+    if !doubtful.is_empty() {
+        for run in system.get_actors(&doubtful).await? {
+            // One that is no flow run's state has no row.
+            if let Ok(state) = state(&run) {
+                read.insert(run.address, (run.version, state));
+            }
+        }
+    }
+    let asked: Vec<_> = read.iter().map(|(run, (_, state))| look::ask(run, state)).collect();
+    let again = if asked.is_empty() { BTreeMap::new() } else { system.next_turns(&asked).await? };
+    let view = |item: &&ProjectedRow<FlowRunRow>| {
+        let mut view = view(item);
+        match (read.get(&item.source), again.get(&item.source)) {
+            (Some((version, state)), Some(turn)) => {
+                look::describe(&mut view, turn, state.tries);
+                view.stuck = look::stuck(state, *version, turn);
+            }
+            _ => {
+                if let Some(turn) = turns.get(&item.source) {
+                    look::describe(&mut view, turn, item.row.tries);
+                }
+            }
+        }
+        view
+    };
+    Ok(rows.iter().map(view).collect())
 }
 
 /// A row as the wire has a run; the output is in the run alone.

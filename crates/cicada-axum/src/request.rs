@@ -173,7 +173,7 @@ impl Params {
     }
 
     /// The `true` or `false` of the parameter `name`; `None` when absent.
-    fn flag(&self, name: &str) -> Result<Option<bool>, ApiProblem> {
+    pub fn flag(&self, name: &str) -> Result<Option<bool>, ApiProblem> {
         match self.get(name) {
             None => Ok(None),
             Some("true") => Ok(Some(true)),

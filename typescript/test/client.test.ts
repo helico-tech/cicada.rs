@@ -215,6 +215,13 @@ const calls: {
     gives: { items: [listed], next: "c", complete: false },
   },
   {
+    name: "flows.list of stuck runs",
+    call: c => c.flows.list({ stuck: true }).page(),
+    request: "GET /flows?stuck=true",
+    reply: json({ items: [listed], next: null, complete: true }),
+    gives: { items: [listed], next: null, complete: true },
+  },
+  {
     name: "flows.stats",
     call: c => c.flows.stats({ type: "flows.a", startedSince: new Date(0) }),
     request: "GET /flows/stats?type=flows.a&startedSince=1970-01-01T00%3A00%3A00.000Z",

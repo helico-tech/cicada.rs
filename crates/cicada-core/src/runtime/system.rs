@@ -42,9 +42,10 @@ use crate::schema::SchemaCheck;
 use crate::store::projection::RemoveResult;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
-    EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, OutcomeRecord, OutcomeStatus,
-    OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
-    SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef, support as store_support,
+    EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId,
+    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
+    RenewResult, RunningTurn, SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef,
+    support as store_support,
 };
 use crate::time::{self, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
@@ -1560,6 +1561,20 @@ impl ActorSystem {
         Ok(self.inner.store.get(address).await?.map(snapshot))
     }
 
+    /// The snapshots of those `addresses` that exist, in any order, in one read. For the crates of Cicada, and no part
+    /// of the API.
+    #[doc(hidden)]
+    pub async fn get_actors(&self, addresses: &[ActorAddress]) -> Result<Vec<ActorSnapshot>, OpError> {
+        Ok(self.inner.store.get_many(addresses).await?.into_iter().map(snapshot).collect())
+    }
+
+    /// Whether each of the actors `asked` that exists has a turn before it, and without one how the last message that
+    /// starts a turn of it ended, all of one moment. For the crates of Cicada, and no part of the API.
+    #[doc(hidden)]
+    pub async fn next_turns(&self, asked: &[NextTurnOf]) -> Result<BTreeMap<ActorAddress, NextTurn>, OpError> {
+        Ok(self.inner.store.next_turns(asked).await?)
+    }
+
     /// Admin delete (`DELETE /actors/{type}/{key}`): removes the instance and every descendant (the actors its turns
     /// created with [`Turn::create_child`](crate::Turn::create_child), theirs, and so on) in one transaction, and purges
     /// their mailboxes. [`DeleteResult::Deleted`] counts the purged messages of the whole tree. The watchers of each
@@ -2012,6 +2027,24 @@ impl ActorSystem {
             },
         };
         Ok(self.send_copy(original, false).await?.unwrap_or(RetryResult::NotFound))
+    }
+
+    /// As [`Self::retry_message`], for the message `id` of `actor` and of no other: any other is
+    /// [`RetryResult::NotFound`]. It sends a purged one again too. `None` when `once` and a retry has sent a copy of it
+    /// already. For the crates of Cicada, and no part of the API.
+    #[doc(hidden)]
+    pub async fn retry_ended(
+        &self,
+        actor: &ActorAddress,
+        id: &MessageId,
+        once: bool,
+    ) -> Result<Option<RetryResult>, OpError> {
+        match self.outcome(id).await? {
+            Some(o) if o.actor == *actor && o.envelope.to == *actor && o.status != OutcomeStatus::Done => {
+                self.send_copy(o.envelope, once).await
+            }
+            _ => Ok(Some(RetryResult::NotFound)),
+        }
     }
 
     /// Sends the copy of a finished message and marks its outcome as retried; `None` when `once` and it is marked

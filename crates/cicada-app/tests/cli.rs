@@ -878,7 +878,7 @@ async fn an_actor_created_with_labels_shows_them_and_a_bad_label_is_a_usage_erro
 
 /// Scenarios: Filter across types; Every label must match; Refuse a malformed filter (the command line). `get actors
 /// --label` lists only the actors with every label, with or without a prefix and over pages; a bad label or a name
-/// given twice is a usage error for both commands that take labels.
+/// given twice is a usage error for every command that gives or takes labels.
 #[tokio::test]
 async fn get_actors_lists_only_the_actors_with_every_label() {
     let s = server().await;
@@ -924,7 +924,9 @@ async fn get_actors_lists_only_the_actors_with_every_label() {
         let error = usage_error(&["get", "actors", "--label", bad]).await;
         assert!(error.contains("--label"), "{error}");
     }
-    for command in [&["get", "actors"][..], &["create", "actor", "account/l3", "--state", "{}"]] {
+    for command in
+        [&["get", "actors"][..], &["create", "actor", "account/l3", "--state", "{}"], &["run", "flows.onboarding/l3"]]
+    {
         let mut args = command.to_vec();
         args.extend(["--label", "repo=a", "--label", "repo=b"]);
         let error = usage_error(&args).await;

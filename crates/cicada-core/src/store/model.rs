@@ -1026,6 +1026,61 @@ pub struct RunningTurn {
     pub cancel_requested: bool,
 }
 
+/// One instance that `next_turns` is asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextTurnOf {
+    /// The instance.
+    pub actor: ActorAddress,
+    /// The message types that start a turn worth waiting for.
+    pub wakes: &'static [&'static str],
+    /// The message types whose end is worth knowing when none of `wakes` is pending: the newest outcome of the first
+    /// type that has one. Empty for none.
+    pub ends: &'static [&'static str],
+}
+
+/// Whether an instance has a turn before it, read at one moment with its version: for the views of flow runs, which
+/// compare the version with that of the state they read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextTurn {
+    /// The instance's version.
+    pub version: i64,
+    /// True while its mailbox is paused.
+    pub paused: bool,
+    /// True while a turn of it runs: a lease that is valid at store now.
+    pub running: bool,
+    /// The first pending message of the types that wake it; `None` when its mailbox holds none.
+    pub wake: Option<PendingWake>,
+    /// How its newest message of the types asked for ended; `None` when one that wakes it is pending, and when no
+    /// outcome of these types is kept. One from before the instance was created is of an earlier one with its address.
+    pub ended: Option<EndedWake>,
+}
+
+/// A pending message that starts a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingWake {
+    /// When it is due.
+    pub deliver_at: Timestamp,
+    /// How often it failed and was put back.
+    pub failures: u32,
+    /// The error of the last of those failures.
+    pub last_error: Option<String>,
+}
+
+/// How a message that starts a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedWake {
+    /// Its id.
+    pub message: MessageId,
+    /// How it ended.
+    pub status: OutcomeStatus,
+    /// The error of a failed message.
+    pub error: Option<String>,
+    /// Store time of the outcome.
+    pub finished_at: Timestamp,
+    /// True once a retry sent a copy of it.
+    pub retried: bool,
+}
+
 /// The published definition of an actor type.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDef {

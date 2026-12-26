@@ -995,11 +995,23 @@ flow routes, and through `GET /actors/{type}/{key}` from a server without them.
 and `POST …/signals`, `…/cancel` and `…/retry`. They serve every registered type whose contract takes a `Continue` and
 whose state has an `input` and a `journal`; any other is `404 no-such-type`. They create the actor, send it its messages
 and read its state, so no node needs the flow's Rust type. A start checks the whole first state against the registered
-contract. On a run that exists it changes nothing, except that it sends the `Continue` when no turn began the run and no
-`Continue` or `Start` is pending: a start that was cut off between its two commits. A read waits at most 60 s, polls as
+contract. On a run that exists it changes nothing, except when no turn began the run and none is to come: a start that
+was cut off between its two commits, or a first message that failed or was removed. It then does what a retry of a stuck
+run does. A read waits at most 60 s, polls as
 above, holds nothing of the store between reads, and answers `200` with the run as it is when the time is over or the
 node stops. A signal to an ended run and a retry that the flow would refuse are `409 flow-run-conflict`. `flow_routes`
 returns an `ApiRoutes`, so its document becomes part of the node's (ADR 0125).
+
+A turn that fails for good writes no state, so a run whose code panicked still says `running`. The routes say that it is
+`stuck` (ADR 0133): it has not ended, its mailbox holds no `Continue`, no `Start` and, while it is `running`, no
+`Cancel`, and it is not in a wait without a deadline. The newest outcome of a `Continue` to the run gives the reason, the
+error and the time; for a run that no turn began it is that of its `Start`, or else of its `Continue`. The store reads
+this for a whole page of runs in one statement, by the run's address and never by an id from its state. The verdict
+counts only when that read and the state are of one version of the actor; else the run is read again. A retry of a stuck
+run sends the message of that outcome again as it was, with the reply route of a `Start`, and marks the outcome with
+`retried_by`; one that is marked already is a `409`. Without such an outcome it sends a new `Continue`. `include` adds
+the input and the steps to the read, in a form of their own and not as the journal; a `worker` token may read them, as
+it can lease the turn.
 
 `FlowRuns` is the ready-made projection `cicada.flow-runs` (ADR 0102, ADR 0128) of the runs of every flow: it takes each
 registered type whose contract accepts `Continue` and whose state has an `input` and a `journal`. One row per run has its
@@ -1012,7 +1024,9 @@ and status, and `GET /flows/types` gives each registered flow with the schema of
 first two read this node's version of the list and no other: `complete` is false until it is built, a cursor of another
 version is `409 projection-version-changed`, and a version that a newer node replaced is
 `409 projection-version-removed`. Without the projection they are `404 no-such-projection`, and `flow_routes` logs a
-warning. A page with `endedSince` looks through at most 1000 ended runs, so it can be short while `next` is set.
+warning. A page with `endedSince` looks through at most 1000 ended runs, and one with `stuck` through at most 1000 that
+have not ended, so it can be short while `next` is set. Whether a run is stuck, paused or tried again comes from the
+store and not from the list, for the runs of the page.
 
 #### Shared types
 

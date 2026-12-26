@@ -692,6 +692,17 @@ impl Backend for FaultStore {
         self.gate(Method::Create, || self.inner.create_with(address, state, pinned_to, labels)).await
     }
 
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<crate::store::ActorRecord>> {
+        self.gate(Method::Get, || self.inner.get_many(addresses)).await
+    }
+
+    async fn next_turns(
+        &self,
+        asked: &[crate::store::NextTurnOf],
+    ) -> StoreResult<BTreeMap<ActorAddress, crate::store::NextTurn>> {
+        self.gate(Method::Get, || self.inner.next_turns(asked)).await
+    }
+
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
         self.gate(Method::Get, || self.inner.get(address)).await
     }

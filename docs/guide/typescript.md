@@ -1210,11 +1210,11 @@ without a `signals` list takes any name and any value.
 
 | Call | What it does |
 | --- | --- |
-| `start(input)` | Starts the run. The node checks the input against the registered contract: a misfit is an `InvalidError` and nothing is created. Gives `{ run, created }`. |
-| `get()` | The run as it is: `status`, `output`, `failure`, what it is `waiting` for. `null` when it does not exist. |
+| `start(input, { labels })` | Starts the run. The node checks the input against the registered contract: a misfit is an `InvalidError` and nothing is created. The labels are to [find the run by](#list-and-count-the-runs). Gives `{ run, created }`. |
+| `get({ include })` | The run as it is: `status`, `output`, `failure`, what it is `waiting` for, and [why it is `stuck`](#see-why-a-run-does-not-go-on). `include` adds its `"input"`, its `"steps"`, or the steps with their `"results"`. `null` when it does not exist. |
 | `signal(name, value, { id })` | Sends a signal that a wait of the flow asks for. A `ConflictError` when the run has ended. |
 | `cancel()` | Cancels the run; its cleanup runs and it ends as `cancelled`. A run that has ended is left alone. |
-| `retry()` | Runs a failed run again from the step where it failed. A `ConflictError` when it cannot. Gives `{ id, deliverAt, retries }`. |
+| `retry()` | Runs a failed run again from the step where it failed, or moves a stuck run on. A `ConflictError` when the run is neither, or cannot be retried. Gives `{ id, deliverAt, retries }`. |
 | `result({ timeoutMs, signal })` | Waits for the end: `{ status: "done", output }`, `{ status: "cancelled" }` or `{ status: "failed", reason }`. |
 
 - **A start is safe to repeat.** A run that exists goes on as it is, `created` is `false` and its first input stays. A
@@ -1271,6 +1271,25 @@ console.log(total.running, complete);
 `complete` of a page and of the counts is `false` while the node still builds the list, so runs may be missing. A run in
 the list has no `output`: read it with `cicada.flow({ type: failed.type }, failed.key).get()`. A node without the list
 answers with a `NotFoundError`. `list` and `stats` need a `read` token; `types` takes a `worker` token too.
+
+### See why a run does not go on
+
+A run can stop without an end: its turn took too long, or a deploy changed the ids of its steps. It then says `running`,
+and nothing will run it again. The node calls such a run stuck. This prints why each one is, with the last step it
+finished, and moves it on:
+
+```ts
+for await (const { type, key, stuck } of cicada.flows.list({ stuck: true })) {
+  const run = cicada.flow({ type }, key);
+  const last = (await run.get({ include: "steps" }))?.steps?.at(-1);
+  console.log(key, stuck?.reason, stuck?.error, last?.id);
+  await run.retry();
+}
+```
+
+Fix the cause first, or the run is stuck again. The guide of actors has
+[the reasons, and what is not stuck](actors.md#find-a-stuck-run-and-move-it-on); the HTTP guide has
+[the fields of a step](http.md#flow-runs-over-http).
 
 ## List the container jobs
 

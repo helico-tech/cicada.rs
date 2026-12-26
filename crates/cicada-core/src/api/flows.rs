@@ -3,8 +3,9 @@
 //! 0128), the runs of every flow, their counts and the flows themselves. `cicada-actors` serves them behind its feature
 //! `http`; they are here because `cicada-client` and `cicada-app` speak them and do not depend on that crate.
 //!
-//! Request bodies decode strictly, as those of the other routes. In a response only [`FlowRunView::output`] and
-//! [`FlowRunView::not_retryable`] can be absent; every other absent value is `null`.
+//! Request bodies decode strictly, as those of the other routes. In a response only [`FlowRunView::output`],
+//! [`FlowRunView::not_retryable`], [`FlowRunView::input`], [`FlowRunView::steps`] and [`FlowStepView::result`] can be
+//! absent; every other absent value is `null`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::null_as_empty;
 use crate::address::ActorAddress;
 use crate::store::MessageId;
 use crate::time::{Timestamp, serde_instant};
@@ -21,7 +23,8 @@ use crate::time::{Timestamp, serde_instant};
 pub const MAX_FLOW_RUN_WAIT: Duration = Duration::from_secs(60);
 
 /// The problem type of a `409` of the flow routes: the run's status does not allow the call. It is a signal to a run
-/// that has ended, or a retry of a run that has not failed or that cannot be retried; the detail says which.
+/// that has ended, or a retry of a run that is neither failed nor stuck, or that cannot be retried; the detail says
+/// which.
 pub const FLOW_RUN_CONFLICT: &str = "urn:cicada:problem:flow-run-conflict";
 
 /// Body of `PUT /flows/{type}/{key}`; an empty body is an input of `null`.
@@ -32,6 +35,12 @@ pub struct StartFlowRunRequest {
     /// takes none. A run that exists keeps the input it was started with.
     #[serde(default)]
     pub input: Value,
+    /// Labels of the new run, name to value, to find it by in `GET /flows`: at most 16, a name matching
+    /// `[a-z][a-z0-9._-]*` of at most 100 characters, a value of 1 to 100 characters without a control character; `400`
+    /// otherwise. Absent, null or `{}` for none. A run that exists keeps its own.
+    #[schemars(with = "Option<BTreeMap<String, String>>")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "null_as_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 
 /// Response of `PUT /flows/{type}/{key}`: `201` when [`Self::created`], `200` when the run existed.
@@ -43,8 +52,10 @@ pub struct StartFlowRunResponse {
     pub created: bool,
 }
 
-/// A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,
-/// which `GET /actors/{type}/{key}` has.
+/// A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it.
+///
+/// A server before 0.42.0 does not send `paused`, `nextTurnAt`, `turnRunning`, `failures`, `lastError` and `stuck`: they
+/// read as false, 0 and null then, which says nothing about the run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -65,7 +76,8 @@ pub struct FlowRunView {
     /// Why the run failed, or why the main code of a cancelling run failed, at most 1000 characters; null on every
     /// other run.
     pub failure: Option<String>,
-    /// The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included.
+    /// The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included,
+    /// which `nextTurnAt` shows.
     pub waiting: Option<String>,
     /// Store time of the run's creation.
     #[schemars(with = "Timestamp")]
@@ -86,6 +98,37 @@ pub struct FlowRunView {
     /// The actor whose turn created the run as a child; null for an independent run.
     #[serde(default)]
     pub parent: Option<ActorAddress>,
+    /// True while the run's mailbox is paused: it does nothing until `POST /actors/{type}/{key}/mailbox/resume`.
+    #[serde(default)]
+    pub paused: bool,
+    /// When the message that runs the next turn is due: the end of a sleep, the deadline of a wait, or the next attempt
+    /// of a step. A time in the past while `turnRunning` is false: the turn waits for a node or a worker. Null when
+    /// there is no such message: while the run waits for a reply or a signal without a deadline, when it is stuck, and
+    /// once it has ended.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(default, with = "serde_instant::option")]
+    pub next_turn_at: Option<Timestamp>,
+    /// Whether a turn of the run is running now.
+    #[serde(default)]
+    pub turn_running: bool,
+    /// How often the step the run is at has failed and is tried again; 0 when it has not, and once the step is over.
+    #[serde(default)]
+    pub failures: u32,
+    /// The error of the last of those `failures`. Null when there are none, and for a step with a retry policy of its
+    /// own, whose errors are only in the log of the node.
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Why this run, which has not ended, will not go on by itself; null on every other run.
+    /// `POST /flows/{type}/{key}/retry` moves it on.
+    #[serde(default)]
+    pub stuck: Option<FlowRunStuckView>,
+    /// The input the run was started with, `null` included; absent unless `include` names `input`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub input: Option<Value>,
+    /// The run's steps in the order it reached them, those of its cleanup last; absent unless `include` names `steps`
+    /// or `results`. The step that runs or is tried now is not among them, as its id is known only once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<FlowStepView>>,
 }
 
 impl FlowRunView {
@@ -105,6 +148,237 @@ impl FlowRunView {
             not_retryable: None,
             labels: BTreeMap::new(),
             parent: None,
+            paused: false,
+            next_turn_at: None,
+            turn_running: false,
+            failures: 0,
+            last_error: None,
+            stuck: None,
+            input: None,
+            steps: None,
+        }
+    }
+}
+
+/// What `include` of `GET /flows/{type}/{key}` adds to a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum FlowRunInclude {
+    /// Its input: [`FlowRunView::input`].
+    Input,
+    /// Its steps as a timeline: [`FlowRunView::steps`].
+    Steps,
+    /// Those steps with what each gave: [`FlowStepView::result`].
+    Results,
+}
+
+impl FlowRunInclude {
+    /// Every part.
+    pub const ALL: [Self; 3] = [Self::Input, Self::Steps, Self::Results];
+
+    /// The part as the wire names it, such as `steps`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Steps => "steps",
+            Self::Results => "results",
+        }
+    }
+}
+
+/// Why a run will not go on by itself: the message that was to run its next turn is gone. When a retry failed too, this
+/// tells the newest failure. A run in a wait with a deadline can be stuck too: a reply or a signal still moves it, its
+/// deadline does not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct FlowRunStuckView {
+    /// What became of that message.
+    pub reason: FlowRunStuckReason,
+    /// The error of the turn that failed; null for every other reason.
+    pub error: Option<String>,
+    /// When that message ended (store time); null when it is unknown and for a run that was not started.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(with = "serde_instant::option")]
+    pub since: Option<Timestamp>,
+    /// The id of that message, for `GET /messages/{id}`; null for a run that was not started.
+    pub message: Option<MessageId>,
+}
+
+impl FlowRunStuckView {
+    /// A run stuck for `reason`, with none of the rest.
+    pub fn new(reason: FlowRunStuckReason) -> Self {
+        Self { reason, error: None, since: None, message: None }
+    }
+}
+
+/// What became of the message that was to run the next turn of a stuck run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum FlowRunStuckReason {
+    /// Its turn failed for good without ending the run, such as on a panic, a time-out, code that no longer fits the
+    /// saved steps, or too many lost claims.
+    Failed,
+    /// It, or its turn, was cancelled by an operator.
+    Cancelled,
+    /// It was removed with a purge of the run's mailbox.
+    Purged,
+    /// It is gone and no outcome tells why, mostly as it is no longer kept.
+    Unknown,
+    /// No turn began the run, and no outcome of its first message is kept: mostly its start ended before it was sent.
+    NotStarted,
+}
+
+impl FlowRunStuckReason {
+    /// The reason as the wire names it, such as `notStarted`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Purged => "purged",
+            Self::Unknown => "unknown",
+            Self::NotStarted => "notStarted",
+        }
+    }
+}
+
+/// One step of a run: a call, a sleep, a message or a wait. A step is listed once it is saved, which for a call is when
+/// it ended. The step that runs now is not in the list, and no step tells its number of attempts or its duration;
+/// `failures` of the run counts those of the step it is at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct FlowStepView {
+    /// The id the flow's code gives it. Unique within its phase, but for signals, whose id is the signal's name.
+    pub id: String,
+    /// Which code reached it.
+    pub phase: FlowStepPhase,
+    /// What it is.
+    pub kind: FlowStepKind,
+    /// How it stands.
+    pub status: FlowStepStatus,
+    /// Store time of the turn that saved it, or that ended a wait: about when a call ended, a message was sent, a sleep
+    /// or an open wait began, and a closed wait closed. Null on a step saved before 0.32.0.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(with = "serde_instant::option")]
+    pub at: Option<Timestamp>,
+    /// When a sleep ends, or the deadline of a wait; null for none.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(with = "serde_instant::option")]
+    pub until: Option<Timestamp>,
+    /// Why a call failed for good, or the run that a request asked; on a wait for a signal, why the last signal of that
+    /// name was refused, as its value did not fit. Null otherwise. At most 1000 characters.
+    pub error: Option<String>,
+    /// Where a message or a request went, such as a run that this one started; null otherwise.
+    pub to: Option<ActorAddress>,
+    /// The id of that message, for `GET /messages/{id}`; null otherwise.
+    pub message: Option<MessageId>,
+    /// The ids of the requests a wait is for, each a step of this list; empty for every other kind.
+    pub waits_for: Vec<String>,
+    /// What a call returned, the answer to a request, or the value of a signal, `null` included. Absent when there is
+    /// none, and unless `include` names `results`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub result: Option<Value>,
+}
+
+impl FlowStepView {
+    /// The step `id` of `phase`, with none of the rest.
+    pub fn new(id: String, phase: FlowStepPhase, kind: FlowStepKind, status: FlowStepStatus) -> Self {
+        Self {
+            id,
+            phase,
+            kind,
+            status,
+            at: None,
+            until: None,
+            error: None,
+            to: None,
+            message: None,
+            waits_for: Vec::new(),
+            result: None,
+        }
+    }
+}
+
+/// Which code of a flow reached a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum FlowStepPhase {
+    /// The flow itself.
+    Main,
+    /// The cleanup after a cancel or a failure.
+    Cleanup,
+}
+
+impl FlowStepPhase {
+    /// The phase as the wire names it, such as `cleanup`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Cleanup => "cleanup",
+        }
+    }
+}
+
+/// What a step is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum FlowStepKind {
+    /// A call of the flow's code.
+    Step,
+    /// A sleep.
+    Sleep,
+    /// A message to an actor.
+    Send,
+    /// A message to an actor or a run that answers it.
+    Request,
+    /// A wait for the answers of requests.
+    Wait,
+    /// A wait for a signal from outside.
+    Signal,
+}
+
+impl FlowStepKind {
+    /// The kind as the wire names it, such as `sleep`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Step => "step",
+            Self::Sleep => "sleep",
+            Self::Send => "send",
+            Self::Request => "request",
+            Self::Wait => "wait",
+            Self::Signal => "signal",
+        }
+    }
+}
+
+/// How a step stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum FlowStepStatus {
+    /// It is over; a message was sent, a request was answered.
+    Done,
+    /// It failed: a call for good, a request with the failure of the run it asked.
+    Failed,
+    /// A sleep or a wait that is not over, or a request without an answer.
+    Open,
+    /// The deadline of the wait passed.
+    TimedOut,
+}
+
+impl FlowStepStatus {
+    /// The status as the wire names it, such as `timedOut`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Open => "open",
+            Self::TimedOut => "timedOut",
         }
     }
 }
@@ -259,13 +533,13 @@ pub struct SignalFlowRunRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetryFlowRunResponse {
-    /// The id of the message that retries the run.
+    /// The id of the message that retries the run, or moves it on.
     pub id: MessageId,
     /// When it is delivered.
     #[schemars(with = "Option<Timestamp>")]
     #[serde(with = "serde_instant::option")]
     pub deliver_at: Option<Timestamp>,
     /// The number of retries that the run has once it has handled this one: the `retries` of a `GET` that waits for the
-    /// new end, and not for the failure that is there now.
+    /// new end, and not for the failure that is there now. A stuck run that is moved on keeps its number.
     pub retries: u32,
 }

@@ -36,6 +36,25 @@ test("start puts the input and says whether it made the run", async () => {
   assert.equal(seen[1]?.body, '{"input":null}');
 });
 
+test("start takes labels, and get asks for the input and the steps", async () => {
+  const steps: wire.FlowStepView[] = [
+    { id: "mail", phase: "main", kind: "step", status: "failed", at, until: null, error: "no", to: null, message: null, waitsFor: [] },
+  ];
+  const stuck: wire.FlowRunStuckView = { reason: "failed", error: "a bug", since: at, message: "m1" };
+  const { cicada, seen } = fake([
+    json({ run: "flows.onboarding/user-42", created: true }, 201),
+    view("running", { steps, stuck }),
+    view("running", { input: null }),
+  ]);
+  await run(cicada).start(null, { labels: { tenant: "acme" } });
+  assert.equal(seen[0]?.body, '{"input":null,"labels":{"tenant":"acme"}}');
+  const read = await run(cicada).get({ include: "steps" });
+  assert.deepEqual([read?.stuck, read?.steps], [stuck, steps]);
+  await run(cicada).get({ include: ["input", "results"] });
+  const path = "GET /flows/flows.onboarding/user-42";
+  assert.deepEqual(lines(seen).slice(1), [`${path}?include=steps`, `${path}?include=input&include=results`]);
+});
+
 test("a key is encoded as in the path of an actor", async () => {
   const { cicada, seen } = fake(view("running"));
   await cicada.flow(flow, "jan@example.com/x y").get();

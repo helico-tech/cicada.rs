@@ -571,13 +571,17 @@ test("a run of a flow is started, signalled, awaited, cancelled and retried over
   // Start, signal, result; a second start finds the run.
   const run = handle("ann");
   assert.equal(await run.get(), null);
-  assert.deepEqual(await run.start({ email: "ann@example.test" }), { run: run.address, created: true });
+  const labels = { tenant: "acme" };
+  assert.deepEqual(await run.start({ email: "ann@example.test" }, { labels }), { run: run.address, created: true });
   assert.equal((await run.start({ email: "other@example.test" })).created, false);
   await atSignal(run);
   assert.deepEqual(await run.get().then(view => [view?.status, view?.waiting]), ["running", "approval"]);
   await run.signal("approval", { by: "bob" });
   assert.deepEqual(await run.result({ timeoutMs: 20_000 }), { status: "done", output: { account: "account of ann@example.test", by: "bob" } });
-  assert.equal((await run.get())?.status, "done");
+  const ended = await run.get({ include: ["input", "results"] });
+  assert.deepEqual([ended?.status, ended?.stuck, ended?.input], ["done", null, { email: "ann@example.test" }]);
+  assert.deepEqual(ended?.steps?.map(({ kind, status }) => `${kind} ${status}`), ["step done", "step done", "signal done"]);
+  assert.deepEqual(ended?.steps?.at(-1)?.result, { by: "bob" });
   // An ended run takes no signal, and a cancel of it is answered all the same.
   await assert.rejects(run.signal("approval", { by: "eve" }), ConflictError);
   await run.cancel();
@@ -587,7 +591,8 @@ test("a run of a flow is started, signalled, awaited, cancelled and retried over
   const mine = { type: "ts.onboarding", prefix: run.address, startedSince: new Date(Date.now() - 600_000) };
   while ((await cicada.flows.list({ ...mine, status: "done" }).page()).items.length === 0) await sleep(50, undefined, { signal: context.signal });
   const [listed] = await Array.fromAsync(cicada.flows.list(mine));
-  assert.deepEqual(listed && [listed.run, listed.type, listed.key, listed.labels], [run.address, "ts.onboarding", run.ref.key, {}]);
+  assert.deepEqual(listed && [listed.run, listed.type, listed.key, listed.labels], [run.address, "ts.onboarding", run.ref.key, labels]);
+  assert.deepEqual(await Array.fromAsync(cicada.flows.list({ ...mine, stuck: true })), []);
   assert.equal((await cicada.flows.stats(mine)).total.done, 1);
   const form = (await cicada.flows.types()).find(({ type }) => type === "ts.onboarding")?.input as { properties: object } | undefined;
   assert.deepEqual(form?.properties, { email: { type: "string" } });

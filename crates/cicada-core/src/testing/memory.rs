@@ -14,10 +14,10 @@ use crate::store::projection::{
 use crate::store::support::{self, Notice, Ran, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
-    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
-    SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
+    NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -687,6 +687,47 @@ impl Backend for InMemoryStore {
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
         self.locked(|s, _| Ok(s.actors.get(address.as_str()).map(ActorRow::snapshot)))
+    }
+
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<ActorRecord>> {
+        self.locked(|s, _| {
+            Ok(addresses.iter().filter_map(|a| s.actors.get(a.as_str())).map(ActorRow::snapshot).collect())
+        })
+    }
+
+    async fn next_turns(&self, asked: &[NextTurnOf]) -> StoreResult<BTreeMap<ActorAddress, NextTurn>> {
+        self.locked(|s, now| {
+            let one = |of: &NextTurnOf| {
+                let row = s.actors.get(of.actor.as_str())?;
+                let mut mailbox = row.mailbox.iter().filter_map(|(_, _, id)| s.messages.get(id));
+                let wake = mailbox.find(|m| of.wakes.contains(&m.message_type.as_str())).map(|m| PendingWake {
+                    deliver_at: m.deliver_at,
+                    failures: m.failures,
+                    last_error: m.last_error.clone(),
+                });
+                let newest = |ty: &&str| {
+                    let of_type =
+                        |o: &&OutcomeRow| o.record.actor == of.actor && o.record.envelope.message_type == **ty;
+                    s.outcomes
+                        .values()
+                        .filter(|o| of_type(o) && o.record.finished_at >= row.created_at && self.is_visible(o, now))
+                        .max_by_key(|o| (o.record.finished_at, o.record.envelope.seq))
+                };
+                let ended = match wake {
+                    Some(_) => None,
+                    None => of.ends.iter().find_map(newest).map(|o| EndedWake {
+                        message: o.record.message_id.clone(),
+                        status: o.record.status,
+                        error: o.record.error.clone(),
+                        finished_at: o.record.finished_at,
+                        retried: o.record.retried_by.is_some(),
+                    }),
+                };
+                let (version, paused, running) = (row.version, row.paused, row.has_valid_lease(now));
+                Some((of.actor.clone(), NextTurn { version, paused, running, wake, ended }))
+            };
+            Ok(asked.iter().filter_map(one).collect())
+        })
     }
 
     async fn list(

@@ -380,8 +380,10 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   included, so on a server that hosts the container actor it starts containers. A send alone creates an actor too, when
   its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin
   routes (delete, cancel, purge) and off the listings and `/changes`, not off the data.
-  The routes of flow runs give it nothing new: with the routes above it can already create a run, send it any
-  message and lease its turns with their state. `GET /actors/{type}/{key}` needs `read`.
+  The routes of flow runs stay within that. With the routes above it can already create a run, send it any message
+  and lease its turns with their state. So it may also read the input, the steps and their results of a run whose key it
+  knows, and why the run is stuck, with the error of its last turn. A retry sends again only a message to that run.
+  Other messages and their outcomes, and `GET /actors/{type}/{key}`, need `read`.
 - **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
   (`urn:cicada:problem:unauthorized`); a token without a scope of the route is `403` (`urn:cicada:problem:forbidden`),
   and the detail names the scopes that are enough. Neither answer nor any log line holds the token.
@@ -816,15 +818,21 @@ myapp get run flows.onboarding/user-42 --wait=5m
 myapp cancel run flows.onboarding/user-42
 myapp retry run flows.onboarding/user-42 --wait
 myapp get runs --type flows.onboarding --status failed
+myapp get runs --stuck
 ```
 
 - **`--input` and `--value`** are JSON, and `null` when you leave them out. A text needs its quotes: `--input '"ann"'`.
+- **`--label NAME=VALUE`** on `run` gives the run a label to find it by, with `get runs --label`; repeat it for more.
 - **A run that exists** goes on with its first input: `run` says so, does not use the new one, and exits 0.
 - **`--wait[=DURATION]`** on `run`, `get run` and `retry run` waits for the end, for at most 30 s unless you give a time,
   and prints the output of the run as JSON. It exits 1 when the run fails (`error: run ADDR failed: …`), was cancelled,
   or has not ended in time; the run then goes on. After a retry it waits for the new end.
 - **`-o json`** prints one object at the end: with `--wait`, and for `get run`, the run as [the
   route](http.md#flow-runs-over-http) gives it.
+- **`get run`** without `--wait` also prints the steps of the run, and what keeps it: it is stuck, its mailbox is
+  paused, or a step fails and is tried again.
+- **A stuck run** will not go on by itself. `get runs --stuck` finds them, and `retry run` moves one on
+  ([find a stuck run](actors.md#find-a-stuck-run-and-move-it-on)).
 - **`get runs`** lists the runs of every flow, newest first; `--asc` turns it around. `--type`, `--status` and
   `--label` repeat. `--prefix`, `--parent`, `--started-since`, `--started-until` and `--ended-since` narrow the list
   further. It gives 100 runs; `--limit` changes that and `--all` gives every one. The server must

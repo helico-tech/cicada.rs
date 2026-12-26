@@ -23,6 +23,23 @@ use crate::runtime::NodeSettings;
 use crate::time::{self, MAX_INSTANT, Timestamp};
 use crate::watch::{self, Failed, FailureCause, StopCause, Stopped, Watch, WatchChange, WatchTarget};
 
+/// `asked` as one JSON array of `{"actor", "wakes", "ends"}`, for one statement over any number of them.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) fn next_turns_asked(asked: &[super::NextTurnOf]) -> Value {
+    asked.iter().map(|of| json!({"actor": of.actor.as_str(), "wakes": of.wakes, "ends": of.ends})).collect()
+}
+
+/// The answers of the rows of that statement: of the rows of one instance, the first that has an end.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) fn first_ends(rows: Vec<(ActorAddress, super::NextTurn)>) -> BTreeMap<ActorAddress, super::NextTurn> {
+    let mut turns = BTreeMap::new();
+    for (address, turn) in rows {
+        let first = turns.entry(address).or_insert_with(|| turn.clone());
+        first.ended = first.ended.take().or(turn.ended);
+    }
+    turns
+}
+
 // ---- registry ----
 
 /// The reason of the conflict of `def` with the registered `existing`, naming the rule it breaks (ADR 0100): a lower

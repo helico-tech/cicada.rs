@@ -150,9 +150,10 @@ async fn a_run_is_started_read_and_done() {
     assert_eq!(status, StatusCode::OK);
     let expected = json!({
         "run": "test.work/w1", "type": "test.work", "key": "w1", "status": "done", "output": 3, "failure": null,
-        "waiting": null, "startedAt": started, "endedAt": body["endedAt"], "retries": 0, "labels": {}, "parent": null
+        "waiting": null, "startedAt": started, "endedAt": body["endedAt"], "retries": 0, "labels": {}, "parent": null,
+        "paused": false, "nextTurnAt": null, "turnRunning": false, "failures": 0, "lastError": null, "stuck": null
     });
-    assert_eq!(body, expected, "neither the input nor the journal");
+    assert_eq!(body, expected, "neither the input nor the steps");
     assert!(body["endedAt"].is_string());
 }
 
@@ -316,7 +317,7 @@ async fn a_failed_run_is_retried_and_a_wait_skips_the_old_failure() {
     let retry = async || call(&routes, "POST", "/flows/test.work/w1/retry", None).await;
     let (status, problem) = retry().await;
     assert_eq!((status, &problem["type"]), (StatusCode::CONFLICT, &json!("urn:cicada:problem:flow-run-conflict")));
-    assert_eq!(problem["detail"], "test.work/w1 is running; only a failed run can be retried");
+    assert_eq!(problem["detail"], "test.work/w1 is running and goes on; only a failed or a stuck run can be retried");
 
     test.advance_time_by(10 * SECOND).await;
     let (_, failed) = call(&routes, "GET", "/flows/test.work/w1?wait=5s", None).await;

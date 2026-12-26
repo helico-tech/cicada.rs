@@ -18,10 +18,10 @@ use crate::store::sqlite::listing::{self, OutcomePage, PendingPage};
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
-    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
-    SystemClock, TurnOutcome, TypeDef, WorkerRecord,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn,
+    NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
+    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError,
+    StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -230,6 +230,35 @@ const RUNNING_TURN: &str = "address, lease_message, lease_owner, lease_until, cl
 const HANDLED_TYPE: &str = "SELECT 1 FROM projection_sources
     WHERE name = ? AND version IN (SELECT version FROM projections WHERE name = ?) AND source >= ? AND source < ?
     LIMIT 1";
+
+/// [`Backend::next_turns`] in one statement. The actors come by the primary key, the pending message from the mailbox
+/// index, which has the messages of an actor in order, and the newest outcome from the index of the outcomes of one
+/// actor; of two that ended at one moment the one that was sent last. It gives a row for each type of `ends`, in their
+/// order. Bind what is asked for as JSON, now and the cutoff.
+const NEXT_TURNS: &str = concat!(
+    "SELECT a.address, a.version, a.paused, (a.lease_owner IS NOT NULL AND a.lease_until > ?2) AS running,
+        w.deliver_at, w.failures, w.last_error, e.message_id, e.status, e.error, e.finished_at,
+        e.retried_by IS NOT NULL AS retried
+    FROM json_each(?1) asked
+    CROSS JOIN actors a ON a.address = json_extract(asked.value, '$.actor')
+    LEFT JOIN messages w ON w.id = (
+        SELECT m.id FROM messages m
+        WHERE m.actor_address = a.address AND m.type IN (SELECT value FROM json_each(asked.value, '$.wakes'))
+        ORDER BY m.deliver_at, m.seq LIMIT 1)
+    LEFT JOIN json_each(asked.value, '$.ends') t ON w.id IS NULL
+    LEFT JOIN outcomes e ON e.message_id = (
+        SELECT message_id FROM outcomes
+        WHERE actor_address = a.address AND finished_at >= a.created_at
+            AND json_extract(envelope, '$.type') = t.value AND ",
+    visible!(3, 2),
+    "   ORDER BY finished_at DESC, json_extract(envelope, '$.seq') DESC LIMIT 1)
+    ORDER BY t.key"
+);
+
+/// `values` as one JSON array, for `IN (SELECT value FROM json_each(?))`: any number of them in one statement.
+fn json_list<'a>(values: impl Iterator<Item = &'a str>) -> String {
+    Value::from(values.collect::<Vec<_>>()).to_string()
+}
 
 /// `(?, ?, …)` for an IN clause with `n` parameters.
 fn placeholders(n: usize) -> String {
@@ -1946,6 +1975,27 @@ impl Backend for SqliteStore {
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
         let mut tx = self.read().await?;
         let result = Self::get_in(tx.conn(), address).await;
+        tx.end(result).await
+    }
+
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<ActorRecord>> {
+        let addresses = json_list(addresses.iter().map(ActorAddress::as_str));
+        let query = sqlx::query(concat!(
+            "SELECT ",
+            actor_columns!(),
+            " FROM actors WHERE address IN (SELECT value FROM json_each(?))"
+        ));
+        let mut tx = self.read().await?;
+        let result = fetch_all(tx.conn(), query.bind(addresses), rows::actor_record).await;
+        tx.end(result).await
+    }
+
+    async fn next_turns(&self, asked: &[NextTurnOf]) -> StoreResult<BTreeMap<ActorAddress, NextTurn>> {
+        let mut tx = self.read().await?;
+        let now = tx.now;
+        let query = sqlx::query(NEXT_TURNS).bind(support::next_turns_asked(asked).to_string());
+        let result = fetch_all(tx.conn(), query.bind(micros(now)).bind(self.cutoff(now)), rows::next_turn).await;
+        let result = result.map(support::first_ends);
         tx.end(result).await
     }
 

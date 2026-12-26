@@ -64,6 +64,10 @@ pub enum Command {
         /// The input as JSON, which must match the flow's contract.
         #[arg(long, value_parser = json, default_value = "null")]
         input: serde_json::Value,
+        /// Give the run the label `name=value`, split at the first `=`; repeat it for more, at most 16 and each name
+        /// once. `get runs --label` finds it by them. The labels are fixed: a run that exists keeps its own.
+        #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+        labels: Vec<(String, String)>,
         /// How long to wait for the end.
         #[command(flatten)]
         wait: RunWait,
@@ -183,7 +187,10 @@ pub enum Get {
         #[arg(value_parser = address)]
         actor: ActorAddress,
     },
-    /// One flow run: its status, and its output or failure. `get runs` lists runs.
+    /// One flow run: its status, its steps, and why it does not go on when it is stuck. `get runs` lists runs.
+    ///
+    /// The step that runs now is not among the steps: it is listed once it ended. A stuck run will not go on by itself,
+    /// as the message of its next turn is gone; `retry run` moves it on.
     Run {
         /// The run, `type/key`.
         #[arg(value_parser = address)]
@@ -203,6 +210,9 @@ pub enum Get {
         /// Only runs of this status: running, cancelling, done, cancelled or failed; repeat it for more.
         #[arg(long = "status", value_name = "STATUS", value_parser = run_status)]
         statuses: Vec<FlowRunStatus>,
+        /// Only stuck runs: those that have not ended and will not go on by themselves. `retry run` moves one on.
+        #[arg(long, conflicts_with = "ended_since")]
+        stuck: bool,
         /// Address prefix.
         #[arg(long, default_value = "")]
         prefix: String,
@@ -660,7 +670,7 @@ pub enum Retry {
     ///
     /// A target that no longer exists skips its message, or is created first when its type has `create_on_send`.
     Messages(Selection),
-    /// Run a failed flow run again from where it failed.
+    /// Run a failed flow run again from where it failed, or move a stuck one on; `get runs --stuck` finds those.
     Run {
         /// The run, `type/key`.
         #[arg(value_parser = address)]
@@ -751,20 +761,20 @@ fn labels(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>, String
 }
 
 impl Cli {
-    /// Checks what clap cannot see one value at a time: the `--label`s of `create actor`, `get actors` and
-    /// `get runs` together, at most 16 and each name once. Its error is a usage error, as one of
-    /// clap is, with the usage of the subcommand in `command`, the command line that parsed `self`, so that it names the
-    /// binary as it was called.
+    /// Checks what clap cannot see one value at a time: the `--label`s of one command together, at most
+    /// 16 and each name once. Its error is a usage error, as one of clap is, with the usage of the subcommand in
+    /// `command`, the command line that parsed `self`, so that it names the binary as it was called.
     pub(crate) fn check(&self, command: &clap::Command) -> Result<(), clap::Error> {
-        let (pairs, path) = match &self.command {
-            Command::Create(Create::Actor { labels, .. }) => (labels, ["create", "actor"]),
-            Command::Get(Get::Actors { labels, .. }) => (labels, ["get", "actors"]),
-            Command::Get(Get::Runs { labels, .. }) => (labels, ["get", "runs"]),
-            Command::Get(Get::Containers { labels, .. }) => (labels, ["get", "containers"]),
+        let (pairs, path): (_, &[&str]) = match &self.command {
+            Command::Create(Create::Actor { labels, .. }) => (labels, &["create", "actor"]),
+            Command::Run { labels, .. } => (labels, &["run"]),
+            Command::Get(Get::Actors { labels, .. }) => (labels, &["get", "actors"]),
+            Command::Get(Get::Runs { labels, .. }) => (labels, &["get", "runs"]),
+            Command::Get(Get::Containers { labels, .. }) => (labels, &["get", "containers"]),
             _ => return Ok(()),
         };
         labels(pairs).map(drop).map_err(|e| {
-            let sub = command.find_subcommand(path[0]).and_then(|c| c.find_subcommand(path[1]));
+            let sub = path.iter().try_fold(command, |c, name| c.find_subcommand(name));
             let mut sub = sub.cloned().unwrap_or_else(|| command.clone());
             sub.error(clap::error::ErrorKind::ValueValidation, format!("--label: {e}"))
         })

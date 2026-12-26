@@ -178,13 +178,15 @@ async fn the_runs_of_every_flow_come_newest_first_without_their_output() {
         json!({
             "run": "flows.mail/m", "type": "flows.mail", "key": "m", "status": "running", "failure": null,
             "waiting": null, "startedAt": at(0), "endedAt": null, "retries": 0, "labels": {"team": "core"},
-            "parent": "flows.import/a",
+            "parent": "flows.import/a", "paused": false, "nextTurnAt": at(1_000), "turnRunning": false, "failures": 0,
+            "lastError": null, "stuck": null,
         })
     );
     let failed = &all["items"][2];
     assert_eq!((&failed["status"], &failed["endedAt"]), (&json!("failed"), &at(1)));
     assert!(failed["failure"].as_str().unwrap().contains("no such file"), "{failed}");
-    assert_eq!(all["items"][4]["waiting"], "mail");
+    assert_eq!((&all["items"][4]["waiting"], &all["items"][4]["stuck"]), (&json!("mail"), &Value::Null));
+    assert_eq!(all["items"][0]["stuck"]["reason"], "notStarted", "it was only created");
     let done = &all["items"][1];
     assert_eq!((&done["status"], &done["endedAt"], done.get("output")), (&json!("done"), &at(62), None));
 

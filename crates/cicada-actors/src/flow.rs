@@ -46,9 +46,13 @@ use crate::{EncodeError, ReplyRoute, StoredMessage};
 mod handle;
 #[cfg(feature = "http")]
 mod list;
+#[cfg(feature = "http")]
+mod look;
 mod pools;
 #[cfg(feature = "http")]
 mod routes;
+#[cfg(feature = "http")]
+mod timeline;
 
 pub use handle::FlowHandle;
 #[cfg(feature = "http")]

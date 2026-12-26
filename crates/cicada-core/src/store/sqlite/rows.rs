@@ -8,8 +8,8 @@ use crate::retry::RetryPolicy;
 use crate::store::projection::Life;
 use crate::store::support;
 use crate::store::{
-    ActorRecord, Message, MessageId, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, RunningTurn, StoreError,
-    StoreResult, TypeDef, WorkerRecord,
+    ActorRecord, EndedWake, Message, MessageId, NextTurn, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus,
+    PendingWake, RunningTurn, StoreError, StoreResult, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use serde_json::Value;
@@ -161,13 +161,39 @@ pub(crate) fn message(row: &SqliteRow) -> StoreResult<Message> {
     })
 }
 
+fn outcome_status(text: &str) -> StoreResult<OutcomeStatus> {
+    OutcomeStatus::from_wire_name(text).ok_or_else(|| StoreError::Corrupt(format!("unknown outcome status '{text}'")))
+}
+
+/// A row of the statement of `next_turns`.
+pub(crate) fn next_turn(row: &SqliteRow) -> StoreResult<(ActorAddress, NextTurn)> {
+    let wake = match col::<Option<i64>>(row, "deliver_at")? {
+        Some(deliver_at) => Some(PendingWake {
+            deliver_at: instant(deliver_at),
+            failures: count(col(row, "failures")?, "failures")?,
+            last_error: col(row, "last_error")?,
+        }),
+        None => None,
+    };
+    let ended = match col::<Option<String>>(row, "message_id")? {
+        Some(id) => Some(EndedWake {
+            message: message_id(id)?,
+            status: outcome_status(&col::<String>(row, "status")?)?,
+            error: col(row, "error")?,
+            finished_at: instant(col(row, "finished_at")?),
+            retried: col(row, "retried")?,
+        }),
+        None => None,
+    };
+    let (version, paused, running) = (col(row, "version")?, col(row, "paused")?, col(row, "running")?);
+    Ok((address(&col::<String>(row, "address")?)?, NextTurn { version, paused, running, wake, ended }))
+}
+
 pub(crate) fn outcome(row: &SqliteRow) -> StoreResult<OutcomeRecord> {
-    let status: String = col(row, "status")?;
     Ok(OutcomeRecord {
         message_id: message_id(col(row, "message_id")?)?,
         actor: address(&col::<String>(row, "actor_address")?)?,
-        status: OutcomeStatus::from_wire_name(&status)
-            .ok_or_else(|| StoreError::Corrupt(format!("unknown outcome status '{status}'")))?,
+        status: outcome_status(&col::<String>(row, "status")?)?,
         error: col(row, "error")?,
         finished_at: instant(col(row, "finished_at")?),
         envelope: support::envelope_from_json(&parse_json(&col::<String>(row, "envelope")?, "envelope")?)?,

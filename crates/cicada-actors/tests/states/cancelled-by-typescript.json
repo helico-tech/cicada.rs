@@ -1,0 +1,117 @@
+{
+  "input": {
+    "email": "bob@example.test"
+  },
+  "journal": [
+    {
+      "kind": "step",
+      "id": "create-account",
+      "result": "acc of bob@example.test",
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "stepFailed",
+      "id": "find-coupon",
+      "error": "no such coupon",
+      "permanent": true,
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "sleep",
+      "id": "cool-off",
+      "until": "2026-12-24T10:01:30.123456Z",
+      "at": "2026-12-24T10:00:00.123456Z"
+    },
+    {
+      "kind": "send",
+      "id": "notify",
+      "to": "mailers/bob",
+      "message": "00000000-0000-4000-8000-000000000005",
+      "create": null,
+      "reply": false,
+      "at": "2026-12-24T10:01:30.123456Z"
+    },
+    {
+      "kind": "send",
+      "id": "check",
+      "to": "flows.check/bob",
+      "message": "00000000-0000-4000-8000-000000000007",
+      "create": null,
+      "reply": true,
+      "at": "2026-12-24T10:01:30.123456Z"
+    },
+    {
+      "kind": "wait",
+      "id": "checked",
+      "requests": [
+        "00000000-0000-4000-8000-000000000007"
+      ],
+      "mode": "all",
+      "until": null,
+      "outcome": "received",
+      "received": [
+        "00000000-0000-4000-8000-000000000007"
+      ],
+      "at": "2026-12-24T10:01:30.123456Z"
+    },
+    {
+      "kind": "send",
+      "id": "review",
+      "to": "reviews/bob",
+      "message": "00000000-0000-4000-8000-000000000010",
+      "create": null,
+      "reply": true,
+      "at": "2026-12-24T10:01:30.123456Z"
+    },
+    {
+      "kind": "wait",
+      "id": "reviewed",
+      "requests": [
+        "00000000-0000-4000-8000-000000000010"
+      ],
+      "mode": "all",
+      "until": "2026-12-24T11:01:30.123456Z",
+      "outcome": "timedOut",
+      "received": [],
+      "at": "2026-12-24T11:01:30.123456Z"
+    },
+    {
+      "kind": "signal",
+      "id": "approval",
+      "until": null,
+      "outcome": "received",
+      "value": {
+        "ok": true
+      },
+      "at": "2026-12-24T11:01:30.123456Z"
+    },
+    {
+      "kind": "signal",
+      "id": "plan",
+      "until": null,
+      "outcome": null,
+      "at": "2026-12-24T11:01:30.123456Z"
+    }
+  ],
+  "status": "cancelled",
+  "armed": null,
+  "replies": [
+    {
+      "request": "00000000-0000-4000-8000-000000000007",
+      "value": {
+        "type": "FlowFailed",
+        "run": "flows.check/bob",
+        "reason": "no such address"
+      }
+    }
+  ],
+  "cleanup": [
+    {
+      "kind": "step",
+      "id": "delete-account",
+      "result": "deleted",
+      "at": "2026-12-24T11:01:30.123456Z"
+    }
+  ],
+  "endedAt": "2026-12-24T11:01:30.123456Z"
+}

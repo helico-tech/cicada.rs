@@ -18,10 +18,10 @@ use crate::store::projection::{
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
     ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
-    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
-    TurnOutcome, TypeDef, WorkerRecord,
+    DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
+    NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RunningTurn,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -63,6 +63,10 @@ enum Access {
     /// for all values, which PostgreSQL may keep after five executions on a connection, a page can read and sort the
     /// whole table (ADR 0131).
     Listing,
+    /// A [`Self::Listing`] that has an index for every table it reads. The planner estimates badly how many outcomes of
+    /// an actor it must look at, and then collects and sorts them all (ADR 0133); so it gets no other way than an
+    /// index.
+    Indexed,
 }
 
 impl Access {
@@ -73,6 +77,10 @@ impl Access {
             Self::Lookup => "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
             Self::Listing => {
                 "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan"
+            }
+            Self::Indexed => {
+                "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan;
+                 SET LOCAL enable_bitmapscan = off; SET LOCAL enable_seqscan = off"
             }
         }
     }
@@ -1050,13 +1058,15 @@ fn message(row: &PgRow) -> Result<Message, TxError> {
     })
 }
 
+fn outcome_status(text: &str) -> Result<OutcomeStatus, TxError> {
+    OutcomeStatus::from_wire_name(text).ok_or_else(|| corrupt(format!("unknown outcome status '{text}'")))
+}
+
 fn outcome(row: &PgRow) -> Result<OutcomeRecord, TxError> {
-    let status: String = row.try_get("status")?;
     Ok(OutcomeRecord {
         message_id: message_id(row.try_get("message_id")?)?,
         actor: address(row.try_get("actor_address")?)?,
-        status: OutcomeStatus::from_wire_name(&status)
-            .ok_or_else(|| corrupt(format!("unknown outcome status '{status}'")))?,
+        status: outcome_status(row.try_get("status")?)?,
         error: row.try_get("error")?,
         finished_at: row.try_get("finished_at")?,
         envelope: support::envelope_from_json(&row.try_get::<Value, _>("envelope")?)?,
@@ -1751,6 +1761,60 @@ async fn live_outcome(tx: &mut Tx, id: &MessageId) -> Result<Option<OutcomeRecor
     row.as_ref().map(outcome).transpose()
 }
 
+/// [`Backend::next_turns`] in one statement. The actors come by the primary key, the pending message from the mailbox
+/// index, which has the messages of an actor in order. The newest outcome comes from the index of the outcomes of one
+/// actor, walked from its end to the first of the type; of those that ended at that moment the one that was sent last.
+/// It gives a row for each type of `ends`, in their order. Bind what is asked for as JSON, now, the cutoff and the
+/// addresses, in a transaction of [`Access::Indexed`].
+const NEXT_TURNS: &str = concat!(
+    "SELECT a.address, a.version, a.paused,
+        COALESCE(a.lease_owner IS NOT NULL AND a.lease_until > $2, false) AS running,
+        w.deliver_at, w.failures, w.last_error, e.message_id, e.status, e.error, e.finished_at, e.retried
+    FROM jsonb_to_recordset($1) AS asked(actor text, wakes text[], ends text[])
+    JOIN actors a ON a.address = asked.actor AND a.address = ANY($4)
+    LEFT JOIN LATERAL (
+        SELECT m.deliver_at, m.failures, m.last_error FROM messages m
+        WHERE m.actor_address = a.address AND m.type = ANY(asked.wakes)
+        ORDER BY m.deliver_at, m.seq LIMIT 1
+    ) w ON true
+    LEFT JOIN LATERAL unnest(asked.ends) WITH ORDINALITY AS t(type, rank) ON w.deliver_at IS NULL
+    LEFT JOIN LATERAL (
+        SELECT message_id, status, error, finished_at, retried_by IS NOT NULL AS retried FROM outcomes
+        WHERE actor_address = a.address AND envelope->>'type' = t.type AND ",
+    visible!(3, 2),
+    "       AND finished_at = (
+                SELECT finished_at FROM outcomes
+                WHERE actor_address = a.address AND finished_at >= a.created_at AND envelope->>'type' = t.type AND ",
+    visible!(3, 2),
+    "           ORDER BY finished_at DESC LIMIT 1)
+        ORDER BY (envelope->>'seq')::bigint DESC LIMIT 1
+    ) e ON true
+    ORDER BY t.rank"
+);
+
+fn next_turn(row: &PgRow) -> Result<(ActorAddress, NextTurn), TxError> {
+    let wake = match row.try_get::<Option<Timestamp>, _>("deliver_at")? {
+        Some(deliver_at) => Some(PendingWake {
+            deliver_at,
+            failures: row.try_get::<i32, _>("failures")? as u32,
+            last_error: row.try_get("last_error")?,
+        }),
+        None => None,
+    };
+    let ended = match row.try_get::<Option<String>, _>("message_id")? {
+        Some(id) => Some(EndedWake {
+            message: message_id(id)?,
+            status: outcome_status(row.try_get("status")?)?,
+            error: row.try_get("error")?,
+            finished_at: row.try_get("finished_at")?,
+            retried: row.try_get("retried")?,
+        }),
+        None => None,
+    };
+    let (version, paused, running) = (row.try_get("version")?, row.try_get("paused")?, row.try_get("running")?);
+    Ok((address(row.try_get("address")?)?, NextTurn { version, paused, running, wake, ended }))
+}
+
 async fn status_in(tx: &mut Tx, id: &MessageId) -> Result<Option<MessageStatus>, TxError> {
     let now = tx.now().await?;
     let row = sqlx::query(concat!(
@@ -1884,6 +1948,27 @@ impl Backend for PostgresStore {
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
         transaction!(self, Access::Lookup, |tx| -> Option<ActorRecord> { commit(get_in(tx, address.as_str()).await?) })
+    }
+
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<ActorRecord>> {
+        let addresses: Vec<&str> = addresses.iter().map(ActorAddress::as_str).collect();
+        transaction!(self, Access::Lookup, |tx| -> Vec<ActorRecord> {
+            let rows = sqlx::query(concat!("SELECT ", actor_columns!(), " FROM actors WHERE address = ANY($1)"))
+                .bind(&addresses)
+                .fetch_all(&mut *tx.c)
+                .await?;
+            commit(rows.iter().map(actor_record).collect::<Result<_, _>>()?)
+        })
+    }
+
+    async fn next_turns(&self, asked: &[NextTurnOf]) -> StoreResult<BTreeMap<ActorAddress, NextTurn>> {
+        transaction!(self, Access::Indexed, |tx| -> BTreeMap<ActorAddress, NextTurn> {
+            let (cutoff, now) = (tx.cutoff().await?, tx.now().await?);
+            let addresses: Vec<&str> = asked.iter().map(|of| of.actor.as_str()).collect();
+            let query = sqlx::query(NEXT_TURNS).bind(support::next_turns_asked(asked)).bind(now).bind(cutoff);
+            let rows = query.bind(addresses).fetch_all(&mut *tx.c).await?;
+            commit(support::first_ends(rows.iter().map(next_turn).collect::<Result<_, _>>()?))
+        })
     }
 
     async fn list(

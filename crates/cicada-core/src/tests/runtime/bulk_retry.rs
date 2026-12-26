@@ -135,3 +135,26 @@ async fn a_copy_that_failed_again_is_retried_by_the_next_call_once() {
     assert_eq!(test.system().bulk_retry(all()).await.unwrap().affected, 0);
     assert_eq!(worked(&test, &flaky).await, 1);
 }
+
+/// A caller that names the actor gets no message of another one sent, and only one of two at once sends the copy.
+#[tokio::test(start_paused = true)]
+async fn a_retry_for_an_actor_sends_only_its_own_message_and_once() {
+    let (test, flaky) = failing().await;
+    let other = Flaky { id: "other".into() };
+    test.create(&other, &FlakyState { fail: true, worked: 0 }).await;
+    let (own, foreign) = (test.send(&flaky, FlakyMsg::Work).await, test.send(&other, FlakyMsg::Work).await);
+    test.run_until_idle().await;
+    let system = test.system();
+    let address = flaky.address().unwrap();
+    let refused = system.retry_ended(&address, &foreign.id, true).await.unwrap();
+    assert!(matches!(refused, Some(RetryResult::NotFound)), "{refused:?}");
+    assert!(test.outcome(&foreign).await.unwrap().retried_by.is_none());
+    assert!(test.pending(&other).await.is_empty());
+
+    let retry = || system.retry_ended(&address, &own.id, true);
+    let (first, second) = tokio::join!(retry(), retry());
+    let sent = [first.unwrap(), second.unwrap()].into_iter().flatten().count();
+    assert_eq!((sent, test.pending(&flaky).await.len()), (1, 1));
+    let again = system.retry_ended(&address, &own.id, false).await.unwrap();
+    assert!(matches!(again, Some(RetryResult::Accepted(_))), "{again:?}");
+}

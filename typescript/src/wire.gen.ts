@@ -704,9 +704,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A flow run: its status, its output or failure, and what it waits for. With wait, the answer comes when the run has ended, or with the run as it is when that time is over or the node stops: look at status, and ask again. */
+        /**
+         * A flow run: its status, its output or failure, what it waits for and why it does not go on; with include also its input and its steps. With wait, the answer comes when the run has ended, or with the run as it is when that time is over or the node stops: look at status, and ask again.
+         * @description Live. GET /projections/cicada.flow-runs/changes says when to read again, and GET /changes?prefix=<run> for one run. A failed attempt sends no hint, so stuck, failures, lastError and nextTurnAt need a poll as well.
+         */
         get: operations["getFlowRun"];
-        /** Starts a flow run with an input, which must match the flow's registered contract. A run that exists goes on as it is, and the input is not used. */
+        /** Starts a flow run with an input, which must match the flow's registered contract, and with labels to find it by. A run that exists goes on as it is, and the input and the labels are not used. */
         put: operations["startFlowRun"];
         post?: never;
         delete?: never;
@@ -758,7 +761,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Runs a failed run again from where it failed. 409, with the reason, when it has not failed or cannot be retried. */
+        /**
+         * Runs a failed run again from where it failed, or moves a stuck run on from where it stopped. 409, with the reason, when it is neither or cannot be retried.
+         * @description A stuck run gets its last message again, whose outcome is then marked as retried: it gets retriedBy.
+         */
         post: operations["retryFlowRun"];
         delete?: never;
         options?: never;
@@ -2359,9 +2365,13 @@ export interface components {
             /** @description The reason. */
             reason: string;
         };
+        /** @description What `include` of `GET /flows/{type}/{key}` adds to a run. */
+        FlowRunInclude: "input" | "steps" | "results";
         /**
-         * @description A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,
-         *     which `GET /actors/{type}/{key}` has.
+         * @description A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it.
+         *
+         *     A server before 0.42.0 does not send `paused`, `nextTurnAt`, `turnRunning`, `failures`, `lastError` and `stuck`: they
+         *     read as false, 0 and null then, which says nothing about the run.
          */
         FlowRunView: {
             /** @description The run's canonical address. */
@@ -2385,7 +2395,10 @@ export interface components {
              *     other run.
              */
             failure?: string | null;
-            /** @description The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included. */
+            /**
+             * @description The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included,
+             *     which `nextTurnAt` shows.
+             */
             waiting?: string | null;
             /**
              * Format: date-time
@@ -2416,9 +2429,121 @@ export interface components {
              * @default null
              */
             parent?: string | null;
+            /**
+             * @description True while the run's mailbox is paused: it does nothing until `POST /actors/{type}/{key}/mailbox/resume`.
+             * @default false
+             */
+            paused?: boolean;
+            /**
+             * Format: date-time
+             * @description When the message that runs the next turn is due: the end of a sleep, the deadline of a wait, or the next attempt
+             *     of a step. A time in the past while `turnRunning` is false: the turn waits for a node or a worker. Null when
+             *     there is no such message: while the run waits for a reply or a signal without a deadline, when it is stuck, and
+             *     once it has ended.
+             * @default null
+             */
+            nextTurnAt?: string | null;
+            /**
+             * @description Whether a turn of the run is running now.
+             * @default false
+             */
+            turnRunning?: boolean;
+            /**
+             * Format: uint32
+             * @description How often the step the run is at has failed and is tried again; 0 when it has not, and once the step is over.
+             * @default 0
+             */
+            failures?: number;
+            /**
+             * @description The error of the last of those `failures`. Null when there are none, and for a step with a retry policy of its
+             *     own, whose errors are only in the log of the node.
+             * @default null
+             */
+            lastError?: string | null;
+            /**
+             * @description Why this run, which has not ended, will not go on by itself; null on every other run.
+             *     `POST /flows/{type}/{key}/retry` moves it on.
+             * @default null
+             */
+            stuck?: components["schemas"]["FlowRunStuckView"] | null;
+            /** @description The input the run was started with, `null` included; absent unless `include` names `input`. */
+            input?: unknown;
+            /**
+             * @description The run's steps in the order it reached them, those of its cleanup last; absent unless `include` names `steps`
+             *     or `results`. The step that runs or is tried now is not among them, as its id is known only once it ended.
+             */
+            steps?: components["schemas"]["FlowStepView"][] | null;
         };
         /** @description The status of a flow run, as [`FlowRunView`] and a row of the projection `cicada.flow-runs` have it. */
         FlowRunStatus: "running" | "cancelling" | "done" | "cancelled" | "failed";
+        /**
+         * @description Why a run will not go on by itself: the message that was to run its next turn is gone. When a retry failed too, this
+         *     tells the newest failure. A run in a wait with a deadline can be stuck too: a reply or a signal still moves it, its
+         *     deadline does not.
+         */
+        FlowRunStuckView: {
+            /** @description What became of that message. */
+            reason: components["schemas"]["FlowRunStuckReason"];
+            /** @description The error of the turn that failed; null for every other reason. */
+            error?: string | null;
+            /**
+             * Format: date-time
+             * @description When that message ended (store time); null when it is unknown and for a run that was not started.
+             */
+            since?: string | null;
+            /** @description The id of that message, for `GET /messages/{id}`; null for a run that was not started. */
+            message?: string | null;
+        };
+        /** @description What became of the message that was to run the next turn of a stuck run. */
+        FlowRunStuckReason: "failed" | "cancelled" | "purged" | "unknown" | "notStarted";
+        /**
+         * @description One step of a run: a call, a sleep, a message or a wait. A step is listed once it is saved, which for a call is when
+         *     it ended. The step that runs now is not in the list, and no step tells its number of attempts or its duration;
+         *     `failures` of the run counts those of the step it is at.
+         */
+        FlowStepView: {
+            /** @description The id the flow's code gives it. Unique within its phase, but for signals, whose id is the signal's name. */
+            id: string;
+            /** @description Which code reached it. */
+            phase: components["schemas"]["FlowStepPhase"];
+            /** @description What it is. */
+            kind: components["schemas"]["FlowStepKind"];
+            /** @description How it stands. */
+            status: components["schemas"]["FlowStepStatus"];
+            /**
+             * Format: date-time
+             * @description Store time of the turn that saved it, or that ended a wait: about when a call ended, a message was sent, a sleep
+             *     or an open wait began, and a closed wait closed. Null on a step saved before 0.32.0.
+             */
+            at?: string | null;
+            /**
+             * Format: date-time
+             * @description When a sleep ends, or the deadline of a wait; null for none.
+             */
+            until?: string | null;
+            /**
+             * @description Why a call failed for good, or the run that a request asked; on a wait for a signal, why the last signal of that
+             *     name was refused, as its value did not fit. Null otherwise. At most 1000 characters.
+             */
+            error?: string | null;
+            /** @description Where a message or a request went, such as a run that this one started; null otherwise. */
+            to?: string | null;
+            /** @description The id of that message, for `GET /messages/{id}`; null otherwise. */
+            message?: string | null;
+            /** @description The ids of the requests a wait is for, each a step of this list; empty for every other kind. */
+            waitsFor: string[];
+            /**
+             * @description What a call returned, the answer to a request, or the value of a signal, `null` included. Absent when there is
+             *     none, and unless `include` names `results`.
+             */
+            result?: unknown;
+        };
+        /** @description Which code of a flow reached a step. */
+        FlowStepPhase: "main" | "cleanup";
+        /** @description What a step is. */
+        FlowStepKind: "step" | "sleep" | "send" | "request" | "wait" | "signal";
+        /** @description How a step stands. */
+        FlowStepStatus: "done" | "failed" | "open" | "timedOut";
         /** @description Body of `PUT /flows/{type}/{key}`; an empty body is an input of `null`. */
         StartFlowRunRequest: {
             /**
@@ -2427,6 +2552,14 @@ export interface components {
              * @default null
              */
             input?: unknown;
+            /**
+             * @description Labels of the new run, name to value, to find it by in `GET /flows`: at most 16, a name matching
+             *     `[a-z][a-z0-9._-]*` of at most 100 characters, a value of 1 to 100 characters without a control character; `400`
+             *     otherwise. Absent, null or `{}` for none. A run that exists keeps its own.
+             */
+            labels?: {
+                [key: string]: string;
+            } | null;
         };
         /** @description Response of `PUT /flows/{type}/{key}`: `201` when [`Self::created`], `200` when the run existed. */
         StartFlowRunResponse: {
@@ -2449,7 +2582,7 @@ export interface components {
         };
         /** @description Response of `POST /flows/{type}/{key}/retry`. */
         RetryFlowRunResponse: {
-            /** @description The id of the message that retries the run. */
+            /** @description The id of the message that retries the run, or moves it on. */
             id: string;
             /**
              * Format: date-time
@@ -2459,7 +2592,7 @@ export interface components {
             /**
              * Format: uint32
              * @description The number of retries that the run has once it has handled this one: the `retries` of a `GET` that waits for the
-             *     new end, and not for the failure that is there now.
+             *     new end, and not for the failure that is there now. A stuck run that is moved on keeps its number.
              */
             retries: number;
         };
@@ -2823,8 +2956,15 @@ export type ControlEffectView = components['schemas']['ControlEffectView'];
 export type CompleteTurnResponse = components['schemas']['CompleteTurnResponse'];
 export type TurnOutcomeView = components['schemas']['TurnOutcomeView'];
 export type TurnFailureView = components['schemas']['TurnFailureView'];
+export type FlowRunInclude = components['schemas']['FlowRunInclude'];
 export type FlowRunView = components['schemas']['FlowRunView'];
 export type FlowRunStatus = components['schemas']['FlowRunStatus'];
+export type FlowRunStuckView = components['schemas']['FlowRunStuckView'];
+export type FlowRunStuckReason = components['schemas']['FlowRunStuckReason'];
+export type FlowStepView = components['schemas']['FlowStepView'];
+export type FlowStepPhase = components['schemas']['FlowStepPhase'];
+export type FlowStepKind = components['schemas']['FlowStepKind'];
+export type FlowStepStatus = components['schemas']['FlowStepStatus'];
 export type StartFlowRunRequest = components['schemas']['StartFlowRunRequest'];
 export type StartFlowRunResponse = components['schemas']['StartFlowRunResponse'];
 export type SignalFlowRunRequest = components['schemas']['SignalFlowRunRequest'];
@@ -5419,6 +5559,11 @@ export interface operations {
                  *     the wait may return the failure from before it.
                  */
                 retries?: number;
+                /**
+                 * @description What to add to the run, which is left out as it can be large: `input`, its input; `steps`, its steps as a
+                 *     timeline; `results`, those steps with what each gave. Repeat it for more.
+                 */
+                include?: components["schemas"]["FlowRunInclude"][];
             };
             header?: never;
             path: {
@@ -5432,8 +5577,10 @@ export interface operations {
         requestBody?: never;
         responses: {
             /**
-             * @description A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,
-             *     which `GET /actors/{type}/{key}` has.
+             * @description A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it.
+             *
+             *     A server before 0.42.0 does not send `paused`, `nextTurnAt`, `turnRunning`, `failures`, `lastError` and `stuck`: they
+             *     read as false, 0 and null then, which says nothing about the run.
              */
             200: {
                 headers: {
@@ -5482,7 +5629,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description It existed, and keeps the input it was started with. */
+            /** @description It existed, and keeps the input and the labels it was started with. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5724,6 +5871,11 @@ export interface operations {
                 startedUntil?: string;
                 /** @description Only runs that ended at or after this instant: the recent failures, also of runs that started long ago. */
                 endedSince?: string;
+                /**
+                 * @description `true`: only runs that have not ended and will not go on by themselves; see `stuck` of a run. Not with
+                 *     `endedSince`. False by default: every run.
+                 */
+                stuck?: boolean;
                 /** @description `desc` (by default) for the runs that started last first, or `asc` for the oldest first. */
                 order?: string;
                 /** @description The `next` of the previous page, read with the same filters and order. */

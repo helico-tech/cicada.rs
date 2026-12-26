@@ -184,6 +184,9 @@ impl<'a, F: Flow> FlowHandle<'a, F> {
     /// # Ok(())
     /// # }
     /// ```
+    ///
+    /// A run that is stuck has not failed, so this refuses it: `ActorClient::retry_run` and the route
+    /// `POST /flows/{type}/{key}/retry` move it on.
     pub async fn retry(&self) -> Result<(), ActorApiError> {
         let run = self.address()?;
         let seen = self.read(&run).await?;

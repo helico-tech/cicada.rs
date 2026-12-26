@@ -9,17 +9,18 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::json;
-use sqlx::{Connection, Execute, QueryBuilder, Row, Sqlite};
+use sqlx::sqlite::SqliteArguments;
+use sqlx::{Arguments, Connection, Execute, QueryBuilder, Row, Sqlite};
 
-use super::{HANDLED_TYPE, SqliteStore, count_rows_query, read_rows_query};
+use super::{HANDLED_TYPE, NEXT_TURNS, SqliteStore, count_rows_query, read_rows_query};
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::projection::{CountRows, ReadRows, RowsFilter};
 use crate::store::sqlite::listing::{OutcomePage, PendingPage, SORTED_OUTCOMES, lists_by_actor};
-use crate::store::support::PendingAfter;
+use crate::store::support::{PendingAfter, next_turns_asked};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, MessageFilter, NodeId, OutcomeStatus,
-    OutcomesQuery, OutgoingMessage, SqliteOptions, TurnOutcome,
+    Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, MessageFilter, NextTurnOf, NodeId,
+    OutcomeStatus, OutcomesQuery, OutgoingMessage, SqliteOptions, TurnOutcome,
 };
 use crate::tests::conformance::type_def;
 use crate::tests::sqlite::common::TempDb;
@@ -193,6 +194,30 @@ async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_i
         let mailbox = plan.reads.iter().filter(|step| step.contains("messages_"));
         assert!(mailbox.clone().count() == 2 && mailbox.clone().all(|s| s.starts_with("SEARCH")), "{plan:?}");
     }
+    store.close().await;
+}
+
+/// Whether runs have a turn before them is read by the address of each, from its mailbox and from its outcomes,
+/// whatever else is stored.
+#[tokio::test]
+async fn the_next_turns_are_read_from_the_mailbox_and_the_outcomes_of_each_actor() {
+    let db = TempDb::new();
+    let (store, actor) = open(&db).await;
+    let mut arguments = SqliteArguments::default();
+    let asked = [NextTurnOf { actor, wakes: &["Continue"], ends: &["Continue"] }];
+    arguments.add(next_turns_asked(&asked).to_string()).unwrap();
+    arguments.add(0).unwrap();
+    arguments.add(0).unwrap();
+    let plan = Plan::of(plan_of_rows(&store, QueryBuilder::with_arguments(NEXT_TURNS, arguments)).await);
+    let reads: Vec<_> = plan.reads.iter().filter(|read| !read.contains("VIRTUAL TABLE")).collect();
+    let expected = [
+        "SEARCH a USING INDEX sqlite_autoindex_actors_1 (address=?)",
+        "SEARCH w USING INDEX sqlite_autoindex_messages_1 (id=?) LEFT-JOIN",
+        "SEARCH m USING INDEX messages_mailbox (actor_address=?)",
+        "SEARCH e USING INDEX sqlite_autoindex_outcomes_1 (message_id=?) LEFT-JOIN",
+        "SEARCH outcomes USING INDEX outcomes_by_actor (actor_address=? AND finished_at>?)",
+    ];
+    assert_eq!(reads, expected, "{plan:?}");
     store.close().await;
 }
 

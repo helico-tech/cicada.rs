@@ -11,7 +11,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
 use cicada::prelude::*;
-use cicada_actors::{Flow, FlowActor, FlowRuns, Step, flow_routes};
+use cicada_actors::{Flow, FlowActor, FlowRun, FlowRuns, Step, flow_routes};
 use cicada_app::App;
 use cicada_axum::ApiRoutes;
 use serde::{Deserialize, Serialize};
@@ -173,13 +173,54 @@ async fn the_runs_are_listed_from_the_command_line() {
         let table = myapp(&base, &[args, &["-o", "wide"]].concat()).await.unwrap();
         table.lines().next().unwrap().split_whitespace().map(str::to_owned).collect::<Vec<_>>()
     };
-    let one = ["RUN", "STATUS", "WAITING", "RETRIES", "STARTED", "ENDED", "FAILURE", "OUTPUT", "NOT-RETRYABLE"];
+    let one =
+        ["RUN", "STATUS", "WAITING", "RETRIES", "STUCK", "STARTED", "ENDED", "FAILURE", "OUTPUT", "NOT-RETRYABLE"];
+    let one = [&one[..], &["NEXT-TURN"]].concat();
     assert_eq!(headers(&["get", "run", "flows.onboarding/a"]).await, one);
-    assert_eq!(headers(&["get", "runs"]).await, [&one[..7], &one[8..]].concat());
+    assert_eq!(headers(&["get", "runs"]).await, [&one[..8], &one[9..]].concat());
 
     let json = myapp(&base, &["get", "runs", "--status", "running", "-o", "json"]).await.unwrap();
     let json: Value = serde_json::from_str(&json).unwrap();
     assert_eq!((&json[0]["key"], &json[0]["waiting"]), (&json!("b"), &json!("approval")), "{json}");
+    node.stop().await.unwrap();
+}
+
+/// A run that was only created is stuck, as after a start that was cut off.
+#[tokio::test]
+async fn a_stuck_run_is_found_explained_and_moved_on_from_the_command_line() {
+    let db = TempDb::new();
+    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW, "--label", "team=core"]).await.unwrap();
+    let state = json!(FlowRun::<Onboarding>::initial(User { email: "a@example.com".to_owned() })).to_string();
+    myapp(&base, &["create", "actor", "flows.onboarding/u2", "--state", &state]).await.unwrap();
+
+    let stuck = || async { myapp(&base, &["get", "runs", "--stuck"]).await.unwrap() };
+    eventually("the list has the stuck run", || async { stuck().await.contains("flows.onboarding/u2") }).await;
+    let table = stuck().await;
+    let cells: Vec<&str> = table.lines().nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(cells[..5], ["flows.onboarding/u2", "running", "-", "0", "notStarted"], "{table}");
+    let one = myapp(&base, &["get", "run", "flows.onboarding/u2"]).await.unwrap();
+    let why = "\nstuck: its start ended before its first turn\n`retry run` moves it on\n";
+    assert!(one.ends_with(why), "{one}");
+    let late = myapp(&base, &["get", "run", "flows.onboarding/u2", "--wait=0s"]).await.unwrap_err();
+    assert!(late.ends_with("is still running, stuck; see `get run flows.onboarding/u2`"), "{late}");
+
+    myapp(&base, &["pause", "flows.onboarding/u1"]).await.unwrap();
+    let paused = myapp(&base, &["get", "run", "flows.onboarding/u1"]).await.unwrap();
+    assert!(paused.contains("\npaused: it does nothing until `resume flows.onboarding/u1`\n"), "{paused}");
+
+    let retried = myapp(&base, &["retry", "run", "flows.onboarding/u2"]).await.unwrap();
+    assert_eq!(retried, "run flows.onboarding/u2 retried\n");
+    let waits = || async { myapp(&base, &["get", "run", "flows.onboarding/u2"]).await.unwrap() };
+    eventually("it waits for its signal", || async { waits().await.contains("\nSTEP") }).await;
+    let run = waits().await;
+    let step: Vec<&str> = run.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(step[..4], ["approval", "main", "signal", "open"], "{run}");
+    assert!(!run.contains("stuck:"), "{run}");
+
+    let json = myapp(&base, &["get", "run", "flows.onboarding/u1", "-o", "json"]).await.unwrap();
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!((&json["labels"], &json["steps"][0]["id"]), (&json!({"team": "core"}), &json!("approval")), "{json}");
     node.stop().await.unwrap();
 }
 

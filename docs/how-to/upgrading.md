@@ -425,8 +425,8 @@ upgrade has no times. If you [list the jobs](../guide/containers.md#see-containe
   `started_at` too.
 - `ContainerState`: `name: None`, `started_at: None` and `ended_at: None`; `ContainerState::new` has them.
 
-`NodeInfo` and `NodeView` get `settings: None`. `PermitHolder`, `WaitingRequest`, `PlacementHolder` and `PlacementAsk`
-get `since: None`. For `ApiConfig` end with the defaults:
+`StartFlowRunRequest` gets `labels: Default::default()`. `NodeInfo` and `NodeView` get `settings: None`. `PermitHolder`,
+`WaitingRequest`, `PlacementHolder` and `PlacementAsk` get `since: None`. For `ApiConfig` end with the defaults:
 
 ```rust
 use cicada::axum::ApiConfig;

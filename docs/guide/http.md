@@ -379,12 +379,13 @@ curl 'http://localhost:8080/flows/flows.onboarding/user-42?wait=30s'
 ```json
 {"run": "flows.onboarding/user-42", "type": "flows.onboarding", "key": "user-42", "status": "done",
  "output": {"account": "a1"}, "failure": null, "waiting": null, "startedAt": "2026-01-05T09:00:00Z",
- "endedAt": "2026-01-05T09:00:02Z", "retries": 0, "labels": {}, "parent": null}
+ "endedAt": "2026-01-05T09:00:02Z", "retries": 0, "labels": {}, "parent": null, "paused": false, "nextTurnAt": null,
+ "turnRunning": false, "failures": 0, "lastError": null, "stuck": null}
 ```
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `PUT /flows/{type}/{key}` | `{"input": …}`; without it the input is `null` | `201` started, `200` it existed: `run`, `created` |
+| `PUT /flows/{type}/{key}` | `{"input": …, "labels": {"tenant": "acme"}}`; without an `input` it is `null` | `201` started, `200` it existed: `run`, `created` |
 | `GET /flows/{type}/{key}` | | `200` the run |
 | `POST /flows/{type}/{key}/signals` | `{"name": "approval", "value": …}`, and an `id` of your own if you like | `202`; `200` for an `id` it had |
 | `POST /flows/{type}/{key}/cancel` | | `202`; a run that has ended keeps its end |
@@ -399,22 +400,54 @@ To find runs, [list and count them](#list-and-count-runs).
   `invalid-state`, and nothing is created. `GET /types/{name}` has the schema, as `input` of the state.
 - **The run.** `status` is `running`, `cancelling`, `done`, `cancelled` or `failed`. `output` is there only when the
   run is `done`. `waiting` is the id of the wait it is in, or the name of the signal it waits for. A failed run that
-  cannot be retried has `notRetryable` with the reason. The input and the journal are in `GET /actors/{type}/{key}`.
+  cannot be retried has `notRetryable` with the reason.
+- **What comes next.** `nextTurnAt` is when the next turn is due, and `turnRunning` says that one runs now. `failures`
+  and `lastError` tell how often the step it is at failed; it is tried again. `paused` says that its mailbox is paused.
+- **A stuck run.** `stuck` is there on a run that will not go on by itself: `reason`, `error`, `since` and the id of the
+  `message` that ended. `POST …/retry` moves it on ([find a stuck run](actors.md#find-a-stuck-run-and-move-it-on)).
+- **Labels** are given at the start and stay: at most 16, to [find the run by](#list-and-count-runs). A run that exists
+  keeps its own.
 - **Wait for the end.** `GET` with `?wait=30s` answers when the run has ended. When that time is over, or the node
   stops, it answers `200` with the run as it is: look at `status` and ask again. A wait is at most `60s`; a longer one is
   a `400`. Give your HTTP client a longer timeout than the wait.
 - **Wait after a retry.** Give the `retries` of the answer: `?wait=30s&retries=1`. Without it a wait can return the
   failure from before the retry, as the run has not taken the retry yet.
 - **Refusals.** A type that is not registered, or is no flow, is a `404` of the type `no-such-type`; a run that does not
-  exist is a `404` of the type `no-such-instance`. A signal to a run that has ended, and a retry of a run that has not
-  failed or [cannot be retried](actors.md#retry-a-failed-run), is a `409` of the type `flow-run-conflict`, with the
-  reason in `detail`.
+  exist is a `404` of the type `no-such-instance`. A signal to a run that has ended is a `409` of the type
+  `flow-run-conflict`, with the reason in `detail`. So is a retry of a run that is neither failed nor stuck, or that
+  [cannot be retried](actors.md#retry-a-failed-run).
 - **Tokens.** With `App::tokens` these routes take a [`worker` token](app.md#authentication), and the read a `read`
-  token too.
+  token too. **Either token reads the input, the steps and their results** of a run whose key it knows.
 - **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
 
+`GET` with `include=steps` adds what the run did, in order:
+
+```sh
+curl 'http://localhost:8080/flows/order/o1?include=steps'
+```
+
+```json
+{"id": "ship", "phase": "main", "kind": "request", "status": "open", "at": "2026-01-05T09:00:01Z", "until": null,
+ "error": null, "to": "ship/o1", "message": "9b1c…", "waitsFor": []}
+```
+
+| Field of a step | Value |
+| --- | --- |
+| `id` | The id your code gives it; for a signal its name |
+| `phase` | `main`, or `cleanup` after a cancel or a failure |
+| `kind` | `step` (a call), `sleep`, `send`, `request`, `wait` (for the answers of requests) or `signal` |
+| `status` | `done`, `failed`, `open` or `timedOut` |
+| `at` | About when it ended; for one that is open, when it began |
+| `until` | When a sleep ends, or the deadline of a wait |
+| `to`, `message` | Where a message or a request went, and its id |
+| `waitsFor` | The ids of the requests that a wait is for |
+
+`include=results` gives the steps with the `result` of each, and `include=input` the input of the run; repeat `include`
+for more than one. The step that runs now is not among them: it is listed once it ended.
+
 The routes are in the node's [OpenAPI document](#http-api) when the host added them. In Rust, `ActorClient` has
-`start_run`, `get_run`, `wait_run`, `signal_run`, `cancel_run` and `retry_run`, by address and JSON. Code that has the
+`start_run`, `get_run`, `wait_run`, `signal_run`, `cancel_run` and `retry_run`, by address and JSON; `start_run_with`
+takes labels, and `get_run_with` the parts to include. Code that has the
 flow's type uses [its handle](actors.md#start-a-run-and-await-its-result). In TypeScript,
 [`cicada.flow`](typescript.md#run-a-flow-from-a-client) starts, signals and awaits a run. On the command line there are
 [`run` and `get run`](app.md#flow-runs-on-the-command-line).
@@ -433,7 +466,8 @@ curl 'http://localhost:8080/flows/stats'
 ```json
 {"items": [{"run": "flows.onboarding/user-42", "type": "flows.onboarding", "key": "user-42", "status": "failed",
             "failure": "no mail server", "waiting": null, "startedAt": "2026-01-05T09:00:00Z",
-            "endedAt": "2026-01-05T09:00:02Z", "retries": 0, "labels": {}, "parent": null}],
+            "endedAt": "2026-01-05T09:00:02Z", "retries": 0, "labels": {}, "parent": null, "paused": false,
+            "nextTurnAt": null, "turnRunning": false, "failures": 0, "lastError": null, "stuck": null}],
  "next": null, "complete": true}
 {"total": {"running": 3, "cancelling": 0, "done": 120, "cancelled": 1, "failed": 1},
  "types": [{"type": "flows.onboarding", "counts": {"running": 3, "cancelling": 0, "done": 120, "cancelled": 1, "failed": 1}}],
@@ -449,16 +483,17 @@ curl 'http://localhost:8080/flows/stats'
 | `status` | of this status; repeat it for more, a run of any of them | |
 | `parent` | that a turn of this actor created as children, `type/key` | |
 | `endedSince` | that ended at or after this instant, also those that started long before it | |
+| `stuck=true` | that [will not go on by themselves](actors.md#find-a-stuck-run-and-move-it-on); not with `endedSince` | |
 
 `order=asc` gives the oldest first. `limit` is 1 to 1000, 100 by default.
 
 - **The next page.** Pass `next` back as `cursor`, with the same filters and order, until it is `null`. With
-  `endedSince` a page can be short, or empty, while there is a next one.
+  `endedSince` or `stuck` a page can be short, or empty, while there is a next one.
 - **`complete: false`** says that the node still builds the list, after its first start or an upgrade, so runs are
   missing and counts are too low. A list that is complete can be a moment behind the runs.
-- **A run in the list has no `output`.** Read the run itself for it.
+- **A run in the list has no `output`,** no input and no steps. Read the run itself for them.
 - **When to read again.** `GET /projections/cicada.flow-runs/changes` [sends a hint](#follow-a-projection) for each run
-  that changed.
+  that changed. A turn that fails changes no run, so read again from time to time to see `stuck` and `failures`.
 - **Start times** count in whole milliseconds.
 - **Refusals.** A node without the list answers `404 no-such-projection`, with the line to add. A cursor from before an
   upgrade is `409 projection-version-changed`: read again from the first page. `409 projection-version-removed` comes

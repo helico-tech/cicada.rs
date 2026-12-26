@@ -3623,7 +3623,8 @@
     },
     "/flows/{type}/{key}": {
       "get": {
-        "summary": "A flow run: its status, its output or failure, and what it waits for. With wait, the answer comes when the run has ended, or with the run as it is when that time is over or the node stops: look at status, and ask again.",
+        "summary": "A flow run: its status, its output or failure, what it waits for and why it does not go on; with include also its input and its steps. With wait, the answer comes when the run has ended, or with the run as it is when that time is over or the node stops: look at status, and ask again.",
+        "description": "Live. GET /projections/cicada.flow-runs/changes says when to read again, and GET /changes?prefix=<run> for one run. A failed attempt sends no hint, so stuck, failures, lastError and nextTurnAt need a poll as well.",
         "operationId": "getFlowRun",
         "parameters": [
           {
@@ -3669,6 +3670,19 @@
               "minimum": 0
             },
             "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "include",
+            "description": "What to add to the run, which is left out as it can be large: `input`, its input; `steps`, its steps as a\ntimeline; `results`, those steps with what each gave. Repeat it for more.",
+            "schema": {
+              "description": "What to add to the run, which is left out as it can be large: `input`, its input; `steps`, its steps as a\ntimeline; `results`, those steps with what each gave. Repeat it for more.",
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/FlowRunInclude"
+              }
+            },
+            "style": "form"
           }
         ],
         "responses": {
@@ -3683,7 +3697,7 @@
             }
           },
           "200": {
-            "description": "A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,\nwhich `GET /actors/{type}/{key}` has.",
+            "description": "A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it.\n\nA server before 0.42.0 does not send `paused`, `nextTurnAt`, `turnRunning`, `failures`, `lastError` and `stuck`: they\nread as false, 0 and null then, which says nothing about the run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3717,7 +3731,7 @@
         ]
       },
       "put": {
-        "summary": "Starts a flow run with an input, which must match the flow's registered contract. A run that exists goes on as it is, and the input is not used.",
+        "summary": "Starts a flow run with an input, which must match the flow's registered contract, and with labels to find it by. A run that exists goes on as it is, and the input and the labels are not used.",
         "operationId": "startFlowRun",
         "parameters": [
           {
@@ -3775,7 +3789,7 @@
             }
           },
           "200": {
-            "description": "It existed, and keeps the input it was started with.",
+            "description": "It existed, and keeps the input and the labels it was started with.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3995,7 +4009,8 @@
     },
     "/flows/{type}/{key}/retry": {
       "post": {
-        "summary": "Runs a failed run again from where it failed. 409, with the reason, when it has not failed or cannot be retried.",
+        "summary": "Runs a failed run again from where it failed, or moves a stuck run on from where it stopped. 409, with the reason, when it is neither or cannot be retried.",
+        "description": "A stuck run gets its last message again, whose outcome is then marked as retried: it gets retriedBy.",
         "operationId": "retryFlowRun",
         "parameters": [
           {
@@ -4167,6 +4182,16 @@
               "description": "Only runs that ended at or after this instant: the recent failures, also of runs that started long ago.",
               "type": "string",
               "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "stuck",
+            "description": "`true`: only runs that have not ended and will not go on by themselves; see `stuck` of a run. Not with\n`endedSince`. False by default: every run.",
+            "schema": {
+              "description": "`true`: only runs that have not ended and will not go on by themselves; see `stuck` of a run. Not with\n`endedSince`. False by default: every run.",
+              "type": "boolean"
             },
             "style": "form"
           },
@@ -8043,8 +8068,28 @@
           "reason"
         ]
       },
+      "FlowRunInclude": {
+        "description": "What `include` of `GET /flows/{type}/{key}` adds to a run.",
+        "oneOf": [
+          {
+            "description": "Its input: [`FlowRunView::input`].",
+            "type": "string",
+            "const": "input"
+          },
+          {
+            "description": "Its steps as a timeline: [`FlowRunView::steps`].",
+            "type": "string",
+            "const": "steps"
+          },
+          {
+            "description": "Those steps with what each gave: [`FlowStepView::result`].",
+            "type": "string",
+            "const": "results"
+          }
+        ]
+      },
       "FlowRunView": {
-        "description": "A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it: without its input and its journal,\nwhich `GET /actors/{type}/{key}` has.",
+        "description": "A flow run, as `GET /flows/{type}/{key}` and each item of `GET /flows` have it.\n\nA server before 0.42.0 does not send `paused`, `nextTurnAt`, `turnRunning`, `failures`, `lastError` and `stuck`: they\nread as false, 0 and null then, which says nothing about the run.",
         "type": "object",
         "properties": {
           "run": {
@@ -8081,7 +8126,7 @@
             ]
           },
           "waiting": {
-            "description": "The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included.",
+            "description": "The id of the wait the run is in, or the name of the signal it waits for; null otherwise, a sleep included,\nwhich `nextTurnAt` shows.",
             "type": [
               "string",
               "null"
@@ -8129,6 +8174,65 @@
             ],
             "pattern": "^[a-z][a-z0-9._-]*/[^/]+$",
             "default": null
+          },
+          "paused": {
+            "description": "True while the run's mailbox is paused: it does nothing until `POST /actors/{type}/{key}/mailbox/resume`.",
+            "type": "boolean",
+            "default": false
+          },
+          "nextTurnAt": {
+            "description": "When the message that runs the next turn is due: the end of a sleep, the deadline of a wait, or the next attempt\nof a step. A time in the past while `turnRunning` is false: the turn waits for a node or a worker. Null when\nthere is no such message: while the run waits for a reply or a signal without a deadline, when it is stuck, and\nonce it has ended.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          },
+          "turnRunning": {
+            "description": "Whether a turn of the run is running now.",
+            "type": "boolean",
+            "default": false
+          },
+          "failures": {
+            "description": "How often the step the run is at has failed and is tried again; 0 when it has not, and once the step is over.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 0
+          },
+          "lastError": {
+            "description": "The error of the last of those `failures`. Null when there are none, and for a step with a retry policy of its\nown, whose errors are only in the log of the node.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "stuck": {
+            "description": "Why this run, which has not ended, will not go on by itself; null on every other run.\n`POST /flows/{type}/{key}/retry` moves it on.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FlowRunStuckView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "input": {
+            "description": "The input the run was started with, `null` included; absent unless `include` names `input`."
+          },
+          "steps": {
+            "description": "The run's steps in the order it reached them, those of its cleanup last; absent unless `include` names `steps`\nor `results`. The step that runs or is tried now is not among them, as its id is known only once it ended.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/FlowStepView"
+            }
           }
         },
         "required": [
@@ -8168,6 +8272,241 @@
           }
         ]
       },
+      "FlowRunStuckView": {
+        "description": "Why a run will not go on by itself: the message that was to run its next turn is gone. When a retry failed too, this\ntells the newest failure. A run in a wait with a deadline can be stuck too: a reply or a signal still moves it, its\ndeadline does not.",
+        "type": "object",
+        "properties": {
+          "reason": {
+            "description": "What became of that message.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FlowRunStuckReason"
+              }
+            ]
+          },
+          "error": {
+            "description": "The error of the turn that failed; null for every other reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "When that message ended (store time); null when it is unknown and for a run that was not started.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "message": {
+            "description": "The id of that message, for `GET /messages/{id}`; null for a run that was not started.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "FlowRunStuckReason": {
+        "description": "What became of the message that was to run the next turn of a stuck run.",
+        "oneOf": [
+          {
+            "description": "Its turn failed for good without ending the run, such as on a panic, a time-out, code that no longer fits the\nsaved steps, or too many lost claims.",
+            "type": "string",
+            "const": "failed"
+          },
+          {
+            "description": "It, or its turn, was cancelled by an operator.",
+            "type": "string",
+            "const": "cancelled"
+          },
+          {
+            "description": "It was removed with a purge of the run's mailbox.",
+            "type": "string",
+            "const": "purged"
+          },
+          {
+            "description": "It is gone and no outcome tells why, mostly as it is no longer kept.",
+            "type": "string",
+            "const": "unknown"
+          },
+          {
+            "description": "No turn began the run, and no outcome of its first message is kept: mostly its start ended before it was sent.",
+            "type": "string",
+            "const": "notStarted"
+          }
+        ]
+      },
+      "FlowStepView": {
+        "description": "One step of a run: a call, a sleep, a message or a wait. A step is listed once it is saved, which for a call is when\nit ended. The step that runs now is not in the list, and no step tells its number of attempts or its duration;\n`failures` of the run counts those of the step it is at.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The id the flow's code gives it. Unique within its phase, but for signals, whose id is the signal's name.",
+            "type": "string"
+          },
+          "phase": {
+            "description": "Which code reached it.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FlowStepPhase"
+              }
+            ]
+          },
+          "kind": {
+            "description": "What it is.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FlowStepKind"
+              }
+            ]
+          },
+          "status": {
+            "description": "How it stands.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FlowStepStatus"
+              }
+            ]
+          },
+          "at": {
+            "description": "Store time of the turn that saved it, or that ended a wait: about when a call ended, a message was sent, a sleep\nor an open wait began, and a closed wait closed. Null on a step saved before 0.32.0.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "until": {
+            "description": "When a sleep ends, or the deadline of a wait; null for none.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "error": {
+            "description": "Why a call failed for good, or the run that a request asked; on a wait for a signal, why the last signal of that\nname was refused, as its value did not fit. Null otherwise. At most 1000 characters.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Where a message or a request went, such as a run that this one started; null otherwise.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "message": {
+            "description": "The id of that message, for `GET /messages/{id}`; null otherwise.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          },
+          "waitsFor": {
+            "description": "The ids of the requests a wait is for, each a step of this list; empty for every other kind.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "result": {
+            "description": "What a call returned, the answer to a request, or the value of a signal, `null` included. Absent when there is\nnone, and unless `include` names `results`."
+          }
+        },
+        "required": [
+          "id",
+          "phase",
+          "kind",
+          "status",
+          "waitsFor"
+        ]
+      },
+      "FlowStepPhase": {
+        "description": "Which code of a flow reached a step.",
+        "oneOf": [
+          {
+            "description": "The flow itself.",
+            "type": "string",
+            "const": "main"
+          },
+          {
+            "description": "The cleanup after a cancel or a failure.",
+            "type": "string",
+            "const": "cleanup"
+          }
+        ]
+      },
+      "FlowStepKind": {
+        "description": "What a step is.",
+        "oneOf": [
+          {
+            "description": "A call of the flow's code.",
+            "type": "string",
+            "const": "step"
+          },
+          {
+            "description": "A sleep.",
+            "type": "string",
+            "const": "sleep"
+          },
+          {
+            "description": "A message to an actor.",
+            "type": "string",
+            "const": "send"
+          },
+          {
+            "description": "A message to an actor or a run that answers it.",
+            "type": "string",
+            "const": "request"
+          },
+          {
+            "description": "A wait for the answers of requests.",
+            "type": "string",
+            "const": "wait"
+          },
+          {
+            "description": "A wait for a signal from outside.",
+            "type": "string",
+            "const": "signal"
+          }
+        ]
+      },
+      "FlowStepStatus": {
+        "description": "How a step stands.",
+        "oneOf": [
+          {
+            "description": "It is over; a message was sent, a request was answered.",
+            "type": "string",
+            "const": "done"
+          },
+          {
+            "description": "It failed: a call for good, a request with the failure of the run it asked.",
+            "type": "string",
+            "const": "failed"
+          },
+          {
+            "description": "A sleep or a wait that is not over, or a request without an answer.",
+            "type": "string",
+            "const": "open"
+          },
+          {
+            "description": "The deadline of the wait passed.",
+            "type": "string",
+            "const": "timedOut"
+          }
+        ]
+      },
       "StartFlowRunRequest": {
         "description": "Body of `PUT /flows/{type}/{key}`; an empty body is an input of `null`.",
         "type": "object",
@@ -8175,6 +8514,16 @@
           "input": {
             "description": "The input of the run, which must match the flow's registered contract; absent: `null`, the input of a flow that\ntakes none. A run that exists keeps the input it was started with.",
             "default": null
+          },
+          "labels": {
+            "description": "Labels of the new run, name to value, to find it by in `GET /flows`: at most 16, a name matching\n`[a-z][a-z0-9._-]*` of at most 100 characters, a value of 1 to 100 characters without a control character; `400`\notherwise. Absent, null or `{}` for none. A run that exists keeps its own.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
         "additionalProperties": false
@@ -8233,7 +8582,7 @@
         "type": "object",
         "properties": {
           "id": {
-            "description": "The id of the message that retries the run.",
+            "description": "The id of the message that retries the run, or moves it on.",
             "type": "string",
             "minLength": 1
           },
@@ -8246,7 +8595,7 @@
             "format": "date-time"
           },
           "retries": {
-            "description": "The number of retries that the run has once it has handled this one: the `retries` of a `GET` that waits for the\nnew end, and not for the failure that is there now.",
+            "description": "The number of retries that the run has once it has handled this one: the `retries` of a `GET` that waits for the\nnew end, and not for the failure that is there now. A stuck run that is moved on keeps its number.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0

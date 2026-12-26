@@ -5,8 +5,9 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
+use chrono::Utc;
 use cicada::ActorAddress;
-use cicada::api::flows::{FlowRunStatus, FlowRunView};
+use cicada::api::flows::{FlowRunInclude, FlowRunStatus, FlowRunStuckReason, FlowRunView, StartFlowRunRequest};
 use cicada::api::problem_types;
 use cicada::time::format_instant;
 use cicada_client::{ActorClient, ClientError, ClientResult, FlowRunsQuery};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{POLL, done, found, kept_list, say};
 use crate::cli::{Page, RunWait};
-use crate::output::{Format, ListedRun, one, structured};
+use crate::output::{Format, ListedRun, age, list as table, one, structured};
 
 /// The longest wait of one request, well below the timeout of a request; a longer `--wait` asks again.
 const WAIT_SLICE: Duration = Duration::from_secs(20);
@@ -23,12 +24,12 @@ const WAIT_SLICE: Duration = Duration::from_secs(20);
 pub(super) async fn start(
     client: &ActorClient,
     run: &ActorAddress,
-    input: Value,
+    request: &StartFlowRunRequest,
     RunWait { wait }: RunWait,
     format: Format,
     out: &mut (dyn Write + Send),
 ) -> anyhow::Result<()> {
-    let started = explained(client, run, client.start_run(run, input).await).await?;
+    let started = explained(client, run, client.start_run_with(run, request).await).await?;
     let text = match started.created {
         true => format!("run {run} started"),
         false => format!("run {run} exists; its first input stays, this one is not used"),
@@ -47,7 +48,7 @@ pub(super) async fn start(
     print_end(&view, &result, wait, 0, format, out)
 }
 
-/// `get run`.
+/// `get run`. With `--wait` it is about the end, so it reads no steps.
 pub(super) async fn get(
     client: &ActorClient,
     run: &ActorAddress,
@@ -56,11 +57,50 @@ pub(super) async fn get(
     out: &mut (dyn Write + Send),
 ) -> anyhow::Result<()> {
     let Some(wait) = wait else {
-        let view = explained(client, run, client.get_run(run).await).await?;
-        return one(out, format, &found(view, || format!("run {run}"))?);
+        let view = explained(client, run, client.get_run_with(run, &[FlowRunInclude::Steps]).await).await?;
+        let view = found(view, || format!("run {run}"))?;
+        one(out, format, &view)?;
+        if is_lines(format) {
+            if let Some(why) = why_it_waits(&view) {
+                writeln!(out)?;
+                why.iter().try_for_each(|line| say(out, line))?;
+            }
+            if let Some(steps) = view.steps.as_ref().filter(|steps| !steps.is_empty()) {
+                writeln!(out)?;
+                table(out, format, steps)?;
+            }
+        }
+        return Ok(());
     };
     let view = ended(client, run, wait, 0).await?;
     print_end(&view, &json!(view), wait, 0, format, out)
+}
+
+/// What keeps `view` from going on, in lines: it is stuck, its mailbox is paused, or the step it is at fails. None for
+/// a run that goes on or has ended.
+fn why_it_waits(view: &FlowRunView) -> Option<Vec<String>> {
+    let now = Utc::now();
+    if let Some(stuck) = &view.stuck {
+        let since = stuck.since.map(|at| format!(" for {}", age(at, now))).unwrap_or_default();
+        let what = match stuck.reason {
+            FlowRunStuckReason::Failed => "its last turn failed",
+            FlowRunStuckReason::Cancelled => "its next turn was cancelled",
+            FlowRunStuckReason::Purged => "its next turn was purged from its mailbox",
+            FlowRunStuckReason::Unknown => "the message of its next turn is gone",
+            FlowRunStuckReason::NotStarted => "its start ended before its first turn",
+            _ => stuck.reason.name(),
+        };
+        let error = stuck.error.as_ref().map(|error| format!(": {error}")).unwrap_or_default();
+        return Some(vec![format!("stuck{since}: {what}{error}"), "`retry run` moves it on".to_owned()]);
+    }
+    if view.paused {
+        return Some(vec![format!("paused: it does nothing until `resume {}`", view.run)]);
+    }
+    (view.failures > 0).then(|| {
+        let times = if view.failures == 1 { "once".to_owned() } else { format!("{} times", view.failures) };
+        let error = view.last_error.as_ref().map(|error| format!(": {error}")).unwrap_or_default();
+        vec![format!("the step it is at failed {times} and is tried again{error}")]
+    })
 }
 
 /// `get runs`: the runs that `query` finds, up to the limit of `page`, or all.
@@ -163,7 +203,8 @@ fn print_end(
         let waits = view.waiting.as_ref().map(|id| format!(", waiting for {id}")).unwrap_or_default();
         // The `Debug` of no time at all is `0ns`.
         let wait = if wait.is_zero() { "0s".to_owned() } else { format!("{wait:?}") };
-        bail!("timed out after {wait}: run {run} is still {}{waits}", view.status.name());
+        let stuck = view.stuck.as_ref().map(|_| format!(", stuck; see `get run {run}`")).unwrap_or_default();
+        bail!("timed out after {wait}: run {run} is still {}{waits}{stuck}", view.status.name());
     }
     match view.status {
         FlowRunStatus::Done if is_lines(format) => {

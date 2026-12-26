@@ -52,11 +52,13 @@ export type {
   FlowRunView,
   Flows,
   FlowStatsFilter,
+  GetRunOptions,
   ListedRun,
   ResultOptions,
   Retried,
   Sent,
   Started,
+  StartOptions,
 } from "./flows.ts";
 export type { CreateOptions, Keep, PayloadAnd, Retention, RetryPolicy, SendOptions } from "./send.ts";
 export { version } from "./version.ts";

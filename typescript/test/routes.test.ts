@@ -107,7 +107,7 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
     ),
   getContainer: c => c.containers.get(counter),
   startFlowRun: c => c.flow({ type: "flow" }, "a").start(1),
-  getFlowRun: c => c.flow({ type: "flow" }, "a").get(),
+  getFlowRun: c => c.flow({ type: "flow" }, "a").get({ include: ["input", "steps", "results"] }),
   signalFlowRun: c => c.flow({ type: "flow" }, "a").signal("go", true),
   cancelFlowRun: c => c.flow({ type: "flow" }, "a").cancel(),
   retryFlowRun: c => c.flow({ type: "flow" }, "a").retry(),

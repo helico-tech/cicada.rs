@@ -4,16 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, json};
-use sqlx::{AssertSqlSafe, Execute, Postgres, QueryBuilder};
+use sqlx::postgres::PgArguments;
+use sqlx::{Arguments, AssertSqlSafe, Execute, Postgres, QueryBuilder};
 
-use super::{Access, Tx, TxError, TxResult, commit, count_rows_query, read_rows_query};
+use super::{Access, NEXT_TURNS, Tx, TxError, TxResult, commit, count_rows_query, read_rows_query};
 use crate::address::{ActorAddress, TypeName};
 use crate::store::postgres::listing::{OutcomePage, PendingPage};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
 use crate::store::projection::{ProjectionRow, ReadRows, RowsFilter};
-use crate::store::support::PendingAfter;
+use crate::store::support::{PendingAfter, next_turns_asked};
 use crate::store::{
-    ActorFilter, Backend, MessageFilter, MessageId, NodeId, OutcomeStatus, OutcomesQuery, PageCursor, StoreResult,
+    ActorFilter, Backend, MessageFilter, MessageId, NextTurnOf, NodeId, OutcomeStatus, OutcomesQuery, PageCursor,
+    StoreResult,
 };
 use crate::tests::postgres::common::test_db;
 
@@ -24,7 +26,16 @@ const ROWS: usize = 10_000;
 /// a listing. `EXPLAIN` plans with the values, so this first checks that the statement never got one plan for all of
 /// them.
 async fn explain(store: &PostgresStore, query: impl Fn() -> QueryBuilder<Postgres>) -> StoreResult<String> {
-    let steps = transaction!(store, Access::Listing, |tx| -> Vec<String> {
+    explain_in(store, Access::Listing, query).await
+}
+
+/// [`explain`] in a transaction of `access`.
+async fn explain_in(
+    store: &PostgresStore,
+    access: Access,
+    query: impl Fn() -> QueryBuilder<Postgres>,
+) -> StoreResult<String> {
+    let steps = transaction!(store, access, |tx| -> Vec<String> {
         for _ in 0..8 {
             query().build().fetch_all(&mut *tx.c).await?;
         }
@@ -132,7 +143,7 @@ async fn a_page_reads_its_rows_in_order_and_a_rare_value_through_its_index() {
 
 /// The open failures come from their own index in order, also a later page and a page with a filter that no index has; an
 /// outcome or a message is found by its correlation id through the index of that, however many others there are; the
-/// overdue messages come from the due actors and their mailboxes.
+/// overdue messages come from the due actors and their mailboxes, and the next turns from the actors asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_index() {
     let db = test_db!("open_plans");
@@ -198,6 +209,30 @@ async fn the_open_failures_a_correlation_id_and_the_overdue_messages_use_their_i
         let plan = explain(&store, || page.page(100)).await.unwrap();
         assert!(plan.contains(index) && !plan.contains("Seq Scan"), "{filter:?}: {plan}");
         assert!(!filter.overdue || plan.contains("using messages_mailbox"), "{plan}");
+    }
+
+    // Whether 100 actors have a turn before them is read by the address of each, from its mailbox and its outcomes.
+    let at = |n: usize| ActorAddress::parse(&format!("x/{n:05}")).unwrap();
+    let next_turns = || {
+        let mut arguments = PgArguments::default();
+        let of = |n| NextTurnOf { actor: at(n), wakes: &["Stop"], ends: &["M"] };
+        arguments.add(next_turns_asked(&(0..100).map(of).collect::<Vec<_>>())).unwrap();
+        arguments.add(now).unwrap();
+        arguments.add(cutoff).unwrap();
+        arguments.add((0..100).map(|n| at(n).to_string()).collect::<Vec<_>>()).unwrap();
+        QueryBuilder::with_arguments(NEXT_TURNS, arguments)
+    };
+    let plan = explain_in(&store, Access::Indexed, next_turns).await.unwrap();
+    assert!(plan.contains("actors_pkey") && plan.contains("using messages_mailbox"), "{plan}");
+    assert!(!plan.contains("Seq Scan") && !plan.contains("Bitmap"), "{plan}");
+    // The newest outcome comes from the end of the index, and only those of its moment are read again and sorted.
+    let outcomes: Vec<_> = plan.lines().filter(|step| step.contains(" on outcomes")).collect();
+    let walks = outcomes.iter().filter(|step| step.contains("Index Scan Backward using outcomes_by_actor")).count();
+    assert_eq!((outcomes.len(), walks), (2, 1), "{plan}");
+    for step in outcomes {
+        let rows = step.split("actual").nth(1).and_then(|actual| actual.split("rows=").nth(1)).unwrap();
+        let rows: f64 = rows.split(' ').next().unwrap().parse().unwrap();
+        assert!(step.contains("using outcomes_by_actor") && rows <= 1.0, "{plan}");
     }
     drop(c);
     db.cleanup().await;
@@ -274,6 +309,7 @@ async fn every_listing_and_count_is_planned_with_its_values() {
     let types = BTreeSet::from([TypeName::parse("x").unwrap()]);
     let labels = ActorFilter::new().label("team", "a");
     let of_parent = RowsFilter { parent: Some(actor.clone()), ..RowsFilter::default() };
+    let next_turn = NextTurnOf { actor: actor.clone(), wakes: &["Continue"], ends: &["Continue"] };
     let after = PageCursor("x/a".into());
     // Without the statements of the migration, or of a listing that failed.
     let new_connection = async || store.pool().acquire().await.unwrap().close().await.unwrap();
@@ -305,6 +341,7 @@ async fn every_listing_and_count_is_planned_with_its_values() {
         "the rows of a projection": store.read_rows("runs", 1, &of_parent, true, None, 100);
         "a count of rows": store.count_rows("runs", 1, &of_parent, &["status"]);
         "the actors a projection has to read": store.projection_lag("runs", 1, &types, None, 100);
+        "the next turns": store.next_turns(std::slice::from_ref(&next_turn));
         "the types of a projection": store.projection_types("runs", &types);
     }
     assert!(wrong.is_empty(), "planned without their values: {wrong:?}");

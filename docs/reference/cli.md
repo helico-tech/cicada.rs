@@ -73,7 +73,7 @@ Usage: cicada get [OPTIONS] <COMMAND>
 Commands:
   actors       Actor addresses under a prefix
   actor        One actor
-  run          One flow run: its status, and its output or failure. `get runs` lists runs
+  run          One flow run: its status, its steps, and why it does not go on when it is stuck. `get runs` lists runs
   runs         The runs of every flow, newest first by their start
   container    One container job: its status, its end and where the server reads its log. `get containers` lists jobs
   containers   The container jobs of every type, newest first by their creation
@@ -215,7 +215,9 @@ Global options:
 ## `cicada get run`
 
 ```text
-One flow run: its status, and its output or failure. `get runs` lists runs
+One flow run: its status, its steps, and why it does not go on when it is stuck. `get runs` lists runs.
+
+The step that runs now is not among the steps: it is listed once it ended. A stuck run will not go on by itself, as the message of its next turn is gone; `retry run` moves it on.
 
 Usage: cicada get run [OPTIONS] <RUN>
 
@@ -268,6 +270,9 @@ Options:
 
       --status <STATUS>
           Only runs of this status: running, cancelling, done, cancelled or failed; repeat it for more
+
+      --stuck
+          Only stuck runs: those that have not ended and will not go on by themselves. `retry run` moves one on
 
       --prefix <PREFIX>
           Address prefix
@@ -1836,6 +1841,9 @@ Options:
           
           [default: null]
 
+      --label <NAME=VALUE>
+          Give the run the label `name=value`, split at the first `=`; repeat it for more, at most 16 and each name once. `get runs --label` finds it by them. The labels are fixed: a run that exists keeps its own
+
       --wait[=<DURATION>]
           Wait until the run has ended and print its output, for at most this long, e.g. 5m or PT5M; 30s without a value. Exits 1 when the run fails, is cancelled or has not ended in time
 
@@ -2157,7 +2165,7 @@ Usage: cicada retry [OPTIONS] <COMMAND>
 Commands:
   message   Send a failed or cancelled message again, as a new message
   messages  Retry messages by ids or by filter (over failed outcomes), at most 1000 per call
-  run       Run a failed flow run again from where it failed
+  run       Run a failed flow run again from where it failed, or move a stuck one on; `get runs --stuck` finds those
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2275,7 +2283,7 @@ Global options:
 ## `cicada retry run`
 
 ```text
-Run a failed flow run again from where it failed
+Run a failed flow run again from where it failed, or move a stuck one on; `get runs --stuck` finds those
 
 Usage: cicada retry run [OPTIONS] <RUN>
 

@@ -6,7 +6,7 @@ use std::io::Write;
 use chrono::Utc;
 use cicada::ActorAddress;
 use cicada::api::containers::{ContainerSummaryView, ContainerView};
-use cicada::api::flows::FlowRunView;
+use cicada::api::flows::{FlowRunView, FlowStepView};
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
     ProjectedRowView, ProjectionView, RunningTurnView, StatsView, TypeView, WatchView, WorkerView,
@@ -224,8 +224,8 @@ const OUTPUT: &str = "OUTPUT";
 
 impl Columns for FlowRunView {
     fn headers(wide: bool) -> Vec<&'static str> {
-        let base = vec!["RUN", "STATUS", "WAITING", "RETRIES", "STARTED", "ENDED", "FAILURE"];
-        wide_cols(base, &[OUTPUT, "NOT-RETRYABLE"], wide)
+        let base = vec!["RUN", "STATUS", "WAITING", "RETRIES", "STUCK", "STARTED", "ENDED", "FAILURE"];
+        wide_cols(base, &[OUTPUT, "NOT-RETRYABLE", "NEXT-TURN"], wide)
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
         let mut cells = vec![
@@ -233,12 +233,44 @@ impl Columns for FlowRunView {
             self.status.name().to_owned(),
             dash(self.waiting.as_ref()),
             self.retries.to_string(),
+            dash(self.stuck.as_ref().map(|stuck| stuck.reason.name())),
             when(self.started_at, wide, now),
             maybe_when(self.ended_at, wide, now),
             brief(self.failure.as_deref(), wide),
         ];
         if wide {
-            cells.extend([dash(self.output.as_ref().map(json_cell)), dash(self.not_retryable.as_ref())]);
+            cells.extend([
+                dash(self.output.as_ref().map(json_cell)),
+                dash(self.not_retryable.as_ref()),
+                maybe_when(self.next_turn_at, wide, now),
+            ]);
+        }
+        cells
+    }
+}
+
+impl Columns for FlowStepView {
+    fn headers(wide: bool) -> Vec<&'static str> {
+        wide_cols(
+            vec!["STEP", "PHASE", "KIND", "STATUS", "AT", "UNTIL", "TO", "ERROR"],
+            &["MESSAGE", "WAITS-FOR"],
+            wide,
+        )
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        let mut cells = vec![
+            self.id.clone(),
+            self.phase.name().to_owned(),
+            self.kind.name().to_owned(),
+            self.status.name().to_owned(),
+            maybe_when(self.at, wide, now),
+            maybe_when(self.until, wide, now),
+            dash(self.to.as_ref()),
+            brief(self.error.as_deref(), wide),
+        ];
+        if wide {
+            let waits_for = (!self.waits_for.is_empty()).then(|| self.waits_for.join(" "));
+            cells.extend([dash(self.message.as_ref()), dash(waits_for)]);
         }
         cells
     }

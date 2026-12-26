@@ -790,6 +790,17 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.create_with(address, state, pinned_to, labels).await
     }
 
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<crate::store::ActorRecord>> {
+        self.inner.get_many(addresses).await
+    }
+
+    async fn next_turns(
+        &self,
+        asked: &[crate::store::NextTurnOf],
+    ) -> StoreResult<BTreeMap<ActorAddress, crate::store::NextTurn>> {
+        self.inner.next_turns(asked).await
+    }
+
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<crate::store::ActorRecord>> {
         self.inner.get(address).await
     }

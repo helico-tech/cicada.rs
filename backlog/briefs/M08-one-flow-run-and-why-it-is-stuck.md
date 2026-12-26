@@ -26,14 +26,14 @@ Operations, as `openapi.json` of the design has them (`operationId`): `getFlowRu
 
 ## Done when
 
-- [ ] Tests: a run that is stuck because of a failed turn, a purged message, a start that was cut off; and one that is
+- [x] Tests: a run that is stuck because of a failed turn, a purged message, a start that was cut off; and one that is
       not: between two turns, in a wait, retried while its mailbox is paused.
-- [ ] A test: retry of a stuck run moves it on and marks the outcome `retriedBy` in the store.
-- [ ] The steps of a run with every kind of step, a cleanup and a failed step, from Rust and from TypeScript.
-- [ ] A test: a page of 100 runs needs the same number of statements as a page of 1.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] A test: retry of a stuck run moves it on and marks the outcome `retriedBy` in the store.
+- [x] The steps of a run with every kind of step, a cleanup and a failed step, from Rust and from TypeScript.
+- [x] A test: a page of 100 runs needs the same number of statements as a page of 1.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/actors.md` says it, with an example.
+- [x] `docs/guide/actors.md` says it, with an example.
 
 ## Check
 

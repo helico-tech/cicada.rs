@@ -4,6 +4,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
+use cicada::api::flows::StartFlowRunRequest;
 use cicada::api::{BulkRequest, MessageState, MessageStatusView, PageView, ProjectedRowView, problem_types};
 use cicada::projection::RemoveProjectionResult;
 use cicada::store::{MessageId, NodeId, RemoveTypeResult};
@@ -163,7 +164,10 @@ async fn run_on(
             }
         },
         Command::Send(args) => send_command(&client, args, format, out).await,
-        Command::Run { run, input, wait } => flow_runs::start(&client, &run, input, wait, format, out).await,
+        Command::Run { run, input, labels, wait } => {
+            let request = StartFlowRunRequest { input, labels: Cli::labels(labels) };
+            flow_runs::start(&client, &run, &request, wait, format, out).await
+        }
         Command::Signal(Signal::Run { run, name, value }) => {
             flow_runs::signal(&client, &run, &name, value, format, out).await
         }
@@ -414,7 +418,19 @@ async fn get_command(
         }
         Get::Actor { actor } => one(out, format, &found(client.get_actor(&actor).await?, || format!("actor {actor}"))?),
         Get::Run { run, wait } => flow_runs::get(client, &run, wait, format, out).await,
-        Get::Runs { types, statuses, prefix, labels, parent, started_since, started_until, ended_since, asc, page } => {
+        Get::Runs {
+            types,
+            statuses,
+            stuck,
+            prefix,
+            labels,
+            parent,
+            started_since,
+            started_until,
+            ended_since,
+            asc,
+            page,
+        } => {
             let mut query = types.iter().fold(FlowRunsQuery::new(), |q, name| q.flow_type(name.as_str()));
             query = statuses.into_iter().fold(query, FlowRunsQuery::status);
             query = labels.iter().fold(query, |q, (name, value)| q.label(name, value));
@@ -422,6 +438,9 @@ async fn get_command(
             query = started_since.into_iter().fold(query, FlowRunsQuery::started_since);
             query = started_until.into_iter().fold(query, FlowRunsQuery::started_until);
             query = ended_since.into_iter().fold(query, FlowRunsQuery::ended_since);
+            if stuck {
+                query = query.stuck();
+            }
             if !prefix.is_empty() {
                 query = query.prefix(prefix);
             }

@@ -11,7 +11,7 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
-use cicada::api::flows::FlowRunStatus;
+use cicada::api::flows::{FlowRunInclude, FlowRunStatus, FlowRunStuckReason, StartFlowRunRequest};
 use cicada::prelude::*;
 use cicada::runtime::{CreateActorResult, NodeConfig, Worker, WorkerConfig};
 use cicada::store::{MessageId, SqliteOptions};
@@ -256,6 +256,37 @@ async fn the_runs_of_every_flow_are_listed_by_the_conditions_of_a_query() {
     assert_eq!(found(all().ended_since(started)).await, ["b"]);
     let first = client.list_runs(&all().oldest_first().limit(1)).await.unwrap();
     assert_eq!(found(all().oldest_first().limit(1).after(first.next.unwrap())).await, ["b"]);
+}
+
+/// A run that was only created, by a start that was cut off, is stuck: the client finds it, reads its steps and moves
+/// it on.
+#[tokio::test]
+async fn a_client_finds_a_stuck_run_reads_its_steps_and_moves_it_on() {
+    let system = node_with(|node| node.host(FlowActor::new(Count)).project(FlowRuns)).await;
+    let client = ActorClient::new(serve(flow_routes(system.clone()).into()).await);
+    let labels = [("team".to_owned(), "core".to_owned())].into();
+    let request = StartFlowRunRequest { input: json!("ask"), labels };
+    assert!(client.start_run_with(&address("count/a"), &request).await.unwrap().created);
+    let initial = serde_json::to_value(FlowRun::<Count>::initial("ask".to_owned())).unwrap();
+    assert_eq!(system.create_actor(&address("count/b"), initial).await.unwrap(), CreateActorResult::Created);
+
+    let stuck = FlowRunsQuery::new().stuck();
+    eventually(async || client.list_runs(&stuck).await.unwrap().items.iter().any(|run| run.key == "b")).await;
+    let run = address("count/b");
+    let seen = client.get_run(&run).await.unwrap().unwrap();
+    assert_eq!(seen.stuck.unwrap().reason, FlowRunStuckReason::NotStarted);
+    assert_eq!((seen.input, seen.steps), (None, None), "only when asked for");
+    assert_eq!(client.retry_run(&run).await.unwrap().retries, 0);
+    client.signal_run(&run, "text", json!("abcd"), None).await.unwrap();
+    client.wait_run(&run, WAIT, 0).await.unwrap().unwrap();
+
+    let include = [FlowRunInclude::Input, FlowRunInclude::Results];
+    let done = client.get_run_with(&run, &include).await.unwrap().unwrap();
+    assert_eq!((done.stuck, done.input), (None, Some(json!("ask"))));
+    let steps: Vec<_> = done.steps.unwrap().into_iter().map(|step| (step.id, step.result)).collect();
+    assert_eq!(steps, [("text".to_owned(), Some(json!("abcd")))]);
+    let labelled = client.get_run_with(&address("count/a"), &[]).await.unwrap().unwrap();
+    assert_eq!(labelled.labels, request.labels);
 }
 
 /// Many waits at once hold no connection of a store that has few, and one whose client goes away ends with it.

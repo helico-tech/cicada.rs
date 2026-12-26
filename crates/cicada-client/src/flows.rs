@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use cicada::ActorAddress;
 use cicada::api::flows::{
-    FlowRunPage, FlowRunStatus, FlowRunView, RetryFlowRunResponse, SignalFlowRunRequest, StartFlowRunRequest,
-    StartFlowRunResponse,
+    FlowRunInclude, FlowRunPage, FlowRunStatus, FlowRunView, RetryFlowRunResponse, SignalFlowRunRequest,
+    StartFlowRunRequest, StartFlowRunResponse,
 };
 use cicada::api::problem_types;
 use cicada::store::MessageId;
@@ -90,6 +90,13 @@ impl FlowRunsQuery {
         self.with("endedSince", format_instant(since))
     }
 
+    /// Only stuck runs: those that have not ended and will not go on by themselves; [`FlowRunView::stuck`] says why,
+    /// and [`ActorClient::retry_run`] moves one on. A page can then be short, or empty, while there is a next one. Not
+    /// together with [`Self::ended_since`]. Set it once.
+    pub fn stuck(self) -> Self {
+        self.with("stuck", "true")
+    }
+
     /// The oldest runs first.
     pub fn oldest_first(self) -> Self {
         self.with("order", "asc")
@@ -131,7 +138,29 @@ impl ActorClient {
     /// false`: it goes on as it is, and this input is not used. An input that does not fit the flow's registered
     /// contract is an error with `422 invalid-state`, and nothing is created.
     pub async fn start_run(&self, run: &ActorAddress, input: Value) -> ClientResult<StartFlowRunResponse> {
-        let body = encode(&StartFlowRunRequest { input })?;
+        self.start_run_with(run, &StartFlowRunRequest { input, ..StartFlowRunRequest::default() }).await
+    }
+
+    /// As [`Self::start_run`], with everything a start takes: the input, and the labels to find the run by.
+    ///
+    /// ```no_run
+    /// # async fn example(actors: cicada_client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// use cicada::ActorAddress;
+    /// use cicada::api::flows::StartFlowRunRequest;
+    ///
+    /// let request = StartFlowRunRequest {
+    ///     input: serde_json::json!({"email": "ada@example.com"}),
+    ///     labels: [("tenant".to_owned(), "acme".to_owned())].into(),
+    /// };
+    /// actors.start_run_with(&ActorAddress::parse("flows.onboarding/user-42")?, &request).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn start_run_with(
+        &self,
+        run: &ActorAddress,
+        request: &StartFlowRunRequest,
+    ) -> ClientResult<StartFlowRunResponse> {
+        let body = encode(request)?;
         let answer = self.call(Method::PUT, self.url(&path(run, ""), &[])?, Some(body)).await?;
         match answer.status {
             StatusCode::CREATED | StatusCode::OK => answer.decode(),
@@ -142,6 +171,31 @@ impl ActorClient {
     /// The run at `run` as it is now (`GET /flows/{path}`); `None` when it does not exist.
     pub async fn get_run(&self, run: &ActorAddress) -> ClientResult<Option<FlowRunView>> {
         existing(self.call(Method::GET, self.url(&path(run, ""), &[])?, None).await?)
+    }
+
+    /// As [`Self::get_run`], with the parts that `include` names: its input, its steps, or its steps with their
+    /// results.
+    ///
+    /// ```no_run
+    /// # async fn example(actors: cicada_client::ActorClient) -> Result<(), Box<dyn std::error::Error>> {
+    /// use cicada::ActorAddress;
+    /// use cicada::api::flows::FlowRunInclude;
+    ///
+    /// let run = ActorAddress::parse("flows.onboarding/user-42")?;
+    /// if let Some(run) = actors.get_run_with(&run, &[FlowRunInclude::Steps]).await? {
+    ///     for step in run.steps.unwrap_or_default() {
+    ///         println!("{} {}", step.id, step.status.name());
+    ///     }
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn get_run_with(
+        &self,
+        run: &ActorAddress,
+        include: &[FlowRunInclude],
+    ) -> ClientResult<Option<FlowRunView>> {
+        let query: Vec<_> = include.iter().map(|part| ("include", part.name().to_owned())).collect();
+        existing(self.call(Method::GET, self.url(&path(run, ""), &query)?, None).await?)
     }
 
     /// The run at `run` once it has ended after at least `retries` retries, or as it is after `wait`, which is at most
@@ -179,8 +233,9 @@ impl ActorClient {
         accepted(self.call(Method::POST, self.url(&path(run, "/cancel"), &[])?, None).await?)
     }
 
-    /// Runs the failed run at `run` again from where it failed (`POST /flows/{path}/retry`). Errors: `404
-    /// no-such-instance` without the run, and `409` with the reason when it has not failed or cannot be retried.
+    /// Runs the failed run at `run` again from where it failed, or moves the stuck run at `run` on from where it
+    /// stopped (`POST /flows/{path}/retry`). Errors: `404 no-such-instance` without the run, and `409` with the reason
+    /// when the run is neither failed nor stuck, or cannot be retried.
     pub async fn retry_run(&self, run: &ActorAddress) -> ClientResult<RetryFlowRunResponse> {
         let answer = self.call(Method::POST, self.url(&path(run, "/retry"), &[])?, None).await?;
         match answer.status {

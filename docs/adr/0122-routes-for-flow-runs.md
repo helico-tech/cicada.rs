@@ -8,7 +8,9 @@ Accepted (2026-12-25, task F02). Adds to the HTTP contract and to the token scop
 [ADR 0087](0087-scoped-bearer-tokens-for-serve.md). No guarantee, stored format or schema changes. Amended by
 [ADR 0125](0125-one-openapi-document-per-node.md) (2026-12-26): the routes have no document of their own any more,
 `docs/openapi-flows.json` is gone, and a described route of a host needs the scope it states. Amended by
-[ADR 0126](0126-a-read-scope-and-names-on-tokens.md) (2026-12-26): a `read` token reads a run too.
+[ADR 0126](0126-a-read-scope-and-names-on-tokens.md) (2026-12-26): a `read` token reads a run too. Amended by
+[ADR 0133](0133-why-a-flow-run-is-stuck.md) (2026-12-26): the read gives the input and the steps when asked, also to a
+`worker` token, and `retry` also moves a stuck run on.
 
 ## Context
 

@@ -70,6 +70,7 @@ mod label_filter;
 mod labels;
 mod last_turn;
 mod lost_claims;
+mod next_turns;
 mod operator;
 mod placement;
 mod projections;
@@ -99,6 +100,7 @@ pub mod cases {
     pub use super::labels::*;
     pub use super::last_turn::*;
     pub use super::lost_claims::*;
+    pub use super::next_turns::*;
     pub use super::operator::*;
     pub use super::placement::*;
     pub use super::projections::*;
@@ -135,6 +137,11 @@ macro_rules! for_each_case {
             create_on_send_commits_and_sends_race_to_one_instance,
             create_on_send_a_retry_creates_the_absent_instance,
             create_on_send_the_change_feed_reports_the_created_instance,
+            // next_turns.rs
+            next_turns_tell_what_waits_in_the_mailbox_of_each_instance,
+            next_turns_tell_how_the_newest_message_ended,
+            next_turns_leave_out_the_messages_of_another_instance,
+            instances_get_many_returns_the_snapshots_get_returns_and_leaves_out_the_absent,
             // s1_to_s10.rs
             registry_register_is_idempotent_and_types_are_listed_by_name,
             registry_same_name_with_a_different_contract_hash_conflicts,
@@ -486,6 +493,7 @@ fn every_case_is_generated() {
         include_str!("labels.rs"),
         include_str!("last_turn.rs"),
         include_str!("lost_claims.rs"),
+        include_str!("next_turns.rs"),
         include_str!("s1_to_s10.rs"),
         include_str!("operator.rs"),
         include_str!("placement.rs"),

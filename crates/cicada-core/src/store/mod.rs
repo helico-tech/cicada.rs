@@ -30,6 +30,8 @@ pub use model::{
     StoreStats, TurnOutcome, TypeDef,
 };
 pub(crate) use model::{Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, StateChange, WorkerRecord};
+#[doc(hidden)]
+pub use model::{EndedWake, NextTurn, NextTurnOf, PendingWake};
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresOptions;
 pub use results::{CancelResult, DeleteResult, DeliverNowResult, RemoveTypeResult};
@@ -180,6 +182,15 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// Snapshot of the instance, or `None` when it is absent.
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>>;
+
+    /// The snapshots [`Self::get`] returns of those `addresses` that exist, in any order, in one read.
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<ActorRecord>>;
+
+    /// For each instance of `asked` that exists, whether it has a turn before it: its version, pause and running turn,
+    /// the first pending message of a type that wakes it, and without one how the newest message of the types asked for
+    /// ended. Only messages to the instance itself count. All of one moment, in one statement. An instance is asked for
+    /// once.
+    async fn next_turns(&self, asked: &[NextTurnOf]) -> StoreResult<BTreeMap<ActorAddress, NextTurn>>;
 
     /// Instance URIs that pass `filter`: they start with its prefix (a plain string prefix of the canonical URI) and
     /// the instance has every label of it with that value, in ascending URI order, at most `limit` per page. The labels

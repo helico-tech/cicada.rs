@@ -23,9 +23,9 @@ use super::projection::{
 };
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
-    OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
-    RunningTurn, SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
+    DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf,
+    NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
+    RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StoreResult, StoreStats, TypeDef, WorkerRecord,
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
@@ -213,6 +213,14 @@ impl Backend for Store {
 
     async fn get(&self, address: &ActorAddress) -> StoreResult<Option<ActorRecord>> {
         self.backend.get(address).await
+    }
+
+    async fn get_many(&self, addresses: &[ActorAddress]) -> StoreResult<Vec<ActorRecord>> {
+        self.backend.get_many(addresses).await
+    }
+
+    async fn next_turns(&self, asked: &[NextTurnOf]) -> StoreResult<BTreeMap<ActorAddress, NextTurn>> {
+        self.backend.next_turns(asked).await
     }
 
     async fn list(

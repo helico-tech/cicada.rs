@@ -1426,7 +1426,8 @@ after such an upgrade: they show `FLOW_VERSION` as `"baseVersion"`, now 3. The t
 step order or id: running runs still fail their replay, so drain them or use a new type name.
 
 Only the flow code's errors end a run. Replay mismatches, values that cannot be saved, failures while applying an
-entry, killed turns and panics fail the turn: fix the cause and send a public Continue.
+entry, killed turns and panics fail the turn, and the run is then stuck: fix the cause and
+[move it on](#find-a-stuck-run-and-move-it-on).
 
 ### Start a run and await its result
 
@@ -2531,6 +2532,104 @@ What the parent gets depends on the child:
 
 The tests are in [flow_retry_child.rs](../../crates/cicada-actors/tests/flow_retry_child.rs).
 
+### Find a stuck run and move it on
+
+A run can stop without an end. Its turn panicked or took too long, its code no longer fits its saved steps, or somebody
+purged its mailbox. Such a run still says `running`, but nothing will run it again: it is **stuck**. The command line
+finds it and says why:
+
+```text
+$ myapp get runs --stuck
+RUN       STATUS   WAITING  RETRIES  STUCK   STARTED  ENDED  FAILURE
+order/o1  running  -        0        failed  6s       -      -
+
+$ myapp get run order/o1
+RUN       STATUS   WAITING  RETRIES  STUCK   STARTED  ENDED  FAILURE
+order/o1  running  -        0        failed  6s       -      -
+
+stuck for 4s: its last turn failed: the flow calls sleep `rest` where its journal holds sleep `cool-down` at entry 3: changed flow code cannot replay this run
+`retry run` moves it on
+
+STEP       PHASE  KIND   STATUS  AT  UNTIL  TO  ERROR
+reserve    main   step   done    6s  -      -   -
+charge     main   step   done    6s  -      -   -
+cool-down  main   sleep  done    6s  4s     -   -
+```
+
+Here a deploy renamed the sleep `cool-down`. Deploy the name the run knows, and then move it on:
+
+```sh
+myapp retry run order/o1
+```
+
+The run goes on after `charge`, which is not called again. If the cause is still there, the run is stuck again with a
+new error, and the next retry is for that one.
+
+| Reason | What happened | Before the retry |
+| --- | --- | --- |
+| `failed` | The last turn failed, also the first: a panic, a turn past its maximum, changed code, too many lost claims | Fix the cause that `error` names |
+| `cancelled` | Somebody cancelled the message of the next turn, or the turn itself | |
+| `purged` | Somebody purged the run's mailbox | |
+| `unknown` | The message is gone, and no outcome tells why, mostly as it is no longer kept | Look for the cause in the log |
+| `notStarted` | No turn began the run: its first message was never sent, or is no longer kept | Did a flow or an actor start it? [Send it a `Start`](#start-a-child-again) instead of a retry |
+
+**These runs are not stuck**, and a retry of one is refused:
+
+- **It waits for a reply or a signal.** `WAITING` names it. A wait with a deadline is stuck when its timer is gone: a
+  reply still moves it, its deadline does not.
+- **Its step failed and is tried again.** `get run` says how often it failed, and with `-o wide` when the next attempt
+  is due.
+- **Its mailbox is paused.** `get run` says so; `resume` lets it go on.
+- **No node or worker runs its type.** Its next turn is due and waits
+  ([what waits for a node](../operations.md#what-waits-for-a-node)).
+- **The reply or the signal it waits for failed itself.** The run still waits for it. Find that message with
+  `get outcomes --address order/o1 --status failed --handled false`. Send a `Signal` again with `retry message ID`.
+  Do not retry a `Reply`: the copy has no sender, so the run ignores it and still waits, while the failure counts as
+  retried.
+
+#### Start a child again
+
+A run that a flow or an actor started answers its caller when it ends. Its first message, the `Start`, says who that is.
+When that message failed, was cancelled or was purged, a retry sends it again, and the caller gets its answer. This
+works as long as the outcome of the `Start` is kept, which is 7 days unless you [changed the
+retention](core.md#configuration). After that the run says `notStarted`. A retry then runs it, but **the flow that
+started it waits for ever**, and does not say that it is stuck. So send the `Start` yourself. It names the flow that
+waits and the id of its request, which is the `MESSAGE` of that step:
+
+```sh
+myapp get run order/o1 -o wide      # the step `verify`, a request: MESSAGE is 0b5c…
+myapp send verify/o1 --type Start --payload '{"reply": {"run": "order/o1", "request": "0b5c…"}}'
+```
+
+It also helps when the child was retried and is `done` already: it then sends its outcome. But a child with a
+[`Flow::keep`](#removing-ended-runs) removes itself that long after such an end, and a later `Start` finds no run.
+
+For an actor that started the run, the reply is `{"actor": "tickets/t1"}`. If the actor set a correlation id on its
+route, add it: `{"actor": "tickets/t1", "correlation": "c1"}`.
+
+#### Stuck runs from Rust
+
+[`ActorClient`](http.md) does the same over the [routes of flow runs](http.md#flow-runs-over-http):
+
+<!-- doctest
+# async fn example(actors: cicada::client::ActorClient) -> cicada::client::ClientResult<()> {
+@@8
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::client::FlowRunsQuery;
+
+for run in actors.list_runs(&FlowRunsQuery::new().stuck()).await?.items {
+    if let Some(stuck) = &run.stuck {
+        println!("{}: {} {:?}", run.run, stuck.reason.name(), stuck.error);
+    }
+    actors.retry_run(&run.run).await?;
+}
+```
+
+`run.retry()` of a [handle](#retry-a-failed-run) is for a run that has failed, and refuses a stuck one. The tests are in
+[flow_stuck.rs](../../crates/cicada-actors/tests/flow_stuck.rs).
+
 ### Removing ended runs
 
 A flow can make its ended runs remove themselves ([ADR 0101](../adr/0101-a-flow-run-removes-itself-after-a-time.md)).
@@ -2734,8 +2833,9 @@ for item in &failed.items {
 }
 ```
 
-An operator reads them with `cicada get runs --status failed`, and a client in any language with
-[`GET /flows?status=failed`](http.md#list-and-count-runs).
+An operator reads them with `cicada get runs --status failed`, and [the stuck ones](#find-a-stuck-run-and-move-it-on)
+with `--stuck`. A client in any language uses [`GET /flows?status=failed`](http.md#list-and-count-runs). The row of the
+list in Rust does not say whether a run is stuck; the command and the route do.
 
 There is one row per run, keyed `run`. Its `ord` is the run's creation time in milliseconds, so a descending read is
 newest first. The filters are `type`, `status` and `phase`. The row (`FlowRunRow`), with times as RFC 3339 strings and
@@ -2993,7 +3093,7 @@ decoding is ordinary replayed code without this protection; `main_key` checks on
 | Situation | Recovery or limit |
 | --- | --- |
 | Cleanup code fails for good (a permanent error, on its last attempt, or a step's final error passed on) | The run ends `failed` at once with `cleanup: <error>` in its reason; Continue and Cancel do nothing. If the run was cancelled, or the cleanup saved an entry, it refuses a [retry](#retry-a-failed-run) |
-| Cleanup refused by the runner, killed, panicking, or its Continue lost | Saved cleanup stays `cancelling`; fix the cause and send public Continue. Another Cancel does nothing |
+| Cleanup refused by the runner, killed, panicking, or its Continue lost | Saved cleanup stays `cancelling` and the run is stuck; fix the cause and [move it on](#find-a-stuck-run-and-move-it-on) |
 | Cleanup parks on a wait | Await its reply or saved deadline; Continue alone cannot supply a reply |
 | Timed cleanup wait | Deadline starts at its own creating turn's claim, independently of the interrupted main wait |
 | Cleanup commit rejected | Saves nothing; effects may already have happened. Public Continue repeats uncommitted work with the same key |

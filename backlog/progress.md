@@ -769,3 +769,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M19. `GET /containers` lists the container jobs of every type, and `GET /containers/{type}/{key}` says
   where one stands, how it ended and where its log is; `cicada get containers` and `cicada.containers` show them,
   and the stock server has them. Three review rounds.
+- 2026-12-26, M08. `GET /flows/{type}/{key}` says which steps a run has and why it does not go on, `GET
+  /flows?stuck=true` finds such runs, and a retry moves them on, a child with its waiting parent too; `labels` at
+  the start; `cicada get run` and `cicada.flow` show it. Three review rounds and a check of the last text.

@@ -13,11 +13,15 @@ import type * as wire from "./wire.ts";
 /** The most that one read waits on the node, which holds a wait for 60 seconds at most. */
 const LONGEST_READ_MS = 30_000;
 
-/** A run of a flow as the node reports it: its status, how it ended and what it waits for. `Output` is its output. */
+/**
+ * A run of a flow as the node reports it: its status, how it ended, what it waits for, and in `stuck` why it will not
+ * go on by itself. `Output` is its output.
+ */
 export type FlowRunView<Output = unknown> = Omit<wire.FlowRunView, "output"> & { output?: Output };
 
-/** A run in a list: without its output, which {@link FlowRun.get} has. */
-export type ListedRun = Required<Omit<wire.FlowRunView, "output" | "notRetryable">> & Pick<wire.FlowRunView, "notRetryable">;
+/** A run in a list: without its output, its input and its steps, which {@link FlowRun.get} has. */
+export type ListedRun = Required<Omit<wire.FlowRunView, "output" | "notRetryable" | "input" | "steps">> &
+  Pick<wire.FlowRunView, "notRetryable">;
 
 /** One page of the list of runs. */
 export interface FlowRunsPage extends Page<ListedRun> {
@@ -47,6 +51,11 @@ export interface FlowRunFilter extends FlowStatsFilter, PageOptions {
   parent?: ActorRef | string;
   /** Only runs that ended at or after this time, also those that started long before it. */
   endedSince?: Date | string;
+  /**
+   * `true`: only runs that have not ended and will not go on by themselves; `stuck` of a run says why, and
+   * {@link FlowRun.retry} moves it on. Not together with `endedSince`.
+   */
+  stuck?: boolean;
   /** `desc`, the runs that started last first, by default; `asc` for the oldest first. */
   order?: "asc" | "desc";
 }
@@ -74,12 +83,13 @@ export class Flows {
    * ```
    */
   list(filter: FlowRunFilter = {}): Listing<ListedRun, FlowRunsPage> {
-    const { status, parent, endedSince, order, limit } = filter;
+    const { status, parent, endedSince, stuck, order, limit } = filter;
     return this.#calls.list("/flows", {
       ...counted(filter),
       status,
       parent: parent && addressOf(parent),
       endedSince: endedSince && instant(endedSince),
+      stuck,
       order,
       limit,
     });
@@ -104,6 +114,18 @@ function counted({ type, prefix, labels = {}, startedSince, startedUntil }: Flow
     startedSince: startedSince && instant(startedSince),
     startedUntil: startedUntil && instant(startedUntil),
   };
+}
+
+/** What a start takes besides the input. */
+export interface StartOptions {
+  /** Labels to find the run by, such as `{ tenant: "acme" }`: at most 16. A run that exists keeps its own. */
+  labels?: Record<string, string>;
+}
+
+/** What a read of a run takes. */
+export interface GetRunOptions {
+  /** What to read besides the run: its `input`, its `steps`, or its steps with their `results`. */
+  include?: wire.FlowRunInclude | readonly wire.FlowRunInclude[];
 }
 
 /** What `start` says. */
@@ -188,18 +210,27 @@ export class FlowRun<Input = unknown, Output = unknown, S extends Signals = Sign
    * `InvalidError`, a flow that no node or worker registered a `NotFoundError`. A run that exists is left as it is and
    * `created` is false, so a start is safe to repeat.
    */
-  async start(...rest: null extends Input ? [input?: Input] : [input: Input]): Promise<Started> {
-    const [input = null] = rest;
-    const body: wire.StartFlowRunRequest = { input };
+  async start(
+    ...rest: null extends Input ? [input?: Input, options?: StartOptions] : [input: Input, options?: StartOptions]
+  ): Promise<Started> {
+    const [input = null, { labels } = {}] = rest;
+    const body: wire.StartFlowRunRequest = { input, ...(labels && { labels }) };
     const answer = await this.#repeat(() =>
       this.#client.http.request("PUT", this.#path, { body, expect: [201, 200] }),
     );
     return decode<wire.StartFlowRunResponse>(answer);
   }
 
-  /** The run as it is now, or null when it does not exist. */
-  async get(): Promise<FlowRunView<Output> | null> {
-    return this.#read();
+  /**
+   * The run as it is now, or null when it does not exist. With `include` also its input or its steps:
+   *
+   * ```ts
+   * const run = await cicada.flow(onboarding, "user-42").get({ include: "steps" });
+   * for (const step of run?.steps ?? []) console.log(step.id, step.status);
+   * ```
+   */
+  async get({ include }: GetRunOptions = {}): Promise<FlowRunView<Output> | null> {
+    return this.#read(search({ include }));
   }
 
   /**
@@ -227,9 +258,9 @@ export class FlowRun<Input = unknown, Output = unknown, S extends Signals = Sign
   }
 
   /**
-   * Runs a failed run again from the step where it failed. A `ConflictError` when the run has not failed, or cannot be
-   * retried; its `problem.detail` says why. Not repeated by itself: a second retry of a run that failed again counts
-   * as one more. Wait for its end with {@link result}.
+   * Runs a failed run again from the step where it failed, or moves a stuck run on from where it stopped. A
+   * `ConflictError` when the run is neither, or cannot be retried; its `problem.detail` says why. Not repeated by
+   * itself: a second retry of a run that failed again counts as one more. Wait for its end with {@link result}.
    */
   async retry(): Promise<Retried> {
     const answer = await this.#client.http.request("POST", `${this.#path}/retry`, { expect: [202] });
@@ -252,10 +283,11 @@ export class FlowRun<Input = unknown, Output = unknown, S extends Signals = Sign
     const { retries = 0 } = options;
     const read = async (limits: Call, left: number): Promise<FlowRunView<Output> | null> => {
       // At the deadline one read more, without a wait. Before it the node answers within the wait, or a little later.
-      if (!(left > 0)) return this.#read(0, 0, limits);
+      if (!(left > 0)) return this.#read(new URLSearchParams(), limits);
       const wait = Math.min(left, LONGEST_READ_MS);
       // The retry of this handle is not in the request: a node would hold back the end of a new run, which has none.
-      return this.#read(wait, retries, { ...limits, timeoutMs: Math.min(left, wait + LAST_READ_MS) });
+      const query = search({ wait: isoDuration(Math.ceil(wait)), retries: retries || undefined });
+      return this.#read(query, { ...limits, timeoutMs: Math.min(left, wait + LAST_READ_MS) });
     };
     const view = await waitFor(
       http.timeoutMs,
@@ -276,10 +308,7 @@ export class FlowRun<Input = unknown, Output = unknown, S extends Signals = Sign
     return !(Date.parse(run.startedAt) > retried.at);
   }
 
-  async #read(wait = 0, retries = 0, limits: { signal?: AbortSignal | undefined; timeoutMs?: number } = {}) {
-    const query = new URLSearchParams();
-    if (wait > 0) query.set("wait", isoDuration(Math.ceil(wait)));
-    if (wait > 0 && retries > 0) query.set("retries", String(retries));
+  async #read(query: URLSearchParams, limits: { signal?: AbortSignal | undefined; timeoutMs?: number } = {}) {
     try {
       const answer = await this.#client.http.request("GET", this.#path, { query, ...limits });
       return decode<FlowRunView<Output>>(answer);

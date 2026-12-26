@@ -1052,3 +1052,42 @@ test("the state that the Rust engine reads is what this one writes", async conte
   // `sample-service/tests/state_samples.rs` reads this file with the engine in Rust.
   assert.equal(readFileSync(file, "utf8"), text);
 });
+
+test("the steps of a cancelled run are written for the route of flow runs", async context => {
+  let ids = 0;
+  context.mock.method(crypto, "randomUUID", () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`);
+  const flow = defineFlow({
+    ...{ type: "flows.onboarding", input: t.object({ email: t.string() }), output: t.string() },
+    async run(step, { email }) {
+      await step.run("create-account", () => `acc of ${email}`);
+      await step.run("find-coupon", () => Promise.reject(new PermanentFailure("no such coupon"))).catch(() => {});
+      await step.sleep("cool-off", "90s");
+      await step.send("notify", "mailers/bob", "Notify", {});
+      const check = await step.request("check", "flows.check/bob", "Start", reply => ({ reply }), t.json());
+      await step.wait("checked", check);
+      const review = await step.request("review", "reviews/bob", "Review", reply => ({ reply }), t.json());
+      await step.wait("reviewed", review, { timeout: "1h" });
+      await step.signal("approval", t.object({ ok: t.boolean() }));
+      await step.signal("plan", t.object({ seats: t.int() }));
+      return "never";
+    },
+    onCancel: cleanup => cleanup.run("delete-account", () => "deleted").then(() => {}),
+  });
+  const run = new TestRun(flow, flow.initial({ email: "bob@example.test" }), "2026-12-24T10:00:00.123456Z");
+  await run.turn("Continue");
+  await run.go();
+  const { payload } = run.sent.findLast(sent => sent.type === "Start") ?? {};
+  const failed = { type: "FlowFailed", run: "flows.check/bob", reason: "no such address" };
+  await run.turn("Reply", { request: (payload as any).reply.request, value: failed }, { from: "flows.check/bob" });
+  await run.go();
+  await run.turn("Signal", { name: "approval", value: { ok: true } });
+  await run.go();
+  await run.turn("Cancel");
+  await run.go();
+  assert.deepEqual([run.failed, run.state.status], [[], "cancelled"]);
+  const file = new URL("../../crates/cicada-actors/tests/states/cancelled-by-typescript.json", import.meta.url);
+  const text = `${JSON.stringify(run.state, undefined, 2)}\n`;
+  if (process.env.CICADA_UPDATE_STATES) writeFileSync(file, text);
+  // `crates/cicada-actors/tests/flow_timeline.rs` reads this file.
+  assert.equal(readFileSync(file, "utf8"), text);
+});
