@@ -465,6 +465,7 @@ Problems seen outside the task at hand that did not become a task.
   workers that host one type are upgraded together.
 - 2026-12-26, M08. For M27: take out "Do not retry a `Reply`: ..." at "These runs are not stuck" in
   `docs/guide/actors.md`, and "A retry of the `Reply` does not: ..." in ADR 0133.
+- 2026-12-26, M27. `POST /messages/{id}/retry` ignores a request body without a word (older than this task).
 
 ## Log
 

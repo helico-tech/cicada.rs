@@ -16,6 +16,8 @@ every older failure under it, as it has no time window.
   `errorContains`, `since` and `until`. It leaves out what was retried or dismissed. The list with the same filters is
   the dry run.
 - `bulk-cancel` keeps its body. The commands and the TypeScript methods follow.
+- A failure that the dead letters sent again (`Redrive`) is not marked `retriedBy`, so it stays an open failure (found
+  by M27, `crates/cicada-actors/src/dead_letters.rs`). Its redrive marks it, as every other retry does.
 
 Operations, as `openapi.json` of the design has them (`operationId`): `bulkDismissMessages`, `bulkRetryMessages`,
 `bulkCancelMessages`.
