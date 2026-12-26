@@ -471,6 +471,10 @@ Problems seen outside the task at hand that did not become a task.
   same grant number; the receivers know the number, so nothing is granted twice.
 - 2026-12-26, M27. For the upgrade section of 0.42.0: upgrade the nodes before a worker over HTTP that hosts the dead
   letters, and retry nothing of `cicada.supervisor` until all its hosts are upgraded.
+- 2026-12-26, M12. On the command line `--prefix "$UNSET"` is `--prefix ""`, which selects every open failure, or every
+  waiting message for `cancel messages`. For failures the docs say so. In the TypeScript client a bulk selection that is
+  an instance of a class with getters can still lose a filter; plain objects cannot.
+- 2026-12-26, M12. For the upgrade section of 0.42.0: dismiss failures only once every node is on 0.42.0.
 
 ## Log
 
