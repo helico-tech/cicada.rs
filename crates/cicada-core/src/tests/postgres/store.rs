@@ -705,7 +705,8 @@ async fn a_write_that_waited_on_a_removal_records_the_version_again_with_its_row
     assert_eq!(writing.await.unwrap().unwrap(), ReplaceResult::Replaced);
     let versions = store.projection_versions("pg.list").await.unwrap();
     assert_eq!(versions, [ProjectionVersion { version: 1, complete: false }]);
-    let ReadRows::Rows(page) = store.read_rows("pg.list", 1, &BTreeMap::new(), false, None, 10).await.unwrap() else {
+    let ReadRows::Rows(page) = store.read_rows("pg.list", 1, &Default::default(), false, None, 10).await.unwrap()
+    else {
         panic!("version 1 is recorded");
     };
     let rows: Vec<_> = page.items.iter().map(|r| (r.source.as_str(), r.key.as_str())).collect();
@@ -737,7 +738,7 @@ async fn a_completion_that_waited_on_a_removal_completes_without_the_removed_row
     assert_eq!(completing.await.unwrap().unwrap(), CompleteResult::Completed);
     let versions = store.projection_versions("pg.list").await.unwrap();
     assert_eq!(versions, [ProjectionVersion { version: 1, complete: true }]);
-    let read = store.read_rows("pg.list", 1, &BTreeMap::new(), false, None, 10).await.unwrap();
+    let read = store.read_rows("pg.list", 1, &Default::default(), false, None, 10).await.unwrap();
     assert!(matches!(&read, ReadRows::Rows(page) if page.items.is_empty()), "{read:?}");
     db.cleanup().await;
 }

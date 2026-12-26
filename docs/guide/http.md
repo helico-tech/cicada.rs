@@ -680,7 +680,8 @@ GET /projections/code-findings?filter=repo=monorepo&filter=state=proposed&limit=
 - `GET /projections` lists each declared projection with its status: `name`, `version` (this node's),
   `servedVersion` (the complete version reads serve, any node's, or `null`), `filters`, `sources`, `state`
   (`building`, `complete` or `stopped`), `behind`, `failing` (`count` and up to 10 `actors`, each with `source`,
-  `error` and `nextTry`) and `lastScanAt`.
+  `error` and `nextTry`) and `lastScanAt`. `sources` are the types it names and those the last scan found that it
+  [takes by their contract](core.md#types-found-by-their-contract).
 
 From Rust, `ActorClient::rows` reads a page, with `cicada::client::RowsQuery`; it answers `None` for
 `no-such-projection`, and a plain `404` (a server without the routes) is an error. `ActorClient::projections` and
@@ -724,7 +725,8 @@ data: {"source":"sigrid.repo/monorepo"}
 
 `changed` names the source actor whose rows changed in the version reads serve, a deleted one too. `resync` asks for a
 full read and is always the first event. The serving node's own runner sends them, only after the rows a read returns
-changed, so a read after an event sees the change; a hint of `GET /changes` can come before the rows. The stream has
+changed, so a read after an event sees the change; a hint of `GET /changes` can come before the rows. A commit that
+leaves a source's rows as they were sends none, but now and then an event comes though nothing changed. The stream has
 the framing of `GET /changes`: no `id`, no replay, a keep-alive comment after 15 seconds without output.
 
 - Read again after a short pause (debounce): one commit can send several events, and right after a node starts a reader

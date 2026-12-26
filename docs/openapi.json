@@ -5279,7 +5279,7 @@
             }
           },
           "sources": {
-            "description": "The type names of the actors its rows are made from.",
+            "description": "The type names of the actors its rows are made from: those it names, and those the last scan found that it takes\nby their contract.",
             "type": "array",
             "items": {
               "type": "string"

@@ -11,8 +11,8 @@ use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
-    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
-    StoredRow,
+    self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
+    ReplaceResult, RowsFilter, StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -31,7 +31,7 @@ use serde_json::Value;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::postgres::{PgPoolOptions, PgRow};
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Row};
+use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Row};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::store::postgres::config::PostgresOptions;
@@ -767,6 +767,113 @@ fn lower_bound(instant: Timestamp) -> Timestamp {
 /// B-tree range. Exact for canonical addresses, which are ASCII; `starts_with` keeps the filter exact anyway.
 fn upper_bound(prefix: &str) -> String {
     format!("{prefix}{}", char::MAX)
+}
+
+/// Adds the conditions of `filter` to `q`, a statement over `projection_rows`; each filter field through the GIN index
+/// `projection_rows_filters` when the planner wants it.
+fn push_rows_filter(q: &mut QueryBuilder<Postgres>, filter: &RowsFilter) {
+    let of = |field: &str, value: &str| serde_json::json!({ field: value });
+    for (field, values) in &filter.fields {
+        // One value has a form of its own: the planner knows more of it than of an array.
+        match values.first() {
+            Some(value) if values.len() == 1 => q.push(" AND filters @> ").push_bind(of(field, value)),
+            _ => {
+                let values: Vec<Value> = values.iter().map(|value| of(field, value)).collect();
+                q.push(" AND filters @> ANY (").push_bind(values).push(")")
+            }
+        };
+    }
+    let prefix = filter.prefix.as_str();
+    if !prefix.is_empty() {
+        q.push(" AND source >= ").push_bind(prefix.to_owned());
+        q.push(" AND source < ").push_bind(upper_bound(prefix));
+        q.push(" AND starts_with(source, ").push_bind(prefix.to_owned()).push(")");
+    }
+    if let Some(min) = filter.min_ord {
+        q.push(" AND ord >= ").push_bind(min);
+    }
+    if let Some(max) = filter.max_ord {
+        q.push(" AND ord <= ").push_bind(max);
+    }
+    if filter.reads_actors() {
+        q.push(" AND EXISTS (SELECT 1 FROM actors a WHERE a.address = projection_rows.source");
+        if !filter.labels.is_empty() {
+            q.push(" AND a.labels @> ").push_bind(labels_json(&filter.labels));
+        }
+        if let Some(parent) = &filter.parent {
+            q.push(" AND a.parent = ").push_bind(parent.to_string());
+        }
+        q.push(")");
+    }
+}
+
+/// Starts a statement over the rows of `version` of projection `name`, up to the conditions: it selects `outer` from
+/// the version's record and `inner` from its rows. One statement, so the record and the rows are of one snapshot: a
+/// version without a record gives no row at all, one with a record and no matching rows one row of nulls.
+fn rows_query(name: &str, version: u32, outer: &str, inner: impl FnOnce(&mut QueryBuilder<Postgres>)) -> RowsStatement {
+    let mut q = QueryBuilder::new(format!("SELECT {outer} FROM projections p LEFT JOIN LATERAL (SELECT "));
+    inner(&mut q);
+    q.push(" FROM projection_rows WHERE name = ").push_bind(name.to_owned());
+    q.push(" AND version = ").push_bind(i64::from(version));
+    RowsStatement { q, name: name.to_owned(), version }
+}
+
+/// A statement that [`rows_query`] started.
+struct RowsStatement {
+    q: QueryBuilder<Postgres>,
+    name: String,
+    version: u32,
+}
+
+impl RowsStatement {
+    /// The whole statement, for at most `limit` of the inner rows.
+    fn limit(self, limit: usize) -> QueryBuilder<Postgres> {
+        let Self { mut q, name, version } = self;
+        q.push(" LIMIT ").push_bind(limit as i64).push(") r ON true WHERE p.name = ").push_bind(name);
+        q.push(" AND p.version = ").push_bind(i64::from(version));
+        q
+    }
+}
+
+/// The statement of [`Backend::read_rows`]: a page after `after`, with one row more than `limit`. A first page has no
+/// cursor condition: one behind `$4 IS NULL OR` is no index condition under a generic plan, and a later page would
+/// filter from the start.
+fn read_rows_query(
+    name: &str,
+    version: u32,
+    filter: &RowsFilter,
+    descending: bool,
+    after: Option<(i64, String, String)>,
+    limit: usize,
+) -> QueryBuilder<Postgres> {
+    let mut statement = rows_query(name, version, "r.source, r.key, r.ord, r.row", |q| {
+        q.push("source, key, ord, row");
+    });
+    let q = &mut statement.q;
+    push_rows_filter(q, filter);
+    let (direction, past) = if descending { (" DESC", "<") } else { ("", ">") };
+    if let Some((ord, source, key)) = after {
+        q.push(format!(" AND (ord, source, key) {past} (")).push_bind(ord);
+        q.push(", ").push_bind(source).push(", ").push_bind(key).push(")");
+    }
+    q.push(format!(" ORDER BY ord{direction}, source{direction}, key{direction}"));
+    statement.limit(limit + 1)
+}
+
+/// The statement of [`Backend::count_rows`], with one group more than the most a count has: the values of the fields of
+/// `by` as an array, and the count.
+fn count_rows_query(name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> QueryBuilder<Postgres> {
+    let mut statement = rows_query(name, version, "r.v, r.n", |q| {
+        q.push("ARRAY[");
+        let mut fields = q.separated(", ");
+        for field in by {
+            fields.push("filters ->> ").push_bind_unseparated((*field).to_owned()).push_unseparated("::text");
+        }
+        q.push("]::text[] AS v, count(*) AS n");
+    });
+    push_rows_filter(&mut statement.q, filter);
+    statement.q.push(" GROUP BY 1");
+    statement.limit(projection::MAX_GROUPS + 1)
 }
 
 // ---- SQL fragments ----
@@ -2495,6 +2602,45 @@ impl Backend for PostgresStore {
             if written.is_some_and(|written| version_of_source < written) {
                 return commit(ReplaceResult::Stale);
             }
+            // One statement with arrays: 10,000 rows of single parameters pass the 65,535 of a statement.
+            let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+            let ords: Vec<i64> = rows.iter().map(|r| r.ord).collect();
+            let filters: Vec<Value> = rows.iter().map(|r| projection::filters_json(&r.filters)).collect();
+            let values: Vec<&Value> = rows.iter().map(|r| &r.row).collect();
+            if let Some(before) = written {
+                // PostgreSQL compares: a `jsonb` writes a number such as 1e2 in its own way.
+                let same: bool = sqlx::query_scalar(
+                    "SELECT count(*) = cardinality($4::text[])
+                         AND count(*) = count(*) FILTER (WHERE p.ord = t.o AND p.filters = t.f AND p.row = t.r)
+                     FROM projection_rows p
+                     LEFT JOIN unnest($4::text[], $5::bigint[], $6::jsonb[], $7::jsonb[]) AS t(k, o, f, r) ON t.k = p.key
+                     WHERE p.name = $1 AND p.version = $2 AND p.source = $3",
+                )
+                .bind(name)
+                .bind(v)
+                .bind(source.as_str())
+                .bind(&keys)
+                .bind(&ords)
+                .bind(&filters)
+                .bind(&values)
+                .fetch_one(&mut *tx.c)
+                .await?;
+                if same {
+                    if before < version_of_source {
+                        sqlx::query(
+                            "UPDATE projection_sources SET source_version = $4
+                             WHERE name = $1 AND version = $2 AND source = $3",
+                        )
+                        .bind(name)
+                        .bind(v)
+                        .bind(source.as_str())
+                        .bind(version_of_source)
+                        .execute(&mut *tx.c)
+                        .await?;
+                    }
+                    return commit(ReplaceResult::Unchanged { before });
+                }
+            }
             let now = tx.now().await?;
             sqlx::query(
                 "INSERT INTO projections (name, version, complete, created_at) VALUES ($1, $2, false, $3)
@@ -2528,11 +2674,6 @@ impl Backend for PostgresStore {
                 .bind(source.as_str())
                 .execute(&mut *tx.c)
                 .await?;
-            // One statement with arrays: 10,000 rows of single parameters pass the 65,535 of a statement.
-            let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
-            let ords: Vec<i64> = rows.iter().map(|r| r.ord).collect();
-            let filters: Vec<Value> = rows.iter().map(|r| projection::filters_json(&r.filters)).collect();
-            let values: Vec<&Value> = rows.iter().map(|r| &r.row).collect();
             sqlx::query(
                 "INSERT INTO projection_rows (name, version, source, key, ord, filters, row)
                  SELECT $1, $2, $3, k, o, f, r FROM unnest($4::text[], $5::bigint[], $6::jsonb[], $7::jsonb[])
@@ -2654,58 +2795,18 @@ impl Backend for PostgresStore {
         &self,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<ReadRows> {
         check_limit(limit)?;
         let after = cursor.map(projection::decode_row_cursor).transpose()?;
-        let (ord, source, key) = match &after {
-            Some((ord, source, key)) => (Some(*ord), source.as_str(), key.as_str()),
-            None => (None, "", ""),
-        };
-        let wanted = serde_json::to_value(filters).expect("a map of strings is JSON");
-        // One statement, so the version's record and its rows are of one snapshot: a version without a record gives no
-        // row at all, one with a record and no matching rows one row of nulls. There is one per order and per first or
-        // later page, as a cursor condition behind `$4 IS NULL OR` is no index condition under a generic plan, and a
-        // later page would filter from the start (code review 1, note 4).
-        macro_rules! read_rows_sql {
-            ($after:literal, $order:literal) => {
-                concat!(
-                    "SELECT r.source, r.key, r.ord, r.row FROM projections p
-                     LEFT JOIN LATERAL (
-                         SELECT source, key, ord, row FROM projection_rows
-                         WHERE name = $1 AND version = $2 AND filters @> $3::jsonb",
-                    $after,
-                    " ORDER BY ",
-                    $order,
-                    " LIMIT $7
-                     ) r ON true
-                     WHERE p.name = $1 AND p.version = $2"
-                )
-            };
-        }
-        let sql = match (descending, after.is_some()) {
-            (false, false) => read_rows_sql!("", "ord, source, key"),
-            (false, true) => read_rows_sql!(" AND (ord, source, key) > ($4, $5, $6)", "ord, source, key"),
-            (true, false) => read_rows_sql!("", "ord DESC, source DESC, key DESC"),
-            (true, true) => {
-                read_rows_sql!(" AND (ord, source, key) < ($4, $5, $6)", "ord DESC, source DESC, key DESC")
-            }
-        };
-        let wanted = &wanted;
+        let after = &after;
         transaction!(self, true, |tx| -> ReadRows {
-            let rows: Vec<(Option<String>, Option<String>, Option<i64>, Option<Value>)> = sqlx::query_as(sql)
-                .bind(name)
-                .bind(i64::from(version))
-                .bind(wanted)
-                .bind(ord)
-                .bind(source)
-                .bind(key)
-                .bind(limit as i64 + 1)
-                .fetch_all(&mut *tx.c)
-                .await?;
+            let mut query = read_rows_query(name, version, filter, descending, after.clone(), limit);
+            let rows: Vec<(Option<String>, Option<String>, Option<i64>, Option<Value>)> =
+                query.build_query_as().fetch_all(&mut *tx.c).await?;
             if rows.is_empty() {
                 return commit(ReadRows::Superseded);
             }
@@ -2716,6 +2817,19 @@ impl Backend for PostgresStore {
                 }
             }
             commit(ReadRows::Rows(support::page_of(items, limit, projection::row_cursor)))
+        })
+    }
+
+    async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows> {
+        transaction!(self, true, |tx| -> CountRows {
+            let rows: Vec<(Option<Vec<Option<String>>>, Option<i64>)> =
+                count_rows_query(name, version, filter, by).build_query_as().fetch_all(&mut *tx.c).await?;
+            if rows.is_empty() {
+                return commit(CountRows::Superseded);
+            }
+            let group =
+                |(values, count): (Option<Vec<_>>, Option<i64>)| Some(Group { values: values?, count: count? as u64 });
+            commit(projection::count_of(rows.into_iter().filter_map(group).collect())?)
         })
     }
 
@@ -3345,6 +3459,10 @@ impl Backend for PostgresStore {
         closing.done = true;
     }
 }
+
+#[cfg(test)]
+#[path = "read_tests.rs"]
+mod read_tests;
 
 #[cfg(test)]
 mod tests {

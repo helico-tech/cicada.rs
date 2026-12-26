@@ -5,6 +5,9 @@ use crate::projection::RowsError;
 use crate::store::{PageCursor, SqliteOptions, Store};
 use crate::tests::projection_fixture::{Control, Strict, Totals};
 use crate::tests::runtime::common::{Counter, CounterActor, CounterState, node};
+use crate::{Actor, ActorRef, ActorSystem, CreateOptions, HandlerResult, Turn};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 fn invalid<T: std::fmt::Debug>(result: Result<T, RowsError>, part: &str) {
     match result {
@@ -52,6 +55,8 @@ async fn reads_on(store: Store) {
     invalid(v1.rows::<Totals>().after(PageCursor("nope".into())).page().await, "Invalid cursor");
     invalid(v1.rows::<Strict>().page().await, "of version 1 does not decode");
 
+    conditions_on(&v1, &store).await;
+
     let v2 = node(store.clone(), "v2").project(Totals::<2>(Control::default())).build();
     v2.initialize().await.unwrap();
     while v2.scan_projections().await.unwrap() {}
@@ -62,6 +67,124 @@ async fn reads_on(store: Store) {
     let page = v1.rows::<Totals>().page().await.unwrap();
     assert_eq!((page.version, page.complete, page.items.len()), (2, true, 7), "any node's complete version");
     assert!(page.items.iter().all(|item| item.row.version == 2));
+
+    // A read of one version: the complete one, one that completing it removed, and one that no row is written of yet.
+    let page = v1.rows::<Totals>().version(2).page().await.unwrap();
+    assert_eq!((page.version, page.complete, page.items.len()), (2, true, 7));
+    match v1.rows::<Totals>().version(1).page().await {
+        Err(RowsError::VersionRemoved { version: 1, current: 2 }) => {}
+        other => panic!("expected version 1 to be removed, got {other:?}"),
+    }
+    let count = v1.rows::<Totals>().version(1).count_by(&[]).await;
+    assert!(matches!(count, Err(RowsError::VersionRemoved { version: 1, current: 2 })), "{count:?}");
+    let v3 = node(store.clone(), "v3").project(Totals::<3>(control.clone())).build();
+    v3.initialize().await.unwrap();
+    let page = v1.rows::<Totals>().version(3).page().await.unwrap();
+    assert_eq!((page.version, page.complete, page.items.len()), (3, false, 0), "nothing written yet");
+    assert!(v1.rows::<Totals>().version(3).count_by(&["parity"]).await.unwrap().groups.is_empty());
+    // One of its actors fails, so it is not complete, and version 2 is what other reads serve.
+    assert!(v3.scan_projections().await.unwrap());
+    let page = v1.rows::<Totals>().version(3).page().await.unwrap();
+    assert_eq!((page.version, page.complete, page.items.len()), (3, false, 6), "the rows built so far");
+    let counts = v1.rows::<Totals>().version(3).count_by(&[]).await.unwrap();
+    assert_eq!((counts.version, counts.complete, counts.groups[0].count), (3, false, 6));
+    assert_eq!(v1.rows::<Totals>().page().await.unwrap().version, 2);
+    invalid(v1.rows::<Totals>().version(0).page().await, "starts at 1");
+    let cursor = v1.rows::<Totals>().version(3).limit(1).page().await.unwrap().next.unwrap();
+    match v1.rows::<Totals>().version(2).after(cursor).page().await {
+        Err(RowsError::VersionChanged { cursor: 3, current: 2 }) => {}
+        other => panic!("expected a cursor of another version, got {other:?}"),
+    }
+}
+
+/// An actor that creates counters as its children.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Nest {
+    key: String,
+}
+
+impl ActorRef for Nest {
+    const TYPE: &'static str = "nest";
+    type Message = NestMsg;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type")]
+enum NestMsg {
+    Lay { counter: String },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct NestState {}
+
+struct NestActor;
+
+impl Actor for NestActor {
+    type Ref = Nest;
+    type State = NestState;
+
+    async fn handle(&self, turn: &mut Turn<Self>, message: NestMsg) -> HandlerResult {
+        let NestMsg::Lay { counter } = message;
+        turn.create_child(&Counter::new(&counter), &CounterState::default())?;
+        Ok(())
+    }
+}
+
+/// The conditions of a read and the counts, on the rows of version 1: the totals a 2, b 4, c 2, d 6, e 8 and f 1.
+async fn conditions_on(system: &ActorSystem, store: &Store) {
+    let keys = |page: crate::projection::RowsPage<_>| -> Vec<String> {
+        page.items.iter().map(|item: &crate::projection::ProjectedRow<_>| item.source.key().to_owned()).collect()
+    };
+    let rows = || system.rows::<Totals>();
+    assert_eq!(keys(rows().filter_any("parity", ["even", "odd"]).page().await.unwrap()).len(), 6);
+    assert_eq!(keys(rows().filter_any("parity", ["odd"]).page().await.unwrap()), ["f"]);
+    assert_eq!(keys(rows().prefix("counter/a").page().await.unwrap()), ["a"]);
+    assert!(keys(rows().prefix("other/").page().await.unwrap()).is_empty());
+    assert_eq!(keys(rows().ord(2..6).page().await.unwrap()), ["a", "c", "b"]);
+    assert_eq!(keys(rows().ord(2..=6).page().await.unwrap()), ["a", "c", "b", "d"]);
+    assert_eq!(keys(rows().ord(6..).page().await.unwrap()), ["d", "e"]);
+    assert_eq!(keys(rows().ord(..2).page().await.unwrap()), ["f"]);
+    let above = (std::ops::Bound::Excluded(6), std::ops::Bound::Unbounded);
+    assert_eq!(keys(rows().ord(above).page().await.unwrap()), ["e"]);
+    assert_eq!(keys(rows().ord(..).page().await.unwrap()).len(), 6);
+    for none in [(i64::MIN, i64::MIN), (i64::MAX, i64::MAX), (4, 4)] {
+        assert!(keys(rows().ord(none.0..none.1).page().await.unwrap()).is_empty(), "{none:?}");
+    }
+
+    // A counter with a label, and one that is the child of an actor with it, so it has the label too.
+    let options = CreateOptions::new().label("team", "core");
+    system.create_with(&Counter::new("p"), &CounterState::total(10), options.clone()).await.unwrap();
+    let nests = node(store.clone(), "nests").host(NestActor).build();
+    let nest = Nest { key: "n".into() };
+    nests.create_with(&nest, &NestState::default(), options).await.unwrap();
+    nests.send(&nest, NestMsg::Lay { counter: "q".into() }).await.unwrap();
+    assert_eq!(nests.run_due_turns(10).await.unwrap(), 1);
+    while system.scan_projections().await.unwrap() {}
+    assert_eq!(keys(rows().label("team", "core").page().await.unwrap()), ["q", "p"]);
+    assert_eq!(keys(rows().parent(&nest.address().unwrap()).page().await.unwrap()), ["q"]);
+    assert!(keys(rows().label("team", "core").label("team", "web").page().await.unwrap()).is_empty(), "the last value");
+    let narrow = rows().label("team", "core").prefix("counter/p").ord(1..).filter("parity", "even");
+    assert_eq!(keys(narrow.page().await.unwrap()), ["p"]);
+
+    let counts = rows().descending().limit(1).count_by(&["parity"]).await.unwrap();
+    assert_eq!((counts.version, counts.complete), (1, false));
+    let groups: Vec<_> = counts.groups.iter().map(|g| (g.values["parity"].as_str(), g.count)).collect();
+    assert_eq!(groups, [("even", 7), ("odd", 1)]);
+    let counts = rows().label("team", "core").count_by(&[]).await.unwrap();
+    assert_eq!((counts.groups.len(), counts.groups[0].count, counts.groups[0].values.len()), (1, 2, 0));
+
+    for address in [Counter::new("p").address(), nest.address().unwrap()] {
+        system.delete_actor(&address).await.unwrap();
+    }
+
+    invalid(rows().filter_any("parity", [] as [&str; 0]).page().await, "takes 1 to 100 values");
+    invalid(rows().filter("parity", "odd").filter_any("parity", ["even"]).page().await, "given twice");
+    invalid(rows().filter_any("repo", ["x"]).count_by(&[]).await, "totals declares no filter 'repo'");
+    invalid(rows().count_by(&["repo"]).await, "totals declares no filter 'repo'");
+    invalid(rows().count_by(&["parity", "parity"]).await, "by 'parity' twice");
+    invalid(rows().label("Team", "core").page().await, "Invalid label filter");
+    invalid(rows().prefix("a\0").page().await, "no NUL");
+    invalid(rows().version(7).label("Team", "core").page().await, "Invalid label filter");
 }
 
 #[tokio::test]

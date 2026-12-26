@@ -1,6 +1,6 @@
 //! [`SqliteStore`]: the [`Backend`] on one SQLite file.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,8 +11,8 @@ use crate::change::{ChangeBatch, ChangeCollector, ChangeHub, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::store::projection::{
-    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
-    StoredRow,
+    self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
+    ReplaceResult, RowsFilter, StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -27,7 +27,7 @@ use crate::watch::{self, FailureCause, Watch, WatchTarget};
 use async_trait::async_trait;
 use serde_json::Value;
 use sqlx::sqlite::{SqliteArguments, SqliteConnectOptions, SqliteRow, SqliteSynchronous};
-use sqlx::{AssertSqlSafe, Row, Sqlite, SqliteConnection};
+use sqlx::{AssertSqlSafe, QueryBuilder, Row, Sqlite, SqliteConnection};
 use tokio::sync::{OwnedMutexGuard, Semaphore, SemaphorePermit};
 
 use crate::store::sqlite::conn::{Conn, Mode, db_error, is_busy};
@@ -236,6 +236,94 @@ fn admitted_types(n: usize) -> String {
 /// The SQL `substr(column, 1, n) = prefix` compares characters; this is `n`.
 fn prefix_len(prefix: &str) -> i64 {
     prefix.chars().count() as i64
+}
+
+/// Adds the conditions of `filter` to `q`, a statement over `projection_rows`, for a count, or for a page of rows in
+/// the order of `descending`, after a cursor or not.
+///
+/// A page reads its rows in order, through `projection_rows_order`: SQLite keeps no statistics here, and by the bounds
+/// of a prefix it would read every row under it and sort them, so only a count gets those. And it starts a search at
+/// one bound, so the bound of the order on the side of a cursor, which is the narrower one, gets a `+` and stays out of
+/// it.
+fn push_rows_filter(q: &mut QueryBuilder<Sqlite>, filter: &RowsFilter, page: Option<(bool, bool)>) {
+    for (field, values) in &filter.fields {
+        // The name is of a-z, A-Z, 0-9 and '_' (checked by the caller), so the path is exact.
+        q.push(" AND json_extract(filters, ").push_bind(format!("$.\"{field}\"")).push(") IN (");
+        let mut list = q.separated(", ");
+        for value in values {
+            list.push_bind(value.clone());
+        }
+        q.push(")");
+    }
+    let prefix = filter.prefix.as_str();
+    if !prefix.is_empty() {
+        q.push(" AND substr(source, 1, ").push_bind(prefix_len(prefix)).push(") = ").push_bind(prefix.to_owned());
+        if page.is_none() {
+            q.push(" AND source >= ").push_bind(prefix.to_owned());
+            q.push(" AND source < ").push_bind(format!("{prefix}{}", char::MAX));
+        }
+    }
+    if let Some(min) = filter.min_ord {
+        q.push(if page == Some((false, true)) { " AND +ord >= " } else { " AND ord >= " }).push_bind(min);
+    }
+    if let Some(max) = filter.max_ord {
+        q.push(if page == Some((true, true)) { " AND +ord <= " } else { " AND ord <= " }).push_bind(max);
+    }
+    if filter.reads_actors() {
+        // One look at the actor of each row, by its address, so an index on the rows gives the order.
+        q.push(" AND EXISTS (SELECT 1 FROM actors a WHERE a.address = projection_rows.source");
+        for (name, value) in &filter.labels {
+            q.push(" AND json_extract(a.labels, ").push_bind(format!("$.\"{name}\""));
+            q.push(") = ").push_bind(value.clone());
+        }
+        if let Some(parent) = &filter.parent {
+            q.push(" AND a.parent = ").push_bind(parent.to_string());
+        }
+        q.push(")");
+    }
+}
+
+/// The statement of [`Backend::read_rows`]: a page after `after`, with one row more than `limit`.
+fn read_rows_query(
+    name: &str,
+    version: u32,
+    filter: &RowsFilter,
+    descending: bool,
+    after: Option<(i64, String, String)>,
+    limit: usize,
+) -> QueryBuilder<Sqlite> {
+    let (direction, past) = if descending { ("DESC", "<") } else { ("ASC", ">") };
+    let mut q = QueryBuilder::new("SELECT source, key, ord, row FROM projection_rows WHERE name = ");
+    q.push_bind(name.to_owned()).push(" AND version = ").push_bind(i64::from(version));
+    push_rows_filter(&mut q, filter, Some((descending, after.is_some())));
+    if let Some((ord, source, key)) = after {
+        q.push(format!(" AND (ord, source, key) {past} (")).push_bind(ord);
+        q.push(", ").push_bind(source).push(", ").push_bind(key).push(")");
+    }
+    q.push(format!(" ORDER BY ord {direction}, source {direction}, key {direction} LIMIT "));
+    q.push_bind(limit as i64 + 1);
+    q
+}
+
+/// The statement of [`Backend::count_rows`]: the value of each field of `by`, then the count, with one group more than
+/// the most a count has.
+fn count_rows_query(name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> QueryBuilder<Sqlite> {
+    let mut q = QueryBuilder::new("SELECT ");
+    for field in by {
+        q.push("json_extract(filters, ").push_bind(format!("$.\"{field}\"")).push("), ");
+    }
+    q.push("count(*) FROM projection_rows WHERE name = ").push_bind(name.to_owned());
+    q.push(" AND version = ").push_bind(i64::from(version));
+    push_rows_filter(&mut q, filter, None);
+    if !by.is_empty() {
+        q.push(" GROUP BY ");
+        let mut columns = q.separated(", ");
+        for column in 1..=by.len() {
+            columns.push(column);
+        }
+    }
+    q.push(" LIMIT ").push_bind(projection::MAX_GROUPS as i64 + 1);
+    q
 }
 
 /// The most outcomes that a page of [`SqliteStore::outcome_page`] reads through `outcomes_by_actor` only to sort them.
@@ -933,6 +1021,41 @@ impl SqliteStore {
         )
         .await?;
         Ok(row.is_some())
+    }
+
+    /// Whether `version` of projection `name` is recorded.
+    async fn projection_recorded(c: &mut SqliteConnection, name: &str, version: u32) -> StoreResult<bool> {
+        let query = sqlx::query("SELECT 1 FROM projections WHERE name = ? AND version = ?");
+        Ok(fetch_optional(c, query.bind(name).bind(i64::from(version))).await?.is_some())
+    }
+
+    /// Whether the rows of `source` in `version` of projection `name` are `rows`: key, order, filter fields and row, by
+    /// the text they are stored as.
+    async fn has_rows(
+        c: &mut SqliteConnection,
+        name: &str,
+        version: u32,
+        source: &ActorAddress,
+        rows: &[ProjectionRow],
+    ) -> StoreResult<bool> {
+        let stored = fetch_all(
+            c,
+            sqlx::query(
+                "SELECT key, ord, filters, row FROM projection_rows WHERE name = ? AND version = ? AND source = ?",
+            )
+            .bind(name)
+            .bind(i64::from(version))
+            .bind(source.as_str()),
+            |row| Ok((col::<String>(row, "key")?, (col(row, "ord")?, col(row, "filters")?, col(row, "row")?))),
+        )
+        .await?;
+        let stored: HashMap<String, (i64, String, String)> = stored.into_iter().collect();
+        let same = |row: &ProjectionRow| {
+            stored.get(&row.key).is_some_and(|(ord, filters, text)| {
+                *ord == row.ord && *filters == json(&projection::filters_json(&row.filters)) && *text == json(&row.row)
+            })
+        };
+        Ok(stored.len() == rows.len() && rows.iter().all(same))
     }
 
     /// Removes every instance of `tree` with its mailbox, the watches it holds as a watcher and its projection data;
@@ -2460,11 +2583,30 @@ impl Backend for SqliteStore {
                 .bind(life.id)
                 .bind(micros(life.created_at)),
             )
-            .await?;
-            if let Some(written) = written
-                && version_of_source < col::<i64>(&written, "source_version")?
-            {
+            .await?
+            .map(|row| col::<i64>(&row, "source_version"))
+            .transpose()?;
+            if written.is_some_and(|written| version_of_source < written) {
                 return Ok(ReplaceResult::Stale);
+            }
+            if let Some(before) = written
+                && Self::has_rows(c, name, version, source, &rows).await?
+            {
+                if before < version_of_source {
+                    execute(
+                        c,
+                        sqlx::query(
+                            "UPDATE projection_sources SET source_version = ?
+                             WHERE name = ? AND version = ? AND source = ?",
+                        )
+                        .bind(version_of_source)
+                        .bind(name)
+                        .bind(i64::from(version))
+                        .bind(source.as_str()),
+                    )
+                    .await?;
+                }
+                return Ok(ReplaceResult::Unchanged { before });
             }
             execute(
                 c,
@@ -2629,46 +2771,22 @@ impl Backend for SqliteStore {
         &self,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<ReadRows> {
         check_limit(limit)?;
         let after = cursor.map(projection::decode_row_cursor).transpose()?;
-        let (direction, past) = if descending { ("DESC", "<") } else { ("ASC", ">") };
-        let mut sql = String::from("SELECT source, key, ord, row FROM projection_rows WHERE name = ? AND version = ?");
-        for _ in filters {
-            sql.push_str(" AND json_extract(filters, ?) = ?");
-        }
-        if after.is_some() {
-            sql.push_str(&format!(" AND (ord, source, key) {past} (?, ?, ?)"));
-        }
-        sql.push_str(&format!(" ORDER BY ord {direction}, source {direction}, key {direction} LIMIT ?"));
-        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(name).bind(i64::from(version));
-        for (field, value) in filters {
-            // The name is of a-z, 0-9 and '_' (checked by the caller), so the path is exact.
-            query = query.bind(format!("$.\"{field}\"")).bind(value.as_str());
-        }
-        if let Some((ord, source, key)) = after {
-            query = query.bind(ord).bind(source).bind(key);
-        }
-        let query = query.bind(limit as i64 + 1);
+        let mut query = read_rows_query(name, version, filter, descending, after, limit);
         // One read transaction: the version and its rows are of one snapshot.
         let mut tx = self.read().await?;
         let result = async {
             let c = tx.conn();
-            let recorded = fetch_optional(
-                c,
-                sqlx::query("SELECT 1 FROM projections WHERE name = ? AND version = ?")
-                    .bind(name)
-                    .bind(i64::from(version)),
-            )
-            .await?;
-            if recorded.is_none() {
+            if !Self::projection_recorded(c, name, version).await? {
                 return Ok(ReadRows::Superseded);
             }
-            let items = fetch_all(c, query, |row| {
+            let items = fetch_all(c, query.build(), |row| {
                 Ok(StoredRow {
                     source: rows::address(&col::<String>(row, "source")?)?,
                     key: col(row, "key")?,
@@ -2678,6 +2796,28 @@ impl Backend for SqliteStore {
             })
             .await?;
             Ok(ReadRows::Rows(support::page_of(items, limit, projection::row_cursor)))
+        }
+        .await;
+        tx.end(result).await
+    }
+
+    async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows> {
+        let mut query = count_rows_query(name, version, filter, by);
+        let mut tx = self.read().await?;
+        let result = async {
+            let c = tx.conn();
+            if !Self::projection_recorded(c, name, version).await? {
+                return Ok(CountRows::Superseded);
+            }
+            let mut groups = fetch_all(c, query.build(), |row| {
+                let values = (0..by.len()).map(|i| row.try_get(i).map_err(db_error)).collect::<StoreResult<_>>()?;
+                let count: i64 = row.try_get(by.len()).map_err(db_error)?;
+                Ok(Group { values, count: count as u64 })
+            })
+            .await?;
+            // Without a field the count of no rows is one group of 0.
+            groups.retain(|group| group.count > 0);
+            projection::count_of(groups)
         }
         .await;
         tx.end(result).await

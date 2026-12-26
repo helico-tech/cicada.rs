@@ -2729,8 +2729,9 @@ and an operator with `cicada get rows cicada.flow-runs --filter status=failed`. 
 | `labels` | The run's labels |
 
 - One `FlowRuns` per node: a second is refused at start as a name declared twice.
-- No label filters, as a projection's filters are constant and label names are the host's. The row carries the
-  labels; a host that filters on one, or shows a run's input, output or journal, writes its own projection.
+- A read in Rust filters the runs by [label, parent, address and start time](core.md#filter-and-count-rows), and counts
+  them. HTTP and the command line filter by the declared filters only. A host that shows a run's input, output or
+  journal writes its own projection.
 - A state that is not a flow run's JSON is that actor's error: no row, listed among the projection's failing actors
   and tried again later.
 - `VERSION` is Cicada's, 1, pinned with the row's schema in

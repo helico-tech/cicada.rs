@@ -3,7 +3,7 @@
 //! and return these types; [`check_rows`] and its siblings are the bounds that [`Store`](super::Store) checks before
 //! any backend.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -29,10 +29,14 @@ pub(crate) const MAX_FILTERS: usize = 8;
 pub(crate) const MAX_FILTER_NAME_LENGTH: usize = 64;
 /// Longest filter value, in bytes.
 pub(crate) const MAX_FILTER_VALUE_BYTES: usize = 256;
+/// Most values that a read takes for one filter field.
+pub(crate) const MAX_FILTER_VALUES: usize = 100;
+/// Most groups of one count.
+pub(crate) const MAX_GROUPS: usize = 1_000;
 
 /// One row an app made from a source actor: its key, unique for that actor, its order and its filter fields, each a
 /// string.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Hash)]
 pub(crate) struct ProjectionRow {
     /// Names the row within its source actor.
     pub key: String,
@@ -75,6 +79,12 @@ pub(crate) struct Life {
 pub(crate) enum ReplaceResult {
     /// The actor's rows are the given ones.
     Replaced,
+    /// The actor's rows were the given ones already, so only the snapshot they are of was written.
+    Unchanged {
+        /// The version of the last snapshot written before, of the same life; `version_of_source` when another write
+        /// of that snapshot came first.
+        before: i64,
+    },
     /// The rows were made from another life of the actor, from a version it does not have, or from a snapshot older
     /// than the last one written.
     Stale,
@@ -130,6 +140,76 @@ pub(crate) enum ReadRows {
     Rows(super::Page<StoredRow>),
     /// The version is not stored (a completion removed it, or it never was).
     Superseded,
+}
+
+/// The rows a read or a count is of: those that pass every condition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RowsFilter {
+    /// Filter fields, each with the values a row may have in it.
+    pub fields: BTreeMap<String, BTreeSet<String>>,
+    /// A plain string prefix of the source's address; empty for every source.
+    pub prefix: String,
+    /// The labels the source actor has, all of them.
+    pub labels: BTreeMap<String, String>,
+    /// The parent of the source actor.
+    pub parent: Option<ActorAddress>,
+    /// The lowest order.
+    pub min_ord: Option<i64>,
+    /// The highest order.
+    pub max_ord: Option<i64>,
+}
+
+impl RowsFilter {
+    /// True when a condition is on the source actor and not on the row.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub(crate) fn reads_actors(&self) -> bool {
+        !self.labels.is_empty() || self.parent.is_some()
+    }
+
+    /// Whether `row`, made from the actor at `source` with these `labels` and this `parent`, passes.
+    #[cfg(feature = "testing")]
+    pub(crate) fn matches(
+        &self,
+        source: &str,
+        row: &ProjectionRow,
+        labels: &BTreeMap<String, String>,
+        parent: Option<&ActorAddress>,
+    ) -> bool {
+        let value = |name: &str| row.filters.get(name).and_then(Value::as_str);
+        self.fields.iter().all(|(name, values)| value(name).is_some_and(|value| values.contains(value)))
+            && source.starts_with(&self.prefix)
+            && self.labels.iter().all(|(name, value)| labels.get(name) == Some(value))
+            && self.parent.as_ref().is_none_or(|wanted| parent == Some(wanted))
+            && self.min_ord.is_none_or(|min| row.ord >= min)
+            && self.max_ord.is_none_or(|max| row.ord <= max)
+    }
+}
+
+/// The rows of a count that have the same values in the fields it counts by.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Group {
+    /// The value of each field, in the order asked; `None` for the rows without the field.
+    pub values: Vec<Option<String>>,
+    /// How many rows; at least 1.
+    pub count: u64,
+}
+
+/// The answer of a count of rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CountRows {
+    /// The groups, by their values.
+    Groups(Vec<Group>),
+    /// The version is not stored (a completion removed it, or it never was).
+    Superseded,
+}
+
+/// `groups` as a count answers them: by their values, and at most [`MAX_GROUPS`], of which a store reads one more.
+pub(crate) fn count_of(mut groups: Vec<Group>) -> StoreResult<CountRows> {
+    if groups.len() > MAX_GROUPS {
+        return Err(StoreError::Invalid(format!("The count has more than {MAX_GROUPS} groups: count by fewer fields")));
+    }
+    groups.sort();
+    Ok(CountRows::Groups(groups))
 }
 
 /// Checks a projection name by the rule of a type name: 1 to 128 characters, `[a-z][a-z0-9._-]*`, so neither `.`,
@@ -199,12 +279,40 @@ pub(crate) fn check_rows(rows: &[ProjectionRow]) -> StoreResult<()> {
     Ok(())
 }
 
-/// Checks the filters of a read: at most 8 fields, each a [`check_filter`] field.
-pub(crate) fn check_filters(filters: &BTreeMap<String, String>) -> StoreResult<()> {
-    if filters.len() > MAX_FILTERS {
-        return Err(StoreError::Invalid(format!("At most {MAX_FILTERS} filter fields, got {}", filters.len())));
+/// Checks the conditions of a read: at most 8 fields, each a [`check_filter`] field with 1 to [`MAX_FILTER_VALUES`]
+/// values; labels within their bounds; a prefix without NUL.
+pub(crate) fn check_rows_filter(filter: &RowsFilter) -> StoreResult<()> {
+    let invalid = |text: String| Err(StoreError::Invalid(text));
+    if filter.fields.len() > MAX_FILTERS {
+        return invalid(format!("At most {MAX_FILTERS} filter fields, got {}", filter.fields.len()));
     }
-    filters.iter().try_for_each(|(name, value)| check_filter(name, value).map_err(StoreError::Invalid))
+    for (name, values) in &filter.fields {
+        if !(1..=MAX_FILTER_VALUES).contains(&values.len()) {
+            return invalid(format!(
+                "The filter field '{}' takes 1 to {MAX_FILTER_VALUES} values, got {}",
+                name.escape_debug(),
+                values.len()
+            ));
+        }
+        for value in values {
+            check_filter(name, value).map_err(StoreError::Invalid)?;
+        }
+    }
+    if filter.prefix.contains('\0') {
+        return invalid("A prefix of an address has no NUL".to_owned());
+    }
+    limits::check_labels(&filter.labels).map_err(|e| StoreError::Invalid(format!("Invalid label filter: {e}")))
+}
+
+/// Checks the fields of a count: at most 8 names of filter fields.
+pub(crate) fn check_count_fields(by: &[&str]) -> StoreResult<()> {
+    if by.len() > MAX_FILTERS {
+        return Err(StoreError::Invalid(format!(
+            "A count is by at most {MAX_FILTERS} filter fields, got {}",
+            by.len()
+        )));
+    }
+    by.iter().try_for_each(|name| check_filter(name, "").map_err(StoreError::Invalid))
 }
 
 /// Checks one filter field: a name of 1 to 64 characters, `[a-zA-Z][a-zA-Z0-9_]*`, so `endedAt` is one (SQLite builds
@@ -239,12 +347,6 @@ pub(crate) fn row_cursor(row: &StoredRow) -> PageCursor {
 /// Decodes a [`row_cursor`] into `(ord, source, key)`.
 pub(crate) fn decode_row_cursor(cursor: &PageCursor) -> StoreResult<(i64, String, String)> {
     serde_json::from_str(&cursor.0).map_err(|_| StoreError::Invalid(format!("Invalid cursor '{cursor}'")))
-}
-
-/// Whether `filters` (a row's) hold every field of `wanted` with that value.
-#[cfg(feature = "testing")]
-pub(crate) fn matches(filters: &Map<String, Value>, wanted: &BTreeMap<String, String>) -> bool {
-    wanted.iter().all(|(name, value)| filters.get(name).and_then(Value::as_str) == Some(value.as_str()))
 }
 
 #[cfg(test)]
@@ -340,12 +442,41 @@ mod tests {
         let nine: Map<String, Value> = (0..9).map(|i| (format!("f{i}"), json!("v"))).collect();
         refused(with(nine), "at most 8 filter fields");
 
-        let read: BTreeMap<String, String> = (0..8).map(|i| (format!("f{i}"), "v".into())).collect();
-        check_filters(&read).unwrap();
-        let read: BTreeMap<String, String> = (0..9).map(|i| (format!("f{i}"), "v".into())).collect();
-        refused(check_filters(&read), "At most 8");
-        check_filters(&BTreeMap::from([("endedAt".into(), "v".into())])).unwrap();
-        refused(check_filters(&BTreeMap::from([("_x".into(), "v".into())])), "filter field name");
+        let read = |fields: usize, values: usize| RowsFilter {
+            fields: (0..fields).map(|f| (format!("f{f}"), (0..values).map(|v| v.to_string()).collect())).collect(),
+            ..Default::default()
+        };
+        check_rows_filter(&read(8, 100)).unwrap();
+        refused(check_rows_filter(&read(9, 1)), "At most 8");
+        refused(check_rows_filter(&read(1, 0)), "takes 1 to 100 values");
+        refused(check_rows_filter(&read(1, 101)), "takes 1 to 100 values");
+        let field = |name: &str| RowsFilter {
+            fields: BTreeMap::from([(name.to_owned(), BTreeSet::from(["v".to_owned()]))]),
+            ..Default::default()
+        };
+        check_rows_filter(&field("endedAt")).unwrap();
+        refused(check_rows_filter(&field("_x")), "filter field name");
+    }
+
+    #[test]
+    fn a_prefix_has_no_nul_and_the_labels_and_the_fields_of_a_count_have_their_bounds() {
+        refused(check_rows_filter(&RowsFilter { prefix: "a\0".into(), ..Default::default() }), "no NUL");
+        let labels = BTreeMap::from([("Repo".to_owned(), "x".to_owned())]);
+        refused(check_rows_filter(&RowsFilter { labels, ..Default::default() }), "Invalid label filter");
+        check_count_fields(&[]).unwrap();
+        check_count_fields(&["a"; 8]).unwrap();
+        refused(check_count_fields(&["a"; 9]), "at most 8");
+        refused(check_count_fields(&["a.b"]), "filter field name");
+    }
+
+    #[test]
+    fn a_count_has_at_most_1000_groups_in_the_order_of_their_values() {
+        let group = |i: usize| Group { values: vec![Some(format!("{i:04}"))], count: 1 };
+        let CountRows::Groups(groups) = count_of((0..1000).rev().map(group).collect()).unwrap() else {
+            panic!("groups");
+        };
+        assert!(groups.is_sorted());
+        refused(count_of((0..1001).map(group).collect()).map(|_| ()), "more than 1000 groups");
     }
 
     #[test]

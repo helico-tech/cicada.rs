@@ -26,6 +26,21 @@ moves: a correction is a new version.
   `const CLEAR_STORE: bool = false;` to its `impl ContainerJob`, or those files are gone. A store that keeps failing now
   ends the job as `runtimeErrors` before its container is made
   ([a new container starts with an empty store](docs/guide/containers.md#a-new-container-starts-with-an-empty-store)).
+- `cicada` — A projection can take types by their contract. Add
+  `fn takes(&self, contract: &Contract) -> bool { contract.accepts("Approve") }` to its `impl Projection`, and every
+  registered type it accepts is a source, whoever hosts it. A type that is registered later appears with the first
+  change of one of its actors ([types found by their contract](docs/guide/core.md#types-found-by-their-contract),
+  [ADR 0124](docs/adr/0124-projections-find-their-types-by-contract.md)).
+- `cicada` — Reads of a projection's rows have more conditions: `filter_any` for several values of a field, `prefix`,
+  `label` and `parent` of the source actor, `ord` for a range of the order, and `version` for one version, complete or
+  not. `count_by(&["state"])` counts the rows for each value of a filter field
+  ([filter and count rows](docs/guide/core.md#filter-and-count-rows)).
+- `cicada` — `ProjectionStatus::sources`, the types a projection names and those it takes. `GET /projections` lists the
+  same as `sources`.
+
+### Changed
+
+- `cicada` — A commit that leaves an actor's rows of a projection as they were writes no rows and sends no hint.
 
 ### Fixed
 

@@ -11,7 +11,9 @@ use crate::address::{ActorAddress, TypeName};
 use crate::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use crate::prelude::*;
 use crate::runtime::{ActorSystemBuilder, NodeConfig, SendReceipt, SendResult};
-use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
+use crate::store::projection::{
+    Behind, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, RowsFilter,
+};
 use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord, OutcomeRecord,
@@ -718,12 +720,12 @@ pub trait Faults: Send + Sync + 'static {
         inner: &dyn Backend,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<ReadRows> {
-        inner.read_rows(name, version, filters, descending, cursor, limit).await
+        inner.read_rows(name, version, filter, descending, cursor, limit).await
     }
 }
 
@@ -1032,12 +1034,16 @@ impl<F: Faults> Backend for Faulty<F> {
         &self,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<ReadRows> {
-        self.faults.read_rows(&self.inner, name, version, filters, descending, cursor, limit).await
+        self.faults.read_rows(&self.inner, name, version, filter, descending, cursor, limit).await
+    }
+
+    async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows> {
+        self.inner.count_rows(name, version, filter, by).await
     }
 
     async fn request_cancel(&self, address: &ActorAddress) -> StoreResult<bool> {

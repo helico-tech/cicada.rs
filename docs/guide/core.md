@@ -795,22 +795,25 @@ let page = system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50).pa
   When another program hosts some of them, such as a worker in another language, name those in `external_sources` as
   well, a method that gives none by default. A mistyped external source gives no error, only no rows. A node that hosts
   types logs at its start each external source whose type is not registered yet; a node without types does not check.
+  A projection can also [take types by their contract](#types-found-by-their-contract).
 - **Rows.** A key is unique within its actor (1 to 256 bytes; a key given twice is an error of that actor). The order
   is one `i64`: a read sorts by `(ord, source, key)`, or the reverse with `.descending()`. An actor has at most 10,000
   rows and 16 MiB of them, and a row at most 64 KiB.
 - **Filters.** Each name in `FILTERS` (at most 8, `[a-zA-Z][a-zA-Z0-9_]*`) is a top-level field of the row's JSON. A
-  string is its value; a missing field or `null` gives none; any other type is an error of that actor. A read filters by
-  equality only. A name that is not declared, or given twice, is `RowsError::Invalid`, whose text names the declared
-  filters.
+  string is its value; a missing field or `null` gives none; any other type is an error of that actor. A read that
+  filters by a name that is not declared, or by one name twice, fails with `RowsError::Invalid`, whose text names the
+  declared filters. A read can also [filter by the actor and the order](#filter-and-count-rows).
 - **When rows change.** Soon after the commit, not in it: a read right after a send may still see the old rows, and a
   busy actor's rows may lag by one call. A scan at start, after every `Resync` of the change feed, every 60 s and when a
   retry fixed the last failing actor finds every actor whose rows were not made from its current snapshot. So a restart,
   a missed hint and a new version are the same case. Deleting an actor removes its rows in the delete's transaction.
-- **The read.** `system.rows::<P>()` takes `.filter(name, value)`, `.descending()`, `.after(cursor)` and `.limit(n)`
-  (1 to 1,000, default 100); `.page()` gives a `RowsPage { version, complete, items, next }`, each item a
+  Rows that stay the same are not written again and send no hint: put no time of the call in a row. A hint that comes
+  though nothing changed is possible, as after a restart.
+- **The read.** `system.rows::<P>()` takes [conditions](#filter-and-count-rows), `.descending()`, `.after(cursor)` and
+  `.limit(n)` (1 to 1,000, default 100); `.page()` gives a `RowsPage { version, complete, items, next }`, each item a
   `ProjectedRow { source, key, ord, row }`. It reads the highest complete version, built by any node. While no version
-  is complete it reads `P::VERSION` as far as it is built (`complete: false`), and before the first write an empty
-  page. A read needs no declared projection, so any node can read.
+  is complete it reads `P::VERSION` as far as it is built (`complete: false`), and before the first write an empty page.
+  A read needs no declared projection, so any node can read.
 - **Raising `VERSION`.** The new version is built beside the old one, which reads serve until a scan of the new one went
   through every actor with none failing. Completing it removes the old rows. A cursor of the old version then fails
   with `RowsError::VersionChanged`: read again from the first page. `VERSION` only rises: a node whose version is below
@@ -828,25 +831,118 @@ let page = system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50).pa
   a lost connection, ends the work under way, and a scan follows after the same back-off.
 - **The status.** `system.projections()` gives a `ProjectionStatus` per declared projection: its `version`, the
   `served_version`, `state` (`Building`, `Complete` or `Stopped`), `behind` (the actors the last scan found behind),
-  `failing` with up to 10 `failing_actors` (each with its error and `next_try`), and `last_scan_at`.
+  `failing` with up to 10 `failing_actors` (each with its error and `next_try`), `last_scan_at`, and `sources`, the
+  types it names and those the last scan found that it takes.
 - **Connections.** A node needs one PostgreSQL connection more per declared projection; the pool warning at start
   counts them, also on a node that hosts no type.
 
-Not provided: rows made from several actors together, sums and counts (read the rows and add them up), rows that
-outlive their actor, rows in the same commit as the actor, reading one's own write, and any order across actors. A
-screen that must show its own write at once reads the actor.
+Not provided: rows made from several actors together, sums (read the rows and add them up), rows that outlive their
+actor, rows in the same commit as the actor, reading one's own write, and any order across actors. A screen that must
+show its own write at once reads the actor.
 
-**Hints of new rows.** `system.projection("code-findings")` gives the `DeclaredProjection` of a projection this node
-declares (`None` otherwise), with its `schema()`, its untyped `rows()` and its `changes()`: a stream of
+#### Types found by their contract
+
+A projection over types that you do not know when you write it, such as every flow of a team, takes them by their
+contract. Give no names in `sources` and answer in `takes`, which gets a `cicada::contract::Contract`. This one lists
+the actors of every type that has a message `Approve`:
+
+<!-- doctest
+# use cicada::projection::{Projection, Rows, SourceActor};
+# use cicada::HandlerError;
+# struct Approvals;
+# impl Projection for Approvals {
+#     const NAME: &'static str = "approvals";
+#     const VERSION: u32 = 1;
+#     const FILTERS: &'static [&'static str] = &[];
+#     type Row = String;
+#     async fn rows(&self, actor: &SourceActor) -> Result<Rows<String>, HandlerError> {
+#         Ok(Rows::new().row("actor", 0, actor.address.to_string()))
+#     }
+@@7
+# }
+# use cicada::contract::Contract;
+-->
+```rust
+fn sources(&self) -> &[&str] {
+    &[]
+}
+
+fn takes(&self, contract: &Contract) -> bool {
+    contract.accepts("Approve")
+}
+```
+
+- `takes` sees every type that is registered in the store, whoever hosts it: this node, another one, or a worker over
+  HTTP. A type that is registered later appears with the first change of one of its actors, without a restart.
+- A type that changes its contract counts by the new one within 60 seconds. When `takes` then refuses it, its rows stay
+  until its actors are deleted.
+- Answer from the contract alone, so that every node takes the same types. A panic is logged and counts as `false`.
+- A contract says nothing about old states. When `rows` cannot read the state of one actor, return no rows for it: an
+  error keeps the version from completing.
+
+#### Filter and count rows
+
+A read takes any of these conditions, and gives the rows that pass all of them:
+
+| Call | Only the rows |
+| --- | --- |
+| `.filter("state", "open")` | whose filter field has this value |
+| `.filter_any("state", ["open", "proposed"])` | whose filter field has one of these values, at most 100 |
+| `.prefix("sigrid.repo/mono")` | of actors whose address starts with this |
+| `.label("team", "core")` | of actors that have this [label](#label-an-actor); repeat it for more |
+| `.parent(&address)` | of the children of this actor |
+| `.ord(3..)` | whose order is in this range |
+
+`count_by` counts the rows that pass, for each value of a filter field:
+
+<!-- doctest
+# use cicada::projection::{Projection, Rows, SourceActor};
+# #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+# struct FindingRow { state: String }
+# struct CodeFindings;
+# impl Projection for CodeFindings {
+#     const NAME: &'static str = "code-findings";
+#     const VERSION: u32 = 1;
+#     const FILTERS: &'static [&'static str] = &["repo", "state"];
+#     type Row = FindingRow;
+#     fn sources(&self) -> &[&str] { &["sigrid.repo"] }
+#     async fn rows(&self, _: &SourceActor) -> Result<Rows<FindingRow>, cicada::HandlerError> { Ok(Rows::new()) }
+# }
+# async fn example(system: cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+@@4
+# Ok(())
+# }
+-->
+```rust
+let counts = system.rows::<CodeFindings>().filter("repo", "monorepo").count_by(&["state"]).await?;
+for group in counts.groups {
+    println!("{:?}: {}", group.values.get("state"), group.count); // Some("open"): 12
+}
+```
+
+- A group has no zero: a value that no row has is not in the answer. Rows without the field are a group whose `values`
+  leave it out. `count_by(&[])` gives one number for all rows. More than 1,000 groups are `RowsError::Invalid`.
+- A count reads every row it counts, so it takes longer with more rows.
+- On SQLite a page passes over the rows that do not match, so a page of a rare value reads many rows: some 10 ms at
+  10,000 rows.
+- `.version(2)` reads that version only, complete or not. Use it when the code cannot read the rows of the older
+  version. Once a higher version is complete it fails with `RowsError::VersionRemoved`.
+
+#### Hints of new rows
+
+`system.projection("code-findings")` gives the `DeclaredProjection` of a projection this node declares (`None`
+otherwise), with its `schema()`, its untyped `rows()` and its `changes()`: a stream of
 `ProjectionChange::Changed { source }` and `ProjectionChange::Resync`. The node's own runner sends them, only after the
 rows a read returns changed, so a read after a hint sees the change. Read the rows again on each item; `Resync` comes
 first. The rules are those of the [HTTP stream](http.md#follow-a-projection). Under `TestActors`, `run_until_idle`
 sends the hints of its scans, so a test can follow them on virtual time; a deleted source sends no `Changed` there.
 
-**Removing a projection.** A projection the app no longer declares keeps its rows: no node runs it and nothing removes
-it. `system.remove_projection(name)` removes every stored version of a projection this node does not declare, with its
-rows, and answers `RemoveProjectionResult::Removed { versions }`; `Declared` while this node declares it, `Absent` when
-none is stored. Remove it only after every node runs without it ([remove a
+#### Remove a projection the app no longer declares
+
+A projection the app no longer declares keeps its rows: no node runs it and nothing removes it.
+`system.remove_projection(name)` removes every stored version of a projection this node does not declare, with its rows,
+and answers `RemoveProjectionResult::Removed { versions }`; `Declared` while this node declares it, `Absent` when none
+is stored. Remove it only after every node runs without it ([remove a
 projection](../operations.md#remove-a-projection)).
 
 ### The contract of a type

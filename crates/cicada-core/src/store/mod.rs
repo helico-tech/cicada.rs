@@ -42,7 +42,8 @@ use crate::change::ChangeHub;
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
 use projection::{
-    Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    Behind, CompleteResult, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    RowsFilter,
 };
 
 /// A failed store operation.
@@ -453,14 +454,15 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// Replaces the rows of `source` in version `version` of projection `name` with `rows`, in one transaction, when
     /// they were made from a snapshot of the actor's current life not older than the last one written:
     /// [`ReplaceResult::Superseded`] when a higher version of `name` is complete, [`ReplaceResult::Gone`] when the
-    /// actor is absent, [`ReplaceResult::Stale`] when its life is not `life`, when `version_of_source` is
-    /// above its version, or below the version handled for that life; nothing is written then. Otherwise records the
-    /// version (incomplete) when it is new, records `life` and `version_of_source` as handled for the actor, and
-    /// puts `rows` in place of its earlier ones. A result of an older snapshot of the current life is written, so a
-    /// busy actor's rows lag by one call, and [`Self::projection_lag`] lists it until a write catches up. On PostgreSQL
-    /// the transaction first takes the name's shared advisory lock, then the exclusive one of the source's stripe (one
-    /// of 256), so writes of one source go one at a time and none overlaps a completion or the actor's delete. The
-    /// bounds were checked by the caller ([`projection::check_rows`]).
+    /// actor is absent, [`ReplaceResult::Stale`] when its life is not `life`, when `version_of_source` is above its
+    /// version, or below the version handled for that life; nothing is written then. Otherwise records the version
+    /// (incomplete) when it is new, records `life` and `version_of_source` as handled for the actor, and puts `rows` in
+    /// place of its earlier ones; when the actor was handled in this life and `rows` are the ones it has, only the
+    /// version is written ([`ReplaceResult::Unchanged`]). A result of an older snapshot of the current life is written,
+    /// so a busy actor's rows lag by one call, and [`Self::projection_lag`] lists it until a write catches up. On
+    /// PostgreSQL the transaction first takes the name's shared advisory lock, then the exclusive one of the source's
+    /// stripe (one of 256), so writes of one source go one at a time and none overlaps a completion or the actor's
+    /// delete. The bounds were checked by the caller ([`projection::check_rows`]).
     async fn replace_rows(
         &self,
         name: &str,
@@ -497,18 +499,24 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// waited on it runs after it: a write then records the version again, incomplete, with its actor's rows.
     async fn remove_projection(&self, name: &str) -> StoreResult<RemoveResult>;
 
-    /// The rows of version `version` of projection `name` whose filter fields hold every field of `filters` with that
-    /// value, by `(ord, source, key)`, ascending or `descending`, after `cursor`, at most `limit` per page, in one
-    /// statement; [`ReadRows::Superseded`] when the version is not recorded. The filters were checked by the caller.
+    /// The rows of version `version` of projection `name` that pass `filter`, by `(ord, source, key)`, ascending or
+    /// `descending`, after `cursor`, at most `limit` per page, in one snapshot; [`ReadRows::Superseded`] when the
+    /// version is not recorded. The filter was checked by the caller ([`projection::check_rows_filter`]).
     async fn read_rows(
         &self,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<ReadRows>;
+
+    /// How many rows of version `version` of projection `name` pass `filter`, for each set of values they have in the
+    /// filter fields `by`, or together when `by` is empty; [`projection::count_of`] gives the order and the bound of
+    /// the groups. In one snapshot; [`CountRows::Superseded`] when the version is not recorded. The filter and the
+    /// fields were checked by the caller.
+    async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows>;
 
     // ---- change hints (ADR 0034) ----
 

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use crate::address::ActorAddress;
 use crate::store::projection::{
-    Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult, StoredRow,
+    Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
+    ReplaceResult, RowsFilter, StoredRow,
 };
 use crate::store::{
     ActorCreate, Backend, CommitRequest, Control, ControlEffect, CreateResult, MessageId, Page, StateChange, Store,
@@ -26,6 +27,15 @@ const NAME: &str = "conformance.list";
 fn row(key: &str, ord: i64, state: &str) -> ProjectionRow {
     let filters: Map<String, Value> = [("state".to_owned(), json!(state))].into_iter().collect();
     ProjectionRow { key: key.into(), ord, filters, row: json!({"key": key, "state": state}) }
+}
+
+/// The filter of the rows that have one of the values in each of the fields.
+fn fields(of: &[(&str, &[&str])]) -> RowsFilter {
+    let values = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect();
+    RowsFilter {
+        fields: of.iter().map(|(name, any)| ((*name).to_owned(), values(any))).collect(),
+        ..Default::default()
+    }
 }
 
 /// The snapshot of `actor` a runner would have read: its life and version.
@@ -50,7 +60,7 @@ async fn bump<F: StoreFixture>(t: &Env<F>, actor: &ActorAddress) {
 
 /// Every row of `version` of [`NAME`], ascending; `None` when the version is not recorded.
 async fn all_rows(store: &dyn Backend, version: u32) -> Option<Vec<StoredRow>> {
-    match store.read_rows(NAME, version, &BTreeMap::new(), false, None, 1000).await.unwrap() {
+    match store.read_rows(NAME, version, &RowsFilter::default(), false, None, 1000).await.unwrap() {
         ReadRows::Rows(page) => Some(page.items),
         ReadRows::Superseded => None,
     }
@@ -160,31 +170,78 @@ pub async fn projections_a_busy_actor_gets_rows_of_an_older_snapshot<B: FixtureF
         assert_eq!(keys_of(&*store, 1, &a).await, ["v4"]);
         assert_eq!(behind(&*store, 1).await, std::slice::from_ref(&a), "still behind");
         let again = store.replace_rows(NAME, 1, &a, life, 4, vec![row("v4", 1, "open")]).await.unwrap();
-        assert_eq!(again, ReplaceResult::Replaced, "the same snapshot again");
+        assert_eq!(again, ReplaceResult::Unchanged { before: 4 }, "the same snapshot again");
         assert_eq!(write(&*store, 1, &a, vec![row("v5", 1, "open")]).await, ReplaceResult::Replaced);
         assert!(behind(&*store, 1).await.is_empty(), "caught up");
     })
     .await
 }
 
-/// projections - two writers of one snapshot at once both replace, and one set of rows remains
+/// projections - rows equal to those the actor has write only the version they are of; a difference in the number of
+/// rows, a key, an order, a filter field or the row itself replaces them
+pub async fn projections_rows_that_stay_the_same_write_only_the_version<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor_named(&TYPE, "a", json!({})).await;
+        let numbers = ProjectionRow { row: json!({"f": 0.1, "e": 1e2, "i": 7, "n": null}), ..row("n", 3, "open") };
+        let same = || vec![row("x", 1, "open"), row("y", 2, "done"), numbers.clone()];
+        let mut reordered = same();
+        reordered.reverse();
+        assert_eq!(write(&*store, 1, &a, same()).await, ReplaceResult::Replaced);
+        bump(t, &a).await;
+        assert_eq!(write(&*store, 1, &a, reordered).await, ReplaceResult::Unchanged { before: 0 });
+        assert!(behind(&*store, 1).await.is_empty(), "its version is written");
+        assert_eq!(all_rows(&*store, 1).await.unwrap().len(), 3);
+        assert_eq!(write(&*store, 1, &a, same()).await, ReplaceResult::Unchanged { before: 1 }, "of one snapshot");
+        assert_eq!(write(&*store, 2, &a, same()).await, ReplaceResult::Replaced, "each version has its own rows");
+
+        let mut filters = row("x", 1, "open");
+        filters.filters.insert("state".into(), json!("shut"));
+        let mut content = row("x", 1, "open");
+        content.row = json!({"key": "x", "state": "open", "more": 1});
+        let others = [
+            ("an order", vec![row("x", 9, "open"), row("y", 2, "done")]),
+            ("a filter field", vec![filters, row("y", 2, "done")]),
+            ("the row", vec![content, row("y", 2, "done")]),
+            ("a key", vec![row("z", 1, "open"), row("y", 2, "done")]),
+            ("fewer rows", vec![row("x", 1, "open")]),
+            ("more rows", vec![row("x", 1, "open"), row("y", 2, "done"), row("z", 3, "done")]),
+            ("no rows", vec![]),
+        ];
+        for (what, rows) in others {
+            write(&*store, 1, &a, vec![row("x", 1, "open"), row("y", 2, "done")]).await;
+            assert_eq!(write(&*store, 1, &a, rows.clone()).await, ReplaceResult::Replaced, "{what}");
+            assert_eq!(write(&*store, 1, &a, rows).await, ReplaceResult::Unchanged { before: 1 }, "{what}, again");
+        }
+
+        write(&*store, 1, &a, same()).await;
+        store.delete(&a, &MessageId::new("delete-a").unwrap()).await.unwrap();
+        t.new_actor_named(&TYPE, "a", json!({})).await;
+        assert_eq!(write(&*store, 1, &a, same()).await, ReplaceResult::Replaced, "another life has no rows yet");
+    })
+    .await
+}
+
+/// projections - of writers of one snapshot at once one replaces and the others find its rows, and one set remains
 pub async fn projections_two_writers_of_one_snapshot_leave_one_set<B: FixtureFactory>(backend: &B) {
     store_test(backend, async |t| {
         let a = t.new_actor(&TYPE, json!({})).await;
         bump(t, &a).await;
         let (life, version) = snapshot(&*t.store(), &a).await;
-        for _ in 0..5 {
+        for round in 0..5 {
             let target = a.clone();
             let results = t
                 .concurrently(4, move |_, peer| {
                     let a = target.clone();
                     async move {
-                        let rows = (0..50).map(|i| row(&format!("k{i:02}"), i, "open")).collect();
+                        let rows = (0..50).map(|i| row(&format!("k{i:02}"), i + round, "open")).collect();
                         peer.replace_rows(NAME, 1, &a, life, version, rows).await.unwrap()
                     }
                 })
                 .await;
-            assert!(results.iter().all(|r| *r == ReplaceResult::Replaced), "{results:?}");
+            let replaced = results.iter().filter(|r| **r == ReplaceResult::Replaced).count();
+            let unchanged = results.iter().filter(|r| **r == ReplaceResult::Unchanged { before: version }).count();
+            assert_eq!((replaced, unchanged), (1, 3), "{results:?}");
             let keys = keys_of(&*t.store(), 1, &a).await;
             assert_eq!(keys, (0..50).map(|i| format!("k{i:02}")).collect::<Vec<_>>());
         }
@@ -579,7 +636,7 @@ pub async fn projections_rows_are_read_by_filters_in_order_and_pages<B: FixtureF
             write(&*store, 1, &b, vec![row("b1", 3, "open"), row("b2", 4, "done")]).await,
             ReplaceResult::Replaced
         );
-        let open = BTreeMap::from([("state".to_owned(), "open".to_owned())]);
+        let open = fields(&[("state", &["open"])]);
         let keys = |page: &Page<StoredRow>| page.items.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
 
         let first = page(store.read_rows(NAME, 1, &open, false, None, 2).await.unwrap());
@@ -595,15 +652,193 @@ pub async fn projections_rows_are_read_by_filters_in_order_and_pages<B: FixtureF
         let rest = page(store.read_rows(NAME, 1, &open, true, down.next.as_ref(), 2).await.unwrap());
         assert_eq!((keys(&rest), rest.next), (vec!["a3".to_owned()], None));
 
-        let all = page(store.read_rows(NAME, 1, &BTreeMap::new(), false, None, 10).await.unwrap());
+        let all = page(store.read_rows(NAME, 1, &RowsFilter::default(), false, None, 10).await.unwrap());
         assert_eq!(keys(&all), ["a2", "a3", "b1", "b2", "a1"]);
-        let both = BTreeMap::from([("state".to_owned(), "open".to_owned()), ("repo".to_owned(), "x".to_owned())]);
+        let both = fields(&[("state", &["open"]), ("repo", &["x"])]);
         assert!(page(store.read_rows(NAME, 1, &both, false, None, 10).await.unwrap()).items.is_empty(), "every field");
         assert_eq!(
             store.read_rows(NAME, 7, &open, false, None, 10).await.unwrap(),
             ReadRows::Superseded,
             "not recorded"
         );
+    })
+    .await
+}
+
+/// The rows of [`shop`], as a test knows them: source, key, order and filter fields.
+type Known = (ActorAddress, String, i64, BTreeMap<String, String>);
+
+/// Actors of two types with labels and parents, each with one to three rows in version 1 of [`NAME`]: the rows, and
+/// the parent of some.
+async fn shop<F: StoreFixture>(t: &Env<F>) -> (Vec<Known>, ActorAddress) {
+    let store = t.store();
+    t.register_type(&TYPE).await;
+    t.register_type(&OTHER).await;
+    let labels = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+    };
+    let mut actors = Vec::new();
+    for i in 0..12 {
+        let address = ActorAddress::of(if i % 3 == 0 { &OTHER } else { &TYPE }, &format!("run-{i:02}")).unwrap();
+        let labels = match i % 4 {
+            0 => labels(&[("team", "core"), ("env", "prod")]),
+            1 => labels(&[("team", "core")]),
+            2 => labels(&[("team", "web"), ("env", "prod")]),
+            _ => labels(&[]),
+        };
+        store.create_with(&address, json!({}), None, &labels).await.unwrap();
+        actors.push(address);
+    }
+    // Two parents with two children each, which have the labels of theirs.
+    for (parent, of) in [(0, ["a", "b"]), (3, ["c", "d"])] {
+        t.send(&actors[parent]).await;
+        let c = single(t.claim_with(&[actors[parent].type_name()], &NODE_A, LONG_LEASE, 10).await);
+        let children = of.map(|key| ActorAddress::of(&TYPE, &format!("child-{key}")).unwrap());
+        let creates = children.iter().map(|address| ActorCreate {
+            address: address.clone(),
+            state: json!({}),
+            child: true,
+            pinned_to: None,
+            labels: Default::default(),
+        });
+        t.commit_ok(CommitRequest { creates: creates.collect(), ..done(&c) }).await;
+        actors.extend(children);
+    }
+    let mut known = Vec::new();
+    for (i, actor) in actors.iter().enumerate() {
+        let mut rows = Vec::new();
+        for n in 0..=(i % 3) {
+            let state = ["open", "done", "failed"][(i + n) % 3];
+            let mut row = row(&format!("k{n}"), ((i * 7 + n) % 10) as i64, state);
+            if i % 5 != 0 {
+                row.filters.insert("kind".into(), json!(if n == 0 { "main" } else { "part" }));
+            }
+            let filters = row.filters.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned())).collect();
+            known.push((actor.clone(), row.key.clone(), row.ord, filters));
+            rows.push(row);
+        }
+        assert_eq!(write(&*store, 1, actor, rows).await, ReplaceResult::Replaced);
+    }
+    // Another projection and another version of this one, whose rows no read below may find.
+    let (life, version) = snapshot(&*store, &actors[0]).await;
+    store.replace_rows("conformance.other", 1, &actors[0], life, version, vec![row("o", 1, "open")]).await.unwrap();
+    assert_eq!(write(&*store, 2, &actors[0], vec![row("v2", 1, "open")]).await, ReplaceResult::Replaced);
+    (known, actors[0].clone())
+}
+
+/// projections - rows are read and counted by each condition alone and by all together, in pages of either order: one
+/// or more values of a field, a prefix of the address, labels, the parent and a range of the order
+pub async fn projections_rows_are_read_and_counted_by_each_condition<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let (known, parent) = shop(t).await;
+        let actors: BTreeMap<ActorAddress, _> = {
+            let page = store.list_records(&Default::default(), None, 100).await.unwrap();
+            page.items.into_iter().map(|record| (record.address, (record.labels, record.parent))).collect()
+        };
+        let all = RowsFilter::default;
+        let labels = |pairs: &[(&str, &str)]| RowsFilter {
+            labels: pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
+            ..all()
+        };
+        let ord = |min_ord, max_ord| RowsFilter { min_ord, max_ord, ..all() };
+        let prefix = |prefix: &str| RowsFilter { prefix: prefix.to_owned(), ..all() };
+        let together = RowsFilter {
+            prefix: format!("{}/", *TYPE),
+            labels: labels(&[("team", "core")]).labels,
+            parent: Some(parent.clone()),
+            min_ord: Some(1),
+            max_ord: Some(9),
+            ..fields(&[("state", &["open", "done"]), ("kind", &["main", "part"])])
+        };
+        let cases = [
+            ("one value", fields(&[("state", &["open"])])),
+            ("two values", fields(&[("state", &["open", "failed"])])),
+            ("two fields", fields(&[("state", &["open", "done"]), ("kind", &["main"])])),
+            ("a type", prefix(&format!("{}/", *OTHER))),
+            ("a part of a key", prefix(&format!("{}/child-", *TYPE))),
+            ("a label", labels(&[("team", "core")])),
+            ("two labels", labels(&[("team", "core"), ("env", "prod")])),
+            ("the parent", RowsFilter { parent: Some(parent.clone()), ..all() }),
+            ("from an order", ord(Some(4), None)),
+            ("to an order", ord(None, Some(4))),
+            ("a range of the order", ord(Some(3), Some(6))),
+            ("all together", together),
+        ];
+        let by = ["state", "kind"];
+        for (what, filter) in cases {
+            let mut expected: Vec<&Known> = known
+                .iter()
+                .filter(|(source, _, ord, fields)| {
+                    let (labels, parent) = &actors[source];
+                    filter.fields.iter().all(|(f, any)| fields.get(f).is_some_and(|value| any.contains(value)))
+                        && source.as_str().starts_with(&filter.prefix)
+                        && filter.labels.iter().all(|(name, value)| labels.get(name) == Some(value))
+                        && (filter.parent.is_none() || filter.parent == *parent)
+                        && filter.min_ord.is_none_or(|min| *ord >= min)
+                        && filter.max_ord.is_none_or(|max| *ord <= max)
+                })
+                .collect();
+            assert!(!expected.is_empty() && expected.len() < known.len(), "{what}: the case tells rows apart");
+            expected.sort_by_key(|(source, key, ord, _)| (*ord, source.to_string(), key.clone()));
+            for descending in [false, true] {
+                let mut read = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let next = store.read_rows(NAME, 1, &filter, descending, cursor.as_ref(), 2).await.unwrap();
+                    let next = page(next);
+                    assert!(next.items.len() <= 2);
+                    read.extend(next.items.into_iter().map(|r| (r.source, r.key, r.ord)));
+                    cursor = next.next;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                let wanted: Vec<_> = expected.iter().map(|(s, k, o, _)| (s.clone(), k.clone(), *o)).collect();
+                assert_eq!(read, wanted, "{what}, descending {descending}");
+                expected.reverse();
+            }
+            let mut counts: BTreeMap<Vec<Option<String>>, u64> = BTreeMap::new();
+            for (_, _, _, fields) in &expected {
+                *counts.entry(by.iter().map(|f| fields.get(*f).cloned()).collect()).or_default() += 1;
+            }
+            let counts: Vec<Group> = counts.into_iter().map(|(values, count)| Group { values, count }).collect();
+            let counted = store.count_rows(NAME, 1, &filter, &by).await.unwrap();
+            assert_eq!(counted, CountRows::Groups(counts), "{what}");
+            let total = Group { values: vec![], count: expected.len() as u64 };
+            let counted = store.count_rows(NAME, 1, &filter, &[]).await.unwrap();
+            assert_eq!(counted, CountRows::Groups(vec![total]), "{what}, together");
+        }
+    })
+    .await
+}
+
+/// projections - conditions that no row passes give an empty page and no group, a version that is not recorded is
+/// superseded, and a count of more than 1,000 groups is invalid
+pub async fn projections_a_count_has_no_empty_group_and_at_most_1000<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let none = fields(&[("state", &["open"])]);
+        assert_eq!(store.count_rows(NAME, 1, &none, &[]).await.unwrap(), CountRows::Superseded, "not recorded");
+        assert_eq!(write(&*store, 1, &a, vec![]).await, ReplaceResult::Replaced);
+        let empty_range = RowsFilter { min_ord: Some(2), max_ord: Some(1), ..Default::default() };
+        for filter in [none, empty_range, RowsFilter { prefix: "nothing/".into(), ..Default::default() }] {
+            assert!(page(store.read_rows(NAME, 1, &filter, false, None, 10).await.unwrap()).items.is_empty());
+            for by in [&[][..], &["state"]] {
+                assert_eq!(store.count_rows(NAME, 1, &filter, by).await.unwrap(), CountRows::Groups(vec![]));
+            }
+        }
+        let rows = |n: i64| (0..n).map(|i| row(&format!("k{i:04}"), i, &format!("s{i:04}"))).collect::<Vec<_>>();
+        write(&*store, 1, &a, rows(1000)).await;
+        let CountRows::Groups(groups) = store.count_rows(NAME, 1, &RowsFilter::default(), &["state"]).await.unwrap()
+        else {
+            panic!("version 1 is recorded");
+        };
+        assert_eq!((groups.len(), groups.is_sorted()), (1000, true));
+        write(&*store, 1, &a, rows(1001)).await;
+        let result = store.count_rows(NAME, 1, &RowsFilter::default(), &["state"]).await;
+        assert!(matches!(&result, Err(StoreError::Invalid(text)) if text.contains("1000 groups")), "{result:?}");
     })
     .await
 }
@@ -615,10 +850,10 @@ pub async fn projections_a_removed_version_reads_as_superseded<B: FixtureFactory
         let a = t.new_actor(&TYPE, json!({})).await;
         let rows = (0..4).map(|i| row(&format!("k{i}"), i, "open")).collect();
         assert_eq!(write(&*store, 1, &a, rows).await, ReplaceResult::Replaced);
-        let first = page(store.read_rows(NAME, 1, &BTreeMap::new(), false, None, 2).await.unwrap());
+        let first = page(store.read_rows(NAME, 1, &RowsFilter::default(), false, None, 2).await.unwrap());
         assert!(first.next.is_some());
         assert_eq!(store.complete_projection(NAME, 2).await.unwrap(), CompleteResult::Completed);
-        let next = store.read_rows(NAME, 1, &BTreeMap::new(), false, first.next.as_ref(), 2).await.unwrap();
+        let next = store.read_rows(NAME, 1, &RowsFilter::default(), false, first.next.as_ref(), 2).await.unwrap();
         assert_eq!(next, ReadRows::Superseded);
     })
     .await
@@ -654,7 +889,7 @@ pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(b
         }
         let result = store.complete_projection(NAME, 0).await;
         assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
-        let bad_filter = BTreeMap::from([("_state".to_owned(), "open".to_owned())]);
+        let bad_filter = fields(&[("_state", &["open"])]);
         let result = store.read_rows(NAME, 1, &bad_filter, false, None, 10).await;
         assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
         let ok: Arc<dyn Backend> = Arc::new(store.clone());
@@ -665,7 +900,7 @@ pub async fn projections_rows_beyond_the_bounds_are_invalid<B: FixtureFactory>(b
             ReplaceResult::Replaced,
             "within the bounds"
         );
-        let ended = BTreeMap::from([("endedAt".to_owned(), "2026-12-12".to_owned())]);
+        let ended = fields(&[("endedAt", &["2026-12-12"])]);
         let read = page(store.read_rows(NAME, 1, &ended, false, None, 10).await.unwrap());
         assert_eq!(read.items.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["k"], "a camelCase filter field");
     })

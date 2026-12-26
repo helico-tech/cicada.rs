@@ -655,7 +655,8 @@ pub struct ProjectionView {
     pub served_version: Option<u32>,
     /// The row fields a read may filter on, as this node declares them.
     pub filters: Vec<String>,
-    /// The type names of the actors its rows are made from.
+    /// The type names of the actors its rows are made from: those it names, and those the last scan found that it takes
+    /// by their contract.
     pub sources: Vec<String>,
     /// `building` (this node's version is not complete yet), `complete` (it is, and served) or `stopped` (a higher
     /// version is complete, so this node writes nothing more). A later version may add states.

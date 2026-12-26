@@ -690,3 +690,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   test compares it with the OpenAPI document. Two review rounds.
 - 2026-12-26, M18. a container job that is made again under its key starts with an empty log and no old files, also
   when it is stopped before it has a container; `ContainerJob::CLEAR_STORE` turns this off. Two review rounds.
+- 2026-12-26, M06. a projection may find its types by their contract (`takes`), also types that only a worker over
+  HTTP hosts; rows can be filtered by several values and by label or parent, and counted per group. One review
+  round.

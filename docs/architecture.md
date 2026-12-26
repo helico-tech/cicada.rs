@@ -1466,16 +1466,38 @@ carries no state, version or kind of change, because a version starts again at 0
 ## Projections
 
 A projection ([ADR 0102](adr/0102-projections-rows-an-app-shapes.md)) is a named, versioned function from one actor of
-its source types to rows; it never takes part in a turn. Each node with a store that declares it runs one runner per
-projection: scans (`projection_lag` pages of 100, then `projection_source`, `rows`, `replace_rows` per actor) at start,
-after every `Resync` of the change feed, every 60 s and when a retry fixed the last failing actor, and the change hints
-between pages and while idle, one actor at a time. `rows` runs in a task of its own for at most 60 s; an actor that
-fails keeps its old rows and is tried again after 1 s, doubling to 5 min. The store writes only a result of the actor's
-current life (by its number, so also when a clock that stands still or steps back gives two lives one creation time) not
-older than the last written, and none below a complete version, so any node may write and there is no lease. A scan that
-went through all its pages with no actor failing completes the version, which removes the older ones; a node whose
-version is below a complete one stops. Reads pick the highest complete version, or the declared one while none is
-complete. A node's runner also sends hints of the rows it changed in the version reads serve
+its source types to rows; it never takes part in a turn.
+
+**How it finds its types** ([ADR 0124](adr/0124-projections-find-their-types-by-contract.md)). Its sources are the types
+it names (`Projection::sources`) and every registered type it takes by its contract (`Projection::takes`), whoever hosts
+that type. Each scan first reads the registered types and asks `takes` for each of them. A change hint of an actor of a
+type that was not registered at the last scan starts a scan at once: a type is registered before any actor of it exists,
+so that scan sees it. A changed or removed contract counts from the next scan, at most 60 s later. An actor of a type
+that is no source any more is not looked at: its rows stay until it is deleted.
+
+**How rows are made.** Each node with a store that declares the projection runs one runner for it: scans
+(`projection_lag` pages of 100, then `projection_source`, `rows`, `replace_rows` per actor) at start, after every
+`Resync` of the change feed, every 60 s and when a retry fixed the last failing actor, and the change hints between
+pages and while idle, one actor at a time. `rows` runs in a task of its own for at most 60 s; an actor that fails keeps
+its old rows and is tried again after 1 s, doubling to 5 min. The store writes only a result of the actor's current life
+(by its number, so also when a clock that stands still or steps back gives two lives one creation time) not older than
+the last written, and none below a complete version, so any node may write and there is no lease. A scan that went
+through all its pages with no actor failing completes the version, which removes the older ones; a node whose version is
+below a complete one stops.
+
+A write compares: when the actor has the same rows already, the store records only the version of the source. The runner
+then sends no hint, if it knows that these rows were there all the time. For that it keeps in memory a hash of the last
+rows it saw of up to 10,000 actors, with the version they were made from. When another node may have written other rows
+in between, or it does not know, it sends one.
+
+**What a read gives.** Reads pick the highest complete version, or the declared one while none is complete; or one
+version that they ask for, complete or not. All conditions of a read hold together: values of the filter fields, a
+prefix of the source's address, a range of the order, and labels and the parent of the source, which are read from
+`actors` in the same statement. A count groups the rows by filter fields. PostgreSQL finds a rare value of a filter
+field through its index and other pages in the order of the rows. SQLite reads every page in the order of the rows, past
+those that do not match, and a count under a prefix or in a range reads only those rows.
+
+**Hints.** A node's runner sends hints of the rows it changed in the version reads serve
 (`DeclaredProjection::changes`): no table and no `NOTIFY`, so a node's hints come from what its own runner writes and
 sees, with a `Resync` when a scan finds that the served version, or whether it is complete, changed. A removal
 (`ActorSystem::remove_projection`) deletes every version of a name the node does not declare; the store does not record

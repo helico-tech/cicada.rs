@@ -123,6 +123,69 @@ async fn a_change_sends_changed_after_its_rows_are_written() {
     system.stop().await;
 }
 
+/// A commit that leaves the rows as they are sends nothing, but the version of the actor is handled.
+#[tokio::test(start_paused = true)]
+async fn an_actor_whose_rows_stay_the_same_sends_no_hint() {
+    let (system, mut changes) = started(virtual_store(), &Control::default(), &["c1"]).await;
+    for version in 1..=3 {
+        add(&system, "c1", 0).await;
+        assert_eq!(hints(&mut changes, Duration::from_secs(5)).await, [], "version {version}");
+        assert_eq!(system.get_actor(&address("c1")).await.unwrap().unwrap().version, version, "it did commit");
+    }
+    add(&system, "c1", 1).await;
+    assert_eq!(hints(&mut changes, Duration::from_secs(5)).await, [changed("c1")]);
+    // No scan finds it behind, so its version is written with each.
+    assert_eq!(hints(&mut changes, NEXT_SCAN).await, []);
+    assert_eq!(system.projections().await.unwrap()[0].behind, 0);
+    system.stop().await;
+}
+
+/// A node finds rows that are already the ones it makes when another node wrote them: its own readers still hear of it.
+#[tokio::test(start_paused = true)]
+async fn a_change_that_another_node_wrote_first_sends_changed_on_this_node_too() {
+    let store = virtual_store();
+    let control = Control::default();
+    let (a, mut changes) = started(store.clone(), &control, &["c1"]).await;
+    let b = node(store, "b").project(Totals::<1>(Control::default())).build();
+    b.start().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    control.with(|b| b.delay.insert("c1".into(), Duration::from_secs(5)));
+    add(&a, "c1", 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(totals(&a).await.get("c1"), Some(&(1, 1)), "b wrote the rows");
+    assert_eq!(hints(&mut changes, Duration::from_secs(20)).await, [changed("c1")]);
+    add(&a, "c1", 0).await;
+    assert_eq!(hints(&mut changes, Duration::from_secs(20)).await, [], "the same rows from both nodes");
+    a.stop().await;
+    b.stop().await;
+}
+
+/// Between two results of this node another one wrote other rows, and then the old ones again: a reader may have seen
+/// the ones in between.
+#[tokio::test(start_paused = true)]
+async fn rows_that_were_others_in_between_send_changed() {
+    let store = virtual_store();
+    let control = Control::default();
+    let (a, mut changes) = started(store.clone(), &control, &["c1", "c2"]).await;
+    let b = node(store, "b").project(Totals::<1>(Control::default())).build();
+    b.start().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    control.with(|b| b.delay.insert("c2".into(), Duration::from_secs(5)));
+    // While `a` is at c2, `b` writes the total 1 and then 0 again for c1.
+    add(&a, "c2", 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    add(&a, "c1", 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(totals(&a).await.get("c1"), Some(&(1, 1)));
+    add(&a, "c1", -1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(totals(&a).await.get("c1"), Some(&(0, 1)));
+    let seen = hints(&mut changes, Duration::from_secs(20)).await;
+    assert_eq!(seen, [changed("c2"), changed("c1")]);
+    a.stop().await;
+    b.stop().await;
+}
+
 /// Scenario: A deleted source, while this node's version is the one reads serve.
 #[tokio::test(start_paused = true)]
 async fn a_deleted_source_sends_changed_and_has_no_rows() {

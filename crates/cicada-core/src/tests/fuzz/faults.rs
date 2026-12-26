@@ -934,12 +934,22 @@ impl Backend for FaultStore {
         &self,
         name: &str,
         version: u32,
-        filters: &std::collections::BTreeMap<String, String>,
+        filter: &crate::store::projection::RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<crate::store::projection::ReadRows> {
-        self.inner.read_rows(name, version, filters, descending, cursor, limit).await
+        self.inner.read_rows(name, version, filter, descending, cursor, limit).await
+    }
+
+    async fn count_rows(
+        &self,
+        name: &str,
+        version: u32,
+        filter: &crate::store::projection::RowsFilter,
+        by: &[&str],
+    ) -> StoreResult<crate::store::projection::CountRows> {
+        self.inner.count_rows(name, version, filter, by).await
     }
 
     async fn request_cancel(&self, address: &ActorAddress) -> StoreResult<bool> {

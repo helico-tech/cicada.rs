@@ -8,8 +8,8 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
 use crate::store::projection::{
-    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
-    StoredRow,
+    self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
+    ReplaceResult, RowsFilter, StoredRow,
 };
 use crate::store::support::{self, Notice, Removal, check_limit};
 use crate::store::{
@@ -584,6 +584,24 @@ impl InMemoryStore {
 
 fn held_lease<'a>(s: &'a mut State, address: &ActorAddress, epoch: i64) -> Option<&'a mut ActorRow> {
     s.actors.get_mut(address.as_str()).filter(|r| r.epoch == epoch && r.lease_owner.is_some())
+}
+
+/// The rows of `version` of projection `name` that pass `filter`, each with its source.
+fn filtered<'a>(
+    s: &'a State,
+    name: &'a str,
+    version: u32,
+    filter: &'a RowsFilter,
+) -> impl Iterator<Item = (&'a str, &'a ProjectionRow)> {
+    s.projection_rows
+        .iter()
+        .filter(move |((n, v, _, _), _)| n == name && *v == version)
+        .filter(move |((_, _, source, _), row)| {
+            s.actors
+                .get(source.as_str())
+                .is_some_and(|actor| filter.matches(source, row, &actor.labels, actor.parent.as_ref()))
+        })
+        .map(|((_, _, source, _), row)| (source.as_str(), row))
 }
 
 /// Whether a version of projection `name` above `version` is complete.
@@ -1304,6 +1322,13 @@ impl Backend for InMemoryStore {
             }
             s.projections.entry((name.to_owned(), version)).or_insert(false);
             s.projection_sources.insert(at.clone(), (life, version_of_source));
+            if let Some(before) = written {
+                let old = s.projection_rows.iter().filter(|((n, v, src, _), _)| (n, *v, src) == (&at.0, at.1, &at.2));
+                let old: BTreeMap<&str, &ProjectionRow> = old.map(|(_, row)| (row.key.as_str(), row)).collect();
+                if old == rows.iter().map(|row| (row.key.as_str(), row)).collect() {
+                    return Ok(ReplaceResult::Unchanged { before });
+                }
+            }
             s.projection_rows.retain(|(n, v, src, _), _| (n, *v, src) != (&at.0, at.1, &at.2));
             for row in rows {
                 s.projection_rows.insert((at.0.clone(), at.1, at.2.clone(), row.key.clone()), row);
@@ -1376,7 +1401,7 @@ impl Backend for InMemoryStore {
         &self,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
@@ -1387,11 +1412,8 @@ impl Backend for InMemoryStore {
             if !s.projections.contains_key(&(name.to_owned(), version)) {
                 return Ok(ReadRows::Superseded);
             }
-            let mut rows: Vec<(i64, &str, &str, &ProjectionRow)> = s
-                .projection_rows
-                .iter()
-                .filter(|((n, v, _, _), row)| n == name && *v == version && projection::matches(&row.filters, filters))
-                .map(|((_, _, source, key), row)| (row.ord, source.as_str(), key.as_str(), row))
+            let mut rows: Vec<(i64, &str, &str, &ProjectionRow)> = filtered(s, name, version, filter)
+                .map(|(source, row)| (row.ord, source, row.key.as_str(), row))
                 .collect();
             rows.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
             if descending {
@@ -1420,6 +1442,20 @@ impl Backend for InMemoryStore {
                 })
                 .collect::<StoreResult<Vec<_>>>()?;
             Ok(ReadRows::Rows(support::page_of(items, limit, projection::row_cursor)))
+        })
+    }
+
+    async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows> {
+        self.locked(|s, _| {
+            if !s.projections.contains_key(&(name.to_owned(), version)) {
+                return Ok(CountRows::Superseded);
+            }
+            let mut counts: BTreeMap<Vec<Option<String>>, u64> = BTreeMap::new();
+            for (_, row) in filtered(s, name, version, filter) {
+                let value = |field: &&str| row.filters.get(*field).and_then(Value::as_str).map(str::to_owned);
+                *counts.entry(by.iter().map(value).collect()).or_default() += 1;
+            }
+            projection::count_of(counts.into_iter().map(|(values, count)| Group { values, count }).collect())
         })
     }
 

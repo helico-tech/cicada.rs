@@ -16,7 +16,7 @@ use crate::ActorSystem;
 use crate::address::{ActorAddress, TypeName};
 use crate::projection::{ProjectionState, ProjectionStatus, RowsError};
 use crate::runtime::NodeState;
-use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult};
+use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, RowsFilter};
 use crate::store::{
     Backend, MessageId, MessageStatus, OutcomeStatus, Page, PageCursor, Store, StoreError, StoreResult,
 };
@@ -98,7 +98,7 @@ impl Faults for Switch {
         inner: &dyn Backend,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
@@ -106,7 +106,7 @@ impl Faults for Switch {
         if take_one(&self.0.superseded_reads) {
             return Ok(ReadRows::Superseded);
         }
-        inner.read_rows(name, version, filters, descending, cursor, limit).await
+        inner.read_rows(name, version, filter, descending, cursor, limit).await
     }
 }
 

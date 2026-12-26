@@ -12,6 +12,10 @@ Amended 2026-12-25 (task `L02`): the store tells two lives of an actor apart by 
 or steps back; then a late result of a deleted actor was stored for the one created after it, and no scan found it.
 Where the text below names the creation time, read the life.
 
+Amended 2026-12-26 by [ADR 0124](0124-projections-find-their-types-by-contract.md): a projection also takes registered
+types by their contract; a read has more conditions and can count; rows that stay the same are not written again and
+send no hint.
+
 ## Context
 
 An app with a screen needs lists that no single actor holds in the right shape: one actor that becomes many rows,

@@ -245,7 +245,7 @@ impl ProjectionView {
             version: status.version,
             served_version: status.served_version,
             filters: projection.filters().iter().map(|f| (*f).to_owned()).collect(),
-            sources: projection.sources(),
+            sources: status.sources,
             state: state.to_owned(),
             behind: status.behind,
             failing: ProjectionFailingView {

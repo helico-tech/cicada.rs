@@ -1,5 +1,6 @@
 //! What the reads and the trim of a SQLite store cost: rows, indexes and open snapshots.
 
+use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::sync::Arc;
@@ -8,11 +9,12 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde_json::json;
-use sqlx::{Connection, Row};
+use sqlx::{Connection, Execute, QueryBuilder, Row, Sqlite};
 
-use super::{SORTED_OUTCOMES, SqliteStore, lists_by_actor, outcome_page_sql};
+use super::{SORTED_OUTCOMES, SqliteStore, count_rows_query, lists_by_actor, outcome_page_sql, read_rows_query};
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
+use crate::store::projection::{CountRows, ReadRows, RowsFilter};
 use crate::store::{
     Backend, CommitRequest, CommitResult, CreateResult, EnqueueResult, NodeId, OutcomeStatus, OutcomesQuery,
     OutgoingMessage, SqliteOptions, TurnOutcome,
@@ -277,5 +279,112 @@ async fn a_listing_dropped_at_any_poll_leaves_no_snapshot_open() {
             break;
         }
     }
+    store.close().await;
+}
+
+/// The steps of the plan of `query`.
+async fn plan_of_rows(store: &SqliteStore, mut query: QueryBuilder<Sqlite>) -> Vec<String> {
+    let mut built = query.build();
+    let arguments = built.take_arguments().unwrap().unwrap();
+    let explain = sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {}", built.sql().as_str()));
+    let mut tx = store.read().await.unwrap();
+    let rows = sqlx::query_with(explain, arguments).fetch_all(tx.conn()).await.unwrap();
+    tx.end(Ok(())).await.unwrap();
+    rows.iter().map(|row| row.get("detail")).collect()
+}
+
+/// A page of a projection's rows walks the index in order whatever the conditions, and a later page starts at its
+/// place; a count reads the rows once, only those of the range or under the prefix. With `--nocapture` it prints the
+/// times.
+#[tokio::test]
+async fn a_page_of_rows_is_read_in_order_and_a_count_reads_its_range() {
+    const ROWS: usize = 10_000;
+    let db = TempDb::new();
+    let (store, _) = open(&db).await;
+    db.exec(&format!(
+        "WITH RECURSIVE s (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM s WHERE n < {ROWS} - 1)
+         INSERT INTO actors (address, type, state, version, created_at, labels, parent)
+             SELECT printf('%s/%05d', CASE WHEN n % 100 = 7 THEN 'ci.scan' ELSE 'ci.build' END, n),
+                 CASE WHEN n % 100 = 7 THEN 'ci.scan' ELSE 'ci.build' END, '{{}}', 0, 1,
+                 json_object('team', 't' || (n % 10)), CASE WHEN n % 20 = 1 THEN 'ci.build/00000' END
+             FROM s"
+    ))
+    .await;
+    db.exec("INSERT INTO projections VALUES ('runs', 1, 1, 1)").await;
+    db.exec(
+        "INSERT INTO projection_rows (name, version, source, key, ord, filters, row)
+             SELECT 'runs', 1, address, 'run', (n * 7919) % 100003, json_object('type', type, 'status', status),
+                 json_object('type', type, 'status', status, 'text', hex(zeroblob(150)))
+             FROM (SELECT address, type, n,
+                     CASE WHEN n % 100 = 1 THEN 'failed' WHEN n % 25 = 2 THEN 'running' ELSE 'done' END AS status
+                 FROM (SELECT address, type, CAST(substr(address, -5) AS INTEGER) AS n FROM actors WHERE type <> 'x'))",
+    )
+    .await;
+    let all = RowsFilter::default;
+    let status = |values: &[&str]| RowsFilter {
+        fields: BTreeMap::from([("status".to_owned(), values.iter().map(|v| (*v).to_owned()).collect())]),
+        ..all()
+    };
+    let parent = ActorAddress::parse("ci.build/00000").unwrap();
+    let labels = BTreeMap::from([("team".to_owned(), "t3".to_owned())]);
+    let filters = [
+        ("no condition", all(), 10_000),
+        ("status=failed", status(&["failed"]), 100),
+        ("status=failed|running", status(&["failed", "running"]), 500),
+        ("status=done", status(&["done"]), 9_500),
+        ("prefix ci.scan/", RowsFilter { prefix: "ci.scan/".into(), ..all() }, 100),
+        ("prefix ci.build/", RowsFilter { prefix: "ci.build/".into(), ..all() }, 9_900),
+        ("a label", RowsFilter { labels, ..all() }, 1_000),
+        ("the parent", RowsFilter { parent: Some(parent), ..all() }, 500),
+        ("a range", RowsFilter { min_ord: Some(50_000), max_ord: Some(60_000), ..all() }, 1_001),
+    ];
+    // The actor of one row, by its address.
+    let actor = |step: &String| step.starts_with("SEARCH a ") && step.contains("address=?");
+    for (what, filter, count) in &filters {
+        let began = std::time::Instant::now();
+        let ReadRows::Rows(page) = store.read_rows("runs", 1, filter, true, None, 100).await.unwrap() else {
+            panic!("version 1 is recorded");
+        };
+        let paged = began.elapsed();
+        assert_eq!(page.items.len(), 100, "{what}");
+        let began = std::time::Instant::now();
+        let counted = store.count_rows("runs", 1, filter, &["type", "status"]).await.unwrap();
+        let counted_in = began.elapsed();
+        let CountRows::Groups(groups) = counted else { panic!("version 1 is recorded") };
+        assert_eq!(groups.iter().map(|group| group.count).sum::<u64>(), *count, "{what}");
+        println!("{what}: a page {paged:?}, a count {counted_in:?}");
+
+        let last = page.items.last().unwrap();
+        let after = Some((last.ord, last.source.to_string(), last.key.clone()));
+        for after in [None, after] {
+            // Of the two upper bounds of the order, the range's and the cursor's, the search has the cursor's.
+            let bounds = match (after.is_some(), *what) {
+                (false, "a range") => " AND ord>? AND ord<?",
+                (true, "a range") => " AND ord>? AND (ord,source,key)<(?,?,?)",
+                (true, _) => " AND (ord,source,key)<(?,?,?)",
+                (false, _) => "",
+            };
+            let order =
+                format!("SEARCH projection_rows USING INDEX projection_rows_order (name=? AND version=?{bounds})");
+            let plan = plan_of_rows(&store, read_rows_query("runs", 1, filter, true, after, 100)).await;
+            println!("  {plan:?}");
+            assert_eq!(plan[0], order, "{what}: {plan:?}");
+            assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "{what}: {plan:?}");
+            assert_eq!(plan[1..].iter().any(actor), filter.reads_actors(), "{what}: {plan:?}");
+        }
+        let plan = plan_of_rows(&store, count_rows_query("runs", 1, filter, &["type", "status"])).await;
+        println!("  {plan:?}");
+        let range = match *what {
+            "a range" => "projection_rows_order (name=? AND version=? AND ord>? AND ord<?)",
+            _ if filter.prefix.is_empty() => "projection_rows_order (name=? AND version=?)",
+            _ => "sqlite_autoindex_projection_rows_1 (name=? AND version=? AND source>? AND source<?)",
+        };
+        assert_eq!(plan[0], format!("SEARCH projection_rows USING INDEX {range}"), "{what}: {plan:?}");
+    }
+    // Ascending, the lower bound of a range gives way to the cursor.
+    let (_, range, _) = filters.last().unwrap();
+    let after = Some((55_000, "ci.build/00000".to_owned(), "run".to_owned()));
+    let plan = plan_of_rows(&store, read_rows_query("runs", 1, range, false, after, 100)).await;
+    assert!(plan[0].ends_with("(name=? AND version=? AND (ord,source,key)>(?,?,?) AND ord<?)"), "{plan:?}");
     store.close().await;
 }

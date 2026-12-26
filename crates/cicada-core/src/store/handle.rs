@@ -18,7 +18,8 @@ use super::PostgresOptions;
 #[cfg(feature = "sqlite")]
 use super::SqliteOptions;
 use super::projection::{
-    self, Behind, CompleteResult, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult, ReplaceResult,
+    self, Behind, CompleteResult, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
+    ReplaceResult, RowsFilter,
 };
 use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
@@ -462,15 +463,23 @@ impl Backend for Store {
         &self,
         name: &str,
         version: u32,
-        filters: &BTreeMap<String, String>,
+        filter: &RowsFilter,
         descending: bool,
         cursor: Option<&PageCursor>,
         limit: usize,
     ) -> StoreResult<ReadRows> {
         projection::check_name(name)?;
         projection::check_version(version)?;
-        projection::check_filters(filters)?;
-        self.backend.read_rows(name, version, filters, descending, cursor, limit).await
+        projection::check_rows_filter(filter)?;
+        self.backend.read_rows(name, version, filter, descending, cursor, limit).await
+    }
+
+    async fn count_rows(&self, name: &str, version: u32, filter: &RowsFilter, by: &[&str]) -> StoreResult<CountRows> {
+        projection::check_name(name)?;
+        projection::check_version(version)?;
+        projection::check_rows_filter(filter)?;
+        projection::check_count_fields(by)?;
+        self.backend.count_rows(name, version, filter, by).await
     }
 
     fn changes(&self) -> Arc<ChangeHub> {

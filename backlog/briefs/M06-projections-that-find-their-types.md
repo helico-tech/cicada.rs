@@ -23,13 +23,13 @@ counts.
 
 ## Done when
 
-- [ ] Tests of the runner: a type registered late appears without waiting for the next scan; one that is removed or
+- [x] Tests of the runner: a type registered late appears without waiting for the next scan; one that is removed or
       changes its contract; two projections that take the same type.
-- [ ] Conformance cases for each filter alone and together, with pages, on every store.
-- [ ] A test: an actor whose rows stay the same sends no hint of the projection.
-- [ ] The query plans of a page and of a count are checked on PostgreSQL and SQLite with some thousand rows; the
+- [x] Conformance cases for each filter alone and together, with pages, on every store.
+- [x] A test: an actor whose rows stay the same sends no hint of the projection.
+- [x] The query plans of a page and of a count are checked on PostgreSQL and SQLite with some thousand rows; the
       numbers are in the report.
-- [ ] `docs/architecture.md` and `docs/guide/core.md` say how a projection finds its types.
+- [x] `docs/architecture.md` and `docs/guide/core.md` say how a projection finds its types.
 
 ## Check
 

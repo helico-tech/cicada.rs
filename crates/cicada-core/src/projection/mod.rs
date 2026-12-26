@@ -1,8 +1,9 @@
 //! Projections (ADR 0102): rows an app shapes from its actors, kept current by the nodes that declare them, and read
 //! in pages.
 //!
-//! A [`Projection`] is a function from one actor of its source types to any number of rows. A node with a store that
-//! declares it ([`ActorSystemBuilder::project`](crate::runtime::ActorSystemBuilder::project), or `App::project` in
+//! A [`Projection`] is a function from one actor of its source types to any number of rows. It names those types, or
+//! takes every registered type whose contract it knows what to do with ([`Projection::takes`]). A node with a store
+//! that declares it ([`ActorSystemBuilder::project`](crate::runtime::ActorSystemBuilder::project), or `App::project` in
 //! `cicada-app`) calls it soon after a commit changed a source actor, outside the turn, and replaces that actor's rows
 //! in one transaction. A scan at start, after every [`Resync`](crate::ActorChange::Resync) and every 60 seconds finds
 //! every actor whose rows were not made from its current snapshot, so a restart, a missed change and a new version are
@@ -77,6 +78,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::address::{ActorAddress, TypeName};
+use crate::contract::Contract;
 use crate::runtime::{ActorSystem, OpError};
 use crate::store::projection::{self as stored, ProjectionRow};
 use crate::store::{ActorRecord, Store};
@@ -85,7 +87,7 @@ use crate::turn::HandlerError;
 
 pub(crate) use changes::Hub;
 pub use changes::{ProjectionChange, ProjectionChanges};
-pub use read::{ProjectedRow, RowsError, RowsPage, RowsQuery};
+pub use read::{ProjectedRow, RowCount, RowCounts, RowsError, RowsPage, RowsQuery};
 #[cfg(feature = "testing")]
 pub(crate) use runner::Halt;
 pub(crate) use runner::{Runner, Work};
@@ -100,13 +102,14 @@ pub(crate) use runner::{Runner, Work};
 /// until the new version is complete. `VERSION` only rises: a node whose version is below a complete one stops and
 /// writes nothing, so code rolled back to a lower version leaves the higher version's rows served and no longer
 /// updated; roll back by raising `VERSION` again. Dropping a source type or changing [`Self::FILTERS`] without raising
-/// `VERSION` leaves the rows already written as they are, as a scan reads only the types named now.
+/// `VERSION` leaves the rows already written as they are, as a scan reads only the source types of now.
 ///
 /// **Rows.** A key is unique within its actor; the order is one `i64`, and a read sorts by it, then by source and
 /// key. Each declared filter is a top-level field of the row's JSON: a string is its value, a missing field or `null`
 /// gives none, and any other type is an error of that actor. A read decodes every row of the version it serves as
 /// [`Self::Row`], also rows an older version of the code wrote: give a field added to `Row` `#[serde(default)]`, so
-/// that old rows still decode until the new version is complete.
+/// that old rows still decode until the new version is complete. Rows that are equal to the ones the actor has cost no
+/// write of rows and send no hint, so give the same rows for the same content: no time of the call in them.
 pub trait Projection: Send + Sync + Sized + 'static {
     /// The projection's name: 1 to 128 characters of `a-z`, `0-9`, `.`, `-` and `_` that start with a letter.
     const NAME: &'static str;
@@ -118,8 +121,20 @@ pub trait Projection: Send + Sync + Sized + 'static {
     /// One row.
     type Row: Serialize + DeserializeOwned + JsonSchema + Send + 'static;
 
-    /// The type names of the actors it is made from.
+    /// The type names of the actors it is made from; none for a projection that only [`Self::takes`] types.
     fn sources(&self) -> &[&str];
+
+    /// Whether the actors of a registered type are sources too, beside those of [`Self::sources`]: none by default. It
+    /// sees the contract, whoever hosts the type, so a projection can take every type that has a certain message or
+    /// state. Each scan asks it for every registered type, and the first change of an actor of a type registered since
+    /// starts a scan at once. A type whose contract changes counts by its new contract from the next scan, within 60
+    /// seconds; the rows of one that is no longer taken stay as they are, until its actors are deleted. Answer from the
+    /// contract alone, so that every node takes the same types; a panic is logged and counts as `false`. A contract is
+    /// no promise about each state: a [`Self::rows`] that fails for one actor keeps the version from completing.
+    fn takes(&self, contract: &Contract) -> bool {
+        let _ = contract;
+        false
+    }
 
     /// Those of [`Self::sources`] that another program hosts, such as a worker in another language: none by default.
     /// An `App` of `cicada-app` refuses to start with a source it does not host, as that is most often a mistyped name;
@@ -221,6 +236,9 @@ pub struct ProjectionStatus {
     pub failing_actors: Vec<FailingActor>,
     /// Store time of the end of the last scan; `None` before the first.
     pub last_scan_at: Option<Timestamp>,
+    /// The type names of its sources, in order: those it names ([`Projection::sources`]) and those the last scan found
+    /// that it takes ([`Projection::takes`]).
+    pub sources: Vec<String>,
 }
 
 /// The state of a node's projection.
@@ -271,6 +289,7 @@ pub(crate) trait Declared: Send + Sync + 'static {
     fn filters(&self) -> &'static [&'static str];
     fn sources(&self) -> Vec<String>;
     fn external_sources(&self) -> Vec<String>;
+    fn takes(&self, contract: &Contract) -> bool;
     /// The JSON Schema of a row.
     fn schema(&self) -> Value;
     /// The rows of `actor` as the store takes them, or why there are none.
@@ -299,6 +318,10 @@ impl<P: Projection> Declared for Declare<P> {
 
     fn external_sources(&self) -> Vec<String> {
         self.0.external_sources().iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn takes(&self, contract: &Contract) -> bool {
+        self.0.takes(contract)
     }
 
     fn schema(&self) -> Value {
@@ -359,7 +382,7 @@ impl DeclaredProjection {
         self.declared.filters()
     }
 
-    /// The type names of its sources.
+    /// Its [`Projection::sources`]: the types it names. [`Self::status`] also gives those it takes.
     pub fn sources(&self) -> Vec<String> {
         self.declared.sources()
     }
@@ -377,12 +400,13 @@ impl DeclaredProjection {
 
     /// Hints of when to read its rows again (`GET /projections/{name}/changes`), sent by this node's own runner: first
     /// [`ProjectionChange::Resync`]; [`ProjectionChange::Changed`] after the rows of a source in the version reads
-    /// serve changed, which also a deleted source sends, whatever version this node builds; and `Resync` when a scan
-    /// finds that the version reads serve or its completeness changed (this node's own completion at once, another
-    /// node's or an operator's removal at the start of this node's next scan), after the scan that follows a store
-    /// error or a [`Resync`](crate::ActorChange::Resync) of the actor feed, and to a reader that lags. While this node
-    /// builds a version beside a complete older one, its writes send nothing, as reads do not return them. No history
-    /// or replay: one commit can send several hints, so read again after a short pause.
+    /// serve changed (a commit that leaves an actor's rows as they were sends none, but now and then one too many, such
+    /// as the first after the node's start), which also a deleted source sends, whatever version this node builds; and
+    /// `Resync` when a scan finds that the version reads serve or its completeness changed (this node's own completion
+    /// at once, another node's or an operator's removal at the start of this node's next scan), after the scan that
+    /// follows a store error or a [`Resync`](crate::ActorChange::Resync) of the actor feed, and to a reader that lags.
+    /// While this node builds a version beside a complete older one, its writes send nothing, as reads do not return
+    /// them. No history or replay: one commit can send several hints, so read again after a short pause.
     ///
     /// The stream ends when the runner stops because a newer version completed (after a last `Resync`), and when the
     /// node stops. While no runner runs (the node not started, stopping or stopped, or its runner stopped) it ends at

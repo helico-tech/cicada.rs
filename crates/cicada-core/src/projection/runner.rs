@@ -6,12 +6,18 @@
 //! failing actor keeps its old rows and is tried again after a back-off, in memory, in [`Work`], which `TestActors`
 //! drives without a runner.
 //!
+//! Its sources are the types it names and the registered ones it takes by their contract, which each scan reads first.
+//! A hint of an actor of a type that was not registered then starts a scan: a type is registered before any actor of it
+//! exists, so that scan sees it.
+//!
 //! [`Work`] also sends the projection's own hints to its [`Hub`]: `changed` after a write of the version reads serve,
 //! after a source found gone, and for a failing actor a scan no longer finds behind; `resync` when a scan, or its own
 //! completion, finds the version reads serve or its completeness changed, and at the end of the scan that follows a
 //! store error or a `Resync` of the actor feed.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,8 +32,9 @@ use super::{
 use crate::actor::panic_message;
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ActorChange, ActorChanges};
-use crate::store::projection::{CompleteResult, ProjectionRow, ReplaceResult};
-use crate::store::{Backend, PageCursor, Store, StoreError};
+use crate::contract::Contract;
+use crate::store::projection::{CompleteResult, Life, ProjectionRow, ReplaceResult};
+use crate::store::{Backend, PageCursor, Store, StoreError, TypeDef};
 use crate::task::AbortOnDrop;
 use crate::time::{self, Timestamp};
 
@@ -41,6 +48,8 @@ const ROWS_TIMEOUT: Duration = Duration::from_secs(60);
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest wait after a failure.
 const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
+/// The most actors whose last rows a node remembers, to send no hint when they stay the same.
+const MAX_SEEN: usize = 10_000;
 
 /// The wait after the `tries`-th failure in a row: 1 second, doubling to 5 minutes.
 fn backoff(tries: u32) -> Duration {
@@ -69,6 +78,39 @@ struct Failure {
     scan: u64,
 }
 
+/// The registered types as the last scan found them.
+struct Types {
+    /// Every registered type; none before the first scan.
+    known: HashSet<TypeName>,
+    /// Those whose actors are sources: the named ones, registered or not, and the taken ones.
+    sources: BTreeSet<TypeName>,
+}
+
+/// The rows of an actor as this node last found them in the store: after its own write, or equal to its own result.
+struct Seen {
+    life: Life,
+    /// The version of the actor they were made from.
+    version: i64,
+    /// Their hash.
+    rows: u64,
+}
+
+impl Seen {
+    /// Whether the rows cannot have been others since, when a write of `now` found them unchanged in the store, last
+    /// handled at the version `before`. Another node may have written in between: a version this node did not see can
+    /// have had other rows, which a reader got on that node's word or by itself. There is none when `before` is the
+    /// version seen here; and none but `now` itself, whose rows are the same, when that is the next version.
+    fn holds_until(&self, now: &Seen, before: i64) -> bool {
+        self.life == now.life && self.rows == now.rows && (before <= self.version || now.version <= self.version + 1)
+    }
+}
+
+fn hash_of(rows: &[ProjectionRow]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    rows.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[derive(Default)]
 struct WorkState {
     failing: BTreeMap<ActorAddress, Failure>,
@@ -83,13 +125,17 @@ struct WorkState {
     served: Option<(u32, bool)>,
     /// Set by a store error and a `Resync` of the actor feed: the next scan ends with a `resync`.
     resync: bool,
+    /// What each actor had when it was last done, at most [`MAX_SEEN`]: a cache, without which a hint is sent.
+    seen: HashMap<ActorAddress, Seen>,
 }
 
 /// A declared projection on a node: what its runner and `TestActors` share, and what its status reads.
 pub(crate) struct Work {
     declared: Arc<dyn Declared>,
     store: Store,
-    types: BTreeSet<TypeName>,
+    /// The types it names.
+    named: BTreeSet<TypeName>,
+    types: Mutex<Types>,
     state: Mutex<WorkState>,
     hub: Arc<Hub>,
 }
@@ -97,8 +143,39 @@ pub(crate) struct Work {
 impl Work {
     /// The work of `declared`, whose sources were checked, on `store`, with its hints sent to `hub`.
     pub(crate) fn new(declared: Arc<dyn Declared>, store: Store, hub: Arc<Hub>) -> Self {
-        let types = declared.sources().iter().filter_map(|s| TypeName::parse(s).ok()).collect();
-        Self { declared, store, types, state: Mutex::default(), hub }
+        let named: BTreeSet<TypeName> = declared.sources().iter().filter_map(|s| TypeName::parse(s).ok()).collect();
+        let types = Mutex::new(Types { known: HashSet::new(), sources: named.clone() });
+        Self { declared, store, named, types, state: Mutex::default(), hub }
+    }
+
+    fn types(&self) -> std::sync::MutexGuard<'_, Types> {
+        self.types.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Finds its sources among the types registered now, and forgets the failures of actors that are none any more.
+    async fn find_types(&self) -> Result<(), StoreError> {
+        let registered = self.store.list_types().await?;
+        let mut sources = self.named.clone();
+        sources.extend(registered.iter().filter(|def| self.takes(def)).map(|def| def.name.clone()));
+        self.state().failing.retain(|address, _| sources.contains(address.type_name()));
+        *self.types() = Types { known: registered.into_iter().map(|def| def.name).collect(), sources };
+        Ok(())
+    }
+
+    /// Whether it takes the type `def` by its contract; not when it panics, or when the contract does not decode.
+    fn takes(&self, def: &TypeDef) -> bool {
+        let taken = Contract::of(def).map_err(|e| e.to_string()).and_then(|contract| {
+            catch_unwind(AssertUnwindSafe(|| self.declared.takes(&contract)))
+                .map_err(|e| format!("takes panicked: {}", panic_message(&*e)))
+        });
+        taken.unwrap_or_else(|error| {
+            tracing::warn!("Projection {}: the type {} is no source of it: {error}", self.name(), def.name);
+            false
+        })
+    }
+
+    fn is_source(&self, address: &ActorAddress) -> bool {
+        self.types().sources.contains(address.type_name())
     }
 
     pub(crate) fn name(&self) -> &'static str {
@@ -154,6 +231,18 @@ impl Work {
         self.hub.send(ProjectionChange::changed(address.clone()));
     }
 
+    /// Notes what the actor at `address` has now; true when a reader of this node may have seen other rows. `unchanged`
+    /// is the version last handled before, when the store had these rows already.
+    fn see(&self, address: &ActorAddress, now: Seen, unchanged: Option<i64>) -> bool {
+        let seen = &mut self.state().seen;
+        let same = unchanged.is_some_and(|before| seen.get(address).is_some_and(|s| s.holds_until(&now, before)));
+        if seen.len() >= MAX_SEEN && !seen.contains_key(address) {
+            seen.clear();
+        }
+        seen.insert(address.clone(), now);
+        !same
+    }
+
     fn clear(&self, address: &ActorAddress) {
         let mut state = self.state();
         if state.failing.remove(address).is_some() && state.failing.is_empty() {
@@ -203,6 +292,7 @@ impl Work {
             Ok(None) => {
                 // Its delete took its rows from every version, the one reads serve too.
                 self.clear(address);
+                self.state().seen.remove(address);
                 self.changed(address);
                 return Ok(false);
             }
@@ -220,17 +310,23 @@ impl Work {
                 return Ok(false);
             }
         };
+        let now = Seen { life, version, rows: hash_of(&rows) };
         match self.store.replace_rows(self.name(), self.version(), address, life, version, rows).await {
-            Ok(ReplaceResult::Replaced) => {
+            Ok(result @ (ReplaceResult::Replaced | ReplaceResult::Unchanged { .. })) => {
                 self.clear(address);
-                if self.serving() {
+                let unchanged = match result {
+                    ReplaceResult::Unchanged { before } => Some(before),
+                    _ => None,
+                };
+                if self.see(address, now, unchanged) && self.serving() {
                     self.changed(address);
                 }
-                Ok(true)
+                Ok(unchanged.is_none())
             }
             // Nothing to make, and its delete took its rows from every version.
             Ok(ReplaceResult::Gone) => {
                 self.clear(address);
+                self.state().seen.remove(address);
                 self.changed(address);
                 Ok(false)
             }
@@ -316,6 +412,7 @@ impl Work {
                 })
                 .collect(),
             last_scan_at: state.last_scan.map(at),
+            sources: self.types().sources.iter().map(|name| name.to_string()).collect(),
         })
     }
 }
@@ -446,8 +543,10 @@ impl Runner {
     fn take(&mut self, change: ActorChange) {
         match change {
             ActorChange::Changed { address } => {
-                if self.work.types.contains(address.type_name()) {
+                if self.work.is_source(&address) {
                     self.push(address);
+                } else if !self.work.types().known.contains(address.type_name()) {
+                    self.scan_due = true;
                 }
             }
             ActorChange::Resync => {
@@ -468,13 +567,17 @@ impl Runner {
         let batch = std::mem::take(&mut self.pending);
         self.queued.clear();
         for address in &batch {
-            self.work.actor(address, cancel).await?;
+            // The type may have become none of its sources since.
+            if self.work.is_source(address) {
+                self.work.actor(address, cancel).await?;
+            }
         }
         Ok(())
     }
 
-    /// One scan of the version: every actor it is behind on, in pages, with the hints received so far between them;
-    /// then completes the version when no actor is failing. True when it wrote rows or completed the version.
+    /// One scan of the version: finds the source types, then does every actor it is behind on, in pages, with the hints
+    /// received so far between them; then completes the version when no actor is failing. True when it wrote rows or
+    /// completed the version.
     pub(crate) async fn scan(&mut self, cancel: &CancellationToken) -> Result<bool, Halt> {
         let work = self.work.clone();
         let (name, version) = (work.name(), work.version());
@@ -493,15 +596,14 @@ impl Runner {
         if work.note(served.map_or((version, false), |served| (served, true))) {
             work.hub.send(ProjectionChange::Resync);
         }
+        work.find_types().await.map_err(Halt::Store)?;
+        let sources = work.types().sources.clone();
         let mut cursor: Option<PageCursor> = None;
         let mut found = HashSet::new();
         let mut wrote = false;
         loop {
-            let page = work
-                .store
-                .projection_lag(name, version, &work.types, cursor.as_ref(), PAGE)
-                .await
-                .map_err(Halt::Store)?;
+            let page =
+                work.store.projection_lag(name, version, &sources, cursor.as_ref(), PAGE).await.map_err(Halt::Store)?;
             for behind in page.items {
                 if !work.waiting(&behind.address) {
                     wrote |= work.actor(&behind.address, cancel).await?;
