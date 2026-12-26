@@ -456,6 +456,11 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-26, M11. For M12: the HTTP guide says that nothing sets `dismissedAt` yet; M12 changes that sentence. For the
   upgrade section of 0.42.0: the schema is at 25; with one correlation id on 1,000,000 outcomes a listing by that id
   still takes 2 to 4 s on PostgreSQL (ADR 0130).
+- 2026-12-26, M26. `projection_lag` takes 150 to 240 ms a page at 1,000,000 actors on PostgreSQL, also when nothing is
+  behind; each node reads it once a minute. No test runs on PostgreSQL 12, the minimum since 0.42.0: a reviewer ran it
+  by hand, and only four tests fail, as they read a column of version 14.
+- 2026-12-26, M19. `CICADA_UPDATE_OPENAPI=true cargo test -p cicada --all-features` fails once when it rewrites the
+  document, as `crates/cicada/tests/scopes.rs:83` compiles it in. The next run passes.
 
 ## Log
 
