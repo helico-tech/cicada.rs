@@ -25,6 +25,8 @@ The owner's standing decisions. Only the owner's word changes this section.
   drain, allowed origins, orphans and attempts per step wait until someone needs them.
 - 2026-12-26. Bun becomes a supported runtime of the TypeScript package, in another release than the management API: T13
   comes after phase 8 and does not start before that is released.
+- 2026-12-26. Two tasks may be built at once when the TypeScript package (`ts`) is all they share. The one that lands
+  second rebases, writes the wire types again and runs its checks again.
 - Pushing `main`: no standing yes. Commit locally; ask before a push.
 - A release, a tag, publishing a package or an image: no standing yes.
 
