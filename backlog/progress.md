@@ -419,6 +419,8 @@ Problems seen outside the task at hand that did not become a task.
   for "no process left", so it leaves its command running. Seen when macOS could not reach its service `sysmond`: from
   about 18:00 `pgrep` and `pkill` failed on this machine, and with them the script test
   `test_an_interrupted_typescript_check_stops_its_node`. The same test had passed at about 17:55.
+- 2026-12-26, M02. The header of the terminal UI adds up the running turns of nodes only, so those of workers over HTTP are
+  missing there (`crates/cicada-app/src/tui/ui.rs`).
 
 ## Log
 
