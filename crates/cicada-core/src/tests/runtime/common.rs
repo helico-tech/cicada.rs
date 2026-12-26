@@ -1014,6 +1014,10 @@ impl<F: Faults> Backend for Faulty<F> {
         self.faults.projection_lag(&self.inner, name, version, types, cursor, limit).await
     }
 
+    async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>> {
+        self.inner.projection_types(name, types).await
+    }
+
     async fn complete_projection(
         &self,
         name: &str,

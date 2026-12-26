@@ -2728,6 +2728,25 @@ impl Backend for PostgresStore {
         })
     }
 
+    async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>> {
+        let names: Vec<&str> = types.iter().map(TypeName::as_str).collect();
+        let names = &names;
+        transaction!(self, true, |tx| -> BTreeSet<TypeName> {
+            // `0` is the character after `/`. By the version and the source: a step in the primary key for each version.
+            let handled: Vec<String> = sqlx::query_scalar(
+                r#"SELECT t.name FROM unnest($2::text[]) AS t (name) WHERE EXISTS (
+                     SELECT 1 FROM projection_sources s
+                     WHERE s.name = $1 AND s.version = ANY (ARRAY(SELECT version FROM projections WHERE name = $1))
+                         AND s.source > (t.name || '/') COLLATE "C" AND s.source < (t.name || '0') COLLATE "C")"#,
+            )
+            .bind(name)
+            .bind(names)
+            .fetch_all(&mut *tx.c)
+            .await?;
+            commit(types.iter().filter(|t| handled.iter().any(|h| h == t.as_str())).cloned().collect())
+        })
+    }
+
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
         transaction!(self, false, |tx| -> CompleteResult {
             tx.lock_name(name, false).await?;

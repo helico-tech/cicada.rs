@@ -382,6 +382,7 @@ macro_rules! for_each_case {
             projections_two_writers_of_one_snapshot_leave_one_set,
             projections_a_superseded_version_writes_nothing,
             projections_the_lag_names_new_and_changed_actors,
+            projections_the_types_with_a_handled_actor,
             projections_deleted_and_created_in_one_commit,
             projections_a_late_result_of_another_life_at_the_same_time_writes_nothing,
             projections_a_late_result_of_another_life_after_a_step_back_writes_nothing,

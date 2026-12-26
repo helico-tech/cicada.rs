@@ -56,6 +56,10 @@ moves: a correction is a new version.
   A stored log now starts with a cursor before it has lines. If your code reads a container on from the store, pass
   `end.read_from()` to `logs_since` and `follow_logs` in place of `end.cursor`
   ([one write](docs/guide/containers.md#one-write-for-lines-and-cursor)).
+- `cicada` — The changes of a projection also name a deleted actor whose type the projection no longer takes, or whose
+  type was removed right after it. Without that hint a screen kept showing its rows.
+- `cicada` — A projection whose `takes` panics for a type logs one warning for each contract of the type, not one each
+  minute.
 
 ## 0.41.0 — 2026-12-25
 

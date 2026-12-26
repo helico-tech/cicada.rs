@@ -443,6 +443,11 @@ impl Backend for Store {
         self.backend.projection_lag(name, version, types, cursor, limit).await
     }
 
+    async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>> {
+        projection::check_name(name)?;
+        self.backend.projection_types(name, types).await
+    }
+
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
         projection::check_name(name)?;
         projection::check_version(version)?;

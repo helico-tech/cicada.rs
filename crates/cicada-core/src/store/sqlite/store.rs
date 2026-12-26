@@ -221,6 +221,12 @@ macro_rules! actor_columns {
 /// The columns of a running turn; `cancel_requested` is true only for the current epoch.
 const RUNNING_TURN: &str = "address, lease_message, lease_owner, lease_until, (cancel_epoch IS NOT NULL AND cancel_epoch = epoch) AS cancel_requested";
 
+/// Finds a handled actor of one type in any version of a projection: bind its name twice, then the bounds of the type's
+/// addresses. By the version and the source, so it is one step in the primary key for each version.
+const HANDLED_TYPE: &str = "SELECT 1 FROM projection_sources
+    WHERE name = ? AND version IN (SELECT version FROM projections WHERE name = ?) AND source >= ? AND source < ?
+    LIMIT 1";
+
 /// `(?, ?, …)` for an IN clause with `n` parameters.
 fn placeholders(n: usize) -> String {
     format!("({})", vec!["?"; n].join(", "))
@@ -2701,6 +2707,24 @@ impl Backend for SqliteStore {
         })
         .await
         .map(|items| support::page_of(items, limit, |b| PageCursor(b.address.to_string())));
+        tx.end(result).await
+    }
+
+    async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>> {
+        let mut tx = self.read().await?;
+        let result = async {
+            let c = tx.conn();
+            let mut handled = BTreeSet::new();
+            for t in types {
+                let query = sqlx::query(HANDLED_TYPE).bind(name).bind(name);
+                let query = query.bind(format!("{t}/")).bind(format!("{t}/{}", char::MAX));
+                if fetch_optional(c, query).await?.is_some() {
+                    handled.insert(t.clone());
+                }
+            }
+            Ok(handled)
+        }
+        .await;
         tx.end(result).await
     }
 

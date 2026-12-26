@@ -1363,6 +1363,16 @@ impl Backend for InMemoryStore {
         })
     }
 
+    async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>> {
+        self.locked(|s, _| {
+            let handled = |t: &&TypeName| {
+                let prefix = format!("{t}/");
+                s.projection_sources.keys().any(|(n, _, source)| n == name && source.starts_with(&prefix))
+            };
+            Ok(types.iter().filter(handled).cloned().collect())
+        })
+    }
+
     async fn complete_projection(&self, name: &str, version: u32) -> StoreResult<CompleteResult> {
         self.locked(|s, _| {
             if superseded(s, name, version) {

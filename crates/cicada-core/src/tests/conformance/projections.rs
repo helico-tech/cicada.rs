@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::address::ActorAddress;
+use crate::address::{ActorAddress, TypeName};
 use crate::store::projection::{
     Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredRow,
@@ -287,6 +287,35 @@ pub async fn projections_the_lag_names_new_and_changed_actors<B: FixtureFactory>
         assert_eq!(second.next, None, "the last page");
         assert_eq!(behind(&*store, 2).await, [new, changed, same], "a new version is behind on every actor");
         assert!(store.projection_lag(NAME, 1, &BTreeSet::new(), None, 10).await.unwrap().items.is_empty());
+    })
+    .await
+}
+
+/// projections - the types with a handled actor are found in every version, among the given ones, until their last
+/// handled actor is deleted
+pub async fn projections_the_types_with_a_handled_actor<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        // Names that start with that of another type, up to the characters beside the `/` of an address.
+        let names = ["kind", "kind.sub", "kind0", "kin"].map(|name| TypeName::parse(name).unwrap());
+        let [kind, sub, zero, kin] = &names;
+        let all = BTreeSet::from(names.clone());
+        for name in &names {
+            t.register_type(name).await;
+        }
+        let found = async |among: &BTreeSet<TypeName>| store.projection_types(NAME, among).await.unwrap();
+        assert!(found(&all).await.is_empty(), "no version at all");
+        let a = t.new_actor_named(sub, "a", json!({})).await;
+        let b = t.new_actor_named(zero, "b", json!({})).await;
+        t.new_actor_named(kind, "never", json!({})).await;
+        assert_eq!(write(&*store, 1, &a, vec![row("k", 1, "open")]).await, ReplaceResult::Replaced);
+        assert_eq!(write(&*store, 2, &b, vec![]).await, ReplaceResult::Replaced, "no rows is handled too");
+        assert_eq!(found(&all).await, BTreeSet::from([sub.clone(), zero.clone()]));
+        assert_eq!(found(&BTreeSet::from([sub.clone(), kin.clone()])).await, BTreeSet::from([sub.clone()]));
+        assert!(found(&BTreeSet::new()).await.is_empty());
+        assert!(store.projection_types("test.other", &all).await.unwrap().is_empty(), "another projection");
+        store.delete(&a, &MessageId::random()).await.unwrap();
+        assert_eq!(found(&all).await, BTreeSet::from([zero.clone()]));
     })
     .await
 }

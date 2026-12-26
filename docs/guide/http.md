@@ -723,11 +723,12 @@ event: changed
 data: {"source":"sigrid.repo/monorepo"}
 ```
 
-`changed` names the source actor whose rows changed in the version reads serve, a deleted one too. `resync` asks for a
-full read and is always the first event. The serving node's own runner sends them, only after the rows a read returns
-changed, so a read after an event sees the change; a hint of `GET /changes` can come before the rows. A commit that
-leaves a source's rows as they were sends none, but now and then an event comes though nothing changed. The stream has
-the framing of `GET /changes`: no `id`, no replay, a keep-alive comment after 15 seconds without output.
+`changed` names the source actor whose rows changed in the version reads serve. A deleted one is named too, also when
+the projection no longer takes its type. `resync` asks for a full read and is always the first event. The serving node's
+own runner sends them, only after the rows a read returns changed, so a read after an event sees the change; a hint of
+`GET /changes` can come before the rows. A commit that leaves a source's rows as they were sends none, but now and then
+an event comes though nothing changed. The stream has the framing of `GET /changes`: no `id`, no replay, a keep-alive
+comment after 15 seconds without output.
 
 - Read again after a short pause (debounce): one commit can send several events, and right after a node starts a reader
   may get up to three `resync` events in a row (the stream's first, the first scan's, and the one after the scan that

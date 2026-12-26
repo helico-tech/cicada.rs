@@ -22,9 +22,9 @@ whose `takes` panics or whose contract cannot be read logs the same warning on e
 
 ## Done when
 
-- [ ] A test for each of the two cases that fails before the change, on virtual time.
-- [ ] A test: two scans of a type whose `takes` panics log one warning, and a changed contract logs again.
-- [ ] A type that never was a source of a projection sends it no hint.
+- [x] A test for each of the two cases that fails before the change, on virtual time.
+- [x] A test: two scans of a type whose `takes` panics log one warning, and a changed contract logs again.
+- [x] A type that never was a source of a projection sends it no hint.
 
 ## Check
 

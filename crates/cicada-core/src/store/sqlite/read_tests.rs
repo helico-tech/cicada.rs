@@ -11,7 +11,9 @@ use std::time::Duration;
 use serde_json::json;
 use sqlx::{Connection, Execute, QueryBuilder, Row, Sqlite};
 
-use super::{SORTED_OUTCOMES, SqliteStore, count_rows_query, lists_by_actor, outcome_page_sql, read_rows_query};
+use super::{
+    HANDLED_TYPE, SORTED_OUTCOMES, SqliteStore, count_rows_query, lists_by_actor, outcome_page_sql, read_rows_query,
+};
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::projection::{CountRows, ReadRows, RowsFilter};
@@ -386,5 +388,22 @@ async fn a_page_of_rows_is_read_in_order_and_a_count_reads_its_range() {
     let after = Some((55_000, "ci.build/00000".to_owned(), "run".to_owned()));
     let plan = plan_of_rows(&store, read_rows_query("runs", 1, range, false, after, 100)).await;
     assert!(plan[0].ends_with("(name=? AND version=? AND (ord,source,key)>(?,?,?) AND ord<?)"), "{plan:?}");
+    store.close().await;
+}
+
+/// Every scan of a projection asks this for each type that is no source of it: it reads no more than the type's own
+/// handled actors, however many the projection has.
+#[tokio::test]
+async fn a_type_with_a_handled_actor_is_found_through_the_primary_key() {
+    let db = TempDb::new();
+    let (store, _) = open(&db).await;
+    let mut tx = store.read().await.unwrap();
+    let explain = sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {HANDLED_TYPE}"));
+    let rows = sqlx::query(explain).fetch_all(tx.conn()).await.unwrap();
+    tx.end(Ok(())).await.unwrap();
+    let plan: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+    let step = "SEARCH projection_sources USING COVERING INDEX sqlite_autoindex_projection_sources_1 \
+                (name=? AND version=? AND source>? AND source<?)";
+    assert_eq!(plan[0], step, "{plan:?}");
     store.close().await;
 }

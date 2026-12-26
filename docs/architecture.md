@@ -1477,7 +1477,8 @@ it names (`Projection::sources`) and every registered type it takes by its contr
 that type. Each scan first reads the registered types and asks `takes` for each of them. A change hint of an actor of a
 type that was not registered at the last scan starts a scan at once: a type is registered before any actor of it exists,
 so that scan sees it. A changed or removed contract counts from the next scan, at most 60 s later. An actor of a type
-that is no source any more is not looked at: its rows stay until it is deleted.
+that is no source any more gets no new rows: those it has stay until it is deleted. A `takes` that panics and a contract
+that does not decode count as a refusal, logged once per type and contract.
 
 **How rows are made.** Each node with a store that declares the projection runs one runner for it: scans
 (`projection_lag` pages of 100, then `projection_source`, `rows`, `replace_rows` per actor) at start, after every
@@ -1503,9 +1504,15 @@ those that do not match, and a count under a prefix or in a range reads only tho
 
 **Hints.** A node's runner sends hints of the rows it changed in the version reads serve
 (`DeclaredProjection::changes`): no table and no `NOTIFY`, so a node's hints come from what its own runner writes and
-sees, with a `Resync` when a scan finds that the served version, or whether it is complete, changed. A removal
-(`ActorSystem::remove_projection`) deletes every version of a name the node does not declare; the store does not record
-which nodes declare it, so another node that still does builds it again at its next scan.
+sees, with a `Resync` when a scan finds that the served version, or whether it is complete, changed. A deleted actor
+sends `Changed` when its type may have rows: the type was a source at a scan of this node, or a scan found a handled
+actor of it in the store (`projection_types`), which another node or an older contract left. So a type that is refused
+or removed since still sends it, at the cost of one read of the actor for each of its hints. An actor of a refused type
+that this node has not seen in its current life sends one `Changed` too, as its rows may have gone with an earlier life.
+A type that never was a source sends none.
+
+A removal (`ActorSystem::remove_projection`) deletes every version of a name the node does not declare; the store does
+not record which nodes declare it, so another node that still does builds it again at its next scan.
 
 ## Design notes
 

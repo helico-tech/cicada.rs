@@ -914,6 +914,14 @@ impl Backend for FaultStore {
         self.inner.projection_lag(name, version, types, cursor, limit).await
     }
 
+    async fn projection_types(
+        &self,
+        name: &str,
+        types: &std::collections::BTreeSet<TypeName>,
+    ) -> StoreResult<std::collections::BTreeSet<TypeName>> {
+        self.inner.projection_types(name, types).await
+    }
+
     async fn complete_projection(
         &self,
         name: &str,

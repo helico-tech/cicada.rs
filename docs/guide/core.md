@@ -875,8 +875,9 @@ fn takes(&self, contract: &Contract) -> bool {
 - `takes` sees every type that is registered in the store, whoever hosts it: this node, another one, or a worker over
   HTTP. A type that is registered later appears with the first change of one of its actors, without a restart.
 - A type that changes its contract counts by the new one within 60 seconds. When `takes` then refuses it, its rows stay
-  until its actors are deleted.
-- Answer from the contract alone, so that every node takes the same types. A panic is logged and counts as `false`.
+  until its actors are deleted, and each delete sends its [hint](#hints-of-new-rows).
+- Answer from the contract alone, so that every node takes the same types. A panic counts as `false`, with one warning
+  in the log for each contract of the type.
 - A contract says nothing about old states. When `rows` cannot read the state of one actor, return no rows for it: an
   error keeps the version from completing.
 

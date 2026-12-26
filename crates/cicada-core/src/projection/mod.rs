@@ -129,8 +129,8 @@ pub trait Projection: Send + Sync + Sized + 'static {
     /// state. Each scan asks it for every registered type, and the first change of an actor of a type registered since
     /// starts a scan at once. A type whose contract changes counts by its new contract from the next scan, within 60
     /// seconds; the rows of one that is no longer taken stay as they are, until its actors are deleted. Answer from the
-    /// contract alone, so that every node takes the same types; a panic is logged and counts as `false`. A contract is
-    /// no promise about each state: a [`Self::rows`] that fails for one actor keeps the version from completing.
+    /// contract alone, so that every node takes the same types; a panic counts as `false`, and is logged once for each
+    /// contract. A contract is no promise about each state: a [`Self::rows`] that fails for one actor keeps the version from completing.
     fn takes(&self, contract: &Contract) -> bool {
         let _ = contract;
         false
@@ -401,7 +401,8 @@ impl DeclaredProjection {
     /// Hints of when to read its rows again (`GET /projections/{name}/changes`), sent by this node's own runner: first
     /// [`ProjectionChange::Resync`]; [`ProjectionChange::Changed`] after the rows of a source in the version reads
     /// serve changed (a commit that leaves an actor's rows as they were sends none, but now and then one too many, such
-    /// as the first after the node's start), which also a deleted source sends, whatever version this node builds; and
+    /// as the first after the node's start), which also a deleted source sends, whatever version this node builds and
+    /// also when its type is no source any more; and
     /// `Resync` when a scan finds that the version reads serve or its completeness changed (this node's own completion
     /// at once, another node's or an operator's removal at the start of this node's next scan), after the scan that
     /// follows a store error or a [`Resync`](crate::ActorChange::Resync) of the actor feed, and to a reader that lags.

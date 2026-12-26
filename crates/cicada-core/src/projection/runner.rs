@@ -8,12 +8,13 @@
 //!
 //! Its sources are the types it names and the registered ones it takes by their contract, which each scan reads first.
 //! A hint of an actor of a type that was not registered then starts a scan: a type is registered before any actor of it
-//! exists, so that scan sees it.
+//! exists, so that scan sees it. An actor of a type that is no source any more keeps its rows, and its hints are still
+//! looked at, only to find that it is gone or made again: then its rows went, and readers are told.
 //!
 //! [`Work`] also sends the projection's own hints to its [`Hub`]: `changed` after a write of the version reads serve,
-//! after a source found gone, and for a failing actor a scan no longer finds behind; `resync` when a scan, or its own
-//! completion, finds the version reads serve or its completeness changed, and at the end of the scan that follows a
-//! store error or a `Resync` of the actor feed.
+//! after an actor with rows found gone, and for a failing actor a scan no longer finds behind; `resync` when a scan, or
+//! its own completion, finds the version reads serve or its completeness changed, and at the end of the scan that
+//! follows a store error or a `Resync` of the actor feed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -84,6 +85,11 @@ struct Types {
     known: HashSet<TypeName>,
     /// Those whose actors are sources: the named ones, registered or not, and the taken ones.
     sources: BTreeSet<TypeName>,
+    /// Those whose actors may have rows: every type that was a source at a scan of this node, also when it is none now
+    /// or is removed, and the others with rows in the store at a scan.
+    with_rows: HashSet<TypeName>,
+    /// The contract of each type that was last logged as no source, by its hash.
+    logged: HashMap<TypeName, String>,
 }
 
 /// The rows of an actor as this node last found them in the store: after its own write, or equal to its own result.
@@ -91,8 +97,8 @@ struct Seen {
     life: Life,
     /// The version of the actor they were made from.
     version: i64,
-    /// Their hash.
-    rows: u64,
+    /// Their hash; `None` when this node does not know them, as with an actor whose type is no source any more.
+    rows: Option<u64>,
 }
 
 impl Seen {
@@ -101,7 +107,8 @@ impl Seen {
     /// have had other rows, which a reader got on that node's word or by itself. There is none when `before` is the
     /// version seen here; and none but `now` itself, whose rows are the same, when that is the next version.
     fn holds_until(&self, now: &Seen, before: i64) -> bool {
-        self.life == now.life && self.rows == now.rows && (before <= self.version || now.version <= self.version + 1)
+        let same = self.rows.is_some() && self.rows == now.rows;
+        self.life == now.life && same && (before <= self.version || now.version <= self.version + 1)
     }
 }
 
@@ -129,6 +136,16 @@ struct WorkState {
     seen: HashMap<ActorAddress, Seen>,
 }
 
+impl WorkState {
+    /// Notes what the actor at `address` has now.
+    fn remember(&mut self, address: &ActorAddress, now: Seen) {
+        if self.seen.len() >= MAX_SEEN && !self.seen.contains_key(address) {
+            self.seen.clear();
+        }
+        self.seen.insert(address.clone(), now);
+    }
+}
+
 /// A declared projection on a node: what its runner and `TestActors` share, and what its status reads.
 pub(crate) struct Work {
     declared: Arc<dyn Declared>,
@@ -144,7 +161,12 @@ impl Work {
     /// The work of `declared`, whose sources were checked, on `store`, with its hints sent to `hub`.
     pub(crate) fn new(declared: Arc<dyn Declared>, store: Store, hub: Arc<Hub>) -> Self {
         let named: BTreeSet<TypeName> = declared.sources().iter().filter_map(|s| TypeName::parse(s).ok()).collect();
-        let types = Mutex::new(Types { known: HashSet::new(), sources: named.clone() });
+        let types = Mutex::new(Types {
+            known: HashSet::new(),
+            sources: named.clone(),
+            with_rows: named.iter().cloned().collect(),
+            logged: HashMap::new(),
+        });
         Self { declared, store, named, types, state: Mutex::default(), hub }
     }
 
@@ -157,19 +179,34 @@ impl Work {
         let registered = self.store.list_types().await?;
         let mut sources = self.named.clone();
         sources.extend(registered.iter().filter(|def| self.takes(def)).map(|def| def.name.clone()));
+        let known: HashSet<TypeName> = registered.into_iter().map(|def| def.name).collect();
+        // A type refused before this node started, or that only other nodes take, can have rows too.
+        let others: BTreeSet<TypeName> = {
+            let types = self.types();
+            known.iter().filter(|t| !sources.contains(*t) && !types.with_rows.contains(*t)).cloned().collect()
+        };
+        let handled =
+            if others.is_empty() { others } else { self.store.projection_types(self.name(), &others).await? };
         self.state().failing.retain(|address, _| sources.contains(address.type_name()));
-        *self.types() = Types { known: registered.into_iter().map(|def| def.name).collect(), sources };
+        let mut types = self.types();
+        types.with_rows.extend(sources.iter().cloned().chain(handled));
+        types.known = known;
+        types.sources = sources;
         Ok(())
     }
 
-    /// Whether it takes the type `def` by its contract; not when it panics, or when the contract does not decode.
+    /// Whether it takes the type `def` by its contract; not when it panics, or when the contract does not decode, which
+    /// is logged once for each contract.
     fn takes(&self, def: &TypeDef) -> bool {
         let taken = Contract::of(def).map_err(|e| e.to_string()).and_then(|contract| {
             catch_unwind(AssertUnwindSafe(|| self.declared.takes(&contract)))
                 .map_err(|e| format!("takes panicked: {}", panic_message(&*e)))
         });
         taken.unwrap_or_else(|error| {
-            tracing::warn!("Projection {}: the type {} is no source of it: {error}", self.name(), def.name);
+            let before = self.types().logged.insert(def.name.clone(), def.contract_hash.clone());
+            if before.as_ref() != Some(&def.contract_hash) {
+                tracing::warn!("Projection {}: the type {} is no source of it: {error}", self.name(), def.name);
+            }
             false
         })
     }
@@ -234,13 +271,37 @@ impl Work {
     /// Notes what the actor at `address` has now; true when a reader of this node may have seen other rows. `unchanged`
     /// is the version last handled before, when the store had these rows already.
     fn see(&self, address: &ActorAddress, now: Seen, unchanged: Option<i64>) -> bool {
-        let seen = &mut self.state().seen;
-        let same = unchanged.is_some_and(|before| seen.get(address).is_some_and(|s| s.holds_until(&now, before)));
-        if seen.len() >= MAX_SEEN && !seen.contains_key(address) {
-            seen.clear();
-        }
-        seen.insert(address.clone(), now);
+        let mut state = self.state();
+        let same = unchanged.is_some_and(|before| state.seen.get(address).is_some_and(|s| s.holds_until(&now, before)));
+        state.remember(address, now);
         !same
+    }
+
+    /// Notes that the actor at `address` is gone, and tells the readers: its delete took its rows from every version,
+    /// the one reads serve too.
+    fn gone(&self, address: &ActorAddress) {
+        self.clear(address);
+        self.state().seen.remove(address);
+        self.changed(address);
+    }
+
+    /// Looks at the actor at `address`, whose type was a source and is none now: it keeps its rows until it is deleted.
+    /// Its readers are told when it is gone, and when it may have been made again, as its delete took its rows then too.
+    async fn no_source(&self, address: &ActorAddress) -> Result<(), Halt> {
+        match self.store.projection_source(address).await {
+            Ok(Some((record, life))) => {
+                let same = self.state().seen.get(address).is_some_and(|seen| seen.life == life);
+                if !same {
+                    self.state().remember(address, Seen { life, version: record.version, rows: None });
+                    self.changed(address);
+                }
+            }
+            Ok(None) => self.gone(address),
+            // It is there, but its life is not known.
+            Err(StoreError::Corrupt(_)) => self.changed(address),
+            Err(e) => return Err(Halt::Store(e)),
+        }
+        Ok(())
     }
 
     fn clear(&self, address: &ActorAddress) {
@@ -290,10 +351,7 @@ impl Work {
         let (record, life) = match self.store.projection_source(address).await {
             Ok(Some(source)) => source,
             Ok(None) => {
-                // Its delete took its rows from every version, the one reads serve too.
-                self.clear(address);
-                self.state().seen.remove(address);
-                self.changed(address);
+                self.gone(address);
                 return Ok(false);
             }
             Err(e @ StoreError::Corrupt(_)) => {
@@ -310,7 +368,7 @@ impl Work {
                 return Ok(false);
             }
         };
-        let now = Seen { life, version, rows: hash_of(&rows) };
+        let now = Seen { life, version, rows: Some(hash_of(&rows)) };
         match self.store.replace_rows(self.name(), self.version(), address, life, version, rows).await {
             Ok(result @ (ReplaceResult::Replaced | ReplaceResult::Unchanged { .. })) => {
                 self.clear(address);
@@ -323,11 +381,8 @@ impl Work {
                 }
                 Ok(unchanged.is_none())
             }
-            // Nothing to make, and its delete took its rows from every version.
             Ok(ReplaceResult::Gone) => {
-                self.clear(address);
-                self.state().seen.remove(address);
-                self.changed(address);
+                self.gone(address);
                 Ok(false)
             }
             // A newer result of its life is written, or a new life that its hint or the next scan does.
@@ -543,10 +598,16 @@ impl Runner {
     fn take(&mut self, change: ActorChange) {
         match change {
             ActorChange::Changed { address } => {
-                if self.work.is_source(&address) {
-                    self.push(address);
-                } else if !self.work.types().known.contains(address.type_name()) {
+                let types = self.work.types();
+                let name = address.type_name();
+                let unknown = !types.sources.contains(name) && !types.known.contains(name);
+                let with_rows = types.with_rows.contains(name);
+                drop(types);
+                if unknown {
                     self.scan_due = true;
+                }
+                if with_rows {
+                    self.push(address);
                 }
             }
             ActorChange::Resync => {
@@ -567,9 +628,10 @@ impl Runner {
         let batch = std::mem::take(&mut self.pending);
         self.queued.clear();
         for address in &batch {
-            // The type may have become none of its sources since.
             if self.work.is_source(address) {
                 self.work.actor(address, cancel).await?;
+            } else {
+                self.work.no_source(address).await?;
             }
         }
         Ok(())

@@ -485,6 +485,10 @@ pub(crate) trait Backend: Send + Sync + 'static {
         limit: usize,
     ) -> StoreResult<Page<Behind>>;
 
+    /// Those of `types` with an actor that any version of projection `name` has a handled snapshot of, so that it may
+    /// have rows. One read.
+    async fn projection_types(&self, name: &str, types: &BTreeSet<TypeName>) -> StoreResult<BTreeSet<TypeName>>;
+
     /// Marks version `version` of projection `name` complete, recording it when it is new, and removes the rows, the
     /// handled snapshots and the record of every lower version, in one transaction; [`CompleteResult::Superseded`],
     /// changing nothing, when a higher version is complete. On PostgreSQL under the name's exclusive advisory lock.

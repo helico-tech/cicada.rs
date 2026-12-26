@@ -700,3 +700,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   round.
 - 2026-12-26, M24. the log archiver copies the log of a container that was made again under its name while it runs,
   and late lines of the old container do not get into the new log. Two review rounds.
+- 2026-12-26, M25. a screen that follows a projection also hears of a deleted actor whose type the projection does
+  not take any more; a type that cannot be read is warned about once. One review round.
