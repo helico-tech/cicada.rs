@@ -466,6 +466,11 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-26, M08. For M27: take out "Do not retry a `Reply`: ..." at "These runs are not stuck" in
   `docs/guide/actors.md`, and "A retry of the `Reply` does not: ..." in ADR 0133.
 - 2026-12-26, M27. `POST /messages/{id}/retry` ignores a request body without a word (older than this task).
+- 2026-12-26, M27. For M12: take the sentence on redriven messages and `bulk-retry` out of `docs/operations.md` once a
+  redrive marks its failure. A retried grant `Notify` of the permits or the placement sends a second `granted` with the
+  same grant number; the receivers know the number, so nothing is granted twice.
+- 2026-12-26, M27. For the upgrade section of 0.42.0: upgrade the nodes before a worker over HTTP that hosts the dead
+  letters, and retry nothing of `cicada.supervisor` until all its hosts are upgraded.
 
 ## Log
 
