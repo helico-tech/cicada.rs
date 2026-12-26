@@ -8,7 +8,7 @@ import {
 } from "./errors.ts";
 import { type Change, followChanges } from "./events.ts";
 import { FlowRun, Flows } from "./flows.ts";
-import { type Calls, Nodes, Projections, Turns, Watches, Workers } from "./groups.ts";
+import { type Calls, Containers, Nodes, Projections, Turns, Watches, Workers } from "./groups.ts";
 import { type Answer, type Call, decode, Http, type Query, repeated, search } from "./http.ts";
 import { type CreateOptions, instant, type PayloadAnd, type SendOptions, sendRequest } from "./send.ts";
 import { waitFor } from "./wait.ts";
@@ -205,6 +205,8 @@ export class Cicada {
   readonly turns: Turns;
   /** The runs of every flow; {@link flow} is one run. */
   readonly flows: Flows;
+  /** The container jobs of every type. */
+  readonly containers: Containers;
   /** The projections that the node declares. */
   readonly projections: Projections;
   /** The watches that tell an actor of failures and endings. */
@@ -225,6 +227,7 @@ export class Cicada {
     this.workers = new Workers(calls);
     this.turns = new Turns(calls);
     this.flows = new Flows(calls);
+    this.containers = new Containers(calls);
     this.projections = new Projections(calls);
     this.watches = new Watches(calls);
   }

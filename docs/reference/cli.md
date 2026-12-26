@@ -75,6 +75,8 @@ Commands:
   actor        One actor
   run          One flow run: its status, and its output or failure. `get runs` lists runs
   runs         The runs of every flow, newest first by their start
+  container    One container job: its status, its end and where the server reads its log. `get containers` lists jobs
+  containers   The container jobs of every type, newest first by their creation
   children     The direct children of one actor, in address order: the actors its turns created as children
   tree         One actor and every actor under it, as a tree
   mailbox      The pending messages of one actor, in delivery order
@@ -286,6 +288,113 @@ Options:
 
       --ended-since <ENDED_SINCE>
           Only runs that ended from this instant on (ISO-8601), also those that started long before it
+
+      --asc
+          The oldest first, instead of the newest
+
+      --limit <LIMIT>
+          Items per page (1..1000)
+          
+          [default: 100]
+
+      --all
+          Follow the cursor to the last page
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get container`
+
+```text
+One container job: its status, its end and where the server reads its log. `get containers` lists jobs.
+
+It does not show the job's request, as its environment can hold tokens; `get actor` has it. The reason of the end can quote a part of it, such as the image.
+
+Usage: cicada get container [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>
+          The job, `type/key`, such as `cicada.container/build-42`
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get containers`
+
+```text
+The container jobs of every type, newest first by their creation.
+
+Each filter narrows the list, and a job must match all of them. While the server still builds the list, after an upgrade or its first start, a line on standard error says that jobs may be missing.
+
+Usage: cicada get containers [OPTIONS]
+
+Options:
+      --type <TYPE>
+          Only jobs of this type; repeat it for more: a job of any of them
+
+      --status <STATUS>
+          Only jobs of this status: new, starting, running, collecting, succeeded, failed, timedOut or stopped; repeat it for more
+
+      --prefix <PREFIX>
+          Address prefix
+          
+          [default: ""]
+
+      --label <NAME=VALUE>
+          Only jobs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
+      --created-since <CREATED_SINCE>
+          Only jobs that were created from this instant on (ISO-8601)
+
+      --created-until <CREATED_UNTIL>
+          Only jobs that were created before this instant (ISO-8601)
 
       --asc
           The oldest first, instead of the newest

@@ -1389,6 +1389,128 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
 - **Stop before start creates nothing.** A `Stop` before any `Start` makes the container `stopped`; a later `Start`
   gets that end.
 
+## See container jobs over HTTP
+
+A node can list the container jobs of every type, and say how each ended and where its log is. `cicada-server` does so
+as it is. In a host of your own, add the list and the routes:
+
+```rust,no_run
+use std::sync::Arc;
+use cicada::app::App;
+use cicada::containers::{
+    ContainerActor, ContainerJobs, ContainerRoutes, ContainerRuntime, ContainerSettings, DockerRuntime,
+};
+
+fn main() -> std::process::ExitCode {
+    let docker: Arc<dyn ContainerRuntime> = Arc::new(DockerRuntime::new());
+    let settings = ContainerSettings::new("job-").expect("a valid prefix");
+    let jobs = ContainerActor::generic(Arc::clone(&docker), settings);
+    let routes = ContainerRoutes::new(docker).actor(&jobs); // one `actor` call per container actor
+    App::new()
+        .host(jobs)
+        .project(ContainerJobs) // keeps the list
+        .routes(move |system| routes.build(system)) // GET /containers, and the route of one job
+        .run()
+}
+```
+
+These are the jobs that failed, and one job:
+
+```sh
+curl 'http://localhost:8080/containers?status=failed&status=timedOut&limit=20'
+curl 'http://localhost:8080/containers/cicada.container/build-42'
+```
+
+```json
+{"items": [{"address": "cicada.container/build-42", "type": "cicada.container", "key": "build-42", "status": "failed",
+            "name": "job-build-42", "code": 2, "createdAt": "2026-01-05T09:00:00Z",
+            "startedAt": "2026-01-05T09:00:03Z", "endedAt": "2026-01-05T09:01:10Z", "removed": true, "parent": null,
+            "labels": {"team": "web"}}],
+ "next": null, "complete": true}
+```
+
+`status` is one word for where the job is:
+
+| Status | The job |
+| --- | --- |
+| `new` | exists, and nothing was asked of it |
+| `starting` | was asked to run, and its container has not started: its image is pulled, or it is tried again. Also a job that you stop before its start, until its end is recorded |
+| `running` | runs, or ended a moment ago and was not looked at yet |
+| `collecting` | ended; its log and its files go into the output store |
+| `succeeded` | exited with code 0 |
+| `failed` | exited with another code, was ended by the runtime, or could not run |
+| `timedOut` | ran past its time limit and was stopped |
+| `stopped` | was stopped on request |
+
+`GET /containers` gives the jobs that were created last first, and takes these filters. A job must match all of them:
+
+| Parameter | Only jobs |
+| --- | --- |
+| `type` | of this type; repeat it for more, a job of any of them |
+| `status` | of this status; repeat it for more, a job of any of them |
+| `prefix` | whose address starts with it, such as `cicada.container/build-` |
+| `label` | with this label, `name=value`; repeat it for more, all of which must match |
+| `createdSince`, `createdUntil` | that were created at or after the first, and before the second |
+
+`order`, `limit`, `cursor` and `complete`, and the refusals, are those of
+[the list of flow runs](http.md#list-and-count-runs). `GET /projections/cicada.container-jobs/changes`
+[sends a hint](http.md#follow-a-projection) for each job that changed.
+
+One job also has its `goal`, its `end` with the exit code, the reason and the last lines of its log, the `deadline`, the
+`errors` in a row, the node it is `pinnedTo`, and `log`: where this node reads the log.
+
+| `log.source` | The log |
+| --- | --- |
+| `container` | is live in the container, which this node's runtime reaches |
+| `store` | is in the [output store](#keep-outputs) only, with `lines`, `bytes` and whether it was `cut` |
+| `tail` | is gone but for the last lines, in `end.logs` |
+| `none` | is not here: the container was not made, or it runs on another machine and nothing stores its log |
+
+- **The request is in no answer of these routes**, as its environment can hold tokens. `GET /actors/{type}/{key}` has
+  it. But the answer for one job can quote a part of it: `end.reason` and `end.outputs` are in the words of Docker or of
+  your job's `spec`, which can name the image, a program or a path on the host. Keep tokens out of what your `spec`
+  returns as an error. The last lines of the log are there too, with whatever your program printed.
+- **Jobs of a worker over HTTP are in the list too**, also when no node knows their type: the list finds the types by
+  their contract. For such a job the routes look in the runtime of `ContainerRoutes::new` and the store of
+  `ContainerRoutes::outputs`.
+- **Name each type that the host runs**: with `actor(&actor)`, which takes the actor's own prefix, runtime and store, or
+  on a node that does not host it with `job::<MyJob>(&settings)`.
+- **`name`, `startedAt` and `endedAt` are saved with the job.** A job that was started before 0.42.0 has no times. Its
+  name comes from the prefix of its type now, and is `null` when the host did not name the type.
+- **An ended job without `startedAt` may have run.** When a node dies right after the start, or Docker gives errors, the
+  actor may not see the container until its end. `end` says what happened.
+- **Docker that does not answer** holds an answer up for two seconds at most; the log then counts as not here. The node
+  logs a warning.
+- **Tokens.** The list takes a `read` token; one job a `read` or a `worker` token.
+
+An [agent run](agents.md) starts containers of two types. Add both with one call:
+`agent_runs.add_containers(ContainerRoutes::new(docker))`.
+
+On the command line there are `get containers` and `get container`, in TypeScript
+[`cicada.containers`](typescript.md#list-the-container-jobs), and in Rust:
+
+<!-- doctest
+# async fn example(actors: cicada::client::ActorClient) -> cicada::client::ClientResult<()> {
+@@7
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::api::containers::ContainerJobStatus;
+use cicada::client::ContainersQuery;
+
+let failed = ContainersQuery::new().job_type("cicada.container").status(ContainerJobStatus::Failed);
+for job in actors.list_containers(&failed).await?.items {
+    println!("{}: exit code {:?}", job.key, job.code);
+}
+```
+
+```sh
+cicada get containers --status failed --status timedOut
+cicada get container cicada.container/build-42 -o yaml
+```
+
+The tests are in [`tests/container_jobs.rs`](../../crates/cicada-containers/tests/container_jobs.rs).
+
 ## Keep outputs
 
 A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore`, keyed

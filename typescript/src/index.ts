@@ -32,7 +32,18 @@ export {
   WaitTimeoutError,
 } from "./errors.ts";
 export type { Change, ProjectionChange } from "./events.ts";
-export type { Nodes, Projections, TurnFilter, Turns, WatchFilter, Watches, Workers } from "./groups.ts";
+export type {
+  ContainerFilter,
+  Containers,
+  ContainersPage,
+  Nodes,
+  Projections,
+  TurnFilter,
+  Turns,
+  WatchFilter,
+  Watches,
+  Workers,
+} from "./groups.ts";
 export type {
   FlowResult,
   FlowRun,

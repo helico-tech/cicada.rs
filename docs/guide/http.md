@@ -186,9 +186,9 @@ Sends retry I/O failures and 503 responses with the **same id** (3 attempts by d
 ## HTTP API
 
 The [OpenAPI document](../openapi.json) contains the exact request and response schemas.
-`GET /openapi.json` serves the live copy: the routes that this node has, those of [flow runs](#flow-runs-over-http) only
-when the host added them. Generate a client from either. Payload/state schemas for each actor type come from
-`GET /types/{name}`.
+`GET /openapi.json` serves the live copy: the routes that this node has, those of [flow runs](#flow-runs-over-http)
+and of [container jobs](containers.md#see-container-jobs-over-http) only when the host added them. Generate a client
+from either. Payload/state schemas for each actor type come from `GET /types/{name}`.
 
 The document names each route's token scopes: the scheme `bearer` and, per operation, the lowest that suffice. Every
 `GET` names `read`, a write `worker` or `operator`, and `GET /health` none. Where two are named, such as `read` and
@@ -225,6 +225,7 @@ canonical address, preserving its percent-encoded key.
 | [Follow a projection](#follow-a-projection) | `GET /projections/{name}/changes` (SSE) |
 | [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
 | [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry`; `GET /flows`, `/flows/stats`, `/flows/types` |
+| [Container jobs](containers.md#see-container-jobs-over-http), when the host merges their routes | `GET /containers`, `GET /containers/{type}/{key}` |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
 
@@ -303,7 +304,8 @@ curl http://localhost:8080/node -H "authorization: Bearer $TOKEN"
 
 This `operations` is cut short. The real list holds the `operationId` of every operation in the node's
 `/openapi.json`, also those that your token does not reach. Look in it before you show an optional part: `startFlowRun`
-is there only when the host added the routes of [flow runs](#flow-runs-over-http).
+is there only when the host added the routes of [flow runs](#flow-runs-over-http), and `listContainers` only when it
+added those of [container jobs](containers.md#see-container-jobs-over-http).
 
 `appVersion` is the text of `App::version`, or `ApiConfig::app_version` in a server of your own, and null without one.
 `dev` is true on the node of [`dev`](app.md#start-a-node-while-you-develop).

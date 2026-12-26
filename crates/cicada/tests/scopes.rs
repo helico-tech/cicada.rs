@@ -6,6 +6,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use cicada::actors::{TopicActor, flow_routes};
 use cicada::app::{App, Env};
+use cicada::containers::{ContainerRoutes, FakeRuntime};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -13,7 +14,7 @@ use tower::ServiceExt;
 
 /// What a `worker` token reaches: the routes of a worker and of a program that starts work. Every other write needs
 /// `operator`, and every `GET` takes a `read` token; a route that is added later is checked by these two rules.
-const WORKER: [(&str, &str); 18] = [
+const WORKER: [(&str, &str); 19] = [
     ("GET", "/openapi.json"),
     ("GET", "/node"),
     ("GET", "/types"),
@@ -32,6 +33,7 @@ const WORKER: [(&str, &str); 18] = [
     ("POST", "/flows/{type}/{key}/signals"),
     ("POST", "/flows/{type}/{key}/cancel"),
     ("POST", "/flows/{type}/{key}/retry"),
+    ("GET", "/containers/{type}/{key}"),
 ];
 
 const SCOPES: [&str; 3] = ["read", "worker", "operator"];
@@ -60,8 +62,12 @@ async fn each_scope_reaches_what_the_table_says_on_every_described_route() {
         format!("{scope} sha256:{}\n", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
     };
     // A crate that gets described routes adds them here: the test compares the document with `docs/openapi.json`.
-    let app =
-        App::new().host(TopicActor).routes(flow_routes).tokens(SCOPES.map(line).concat()).http(move |routes, _| {
+    let app = App::new()
+        .host(TopicActor)
+        .routes(flow_routes)
+        .routes(|system| ContainerRoutes::new(FakeRuntime::new()).build(system))
+        .tokens(SCOPES.map(line).concat())
+        .http(move |routes, _| {
             let _ = send.send(routes.clone());
             routes
         });

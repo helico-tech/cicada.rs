@@ -14,8 +14,8 @@ use cicada_actors::{
     Step, Target, Waited,
 };
 use cicada_containers::{
-    ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRuntime, ContainerSettings,
-    ContainerState, InvalidArchive, LogArchiver, OutputStore, StoredCopy,
+    ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRoutes, ContainerRuntime,
+    ContainerSettings, ContainerState, InvalidArchive, LogArchiver, OutputStore, StoredCopy,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -315,6 +315,24 @@ impl<R: Runs> AgentRuns<R> {
         settings.stop_grace = settings.stop_grace.max(DOOR_STOP_GRACE);
         ContainerActor::new(DoorContainer::new(self.secrets.clone()), Arc::clone(&self.runtime), settings)
             .with_store(Arc::clone(&self.outputs))
+    }
+
+    /// `routes` with the two container types of the runs, [`containers`](Self::containers) and [`door`](Self::door),
+    /// each with its own prefix and output store: the runs' containers are then in `GET /containers` with their names,
+    /// and each at `GET /containers/{type}/{key}` (ADR 0132).
+    ///
+    /// ```
+    /// # use cicada_agents::{AgentRuns, Runs};
+    /// use cicada_containers::{ContainerRoutes, ContainerRuntime};
+    ///
+    /// # fn example<R: Runs>(runs: &AgentRuns<R>, runtime: std::sync::Arc<dyn ContainerRuntime>, app: cicada::ActorSystem) {
+    /// let routes = runs.add_containers(ContainerRoutes::new(runtime));
+    /// // `App::routes(move |system| routes.build(system))`, with `App::project(ContainerJobs)` for the list.
+    /// # let _ = routes.build(app);
+    /// # }
+    /// ```
+    pub fn add_containers(&self, routes: ContainerRoutes) -> ContainerRoutes {
+        routes.actor(&self.containers()).actor(&self.door())
     }
 
     /// The [`LogArchiver`] of the runs' containers (those whose label [`PREFIX_LABEL`](cicada_containers::PREFIX_LABEL)

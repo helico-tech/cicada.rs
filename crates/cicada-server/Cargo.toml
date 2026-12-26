@@ -13,7 +13,7 @@ anyhow.workspace = true
 cicada.workspace = true
 cicada-actors = { workspace = true, features = ["http"] }
 cicada-app = { workspace = true, features = ["sqlite", "postgres", "tui"] }
-cicada-containers = { path = "../cicada-containers", features = ["docker"] }
+cicada-containers = { path = "../cicada-containers", features = ["docker", "http"] }
 sha2.workspace = true
 tracing.workspace = true
 

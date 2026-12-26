@@ -8,6 +8,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use cicada::actor::contract_of;
 use cicada::prelude::*;
 use cicada::runtime::ActorSystem;
@@ -21,15 +24,16 @@ use cicada_agents::{
     RunSpec, Runs, Secret, SecretError, SecretStore,
 };
 use cicada_containers::{
-    Call, Container, ContainerActor, ContainerJob, ContainerMsg, ContainerRuntime, ContainerSettings, ContainerSpec,
-    ContainerState, ContainerStatus, CopyFile, CopyLimits, ErrorKind, FakeRuntime, Label, LogCursor, LogEnd, LogPage,
-    MemoryOutputStore, Method, MountKind, NetworkAttachment, Networking, OUT_OF_MEMORY, OrphanSettings, OrphanWatch,
-    Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, Phase, PullPolicy, StoredCopy, StoredFile,
-    StoredLine,
+    Call, Container, ContainerActor, ContainerJob, ContainerJobs, ContainerMsg, ContainerRoutes, ContainerRuntime,
+    ContainerSettings, ContainerSpec, ContainerState, ContainerStatus, CopyFile, CopyLimits, ErrorKind, FakeRuntime,
+    Label, LogCursor, LogEnd, LogPage, MemoryOutputStore, Method, MountKind, NetworkAttachment, Networking,
+    OUT_OF_MEMORY, OrphanSettings, OrphanWatch, Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL,
+    Phase, PullPolicy, StoredCopy, StoredFile, StoredLine,
 };
 use cicada_sandbox::{DoorAccess, Effort, HarnessSpec, RunFile};
 use cicada_test::TestActors;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 const MIB: u64 = 1024 * 1024;
 const PREFIX: &str = "agent-";
@@ -1538,6 +1542,60 @@ async fn the_door_is_stopped_after_the_agent_and_both_are_removed() {
     let door: ContainerState<DoorRequest> = test.state(&door(&test, "r1").await).await;
     assert_eq!((door.phase, door.end.unwrap().outcome), (Phase::Removed, Outcome::Stopped));
     assert!(test.failures().await.is_empty());
+}
+
+/// `AgentRuns::add_containers` gives the agent's container and the door each their own prefix and store: both are live,
+/// and once removed their logs are in the store. No answer has the prompt, the run token of the door or the real key.
+#[tokio::test(start_paused = true)]
+async fn the_containers_of_a_run_are_served_over_http() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let host = Host::new(&store);
+    let runs = host.runs(&fake);
+    let routes = runs.add_containers(ContainerRoutes::new(FakeRuntime::new()));
+    let (flow, containers, door) = (runs.flow(), runs.containers(), runs.door());
+    let test = TestActors::builder()
+        .with(|node| node.host(flow).host(containers).host(door).project(ContainerJobs))
+        .build()
+        .await
+        .unwrap();
+    let routes: Router = routes.build(test.system().clone()).into();
+    start(&test, "r1", claude_code(json!({"prompt": "the-secret-prompt"}))).await;
+    let token = token(&test, "r1").await;
+    let states = states_json(&test, "r1").await;
+    assert!(states.contains(&token) && states.contains("the-secret-prompt"), "both are in the states");
+    let get = async |path: &str| {
+        let view = get(&routes, path).await;
+        let text = view.to_string();
+        for secret in ["the-secret-prompt", &token, KEY] {
+            assert!(!text.contains(secret), "{path}: {view}");
+        }
+        view
+    };
+    let id = container_id(&test, "r1").await;
+    let (agent, door) =
+        (format!("/containers/test.agent-container/{id}"), format!("/containers/test.agent-run.door/{id}"));
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    for (path, name) in [(&agent, &name), (&door, &door_name)] {
+        let view = get(path).await;
+        assert_eq!((&view["name"], &view["log"]["source"]), (&json!(name), &json!("container")), "{view}");
+        assert!(view.get("request").is_none(), "{view}");
+    }
+    assert_eq!(get("/containers").await["items"].as_array().unwrap().len(), 2);
+    fake.set_logs(&door_name, "the door's last line");
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    for path in [&agent, &door] {
+        let view = get(path).await;
+        assert_eq!((&view["removed"], &view["log"]["source"]), (&json!(true), &json!("store")), "{view}");
+    }
+    assert_eq!(get("/containers").await["items"].as_array().unwrap().len(), 2);
+}
+
+/// The JSON of `GET path`.
+async fn get(routes: &Router, path: &str) -> Value {
+    let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    let response = routes.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
 /// Scenario: A missing secret. No secret, no store and a store's error each end the run `notStarted` (`door`), naming

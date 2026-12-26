@@ -168,6 +168,13 @@ The server hosts the ready-made container job, `cicada.container`: a flow asks i
 the exit code and the end of the log. [Run a container in one call](containers.md#run-a-container-in-one-call) says what
 a request can hold.
 
+It lists these jobs too, with how each ended ([see container jobs](containers.md#see-container-jobs-over-http)):
+
+```console
+$ cicada-server get containers --status failed
+$ cicada-server get container cicada.container/build-42
+```
+
 The binary uses the Docker that your `docker` command uses, and starts without it too. The image needs the Docker socket,
 which a second file gives it:
 

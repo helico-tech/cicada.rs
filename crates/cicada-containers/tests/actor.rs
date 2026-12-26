@@ -278,7 +278,7 @@ async fn the_spec_is_built_at_the_create_and_an_exit_is_reported_with_its_logs()
     assert_eq!(spec.secret_env.get("TOKEN").map(String::as_str), Some(SECRET));
     assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
     let stored = test.state_json(&job).await.unwrap().to_string();
-    assert!(!stored.contains(SECRET) && !stored.contains("secretEnv") && !stored.contains("app-j1"), "{stored}");
+    assert!(!stored.contains(SECRET) && !stored.contains("secretEnv") && !stored.contains("made"), "{stored}");
     let state: State = test.state(&job).await;
     assert_eq!((state.goal, state.phase, state.errors), (Some(Goal::Run), Phase::Started, 0));
 
@@ -293,6 +293,42 @@ async fn the_spec_is_built_at_the_create_and_an_exit_is_reported_with_its_logs()
     assert_eq!(state.armed, None, "no work left");
     assert!(test.pending(&job).await.is_empty());
     assert!(test.failures().await.is_empty());
+}
+
+/// The name comes with the first step, the start with the container's and the end with the record of it; a job that
+/// never ran has no start, and one whose key names no container has no name.
+#[tokio::test(start_paused = true)]
+async fn the_state_has_the_name_and_the_times_of_the_container() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    let times = async |job: &Container<TestJob>| {
+        let state: State = test.state(job).await;
+        (state.name, state.started_at, state.ended_at)
+    };
+    let job = container(&test, "j1", "alpine:3").await;
+    assert_eq!(times(&job).await, (None, None, None));
+    fake.fail_next(Method::Create, ErrorKind::DaemonUnavailable);
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    assert_eq!(times(&job).await, (Some("app-j1".into()), None, None), "a first try that failed");
+    test.advance_time_by(4 * SECOND).await;
+    let (_, started, ended) = times(&job).await;
+    let started = started.expect("it was started");
+    assert_eq!((started, ended), (test.now(), None));
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(2 * SECOND).await;
+    let (name, still, ended) = times(&job).await;
+    assert_eq!((name, still), (Some("app-j1".into()), Some(started)));
+    assert!(ended.is_some_and(|ended| ended > started), "{ended:?}");
+
+    let refused = container(&test, "j2", "").await;
+    let nameless = container(&test, "no name", "alpine:3").await;
+    for job in [&refused, &nameless] {
+        test.send(job, start()).await;
+    }
+    test.run_until_idle().await;
+    assert_eq!(times(&refused).await, (Some("app-j2".into()), None, Some(test.now())));
+    assert_eq!(times(&nameless).await, (None, None, Some(test.now())));
 }
 
 /// Scenario: A container is removed at its end: the end is sent first, and a later `Remove` changes nothing.
@@ -2696,13 +2732,13 @@ impl ContainerJob for RaisedJob {
 #[test]
 fn a_container_job_has_its_version_and_cicadas_base_version() {
     let plain = contract_of::<ContainerActor<TestJob>>().unwrap();
-    assert_eq!((plain.version(), plain.base_version()), (1, 1));
-    assert_eq!(cicada_containers::CONTAINER_VERSION, 1);
+    assert_eq!((plain.version(), plain.base_version()), (1, 2));
+    assert_eq!(cicada_containers::CONTAINER_VERSION, 2);
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts/test.container.json");
     let recorded: Value = serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
     assert_eq!(Contract::from_json(&recorded).unwrap().hash(), plain.hash(), "the hash of its fixture");
     let raised = contract_of::<ContainerActor<RaisedJob>>().unwrap();
-    assert_eq!((raised.version(), raised.base_version()), (2, 1));
+    assert_eq!((raised.version(), raised.base_version()), (2, 2));
     assert_eq!(version_problem(&plain, &raised), None, "a raise");
 
     let dir = tempfile::tempdir().unwrap();
@@ -2814,7 +2850,7 @@ async fn the_states_of_each_phase_and_the_end_payload_pass_their_samples() {
         json!({"request": {"image": "alpine:3"}, "goal": null, "phase": "new", "target": null, "reply": null,
         "deadline": null, "end": null, "pending": null, "undelivered": null, "armed": null, "due": null, "errors": 0,
         "progressSeq": 0, "progressHash": null, "outputsUntil": null, "logLinesRead": 0, "logBytesRead": 0,
-        "logCut": false})
+        "logCut": false, "name": null, "startedAt": null, "endedAt": null})
     );
     phases.push(new);
     test.send(&job, start()).await;

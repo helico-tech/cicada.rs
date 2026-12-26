@@ -83,11 +83,20 @@ pub(crate) fn name_taken(name: &str, prefix: &str) -> String {
     )
 }
 
+/// Whether `end` or its report says that another job's container took the name, by `taken`, the text of
+/// [`name_taken`]: what the runtime and the store have under the name can then be that job's.
+pub(crate) fn lost_name(end: &ContainerEnd, taken: &str) -> bool {
+    let report = end.outputs.as_ref().and_then(|outputs| outputs.error.as_ref());
+    end.reason.ends_with(taken) || report.is_some_and(|error| error.contains(taken))
+}
+
 /// The version of Cicada's part of every container job's contract (ADR 0100): its messages, [`ContainerMsg`], and its
 /// state, [`ContainerState`], besides the host's request. It is the base version of each container job type, next to
 /// the host's [`ContainerJob::VERSION`]. Cicada raises it in the release that changes that part, so such a release does
-/// not ask any host to raise its own number; a host never needs to.
-pub const CONTAINER_VERSION: u32 = 1;
+/// not ask any host to raise its own number; a host never needs to. 2 since 0.42.0, which added the state's
+/// [`name`](ContainerState::name), [`started_at`](ContainerState::started_at) and
+/// [`ended_at`](ContainerState::ended_at).
+pub const CONTAINER_VERSION: u32 = 2;
 
 /// A container job: a host-named actor type whose actors each run one container, built from a small typed request.
 ///
@@ -637,14 +646,7 @@ impl ContainerSettings {
 
     /// The name of the container keyed `key`, or why there is none.
     fn name(&self, key: &str) -> Result<String, String> {
-        let name = format!("{}{key}", self.prefix);
-        if !valid_name(&name) || name.len() > MAX_NAME_LENGTH {
-            return Err(format!(
-                "the key {key:?} cannot name a container: {name:?} must start with a letter or a digit, hold only \
-                 A-Za-z0-9_.- and have at most {MAX_NAME_LENGTH} characters"
-            ));
-        }
-        Ok(name)
+        name_of(&self.prefix, key)
     }
 
     /// The wait before the next poll after `errors` errors in a row: the interval doubled per error, at most
@@ -654,6 +656,18 @@ impl ContainerSettings {
             .and_then(|factor| self.poll_interval.checked_mul(factor))
             .map_or(self.max_backoff, |wait| wait.min(self.max_backoff))
     }
+}
+
+/// The name of the container keyed `key` of the actor of `prefix`, or why there is none.
+pub(crate) fn name_of(prefix: &str, key: &str) -> Result<String, String> {
+    let name = format!("{prefix}{key}");
+    if !valid_name(&name) || name.len() > MAX_NAME_LENGTH {
+        return Err(format!(
+            "the key {key:?} cannot name a container: {name:?} must start with a letter or a digit, hold only \
+             A-Za-z0-9_.- and have at most {MAX_NAME_LENGTH} characters"
+        ));
+    }
+    Ok(name)
 }
 
 /// True for a name Docker takes: a letter or digit first, then only `A-Za-z0-9_.-`.
@@ -722,9 +736,9 @@ async fn log_cut(store: &dyn OutputStore, name: &str, wait: Duration) -> bool {
 /// the job the same correlation id.
 pub struct ContainerActor<J> {
     pub(crate) job: J,
-    runtime: Arc<dyn ContainerRuntime>,
-    settings: ContainerSettings,
-    store: Option<Arc<dyn OutputStore>>,
+    pub(crate) runtime: Arc<dyn ContainerRuntime>,
+    pub(crate) settings: ContainerSettings,
+    pub(crate) store: Option<Arc<dyn OutputStore>>,
     /// Whether the warning about outputs without a store was logged.
     warned: AtomicBool,
 }
@@ -1010,13 +1024,20 @@ impl<J: ContainerJob> ContainerActor<J> {
         if phase == Phase::Ended && goal != Goal::Remove {
             return Ok(());
         }
+        let named = self.settings.name(&turn.self_ref().key);
+        // Before anything is made, also in the last attempt: the attempts before it may have started the container.
+        if phase == Phase::New
+            && let Ok(name) = &named
+        {
+            turn.state_mut().name = Some(name.clone());
+        }
         if last_attempt(turn.message()) {
             return self.cut_off(turn, goal, phase).await;
         }
         if phase == Phase::Removed {
             return self.expire(turn).await;
         }
-        let name = match self.settings.name(&turn.self_ref().key) {
+        let name = match named {
             Ok(name) => name,
             // No container can have this name: nothing to remove.
             Err(_) if phase == Phase::Ended => {
@@ -1245,6 +1266,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         state.phase = Phase::Started;
         state.errors = 0;
         state.deadline = deadline;
+        state.started_at = Some(now);
         arm_after(turn, self.settings.poll_interval)
     }
 
@@ -1409,8 +1431,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         state.phase = Phase::Removed;
         state.errors = 0;
         let taken = name_taken(name, &self.settings.prefix);
-        let uncollected = |end: &ContainerEnd| end.outputs.as_ref()?.error.as_ref().map(|error| error.contains(&taken));
-        if state.end.as_ref().is_some_and(|end| end.reason.ends_with(&taken) || uncollected(end) == Some(true)) {
+        if state.end.as_ref().is_some_and(|end| lost_name(end, &taken)) {
             return Ok(());
         }
         let (Some(_), Some(retention)) = (&self.store, self.settings.output_retention) else { return Ok(()) };
@@ -1649,6 +1670,7 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// Records `end`, sends it to the target or through the route in the same commit, and arms the removal when that is
     /// the goal: `remove` makes it so, under the settings' `remove_on_end`.
     async fn record(&self, turn: &mut ContainerTurn<J>, end: ContainerEnd, remove: bool) -> HandlerResult {
+        let now = turn.current_time();
         let state = turn.state_mut();
         if remove && self.settings.remove_on_end {
             state.goal = Some(Goal::Remove);
@@ -1657,13 +1679,13 @@ impl<J: ContainerJob> ContainerActor<J> {
         state.end = Some(end.clone());
         state.phase = Phase::Ended;
         state.errors = 0;
+        state.ended_at = Some(now);
         if let Some(target) = state.target.clone() {
             deliver(turn, &target, end).await?;
         } else if let Some(route) = state.reply.clone() {
             answer(turn, &route, &end).await?;
         }
         if turn.state().goal == Some(Goal::Remove) {
-            let now = turn.current_time();
             return arm(turn, now);
         }
         Ok(())

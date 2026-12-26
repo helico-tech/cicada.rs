@@ -1,0 +1,118 @@
+{
+  "name": "cicada.container-jobs",
+  "version": 1,
+  "row": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ContainerSummaryView",
+    "type": "object",
+    "properties": {
+      "address": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+      },
+      "type": {
+        "type": "string"
+      },
+      "key": {
+        "type": "string"
+      },
+      "status": {
+        "$ref": "#/$defs/ContainerStatus"
+      },
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "code": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "int64"
+      },
+      "createdAt": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "startedAt": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "format": "date-time"
+      },
+      "endedAt": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "format": "date-time"
+      },
+      "removed": {
+        "type": "boolean"
+      },
+      "parent": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+      },
+      "labels": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "address",
+      "type",
+      "key",
+      "status",
+      "createdAt",
+      "removed",
+      "labels"
+    ],
+    "$defs": {
+      "ContainerStatus": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "new"
+          },
+          {
+            "type": "string",
+            "const": "starting"
+          },
+          {
+            "type": "string",
+            "const": "running"
+          },
+          {
+            "type": "string",
+            "const": "collecting"
+          },
+          {
+            "type": "string",
+            "const": "succeeded"
+          },
+          {
+            "type": "string",
+            "const": "failed"
+          },
+          {
+            "type": "string",
+            "const": "timedOut"
+          },
+          {
+            "type": "string",
+            "const": "stopped"
+          }
+        ]
+      }
+    }
+  }
+}

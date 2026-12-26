@@ -588,6 +588,11 @@ on other nodes, or past the follow cap, see nothing until the end. Run one archi
 Both store the logs without the stdout lines that are `delta` events. At the end the cap also counts the `delta` events
 that the actor still has to read. With an archiver few are left then, so run one when your agents work long.
 
+`runs.add_containers(ContainerRoutes::new(docker))` puts the agent containers and the doors in the
+[list of container jobs over HTTP](containers.md#see-container-jobs-over-http), each with how it ended and where its log
+is. Whoever has a `read` or a `worker` token can then read the last lines that an agent printed, which are the end of
+its transcript.
+
 A run is a flow run whose input is `RunRequest::new(spec, author)`. Start it with
 `FlowRun::<AgentRun<FactoryRuns>>::named(key).start(api, request)`, as in [Test a run](#test-a-run), or from another
 flow with [`Step::request_flow`](actors.md#waiting-for-another-run). A run does this, in order:

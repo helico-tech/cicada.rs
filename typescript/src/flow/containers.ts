@@ -126,6 +126,7 @@ export function containerState(run: ContainerRun): Record<string, unknown> {
     ...{ request: requestOf(run), goal: null, phase: "new", target: null, reply: null, deadline: null },
     ...{ end: null, pending: null, undelivered: null, armed: null, due: null, errors: 0 },
     ...{ progressSeq: 0, progressHash: null, outputsUntil: null, logLinesRead: 0, logBytesRead: 0, logCut: false },
+    ...{ name: null, startedAt: null, endedAt: null },
   };
 }
 

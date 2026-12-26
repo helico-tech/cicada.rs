@@ -1,5 +1,5 @@
-// The wire types of a node's HTTP API, those of `docs/openapi.json`. The document has the routes of flow runs too, which
-// a node serves only with `App::routes(cicada_actors::flow_routes)`.
+// The wire types of a node's HTTP API, those of `docs/openapi.json`. The document has the routes of flow runs and of
+// container jobs too, which a node serves only when its app adds them with `App::routes`.
 import type { operations } from "./wire.gen.ts";
 
 export type * from "./wire.gen.ts";
@@ -20,6 +20,7 @@ export type OutcomesQuery = Query<"listOutcomes">;
 export type PageQuery = Query<"listMailbox">;
 export type ProjectionRowsQuery = Query<"listProjectionRows">;
 export type FlowRunsQuery = Query<"listFlowRuns">;
+export type ContainersQuery = Query<"listContainers">;
 export type FlowStatsQuery = Query<"getFlowStats">;
 export type StatsQuery = Query<"getStats">;
 export type TurnsQuery = Query<"listTurns">;

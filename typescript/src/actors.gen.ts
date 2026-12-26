@@ -98,6 +98,8 @@ export namespace cicadaContainer {
     due?: string | null;
     /** The end; present exactly once ended or removed. */
     end?: ContainerEnd | null;
+    /** When the end was recorded; absent or null before that, and for one that ended before 0.42.0. */
+    endedAt?: string | null;
     /** Runtime errors in a row; absent: 0. */
     errors?: number;
     /**
@@ -111,6 +113,11 @@ export namespace cicadaContainer {
     logCut?: boolean;
     /** The lines of the container's log read while collecting; absent: 0. */
     logLinesRead?: number | bigint;
+    /**
+     * The container's name in the runtime and its key in the output store; absent or null before the first step to its
+     * start, and for a container started before 0.42.0.
+     */
+    name?: string | null;
     /**
      * When the stored outputs of a removed container are deleted; absent or null when none wait, and set only when
      * removed.
@@ -132,6 +139,11 @@ export namespace cicadaContainer {
     reply?: ReplyTo | null;
     /** The host's request, from which its job builds the spec at each create. */
     request: Run;
+    /**
+     * When the actor saw its container started; absent or null before that, and for one started before 0.42.0. Null
+     * does not mean that the container never ran: the actor may not have seen it until its end.
+     */
+    startedAt?: string | null;
     /** Where the end goes; absent or null before the first `Start`, and with a reply route. */
     target?: EndTarget | null;
     /** Why the end could not be sent; absent or null when it was, or was not yet. */

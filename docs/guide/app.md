@@ -366,7 +366,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
 | `read` | Every `GET` in the [OpenAPI document](http.md#http-api) of the node, that document included |
-| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry` |
+| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry`, and with the [container routes](containers.md#see-container-jobs-over-http) `GET /containers/{type}/{key}` |
 | `operator` | Every route, routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
 
 `HEAD` needs what `GET` needs.
@@ -696,6 +696,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | Inspect | `get actors`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
 | [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR` |
+| [Container jobs](containers.md#see-container-jobs-over-http) | `get containers --status failed`, `get container ADDR` |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `deliver-now ID`, `resume ADDR` |
 | Control | `pause ADDR`, `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |

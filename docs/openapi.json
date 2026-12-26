@@ -4418,6 +4418,241 @@
           }
         ]
       }
+    },
+    "/containers": {
+      "get": {
+        "summary": "Container jobs of every type, newest first by their creation, without their request. The list is the projection cicada.container-jobs, so a job can be a moment behind; a page can be short, or empty, while next is not null. 404 no-such-projection when the serving node does not keep the list. 409 projection-version-changed for a cursor from before an upgrade that built the list anew: read again from the first page.",
+        "description": "Live. GET /projections/cicada.container-jobs/changes says when to read again, and GET /changes?prefix=<job> for one job.",
+        "operationId": "listContainers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "type",
+            "description": "Only jobs of this type. Repeat it for more, at most 100: a job of any of them.",
+            "schema": {
+              "description": "Only jobs of this type. Repeat it for more, at most 100: a job of any of them.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "prefix",
+            "description": "A prefix of the job's address: `cicada.container/` is one type, `cicada.container/build-` a key prefix. Every\ntype by default.",
+            "schema": {
+              "description": "A prefix of the job's address: `cicada.container/` is one type, `cicada.container/build-` a key prefix. Every\ntype by default.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "description": "A label the job must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe job must have all of them. At most 16, each name once.",
+            "schema": {
+              "description": "A label the job must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:\nthe job must have all of them. At most 16, each name once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "description": "Only jobs of this status. Repeat it for more: a job of any of them. All by default.",
+            "schema": {
+              "description": "Only jobs of this status. Repeat it for more: a job of any of them. All by default.",
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ContainerStatus"
+              }
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "createdSince",
+            "description": "Only jobs that were created at or after this instant, in whole milliseconds.",
+            "schema": {
+              "description": "Only jobs that were created at or after this instant, in whole milliseconds.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "createdUntil",
+            "description": "Only jobs that were created before this instant, in whole milliseconds.",
+            "schema": {
+              "description": "Only jobs that were created before this instant, in whole milliseconds.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "description": "`desc` (by default) for the jobs that were created last first, or `asc` for the oldest first.",
+            "schema": {
+              "description": "`desc` (by default) for the jobs that were created last first, or `asc` for the oldest first.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "The `next` of the previous page, read with the same filters and order.",
+            "schema": {
+              "description": "The `next` of the previous page, read with the same filters and order.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Items per page, 1 to 1000; 100 by default.",
+            "schema": {
+              "description": "Items per page, 1 to 1000; 100 by default.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "One page of `GET /containers`.\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade\nthat rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerSummaryViewPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/containers/{type}/{key}": {
+      "get": {
+        "summary": "A container job: its status, its end, and where this node reads its log. The request is left out, as its environment can hold tokens: GET /actors/{type}/{key} has it. The end can quote a part of it, such as the image or a path on the host. A container runtime or an output store that does not answer within 2 seconds counts as one that has nothing.",
+        "operationId": "getContainer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "description": "The container job type, e.g. `cicada.container`.",
+            "required": true,
+            "schema": {
+              "description": "The container job type, e.g. `cicada.container`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+            "required": true,
+            "schema": {
+              "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "A container job, as `GET /containers/{type}/{key}` has it. Its request is left out, as it can hold tokens in its\nenvironment: `GET /actors/{type}/{key}` has it. The end can quote a part of it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
+              "worker"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -8176,6 +8411,584 @@
         "required": [
           "type",
           "input"
+        ]
+      },
+      "ContainerStatus": {
+        "description": "Where a container job is, from its actor's phase and end.",
+        "oneOf": [
+          {
+            "description": "Nothing asked yet: no start, stop or remove.",
+            "type": "string",
+            "const": "new"
+          },
+          {
+            "description": "Asked to run and not started: an image that is pulled, inputs that are copied, or tries after a runtime error.\nAlso a job that is stopped before its start, until its end is recorded.",
+            "type": "string",
+            "const": "starting"
+          },
+          {
+            "description": "Its container was started and has not been seen to end.",
+            "type": "string",
+            "const": "running"
+          },
+          {
+            "description": "Its container ended; its log and its files go into the output store.",
+            "type": "string",
+            "const": "collecting"
+          },
+          {
+            "description": "It exited by itself with code 0.",
+            "type": "string",
+            "const": "succeeded"
+          },
+          {
+            "description": "It exited with another code, or the runtime failed it, or it could not run; its end says which.",
+            "type": "string",
+            "const": "failed"
+          },
+          {
+            "description": "It ran past its deadline and was stopped.",
+            "type": "string",
+            "const": "timedOut"
+          },
+          {
+            "description": "It was stopped on request, or never made.",
+            "type": "string",
+            "const": "stopped"
+          }
+        ]
+      },
+      "ContainerSummaryViewPage": {
+        "description": "One page of `GET /containers`.\n\nPaging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade\nthat rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "The jobs, by their creation.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContainerSummaryView"
+            }
+          },
+          "next": {
+            "description": "Opaque cursor of the next page, or null when this is the last one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "complete": {
+            "description": "False while the list is still being built for the first time, or again after an upgrade, so jobs can be missing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "complete"
+        ]
+      },
+      "ContainerSummaryView": {
+        "description": "A container job in the list `GET /containers`.",
+        "type": "object",
+        "properties": {
+          "address": {
+            "description": "The job's canonical address, e.g. `cicada.container/build-42`.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "type": {
+            "description": "The container job type, e.g. `cicada.container`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The job's key, decoded.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Where the job is.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContainerStatus"
+              }
+            ]
+          },
+          "name": {
+            "description": "The container's name in the runtime and its key in the output store. Null for a key that names no container and,\nwhen this node does not know the type, for a job before its first step and for one started before 0.42.0.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "The exit code, when the runtime gave one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "createdAt": {
+            "description": "Store time of the creation of the job, not of its container.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "description": "Store time at which the actor saw its container started; null before that, and for one started before 0.42.0.\nNull does not mean that the container never ran: after a crash or errors of the runtime the actor may not have\nseen it until its end.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "endedAt": {
+            "description": "Store time at which the end was recorded; null before that, and for one that ended before 0.42.0.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "removed": {
+            "description": "Whether the container was removed after its end. Its stored log and files may remain.",
+            "type": "boolean"
+          },
+          "parent": {
+            "description": "The actor whose turn created the job, such as a flow run or an agent run; null for an independent one.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "labels": {
+            "description": "The job's labels, name to value; `{}` for none.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "address",
+          "type",
+          "key",
+          "status",
+          "createdAt",
+          "removed",
+          "labels"
+        ]
+      },
+      "ContainerView": {
+        "description": "A container job, as `GET /containers/{type}/{key}` has it. Its request is left out, as it can hold tokens in its\nenvironment: `GET /actors/{type}/{key}` has it. The end can quote a part of it.",
+        "type": "object",
+        "properties": {
+          "address": {
+            "description": "The job's canonical address, e.g. `cicada.container/build-42`.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "type": {
+            "description": "The container job type, e.g. `cicada.container`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The job's key, decoded.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Where the job is.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContainerStatus"
+              }
+            ]
+          },
+          "name": {
+            "description": "The container's name in the runtime and its key in the output store. Null for a key that names no container and,\nwhen this node does not know the type, for a job before its first step and for one started before 0.42.0.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "The exit code, when the runtime gave one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "createdAt": {
+            "description": "Store time of the creation of the job, not of its container.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "startedAt": {
+            "description": "Store time at which the actor saw its container started; null before that, and for one started before 0.42.0.\nNull does not mean that the container never ran: after a crash or errors of the runtime the actor may not have\nseen it until its end.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "endedAt": {
+            "description": "Store time at which the end was recorded; null before that, and for one that ended before 0.42.0.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "removed": {
+            "description": "Whether the container was removed after its end. Its stored log and files may remain.",
+            "type": "boolean"
+          },
+          "parent": {
+            "description": "The actor whose turn created the job, such as a flow run or an agent run; null for an independent one.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z][a-z0-9._-]*/[^/]+$"
+          },
+          "labels": {
+            "description": "The job's labels, name to value; `{}` for none.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "goal": {
+            "description": "What is wanted; null before the first message.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerGoal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pinnedTo": {
+            "description": "The only node or worker that runs the turns of the job, and so has its container; null when any may.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "deadline": {
+            "description": "When a running container is stopped with the outcome `timedOut`; null without a timeout.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "errors": {
+            "description": "Runtime errors in a row: above 0, the job is trying again.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "end": {
+            "description": "The end, once recorded.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "undelivered": {
+            "description": "Why the end could not be sent to the actor that waits for it; null when it was sent, or not yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "log": {
+            "description": "What this node can read of the log.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContainerLogInfo"
+              }
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "type",
+          "key",
+          "status",
+          "createdAt",
+          "removed",
+          "labels",
+          "errors",
+          "log"
+        ]
+      },
+      "ContainerGoal": {
+        "description": "What is wanted of a container.",
+        "oneOf": [
+          {
+            "description": "Running until it ends.",
+            "type": "string",
+            "const": "run"
+          },
+          {
+            "description": "Stopped, with its end recorded.",
+            "type": "string",
+            "const": "stop"
+          },
+          {
+            "description": "Removed, after its end is recorded.",
+            "type": "string",
+            "const": "remove"
+          }
+        ]
+      },
+      "ContainerEnd": {
+        "description": "How a container ended, as its actor recorded it.",
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "description": "How it ended.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContainerOutcome"
+              }
+            ]
+          },
+          "code": {
+            "description": "The exit code, when the runtime gave one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "kind": {
+            "description": "Why it failed, only with the outcome `failed`; null also for one that failed before 0.21.0.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerFailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "description": "Why, in words of the job or of the runtime, which can quote a part of the request, such as the image, a program\nor a path on the host; at most 1 KiB.",
+            "type": "string"
+          },
+          "logs": {
+            "description": "The tail of its output, stdout and stderr together: at most 200 lines and 16 KiB by default.",
+            "type": "string"
+          },
+          "outputs": {
+            "description": "What went into the output store; absent when nothing ran or the job has no store.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerOutputsReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "reason",
+          "logs"
+        ]
+      },
+      "ContainerOutcome": {
+        "description": "How a container ended.",
+        "oneOf": [
+          {
+            "description": "By itself, with its code.",
+            "type": "string",
+            "const": "exited"
+          },
+          {
+            "description": "The runtime ended it, or it could not run.",
+            "type": "string",
+            "const": "failed"
+          },
+          {
+            "description": "It ran past its deadline.",
+            "type": "string",
+            "const": "timedOut"
+          },
+          {
+            "description": "On request, or it was never made.",
+            "type": "string",
+            "const": "stopped"
+          }
+        ]
+      },
+      "ContainerFailureKind": {
+        "description": "Why a container failed.",
+        "oneOf": [
+          {
+            "description": "It never ran: its image, its request or its inputs were refused, or its name was taken.",
+            "type": "string",
+            "const": "notStarted"
+          },
+          {
+            "description": "The runtime killed it for lack of memory.",
+            "type": "string",
+            "const": "outOfMemory"
+          },
+          {
+            "description": "The runtime reported another failure of a started container.",
+            "type": "string",
+            "const": "runtimeEnded"
+          },
+          {
+            "description": "A started container was gone.",
+            "type": "string",
+            "const": "missing"
+          },
+          {
+            "description": "The runtime failed too often in a row. The container may still run.",
+            "type": "string",
+            "const": "runtimeErrors"
+          }
+        ]
+      },
+      "ContainerOutputsReport": {
+        "description": "What went into the output store when a container ended.",
+        "type": "object",
+        "properties": {
+          "stored": {
+            "description": "How many files were stored.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "bytes": {
+            "description": "Their bytes together.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "skipped": {
+            "description": "How many entries were left out.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "firstSkipped": {
+            "description": "The first of them, at most 10.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContainerSkippedFile"
+            },
+            "maxItems": 10
+          },
+          "error": {
+            "description": "Why the outputs could not be stored; what was stored before the error stays.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "logCut": {
+            "description": "Whether the stored log has only the first lines of the log.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stored",
+          "bytes",
+          "skipped",
+          "firstSkipped",
+          "logCut"
+        ]
+      },
+      "ContainerSkippedFile": {
+        "description": "A file left out of the stored outputs.",
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "Its path in the container, or the archive's name of an entry outside the folder.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it was left out, such as its size and the bytes left.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ]
+      },
+      "ContainerLogInfo": {
+        "description": "What this node can read of the log of a container.",
+        "type": "object",
+        "properties": {
+          "source": {
+            "description": "Where this node reads it from.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContainerLogSource"
+              }
+            ]
+          },
+          "lines": {
+            "description": "The lines in the output store; 0 without a store.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "bytes": {
+            "description": "The bytes of the text of those lines.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "cut": {
+            "description": "Whether the stored log is cut at its cap, so that it has only the first lines.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "lines",
+          "bytes",
+          "cut"
+        ]
+      },
+      "ContainerLogSource": {
+        "description": "Where a node reads the log of a container from.",
+        "oneOf": [
+          {
+            "description": "The container itself, through this node's container runtime: live.",
+            "type": "string",
+            "const": "container"
+          },
+          {
+            "description": "The output store alone. While the container runs, it is a few seconds behind.",
+            "type": "string",
+            "const": "store"
+          },
+          {
+            "description": "The tail kept in the job's end: neither the container nor a stored log is there.",
+            "type": "string",
+            "const": "tail"
+          },
+          {
+            "description": "Nothing here yet: the container was not made, or it runs where this node's runtime does not reach and no\narchiver stores its log. Ask a node on that host.",
+            "type": "string",
+            "const": "none"
+          }
         ]
       }
     },

@@ -1108,11 +1108,38 @@ host's `ContainerJob` type name.
   cap, in what is stored and in what the actor reads for it (ADR 0110). A `Remove` ends the collection, a `Stop` does
   not.
 
+#### Container jobs over HTTP
+
+`ContainerJobs` is the ready-made projection `cicada.container-jobs` (ADR 0102, ADR 0132) of the jobs of every container
+job type: it takes each registered type whose contract accepts `Start`, `Stop`, `Remove` and `Poll` and whose state has
+a `request` and a `phase`. One row per job has its type, key, status, container name, exit code, creation, start, end,
+whether it was removed, parent and labels. The status joins the phase, the goal and the end in one word. Reads filter
+by type and status, and the order is the creation. A poll that changes nothing else writes no row. A state that is not a
+job's gives a warning and no row. `ContainerState` keeps the container's name from the first step on, the time its start
+was seen and the time its end was recorded.
+
+`ContainerRoutes`, behind the feature `http`, gives two routes for `App::routes` (an `ApiRoutes`, ADR 0125), over the
+bodies of `cicada_core::api::containers`:
+
+- `GET /containers` pages through the list, with the rules of `GET /flows` for versions and cursors.
+- `GET /containers/{type}/{key}` reads the actor, asks the runtime whether the container of its name has the label of
+  its prefix, and asks the output store for the end of its log. Each has 2 s, and one that fails or does not answer
+  counts as one that has nothing. So the answer says whether this node reads the log live, from the store, from the tail
+  in the end, or not at all. How the job ended decides what is asked, as an older job of the key can have left a
+  container and a log under the name: neither for a job that is new or never ran, or whose name another job's container
+  has; only the runtime for one that ended `runtimeErrors` and has no saved start.
+
+No answer has the request of a job, as its environment can hold tokens; the end of one job can quote a part of it, such
+as the image or a path on the host. The host names its types with their prefix,
+runtime and store; the jobs of another type, such as one of a worker over HTTP, are served with the name in their state
+and the routes' own runtime and store. `AgentRuns::add_containers` names the two types of agent runs.
+
 ### `cicada-server`
 
 - One `App` with every ready-made actor of `cicada-actors` but the node-down monitor, which needs a reader on the
   store before the node is built, and with the container job `cicada.container` on `DockerRuntime::new()`. It merges
-  the routes of flow runs and keeps their list, `FlowRuns`. It creates no actor and sets no watch.
+  the routes of flow runs and of container jobs and keeps their lists, `FlowRuns` and `ContainerJobs`. It creates no
+  actor and sets no watch.
 - Its own settings are variables: the images and the name prefix of the containers, and the tokens of each
   scope, with names, which it hashes for `App::tokens_with`. `dev` reads those but the tokens.
 - Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no

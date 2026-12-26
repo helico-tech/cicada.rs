@@ -438,6 +438,16 @@ pub struct ContainerState<R> {
     /// Whether the collection reached the cap of the stored log. The end says so also when it goes out without asking
     /// the store.
     pub log_cut: bool,
+    /// The container's name in the runtime and its key in the actor's [`OutputStore`](crate::OutputStore), saved by the
+    /// first step, so it stays when the settings' prefix changes later. None before that step, for a key that names no
+    /// container, and for a container started before 0.42.0.
+    pub name: Option<String>,
+    /// The store time at which the actor saw its container started: none before that, and for one started before
+    /// 0.42.0. None does not mean that the container never ran: a runtime that failed, or a commit that was lost after
+    /// the start, can keep the actor from seeing it until its end.
+    pub started_at: Option<Timestamp>,
+    /// The store time at which the end was recorded: none before that, and for one that ended before 0.42.0.
+    pub ended_at: Option<Timestamp>,
 }
 
 /// The wire form of a [`ContainerState`], unchecked: its schema is the contract's.
@@ -501,6 +511,17 @@ struct RawState<R> {
     /// Whether the collection reached the cap of the stored log; absent: false.
     #[serde(default)]
     log_cut: bool,
+    /// The container's name in the runtime and its key in the output store; absent or null before the first step to its
+    /// start, and for a container started before 0.42.0.
+    #[serde(default)]
+    name: Option<String>,
+    /// When the actor saw its container started; absent or null before that, and for one started before 0.42.0. Null
+    /// does not mean that the container never ran: the actor may not have seen it until its end.
+    #[serde(default)]
+    started_at: Option<Timestamp>,
+    /// When the end was recorded; absent or null before that, and for one that ended before 0.42.0.
+    #[serde(default)]
+    ended_at: Option<Timestamp>,
 }
 
 impl<R> TryFrom<RawState<R>> for ContainerState<R> {
@@ -526,6 +547,9 @@ impl<R> TryFrom<RawState<R>> for ContainerState<R> {
             log_lines_read: raw.log_lines_read,
             log_bytes_read: raw.log_bytes_read,
             log_cut: raw.log_cut,
+            name: raw.name,
+            started_at: raw.started_at,
+            ended_at: raw.ended_at,
         };
         state.check()?;
         Ok(state)
@@ -544,7 +568,7 @@ impl<R> ContainerState<R> {
     ///     "phase": "new", "target": null, "reply": null, "deadline": null, "end": null, "pending": null,
     ///     "undelivered": null, "armed": null, "due": null, "errors": 0, "progressSeq": 0, "progressHash": null,
     ///     "outputsUntil": null, "logLinesRead": 0, "logBytesRead": 0,
-    ///     "logCut": false}));
+    ///     "logCut": false, "name": null, "startedAt": null, "endedAt": null}));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(request: R) -> Self {
@@ -567,6 +591,9 @@ impl<R> ContainerState<R> {
             log_lines_read: 0,
             log_bytes_read: 0,
             log_cut: false,
+            name: None,
+            started_at: None,
+            ended_at: None,
         }
     }
 

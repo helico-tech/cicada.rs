@@ -5,6 +5,7 @@ use std::io::Write;
 
 use chrono::Utc;
 use cicada::ActorAddress;
+use cicada::api::containers::{ContainerSummaryView, ContainerView};
 use cicada::api::flows::FlowRunView;
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
@@ -239,6 +240,39 @@ impl Columns for FlowRunView {
         if wide {
             cells.extend([dash(self.output.as_ref().map(json_cell)), dash(self.not_retryable.as_ref())]);
         }
+        cells
+    }
+}
+
+impl Columns for ContainerSummaryView {
+    fn headers(wide: bool) -> Vec<&'static str> {
+        wide_cols(vec!["JOB", "STATUS", "CODE", "CREATED", "STARTED", "ENDED"], &["NAME", "REMOVED", "PARENT"], wide)
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        let mut cells = vec![
+            self.address.to_string(),
+            self.status.name().to_owned(),
+            dash(self.code),
+            when(self.created_at, wide, now),
+            maybe_when(self.started_at, wide, now),
+            maybe_when(self.ended_at, wide, now),
+        ];
+        if wide {
+            cells.extend([dash(self.name.as_ref()), self.removed.to_string(), dash(self.parent.as_ref())]);
+        }
+        cells
+    }
+}
+
+impl Columns for ContainerView {
+    fn headers(wide: bool) -> Vec<&'static str> {
+        let mut headers = ContainerSummaryView::headers(wide);
+        headers.extend(["LOG", "REASON"]);
+        headers
+    }
+    fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
+        let mut cells = self.summary.cells(wide, now);
+        cells.extend([wire(&self.log.source), brief(self.end.as_ref().map(|end| end.reason.as_str()), wide)]);
         cells
     }
 }

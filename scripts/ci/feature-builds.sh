@@ -5,10 +5,11 @@
 # alone; the two test projects, one on the one line of cicada and one with a line per crate, as their users build them
 # (ADR 0123); cicada-app with no feature, each store alone and the terminal UI alone, which build
 # cicada without the macros; cicada-actors without and with the routes of flow runs; cicada-containers with no feature,
-# with its fake, with its Docker backend, with its object store, and with its S3 and its Azure Blob backend each alone;
-# cicada-sandbox with no feature, with its command line alone and with its door alone; cicada-server alone, as its image
-# builds it, which finds a feature that only the rest of the workspace turns on. The script's target directory
-# keeps RUSTFLAGS from rebuilding the workspace's cache. Run from the repository root (scripts/gate.py, policy full).
+# with the routes of container jobs, with its fake, with its Docker backend, with its object store, and with its S3 and
+# its Azure Blob backend each alone; cicada-sandbox with no feature, with its command line alone and with its door
+# alone; cicada-server alone, as its image builds it, which finds a feature that only the rest of the workspace turns
+# on. The script's target directory keeps RUSTFLAGS from rebuilding the workspace's cache. Run from the repository root
+# (scripts/gate.py, policy full).
 set -euo pipefail
 export RUSTFLAGS="-D warnings"
 export CARGO_TARGET_DIR=target/features
@@ -41,6 +42,7 @@ cargo check -p cicada-app --features tui
 cargo check -p cicada-actors
 cargo check -p cicada-actors --features http
 cargo check -p cicada-containers
+cargo check -p cicada-containers --features http
 cargo check -p cicada-containers --features testing
 cargo check -p cicada-containers --features docker
 cargo check -p cicada-containers --features objects

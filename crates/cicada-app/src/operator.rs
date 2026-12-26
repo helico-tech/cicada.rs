@@ -10,9 +10,10 @@ use cicada::store::{MessageId, NodeId, RemoveTypeResult};
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, MessageFilter, OutcomesQuery, SendOptions};
 use cicada_axum::MAX_PAGE_SIZE;
-use cicada_client::{ActorClient, CancelOutcome, ClientError, FlowRunsQuery, RowsQuery};
+use cicada_client::{ActorClient, CancelOutcome, ClientError, ClientResult, ContainersQuery, FlowRunsQuery, RowsQuery};
 use serde_json::json;
 
+mod containers;
 mod flow_runs;
 
 use crate::Env;
@@ -355,6 +356,45 @@ fn outcome(id: &MessageId, last: Option<&MessageStatusView>, wait: Duration) -> 
     }
 }
 
+/// The items of the list of `what` that the server keeps as a projection, up to the limit of `page`, or all. `read`
+/// gives the items after a cursor, at most a number of them, with the next cursor and whether the list is complete. A
+/// page can be short while there is a next one, so it reads on until it has enough. A list that is not complete adds a
+/// line on standard error; a `409` on a later page fails, as the pages before were of another version. A server without
+/// the route fails with `no_list`, what to do about it.
+async fn kept_list<T, F: Future<Output = ClientResult<(Vec<T>, Option<String>, bool)>>>(
+    what: &str,
+    no_list: &'static str,
+    page: Page,
+    read: impl Fn(Option<String>, usize) -> F,
+) -> anyhow::Result<Vec<T>> {
+    let (mut all, mut cursor, mut warned) = (Vec::new(), None, false);
+    loop {
+        let limit = if page.all { page.limit } else { page.limit - all.len() };
+        let (items, next, complete) = match read(cursor, limit).await {
+            Ok(next) => next,
+            Err(e) => match e.problem().map(|p| (p.status, p.problem_type.as_str())) {
+                Some((_, problem_types::PROJECTION_VERSION_CHANGED)) => {
+                    bail!("the list of {what} changed versions while it was read; run the command again")
+                }
+                Some((404, kind)) if kind != problem_types::NO_SUCH_PROJECTION => {
+                    return Err(anyhow::Error::from(e).context(no_list));
+                }
+                _ => return Err(e.into()),
+            },
+        };
+        if !complete && !warned {
+            let items = what.rsplit(' ').next().unwrap_or(what);
+            eprintln!("the list of {what} is still being built: {items} may be missing");
+            warned = true;
+        }
+        all.extend(items);
+        cursor = next;
+        if cursor.is_none() || (!page.all && all.len() >= page.limit) {
+            return Ok(all);
+        }
+    }
+}
+
 // The closures given to `pages` copy references into `async move` blocks: the future of a command must be `Send`, which
 // the compiler cannot prove for an async closure that borrows.
 async fn get_command(
@@ -389,6 +429,21 @@ async fn get_command(
                 query = query.oldest_first();
             }
             list(out, format, &flow_runs::list(client, query, page).await?)
+        }
+        Get::Container { job } => containers::get(client, &job, format, out).await,
+        Get::Containers { types, statuses, prefix, labels, created_since, created_until, asc, page } => {
+            let mut query = types.iter().fold(ContainersQuery::new(), |q, name| q.job_type(name.as_str()));
+            query = statuses.into_iter().fold(query, ContainersQuery::status);
+            query = labels.iter().fold(query, |q, (name, value)| q.label(name, value));
+            query = created_since.into_iter().fold(query, ContainersQuery::created_since);
+            query = created_until.into_iter().fold(query, ContainersQuery::created_until);
+            if !prefix.is_empty() {
+                query = query.prefix(prefix);
+            }
+            if asc {
+                query = query.oldest_first();
+            }
+            list(out, format, &containers::list(client, query, page).await?)
         }
         Get::Children { actor, page } => {
             let actor = &actor;

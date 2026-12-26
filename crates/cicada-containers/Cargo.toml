@@ -13,6 +13,8 @@ publish.workspace = true
 testing = []
 # `DockerRuntime`, the backend over the Docker Engine API (bollard).
 docker = ["dep:base64", "dep:bollard", "dep:futures", "dep:tar", "dep:tokio-util"]
+# The routes of container jobs over HTTP (`ContainerRoutes`), which a host merges next to the actor API.
+http = ["dep:aide", "dep:axum", "dep:cicada-axum"]
 # `ObjectOutputStore`, an `OutputStore` on a host's object store (object_store, re-exported), ADR 0095.
 objects = ["dep:futures", "dep:object_store", "dep:uuid"]
 # The S3 and Azure Blob backends of object_store, on the rustls and aws-lc-rs the workspace already builds.
@@ -20,7 +22,9 @@ objects-aws = ["objects", "object_store/aws"]
 objects-azure = ["objects", "object_store/azure"]
 
 [dependencies]
+aide = { workspace = true, optional = true }
 async-trait.workspace = true
+axum = { workspace = true, optional = true }
 # Decodes the `auth` entries of Docker's config.json for a pull.
 base64 = { workspace = true, optional = true }
 bollard = { workspace = true, optional = true }
@@ -28,6 +32,7 @@ bollard = { workspace = true, optional = true }
 cicada.workspace = true
 # `ReplyTo`, the route of a flow that starts a container with `StartWithReply` (ADR 0085).
 cicada-actors.workspace = true
+cicada-axum = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 # The `Stream` of `follow_logs`.
 futures-core.workspace = true
@@ -49,13 +54,16 @@ tracing.workspace = true
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
+axum.workspace = true
 # The actor's tests: `TestActors` on virtual time, the fake runtime, and the sample checks of the HTTP door.
 cicada-axum.workspace = true
 cicada-containers = { path = ".", features = ["testing", "objects"] }
 cicada-test.workspace = true
+futures.workspace = true
 # The config folders and credential helper scripts of the Docker backend's tests.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tower.workspace = true
 # The warnings test reads what the actor logs.
 tracing-subscriber.workspace = true
 

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use cicada::address::TypeName;
+use cicada::api::containers::ContainerJobStatus;
 use cicada::api::flows::FlowRunStatus;
 use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
@@ -221,6 +222,47 @@ pub enum Get {
         /// Only runs that ended from this instant on (ISO-8601), also those that started long before it.
         #[arg(long, value_parser = instant)]
         ended_since: Option<Timestamp>,
+        /// The oldest first, instead of the newest.
+        #[arg(long)]
+        asc: bool,
+        /// Paging.
+        #[command(flatten)]
+        page: Page,
+    },
+    /// One container job: its status, its end and where the server reads its log. `get containers` lists jobs.
+    ///
+    /// It does not show the job's request, as its environment can hold tokens; `get actor` has it. The reason of the
+    /// end can quote a part of it, such as the image.
+    Container {
+        /// The job, `type/key`, such as `cicada.container/build-42`.
+        #[arg(value_parser = address)]
+        job: ActorAddress,
+    },
+    /// The container jobs of every type, newest first by their creation.
+    ///
+    /// Each filter narrows the list, and a job must match all of them. While the server still builds the list, after an
+    /// upgrade or its first start, a line on standard error says that jobs may be missing.
+    Containers {
+        /// Only jobs of this type; repeat it for more: a job of any of them.
+        #[arg(long = "type", value_name = "TYPE", value_parser = type_name)]
+        types: Vec<TypeName>,
+        /// Only jobs of this status: new, starting, running, collecting, succeeded, failed, timedOut or stopped; repeat
+        /// it for more.
+        #[arg(long = "status", value_name = "STATUS", value_parser = container_status)]
+        statuses: Vec<ContainerJobStatus>,
+        /// Address prefix.
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// Only jobs with the label `name=value`, split at the first `=`; repeat it for more, all of which must match,
+        /// at most 16 and each name once.
+        #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+        labels: Vec<(String, String)>,
+        /// Only jobs that were created from this instant on (ISO-8601).
+        #[arg(long, value_parser = instant)]
+        created_since: Option<Timestamp>,
+        /// Only jobs that were created before this instant (ISO-8601).
+        #[arg(long, value_parser = instant)]
+        created_until: Option<Timestamp>,
         /// The oldest first, instead of the newest.
         #[arg(long)]
         asc: bool,
@@ -718,6 +760,7 @@ impl Cli {
             Command::Create(Create::Actor { labels, .. }) => (labels, ["create", "actor"]),
             Command::Get(Get::Actors { labels, .. }) => (labels, ["get", "actors"]),
             Command::Get(Get::Runs { labels, .. }) => (labels, ["get", "runs"]),
+            Command::Get(Get::Containers { labels, .. }) => (labels, ["get", "containers"]),
             _ => return Ok(()),
         };
         labels(pairs).map(drop).map_err(|e| {
@@ -752,6 +795,11 @@ fn outcome_status(text: &str) -> Result<OutcomeStatus, String> {
 fn run_status(text: &str) -> Result<FlowRunStatus, String> {
     let expected = "expected running, cancelling, done, cancelled or failed";
     FlowRunStatus::from_name(text).ok_or_else(|| expected.to_owned())
+}
+
+fn container_status(text: &str) -> Result<ContainerJobStatus, String> {
+    let expected = "expected new, starting, running, collecting, succeeded, failed, timedOut or stopped";
+    ContainerJobStatus::from_name(text).ok_or_else(|| expected.to_owned())
 }
 
 fn instant(text: &str) -> Result<Timestamp, String> {
@@ -847,7 +895,9 @@ mod tests {
     fn a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_each_command() {
         let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}=v")).collect();
         let create = &["cicada", "create", "actor", "a/b", "--state", "{}"][..];
-        for command in [create, &["cicada", "get", "actors"], &["cicada", "get", "runs"]] {
+        for command in
+            [create, &["cicada", "get", "actors"], &["cicada", "get", "runs"], &["cicada", "get", "containers"]]
+        {
             let with = |labels: &[&str]| {
                 let mut args = command.to_vec();
                 args.extend(labels.iter().flat_map(|l| ["--label", l]));

@@ -2,6 +2,7 @@ import { type ActorRef, addressOf, segment, watchTarget } from "./address.ts";
 import type { Listing, Page, PageOptions } from "./client.ts";
 import { followProjection, type ProjectionChange } from "./events.ts";
 import { type Answer, type Call, decode, type Http, type Query, search } from "./http.ts";
+import { instant } from "./send.ts";
 import type * as wire from "./wire.ts";
 
 /** What the groups of a {@link Cicada} use of it: its requests and its listings. @internal */
@@ -28,6 +29,30 @@ export interface WatchFilter extends PageOptions {
   watcher?: ActorRef | string;
   /** Only the watches stored with exactly this target, as {@link Cicada.watch} takes it. */
   target?: ActorRef | string;
+}
+
+/** Which container jobs to list. */
+export interface ContainerFilter extends PageOptions {
+  /** Only jobs of this type, or of any of these. An empty list is no filter: it gives the jobs of every type. */
+  type?: string | readonly string[];
+  /** The start of the job's address: `cicada.container/` is one type, `cicada.container/build-` a start of the key. */
+  prefix?: string;
+  /** Only jobs with all of these labels. */
+  labels?: Record<string, string>;
+  /** Only jobs of this status, or of any of these. An empty list is no filter: it gives the jobs of every status. */
+  status?: wire.ContainerStatus | readonly wire.ContainerStatus[];
+  /** Only jobs that were created at or after this time, in whole milliseconds. */
+  createdSince?: Date | string;
+  /** Only jobs that were created before this time, in whole milliseconds. */
+  createdUntil?: Date | string;
+  /** `desc`, the jobs that were created last first, by default; `asc` for the oldest first. */
+  order?: "asc" | "desc";
+}
+
+/** One page of the list of container jobs. */
+export interface ContainersPage extends Page<wire.ContainerSummaryView> {
+  /** False while the node still builds the list, after an upgrade or its first start, so that jobs may be missing. */
+  complete: boolean;
 }
 
 /** The nodes that run actors, as `cicada.nodes`. */
@@ -90,6 +115,49 @@ export class Turns {
    */
   async cancel(actor: ActorRef | string): Promise<boolean> {
     return (await this.#calls.find("POST", `${turnPath(actor)}/cancel`, "no-running-turn", { expect: [202] })) !== null;
+  }
+}
+
+/**
+ * The container jobs of every type, as `cicada.containers`. The node needs the container routes, and for the list
+ * `App::project(cicada_containers::ContainerJobs)`; `cicada-server` has both.
+ */
+export class Containers {
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(calls: Calls) {
+    this.#calls = calls;
+  }
+
+  /**
+   * The jobs, those that were created last first, without their request. The list can be a moment behind. A
+   * `NotFoundError` when the node keeps no list; a `ConflictError` when a new version of it completed between two
+   * pages: read again from the first.
+   *
+   * ```ts
+   * for await (const job of cicada.containers.list({ status: ["failed", "timedOut"] })) {
+   *   console.log(job.address, job.code);
+   * }
+   * ```
+   */
+  list(filter: ContainerFilter = {}): Listing<wire.ContainerSummaryView, ContainersPage> {
+    const { type, prefix, labels = {}, status, createdSince, createdUntil, order, limit } = filter;
+    return this.#calls.list("/containers", {
+      type,
+      prefix,
+      label: Object.entries(labels).map(([name, value]) => `${name}=${value}`),
+      status,
+      createdSince: createdSince && instant(createdSince),
+      createdUntil: createdUntil && instant(createdUntil),
+      order,
+      limit,
+    });
+  }
+
+  /** One job with its end and where the node reads its log, or null when there is no such job. */
+  async get(job: ActorRef | string): Promise<wire.ContainerView | null> {
+    return this.#calls.read(`/containers/${addressOf(job)}`, "no-such-instance");
   }
 }
 

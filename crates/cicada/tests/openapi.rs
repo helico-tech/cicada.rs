@@ -7,6 +7,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use cicada::actors::flow_routes;
 use cicada::axum::{ApiConfig, ApiRoutes, actor_api_documenting};
+use cicada::containers::{ContainerRoutes, FakeRuntime};
 use cicada::{ActorSystem, Store};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -17,7 +18,8 @@ const COMMITTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi
 /// them here.
 async fn served() -> Value {
     let system = ActorSystem::builder(Store::memory()).build();
-    let parts: [ApiRoutes; 1] = [flow_routes(system.clone())];
+    let containers = ContainerRoutes::new(FakeRuntime::new()).build(system.clone());
+    let parts: [ApiRoutes; 2] = [flow_routes(system.clone()), containers];
     let api = actor_api_documenting(system, ApiConfig::default(), &parts).unwrap();
     let request = Request::get("/openapi.json").body(Body::empty()).unwrap();
     let response = axum::Router::from(api).oneshot(request).await.unwrap();

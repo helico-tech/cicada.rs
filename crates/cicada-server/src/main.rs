@@ -1,7 +1,7 @@
 //! `cicada-server`, the stock server (ADR 0108): a node for teams that write no Rust. It hosts the ready-made actors
-//! that need no type of a host's and the container job `cicada.container`, keeps the list of flow runs, and serves the
-//! actor API with the routes of flow runs. Everything else runs in workers over HTTP, which register their own
-//! types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its generated help.
+//! that need no type of a host's and the container job `cicada.container`, keeps the lists of flow runs and of
+//! container jobs, and serves the actor API with the routes of both. Everything else runs in workers over HTTP, which
+//! register their own types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its generated help.
 
 #[cfg(test)]
 mod reference;
@@ -9,6 +9,7 @@ mod settings;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use cicada::ActorRef;
 use cicada_actors::{
@@ -16,7 +17,9 @@ use cicada_actors::{
     PermitsActor, PlacementActor, RateLimiterActor, SchedulerActor, SupervisorActor, TopicActor, flow_routes,
 };
 use cicada_app::{App, Env, node_command};
-use cicada_containers::{Container, ContainerActor, DockerRuntime, GenericJob};
+use cicada_containers::{
+    Container, ContainerActor, ContainerJobs, ContainerRoutes, ContainerRuntime, DockerRuntime, GenericJob,
+};
 
 use crate::settings::{AUTH_HELP, NODE_HELP, Settings, tokens};
 
@@ -38,10 +41,12 @@ fn main() -> ExitCode {
 fn app(args: &[OsString], env: &Env) -> Result<App, String> {
     let settings = if node_command(args) { Settings::from_env(env) } else { Settings::default() };
     let every_image = settings.images.is_none();
-    let mut containers = ContainerActor::generic(DockerRuntime::new(), settings.containers()?);
+    let docker: Arc<dyn ContainerRuntime> = Arc::new(DockerRuntime::new());
+    let mut containers = ContainerActor::generic(Arc::clone(&docker), settings.containers()?);
     if let Some(images) = settings.images {
         containers = containers.images(images).map_err(|e| format!("CICADA_CONTAINER_IMAGES: {e}"))?;
     }
+    let container_routes = ContainerRoutes::new(docker).actor(&containers);
     let mut app = App::new()
         .version(concat!("cicada-server ", env!("CARGO_PKG_VERSION")))
         .node_help(NODE_HELP)
@@ -61,6 +66,8 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
         .host(containers)
         .project(FlowRuns)
         .routes(flow_routes)
+        .project(ContainerJobs)
+        .routes(move |system| container_routes.build(system))
         .on_start(move |api| async move {
             let hosted = api.hosted_types().iter().any(|t| t.as_str() == Container::<GenericJob>::TYPE);
             if hosted && every_image {

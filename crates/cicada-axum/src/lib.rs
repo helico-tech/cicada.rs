@@ -127,6 +127,7 @@
 mod changes;
 mod document;
 mod handlers;
+mod lists;
 mod problem;
 mod request;
 mod routes;

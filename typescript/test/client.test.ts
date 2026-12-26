@@ -228,6 +228,28 @@ const calls: {
     reply: json({ items: [{ type: "flows.a", input: { type: "string" } }] }),
     gives: [{ type: "flows.a", input: { type: "string" } }],
   },
+  {
+    name: "containers.list",
+    call: c => c.containers.list({ type: "ci.build", status: ["failed", "timedOut"], labels: { team: "web" }, createdSince: new Date(0), limit: 9 }).page(),
+    request:
+      "GET /containers?type=ci.build&label=team%3Dweb&status=failed&status=timedOut&createdSince=1970-01-01T00%3A00%3A00.000Z&limit=9",
+    reply: json({ items: [{ address: "ci.build/a" }], next: "c", complete: false }),
+    gives: { items: [{ address: "ci.build/a" }], next: "c", complete: false },
+  },
+  {
+    name: "containers.get",
+    call: c => c.containers.get({ type: "ci.build", key: "a/b" }),
+    request: "GET /containers/ci.build/a%2Fb",
+    reply: json({ address: "ci.build/a%2Fb", status: "running" }),
+    gives: { address: "ci.build/a%2Fb", status: "running" },
+  },
+  {
+    name: "containers.get of none",
+    call: c => c.containers.get("ci.build/a"),
+    request: "GET /containers/ci.build/a",
+    reply: problem(404, "no-such-instance"),
+    gives: null,
+  },
   { name: "health", call: c => c.health(), request: "GET /health", reply: json({ status: "up" }), gives: true },
   {
     name: "stats",

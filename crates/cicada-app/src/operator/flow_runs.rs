@@ -12,7 +12,7 @@ use cicada::time::format_instant;
 use cicada_client::{ActorClient, ClientError, ClientResult, FlowRunsQuery};
 use serde_json::{Value, json};
 
-use super::{POLL, done, found, say};
+use super::{POLL, done, found, kept_list, say};
 use crate::cli::{Page, RunWait};
 use crate::output::{Format, ListedRun, one, structured};
 
@@ -63,37 +63,14 @@ pub(super) async fn get(
     print_end(&view, &json!(view), wait, 0, format, out)
 }
 
-/// `get runs`: the runs that `query` finds, up to the limit of `page`, or all. A page can be short while there is a
-/// next one, so it reads on until it has enough. A list that is not complete adds a line on standard error; a `409` on
-/// a later page fails, as the pages before were of another version.
+/// `get runs`: the runs that `query` finds, up to the limit of `page`, or all.
 pub(super) async fn list(client: &ActorClient, query: FlowRunsQuery, page: Page) -> anyhow::Result<Vec<ListedRun>> {
-    let mut runs = Vec::new();
-    let mut warned = false;
-    let mut query = query.limit(page.limit);
-    loop {
-        let next = match client.list_runs(&query).await {
-            Ok(next) => next,
-            Err(e) => match e.problem().map(|p| (p.status, p.problem_type.as_str())) {
-                Some((_, problem_types::PROJECTION_VERSION_CHANGED)) => {
-                    bail!("the list of flow runs changed versions while it was read; run the command again")
-                }
-                Some((404, kind)) if kind != problem_types::NO_SUCH_PROJECTION => {
-                    return Err(anyhow::Error::from(e).context(NO_LIST));
-                }
-                _ => return Err(e.into()),
-            },
-        };
-        if !next.complete && !warned {
-            eprintln!("the list of flow runs is still being built: runs may be missing");
-            warned = true;
-        }
-        runs.extend(next.items.into_iter().map(ListedRun));
-        match next.next {
-            Some(cursor) if page.all => query = query.after(cursor),
-            Some(cursor) if runs.len() < page.limit => query = query.after(cursor).limit(page.limit - runs.len()),
-            _ => return Ok(runs),
-        }
-    }
+    let query = &query;
+    let runs = kept_list("flow runs", NO_LIST, page, |cursor, limit| async move {
+        let next = client.list_runs(&cursor.into_iter().fold(query.clone().limit(limit), FlowRunsQuery::after)).await?;
+        Ok((next.items, next.next, next.complete))
+    });
+    Ok(runs.await?.into_iter().map(ListedRun).collect())
 }
 
 /// What to do about a server without the route of the list.

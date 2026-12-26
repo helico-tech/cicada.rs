@@ -409,12 +409,21 @@ and older nodes then run no more turns of these actors. So if only some nodes ho
 together. Everything they hold stays: a request from before the upgrade has no `since`. A `match` on `DeadLettersMsg`
 without a wildcard needs an arm for `DiscardAll`.
 
+**Every container job has a new contract**, base version 2, as its state now holds the container's name, its start and
+its end ([ADR 0132](../adr/0132-container-jobs-over-http.md)). It is Cicada's part, so leave the `VERSION` of your
+`ContainerJob` alone. The first new node or worker that hosts a type replaces its registration, and older ones then run
+no more turns of these jobs. A worker that alone reaches the Docker of its containers must not be left behind: upgrade
+every node and worker that hosts a type together. Running containers go on, and a job that was started before the
+upgrade has no times. If you [list the jobs](../guide/containers.md#see-container-jobs-over-http), add
+`.project(ContainerJobs)` and the routes in the same release or later.
+
 **Add the new fields where you build one of these structs yourself**, most often in a test:
 
 - `OutcomeRecord`, `OutcomeView` and `MessageStatusView`: `retried_by: None`, `dismissed_at: None`, `node: None` and
   `started_at: None`. A `MessageStatusView` has `node` already.
 - `RunningTurn` and `RunningTurnView`: `started_at: None`. A pattern on `MessageStatus::Running` without `..` names
   `started_at` too.
+- `ContainerState`: `name: None`, `started_at: None` and `ended_at: None`; `ContainerState::new` has them.
 
 `NodeInfo` and `NodeView` get `settings: None`. `PermitHolder`, `WaitingRequest`, `PlacementHolder` and `PlacementAsk`
 get `since: None`. For `ApiConfig` end with the defaults:

@@ -18,7 +18,7 @@ cicada.workspace = true
 # The run is a flow, with the permit and placement pools.
 cicada-actors.workspace = true
 # The agent container is a container job, and its outputs are in the host's output store.
-cicada-containers = { path = "../cicada-containers" }
+cicada-containers = { path = "../cicada-containers", features = ["http"] }
 # `RunFile`, `RunnerEnd` and `Usage`, so the container's contract has one source; no binary and no command line.
 cicada-sandbox = { path = "../cicada-sandbox", default-features = false }
 # The stream of a run's transcript.

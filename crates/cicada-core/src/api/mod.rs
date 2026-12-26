@@ -11,8 +11,10 @@
 //! not know a field yet still accepts a request that does not set it.
 //!
 //! The bodies of the remote turn operations (`/leases`, ADR 0040) are stricter in both directions; see [`leases`].
-//! Those of the flow routes (`/flows`, ADR 0122) are in [`flows`].
+//! Those of the flow routes (`/flows`, ADR 0122) are in [`flows`], and those of the container routes (`/containers`,
+//! ADR 0132) in [`containers`].
 
+pub mod containers;
 pub mod flows;
 pub mod leases;
 mod mappings;

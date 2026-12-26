@@ -92,6 +92,20 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
     ),
   getFlowStats: c => c.flows.stats({ type: "a", prefix: "a/", labels: { a: "b" }, startedSince: "2026-01-01T00:00:00Z", startedUntil: "2027-01-01T00:00:00Z" }),
   listFlowTypes: c => c.flows.types(),
+  listContainers: c =>
+    page(
+      c.containers.list({
+        type: ["a", "b"],
+        prefix: "a/",
+        labels: { a: "b" },
+        status: "failed",
+        createdSince: "2026-01-01T00:00:00Z",
+        createdUntil: "2027-01-01T00:00:00Z",
+        order: "asc",
+        limit: 1,
+      }),
+    ),
+  getContainer: c => c.containers.get(counter),
   startFlowRun: c => c.flow({ type: "flow" }, "a").start(1),
   getFlowRun: c => c.flow({ type: "flow" }, "a").get(),
   signalFlowRun: c => c.flow({ type: "flow" }, "a").signal("go", true),

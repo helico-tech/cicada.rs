@@ -78,11 +78,27 @@ moves: a correction is a new version.
   `list_pending` takes a `MessageFilter`, and a prefix as before, but not a `&&str` or an `&Arc<str>`: write `prefix`
   for `&prefix`, or `&*prefix` ([what waits for a node](docs/operations.md#what-waits-for-a-node)).
 
+- `cicada-containers`, `cicada-agents`, `cicada-client`, `cicada-app`, `cicada-server`, `@helico-tech/cicada` —
+  Container jobs over HTTP. `GET /containers` lists the jobs of every type with one word for how each went, its exit
+  code and its times, by type, status, prefix, label and creation; `GET /containers/{type}/{key}` gives one with its end
+  and where this node reads its log. Neither has the job's request, as its environment can hold tokens; the reason of
+  an end can quote a part of it, such as the image. In TypeScript these are `cicada.containers.list` and `.get`, in Rust
+  `ActorClient::list_containers` and `get_container`, and on the command line `cicada get containers --status failed` and
+  `cicada get container ADDR`. `cicada-server` has them; another host adds `.project(ContainerJobs)` and
+  `ContainerRoutes`, and `AgentRuns::add_containers` adds the containers of agent runs
+  ([see container jobs over HTTP](docs/guide/containers.md#see-container-jobs-over-http),
+  [ADR 0132](docs/adr/0132-container-jobs-over-http.md)).
+
 ### Changed
 
 - **BREAKING** `cicada` — The store needs PostgreSQL 12 or later. A node refuses to start on an older server, with both
   versions in the error, and leaves the database as it is. Check `SHOW server_version`, and move to 12 or later before
   the first new node starts ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- **BREAKING** `cicada-containers` — Every container job has base contract version 2: its state also has the container's
+  `name`, `startedAt` and `endedAt`. Saved jobs stay as they are, but once a new node or worker that hosts a type has
+  started, older ones run no more turns of it: upgrade those together. If you build a `ContainerState` field by field,
+  add `name: None, started_at: None, ended_at: None`, or start from `ContainerState::new`
+  ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
 - **BREAKING** `cicada-actors`, `cicada-server` — `FlowRuns` finds every flow by its contract, also those of workers in
   other languages. Write `.project(FlowRuns)` in place of `FlowRuns::of::<A>().flow::<B>()` and `FlowRuns::named("…")`:
   `of`, `flow`, `named` and `flow_named` are gone. Remove `CICADA_FLOWS`, which `cicada-server` no longer reads: it always

@@ -9,17 +9,15 @@ use axum::Json;
 use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use cicada::TypeName;
 use cicada::api::flows::{
     FlowRunPage, FlowRunStatus, FlowRunView, FlowStatsView, FlowStatusCounts, FlowTypeListView, FlowTypeStatsView,
     FlowTypeView,
 };
-use cicada::api::problem_types;
 use cicada::projection::{ProjectedRow, Projection, RowsError, RowsQuery};
 use cicada::runtime::ActorSystem;
 use cicada::schema::property_schema;
 use cicada::time::Timestamp;
-use cicada_axum::support::{self, ApiError, ApiProblem, Params, described, json, rows_failed, run};
+use cicada_axum::support::{self, ApiError, ApiProblem, Params, described, json, listed, paged, rows_failed, run};
 use cicada_axum::{MAX_PAGE_SIZE, Scope};
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -140,12 +138,7 @@ async fn list(State(system): State<ActorSystem>, req: Request) -> Response {
         if !statuses.is_empty() {
             query = query.filter_any("status", statuses);
         }
-        if params.get("order").is_none() || params.descending()? {
-            query = query.descending();
-        }
-        if let Some(cursor) = params.cursor() {
-            query = query.after(cursor);
-        }
+        query = paged(query, &params)?;
         let limit = params.limit()?;
         let ended_since = params.instant("endedSince")?;
         // The list has no order by end, so the read looks through the ended runs, up to one full page of rows.
@@ -204,38 +197,7 @@ async fn types(State(system): State<ActorSystem>, req: Request) -> Response {
 
 /// A read of the list with the filters that the runs and their counts share.
 fn filtered(system: &ActorSystem, params: &Params) -> Result<RowsQuery<FlowRuns>, ApiError> {
-    if system.projection(FlowRuns::NAME).is_none() {
-        let why = format!(
-            "This node keeps no list of flow runs: its host declares the projection {} with \
-             `.project(cicada_actors::FlowRuns)`",
-            FlowRuns::NAME
-        );
-        let missing = problem_types::NO_SUCH_PROJECTION;
-        return Err(ApiProblem::new(StatusCode::NOT_FOUND, missing, "No such projection", why).into());
-    }
-    let (filter, _) = params.actor_filter()?;
-    let mut types: Vec<&str> = params.all("type").collect();
-    for name in &types {
-        TypeName::parse(name).map_err(|e| ApiProblem::bad_request(format!("type: {e}")))?;
-    }
-    // A prefix of one type reads the runs of that type alone, which the store finds by its index.
-    if types.is_empty()
-        && let Some((name, _)) = filter.prefix.split_once('/')
-        && TypeName::parse(name).is_ok()
-    {
-        types.push(name);
-    }
-    // No other version: the older rows have no phase, and a page would mix two forms.
-    let mut query = system.rows::<FlowRuns>().version(FlowRuns::VERSION);
-    if !types.is_empty() {
-        query = query.filter_any("type", types);
-    }
-    for (name, value) in &filter.labels {
-        query = query.label(name, value);
-    }
-    let started = |name| params.instant(name).map(|at| at.map(|at| at.timestamp_millis()));
-    let (since, until) = (started("startedSince")?.unwrap_or(i64::MIN), started("startedUntil")?.unwrap_or(i64::MAX));
-    Ok(query.prefix(filter.prefix).ord(since..until))
+    listed(system, params, ("flow runs", ".project(cicada_actors::FlowRuns)"), ("startedSince", "startedUntil"))
 }
 
 fn status(raw: &str) -> Result<&'static str, ApiProblem> {

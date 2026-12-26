@@ -762,3 +762,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-26, M26. Every listing and count on PostgreSQL is planned with its values, so it stays as fast after many
   calls as at the first. The store needs PostgreSQL 12 or later and refuses an older server before it changes
   anything. Two review rounds.
+- 2026-12-26, M19. `GET /containers` lists the container jobs of every type, and `GET /containers/{type}/{key}` says
+  where one stands, how it ended and where its log is; `cicada get containers` and `cicada.containers` show them,
+  and the stock server has them. Three review rounds.

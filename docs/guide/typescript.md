@@ -1272,6 +1272,33 @@ console.log(total.running, complete);
 the list has no `output`: read it with `cicada.flow({ type: failed.type }, failed.key).get()`. A node without the list
 answers with a `NotFoundError`. `list` and `stats` need a `read` token; `types` takes a `worker` token too.
 
+## List the container jobs
+
+`cicada.containers` finds container jobs of every type, the ones that were created last first, also those of a worker in
+Rust. `cicada-server` keeps the list; another host [adds it](containers.md#see-container-jobs-over-http). This prints
+the jobs that failed in the last day, and why the newest of them did:
+
+```ts
+const dayAgo = new Date(Date.now() - 86_400_000);
+const failures = cicada.containers.list({ status: ["failed", "timedOut"], createdSince: dayAgo });
+for await (const job of failures) console.log(job.address, job.code, job.startedAt, job.endedAt);
+
+const [newest] = (await failures.page()).items;
+const job = newest && (await cicada.containers.get(newest.address));
+if (job) console.log(job.end?.reason, job.end?.logs, job.log.source);
+```
+
+| Call | What it gives |
+| --- | --- |
+| `containers.list(filter)` | The jobs as a [listing](#the-calls): loop over all, or read one `page()`. The filters are `type`, `status`, `prefix`, `labels`, `createdSince` and `createdUntil`; `type` and `status` take one value or several |
+| `containers.get(job)` | One job with its end and where the node reads its log, or `null` when there is none |
+
+The guide of containers says what [each status and each source of the log](containers.md#see-container-jobs-over-http)
+means. The request of a job is in neither answer, as its environment can hold tokens. But `end` of one job can quote a
+part of it, such as the image, a program or a path on the host, in the words of Docker or of the job. `complete` of a
+page is `false` while the node still builds the list. A node without the list answers with a `NotFoundError`. `list`
+needs a `read` token; `get` takes a `worker` token too.
+
 ## Test a flow, and run a node in a test
 
 Two helpers in `@helico-tech/cicada/testing` test what you wrote: `testFlow` runs a flow without a node, and

@@ -820,6 +820,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/containers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Container jobs of every type, newest first by their creation, without their request. The list is the projection cicada.container-jobs, so a job can be a moment behind; a page can be short, or empty, while next is not null. 404 no-such-projection when the serving node does not keep the list. 409 projection-version-changed for a cursor from before an upgrade that built the list anew: read again from the first page.
+         * @description Live. GET /projections/cicada.container-jobs/changes says when to read again, and GET /changes?prefix=<job> for one job.
+         */
+        get: operations["listContainers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{type}/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A container job: its status, its end, and where this node reads its log. The request is left out, as its environment can hold tokens: GET /actors/{type}/{key} has it. The end can quote a part of it, such as the image or a path on the host. A container runtime or an output store that does not answer within 2 seconds counts as one that has nothing. */
+        get: operations["getContainer"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2499,6 +2536,214 @@ export interface components {
             /** @description The JSON Schema (draft 2020-12) of the input of a run, a standalone document. */
             input: unknown;
         };
+        /** @description Where a container job is, from its actor's phase and end. */
+        ContainerStatus: "new" | "starting" | "running" | "collecting" | "succeeded" | "failed" | "timedOut" | "stopped";
+        /**
+         * @description One page of `GET /containers`.
+         *
+         *     Paging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade
+         *     that rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.
+         */
+        ContainerSummaryViewPage: {
+            /** @description The jobs, by their creation. */
+            items: components["schemas"]["ContainerSummaryView"][];
+            /** @description Opaque cursor of the next page, or null when this is the last one. */
+            next?: string | null;
+            /** @description False while the list is still being built for the first time, or again after an upgrade, so jobs can be missing. */
+            complete: boolean;
+        };
+        /** @description A container job in the list `GET /containers`. */
+        ContainerSummaryView: {
+            /** @description The job's canonical address, e.g. `cicada.container/build-42`. */
+            address: string;
+            /** @description The container job type, e.g. `cicada.container`. */
+            type: string;
+            /** @description The job's key, decoded. */
+            key: string;
+            /** @description Where the job is. */
+            status: components["schemas"]["ContainerStatus"];
+            /**
+             * @description The container's name in the runtime and its key in the output store. Null for a key that names no container and,
+             *     when this node does not know the type, for a job before its first step and for one started before 0.42.0.
+             */
+            name?: string | null;
+            /**
+             * Format: int64
+             * @description The exit code, when the runtime gave one.
+             */
+            code?: number | null;
+            /**
+             * Format: date-time
+             * @description Store time of the creation of the job, not of its container.
+             */
+            createdAt: string;
+            /**
+             * Format: date-time
+             * @description Store time at which the actor saw its container started; null before that, and for one started before 0.42.0.
+             *     Null does not mean that the container never ran: after a crash or errors of the runtime the actor may not have
+             *     seen it until its end.
+             */
+            startedAt?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time at which the end was recorded; null before that, and for one that ended before 0.42.0.
+             */
+            endedAt?: string | null;
+            /** @description Whether the container was removed after its end. Its stored log and files may remain. */
+            removed: boolean;
+            /** @description The actor whose turn created the job, such as a flow run or an agent run; null for an independent one. */
+            parent?: string | null;
+            /** @description The job's labels, name to value; `{}` for none. */
+            labels: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * @description A container job, as `GET /containers/{type}/{key}` has it. Its request is left out, as it can hold tokens in its
+         *     environment: `GET /actors/{type}/{key}` has it. The end can quote a part of it.
+         */
+        ContainerView: {
+            /** @description The job's canonical address, e.g. `cicada.container/build-42`. */
+            address: string;
+            /** @description The container job type, e.g. `cicada.container`. */
+            type: string;
+            /** @description The job's key, decoded. */
+            key: string;
+            /** @description Where the job is. */
+            status: components["schemas"]["ContainerStatus"];
+            /**
+             * @description The container's name in the runtime and its key in the output store. Null for a key that names no container and,
+             *     when this node does not know the type, for a job before its first step and for one started before 0.42.0.
+             */
+            name?: string | null;
+            /**
+             * Format: int64
+             * @description The exit code, when the runtime gave one.
+             */
+            code?: number | null;
+            /**
+             * Format: date-time
+             * @description Store time of the creation of the job, not of its container.
+             */
+            createdAt: string;
+            /**
+             * Format: date-time
+             * @description Store time at which the actor saw its container started; null before that, and for one started before 0.42.0.
+             *     Null does not mean that the container never ran: after a crash or errors of the runtime the actor may not have
+             *     seen it until its end.
+             */
+            startedAt?: string | null;
+            /**
+             * Format: date-time
+             * @description Store time at which the end was recorded; null before that, and for one that ended before 0.42.0.
+             */
+            endedAt?: string | null;
+            /** @description Whether the container was removed after its end. Its stored log and files may remain. */
+            removed: boolean;
+            /** @description The actor whose turn created the job, such as a flow run or an agent run; null for an independent one. */
+            parent?: string | null;
+            /** @description The job's labels, name to value; `{}` for none. */
+            labels: {
+                [key: string]: string;
+            };
+            /** @description What is wanted; null before the first message. */
+            goal?: components["schemas"]["ContainerGoal"] | null;
+            /** @description The only node or worker that runs the turns of the job, and so has its container; null when any may. */
+            pinnedTo?: string | null;
+            /**
+             * Format: date-time
+             * @description When a running container is stopped with the outcome `timedOut`; null without a timeout.
+             */
+            deadline?: string | null;
+            /**
+             * Format: uint32
+             * @description Runtime errors in a row: above 0, the job is trying again.
+             */
+            errors: number;
+            /** @description The end, once recorded. */
+            end?: components["schemas"]["ContainerEnd"] | null;
+            /** @description Why the end could not be sent to the actor that waits for it; null when it was sent, or not yet. */
+            undelivered?: string | null;
+            /** @description What this node can read of the log. */
+            log: components["schemas"]["ContainerLogInfo"];
+        };
+        /** @description What is wanted of a container. */
+        ContainerGoal: "run" | "stop" | "remove";
+        /** @description How a container ended, as its actor recorded it. */
+        ContainerEnd: {
+            /** @description How it ended. */
+            outcome: components["schemas"]["ContainerOutcome"];
+            /**
+             * Format: int64
+             * @description The exit code, when the runtime gave one.
+             */
+            code?: number | null;
+            /** @description Why it failed, only with the outcome `failed`; null also for one that failed before 0.21.0. */
+            kind?: components["schemas"]["ContainerFailureKind"] | null;
+            /**
+             * @description Why, in words of the job or of the runtime, which can quote a part of the request, such as the image, a program
+             *     or a path on the host; at most 1 KiB.
+             */
+            reason: string;
+            /** @description The tail of its output, stdout and stderr together: at most 200 lines and 16 KiB by default. */
+            logs: string;
+            /** @description What went into the output store; absent when nothing ran or the job has no store. */
+            outputs?: components["schemas"]["ContainerOutputsReport"] | null;
+        };
+        /** @description How a container ended. */
+        ContainerOutcome: "exited" | "failed" | "timedOut" | "stopped";
+        /** @description Why a container failed. */
+        ContainerFailureKind: "notStarted" | "outOfMemory" | "runtimeEnded" | "missing" | "runtimeErrors";
+        /** @description What went into the output store when a container ended. */
+        ContainerOutputsReport: {
+            /**
+             * Format: uint32
+             * @description How many files were stored.
+             */
+            stored: number;
+            /**
+             * Format: uint64
+             * @description Their bytes together.
+             */
+            bytes: number;
+            /**
+             * Format: uint32
+             * @description How many entries were left out.
+             */
+            skipped: number;
+            /** @description The first of them, at most 10. */
+            firstSkipped: components["schemas"]["ContainerSkippedFile"][];
+            /** @description Why the outputs could not be stored; what was stored before the error stays. */
+            error?: string | null;
+            /** @description Whether the stored log has only the first lines of the log. */
+            logCut: boolean;
+        };
+        /** @description A file left out of the stored outputs. */
+        ContainerSkippedFile: {
+            /** @description Its path in the container, or the archive's name of an entry outside the folder. */
+            path: string;
+            /** @description Why it was left out, such as its size and the bytes left. */
+            reason: string;
+        };
+        /** @description What this node can read of the log of a container. */
+        ContainerLogInfo: {
+            /** @description Where this node reads it from. */
+            source: components["schemas"]["ContainerLogSource"];
+            /**
+             * Format: uint64
+             * @description The lines in the output store; 0 without a store.
+             */
+            lines: number;
+            /**
+             * Format: uint64
+             * @description The bytes of the text of those lines.
+             */
+            bytes: number;
+            /** @description Whether the stored log is cut at its cap, so that it has only the first lines. */
+            cut: boolean;
+        };
+        /** @description Where a node reads the log of a container from. */
+        ContainerLogSource: "container" | "store" | "tail" | "none";
     };
     responses: never;
     parameters: never;
@@ -2590,6 +2835,18 @@ export type FlowStatusCounts = components['schemas']['FlowStatusCounts'];
 export type FlowTypeStatsView = components['schemas']['FlowTypeStatsView'];
 export type FlowTypeListView = components['schemas']['FlowTypeListView'];
 export type FlowTypeView = components['schemas']['FlowTypeView'];
+export type ContainerStatus = components['schemas']['ContainerStatus'];
+export type ContainerSummaryViewPage = components['schemas']['ContainerSummaryViewPage'];
+export type ContainerSummaryView = components['schemas']['ContainerSummaryView'];
+export type ContainerView = components['schemas']['ContainerView'];
+export type ContainerGoal = components['schemas']['ContainerGoal'];
+export type ContainerEnd = components['schemas']['ContainerEnd'];
+export type ContainerOutcome = components['schemas']['ContainerOutcome'];
+export type ContainerFailureKind = components['schemas']['ContainerFailureKind'];
+export type ContainerOutputsReport = components['schemas']['ContainerOutputsReport'];
+export type ContainerSkippedFile = components['schemas']['ContainerSkippedFile'];
+export type ContainerLogInfo = components['schemas']['ContainerLogInfo'];
+export type ContainerLogSource = components['schemas']['ContainerLogSource'];
 export type $defs = Record<string, never>;
 export interface operations {
     listActors: {
@@ -5603,6 +5860,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FlowTypeListView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listContainers: {
+        parameters: {
+            query?: {
+                /** @description Only jobs of this type. Repeat it for more, at most 100: a job of any of them. */
+                type?: string[];
+                /**
+                 * @description A prefix of the job's address: `cicada.container/` is one type, `cicada.container/build-` a key prefix. Every
+                 *     type by default.
+                 */
+                prefix?: string;
+                /**
+                 * @description A label the job must have, `name=value`, split at the first `=`, so a value may hold `=`. Repeat it for more:
+                 *     the job must have all of them. At most 16, each name once.
+                 */
+                label?: string[];
+                /** @description Only jobs of this status. Repeat it for more: a job of any of them. All by default. */
+                status?: components["schemas"]["ContainerStatus"][];
+                /** @description Only jobs that were created at or after this instant, in whole milliseconds. */
+                createdSince?: string;
+                /** @description Only jobs that were created before this instant, in whole milliseconds. */
+                createdUntil?: string;
+                /** @description `desc` (by default) for the jobs that were created last first, or `asc` for the oldest first. */
+                order?: string;
+                /** @description The `next` of the previous page, read with the same filters and order. */
+                cursor?: string;
+                /** @description Items per page, 1 to 1000; 100 by default. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /**
+             * @description One page of `GET /containers`.
+             *
+             *     Paging: pass [`Self::next`] back as the `cursor` query parameter, with the same filters and order. After an upgrade
+             *     that rebuilt the list a cursor can be `409 projection-version-changed`: read again from the first page.
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerSummaryViewPage"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getContainer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The container job type, e.g. `cicada.container`. */
+                type: string;
+                /** @description The job's key: one name, percent-encoded, e.g. `build-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /**
+             * @description A container job, as `GET /containers/{type}/{key}` has it. Its request is left out, as it can hold tokens in its
+             *     environment: `GET /actors/{type}/{key}` has it. The end can quote a part of it.
+             */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerView"];
                 };
             };
             /** @description No known bearer token. */

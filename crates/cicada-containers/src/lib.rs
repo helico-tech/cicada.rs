@@ -12,7 +12,9 @@
 //! one, `MemoryOutputStore`, and the conformance check `check_output_store` serve tests. A [`LogArchiver`] follows the
 //! logs of a job's containers into that store in a task of its own, and the actor with the store
 //! ([`ContainerActor::with_store`]) keeps the rest of each log and the job's [`Outputs`] there at the end. An
-//! [`OrphanWatch`] reports the containers of a job that have no actor, without removing them.
+//! [`OrphanWatch`] reports the containers of a job that have no actor, without removing them. The projection
+//! [`ContainerJobs`] lists the jobs of every type, and `ContainerRoutes`, behind the feature `http`, serves that list
+//! and each job over HTTP (ADR 0132).
 //!
 //! The runtime's public items name no type of a Docker client, so another backend fits the trait. The crate is an
 //! optional layer outside the core (ADR 0056): no library crate of the workspace depends on it but `cicada-agents`,
@@ -44,6 +46,7 @@
 mod actor;
 mod archive;
 mod calls;
+mod container_jobs;
 // The collector of every runtime; without one of them, nothing calls it yet.
 #[cfg_attr(not(any(test, feature = "testing", feature = "docker")), allow(dead_code))]
 mod copy;
@@ -63,6 +66,8 @@ mod outputs;
 // The rule of `copy_in`, `copy_out` and `make_dirs` for every runtime; without one of them, nothing calls it yet.
 #[cfg_attr(not(any(test, feature = "testing", feature = "docker")), allow(dead_code))]
 mod paths;
+#[cfg(feature = "http")]
+mod routes;
 mod run;
 mod runtime;
 mod spec;
@@ -75,6 +80,7 @@ pub use actor::{
 };
 pub use archive::{ArchiveSettings, InvalidArchive, LogArchiver};
 pub use calls::{ContainerSteps, Containers};
+pub use container_jobs::ContainerJobs;
 pub use copy::{CopyLimits, CopyOut, SkippedFile};
 #[cfg(feature = "docker")]
 pub use docker::DockerRuntime;
@@ -95,6 +101,8 @@ pub use outputs::{
 };
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};
+#[cfg(feature = "http")]
+pub use routes::ContainerRoutes;
 pub use run::{GenericJob, Run};
 pub use runtime::{
     ContainerRuntime, ContainerStatus, ContainerSummary, NetworkInfo, NetworkRemoval, OUT_OF_MEMORY, Resource,

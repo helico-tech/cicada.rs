@@ -1,5 +1,5 @@
 {
-  "baseVersion": 1,
+  "baseVersion": 2,
   "messages": {
     "Check": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1362,6 +1362,14 @@
         ],
         "description": "The end; present exactly once ended or removed."
       },
+      "endedAt": {
+        "description": "When the end was recorded; absent or null before that, and for one that ended before 0.42.0.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "errors": {
         "default": 0,
         "description": "Runtime errors in a row; absent: 0.",
@@ -1398,6 +1406,13 @@
         "format": "uint64",
         "minimum": 0,
         "type": "integer"
+      },
+      "name": {
+        "description": "The container's name in the runtime and its key in the output store; absent or null before the first step to its\nstart, and for a container started before 0.42.0.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "outputsUntil": {
         "description": "When the stored outputs of a removed container are deleted; absent or null when none wait, and set only when\nremoved.",
@@ -1451,6 +1466,14 @@
       "request": {
         "$ref": "#/$defs/ContainerRequest",
         "description": "The host's request, from which its job builds the spec at each create."
+      },
+      "startedAt": {
+        "description": "When the actor saw its container started; absent or null before that, and for one started before 0.42.0. Null\ndoes not mean that the container never ran: the actor may not have seen it until its end.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "target": {
         "anyOf": [

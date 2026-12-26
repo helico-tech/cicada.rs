@@ -114,6 +114,14 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(e2e["argv"], ["cargo", "test", "-p", "cicada-e2e", "--", "--nocapture"])
         self.assertEqual(e2e["env"], {"CICADA_E2E": "1"}, "no filter")
 
+    def test_every_shell_script_parses(self):
+        scripts = sorted((ROOT / "scripts").rglob("*.sh"))
+        self.assertIn(ROOT / "scripts/ci/feature-builds.sh", scripts)
+        for script in scripts:
+            with self.subTest(script.name):
+                done = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_ci_scripts_keep_shell_error_propagation(self):
         with tempfile.TemporaryDirectory() as temp:
             fake = Path(temp) / "cargo"

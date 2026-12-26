@@ -29,14 +29,14 @@ Operations, as `openapi.json` of the design has them (`operationId`): `listConta
 
 ## Done when
 
-- [ ] Tests over HTTP: jobs of two types with each filter, the order and pages; a type that only a worker over HTTP
+- [x] Tests over HTTP: jobs of two types with each filter, the order and pages; a type that only a worker over HTTP
       hosts is in the list and can be read.
-- [ ] A test: the environment of a job is in no answer of these routes.
-- [ ] A test: a job saved by the version before has no times and is listed.
-- [ ] A running container whose state did not change writes no row and sends no hint.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] A test: the environment of a job is in no answer of these routes.
+- [x] A test: a job saved by the version before has no times and is listed.
+- [x] A running container whose state did not change writes no row and sends no hint.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/containers.md` and `docs/guide/typescript.md` say it, with an example.
+- [x] `docs/guide/containers.md` and `docs/guide/typescript.md` say it, with an example.
 
 ## Check
 

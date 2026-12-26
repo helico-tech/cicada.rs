@@ -15,8 +15,8 @@ macros = ["cicada-core/macros"]
 sqlite = ["cicada-core/sqlite", "cicada-app?/sqlite"]
 postgres = ["cicada-core/postgres", "cicada-app?/postgres"]
 testing = ["cicada-core/testing"]
-# `cicada-app` builds the HTTP API anyway, so it brings the routes of flow runs along.
-app = ["dep:cicada-app", "cicada-actors?/http"]
+# `cicada-app` builds the HTTP API anyway, so it brings the routes of flow runs and of container jobs along.
+app = ["dep:cicada-app", "cicada-actors?/http", "cicada-containers?/http"]
 tui = ["app", "cicada-app/tui"]
 actors = ["dep:cicada-actors"]
 containers = ["actors", "dep:cicada-containers"]
@@ -26,7 +26,7 @@ objects-aws = ["containers", "cicada-containers/objects-aws"]
 objects-azure = ["containers", "cicada-containers/objects-azure"]
 agents = ["containers", "dep:cicada-agents"]
 client = ["dep:cicada-client"]
-axum = ["dep:cicada-axum", "cicada-actors?/http"]
+axum = ["dep:cicada-axum", "cicada-actors?/http", "cicada-containers?/http"]
 otel = ["dep:cicada-otel"]
 test = ["testing", "dep:cicada-test", "cicada-containers?/testing"]
 
@@ -51,11 +51,11 @@ tempfile.workspace = true
 
 [[test]]
 name = "openapi"
-required-features = ["actors", "axum", "testing"]
+required-features = ["containers", "axum", "test"]
 
 [[test]]
 name = "scopes"
-required-features = ["actors", "app", "sqlite"]
+required-features = ["containers", "app", "sqlite", "test"]
 
 [lints]
 workspace = true

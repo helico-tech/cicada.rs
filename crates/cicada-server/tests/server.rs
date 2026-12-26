@@ -14,7 +14,9 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use cicada_client::ActorClient;
+use cicada::ActorAddress;
+use cicada::api::containers::{ContainerJobStatus, ContainerLogSource};
+use cicada_client::{ActorClient, ContainersQuery};
 use cicada_conformance::app::{Probe, ProbeMsg, ProbeRef, ProbeState, start};
 use serde_json::{Value, json};
 
@@ -314,6 +316,55 @@ async fn fake_docker(State(asked): State<Asked>, method: Method, uri: Uri, body:
         return (StatusCode::BAD_REQUEST, axum::Json(json!({"message": "refused by the test"}))).into_response();
     }
     (StatusCode::NOT_FOUND, axum::Json(json!({"message": "not here"}))).into_response()
+}
+
+/// The list of container jobs, one job, and both over the client and the commands.
+#[tokio::test]
+async fn a_container_job_is_in_the_list_and_can_be_read_without_its_environment() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let docker = format!("tcp://{}", listener.local_addr().unwrap());
+    let daemon = Router::new().fallback(fake_docker).with_state(Asked::default());
+    tokio::spawn(async move { axum::serve(listener, daemon).await.unwrap() });
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[("DOCKER_HOST", &docker)], &["dev"]);
+    let cli = |args: &[&str]| run(folder.path(), &[], &[args, &["--server", &node.base]].concat());
+
+    let request = json!({"image": "alpine:3", "env": {"TOKEN": "s3cret-token"}});
+    let job = json!({"state": {"request": request, "goal": "run"}, "labels": {"team": "web"}});
+    let (status, answer) = node.ask(Method::PUT, "/actors/cicada.container/build-42", None, job).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let check = json!({"type": "Check", "payload": {}});
+    let (status, _) = node.ask(Method::POST, "/actors/cicada.container/build-42/messages", None, check).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let query = ContainersQuery::new().status(ContainerJobStatus::Failed).label("team", "web");
+    let client = node.client();
+    // The removal is a turn of its own after the end, so the last change of the job.
+    let listed = eventually("the refused job, removed", &node, async || {
+        client.list_containers(&query).await.unwrap().items.pop().filter(|job| job.removed)
+    })
+    .await;
+    assert_eq!((listed.key.as_str(), listed.name.as_deref()), ("build-42", Some("cicada-build-42")));
+    assert_eq!((listed.started_at, listed.ended_at.is_some()), (None, true));
+    let view = client.get_container(&listed.address).await.unwrap().unwrap();
+    assert_eq!((&view.summary, view.log.source), (&listed, ContainerLogSource::None));
+    assert!(view.end.unwrap().reason.contains("refused by the test"));
+    let absent = ActorAddress::parse("cicada.container/none").unwrap();
+    assert_eq!(client.get_container(&absent).await.unwrap(), None);
+
+    let (table, code) = cli(&["get", "containers", "--type", "cicada.container", "--status", "failed"]);
+    assert!(code == 0 && table.contains("cicada.container/build-42") && table.contains("failed"), "{table}");
+    let (none, code) = cli(&["get", "containers", "--status", "running", "--status", "timedOut"]);
+    assert!(code == 0 && !none.contains("build-42"), "{none}");
+    let (table, code) = cli(&["get", "container", "cicada.container/build-42", "-o", "wide"]);
+    assert!(code == 0 && table.contains("cicada-build-42") && table.contains("refused by the test"), "{table}");
+    let (yaml, code) = cli(&["get", "container", "cicada.container/build-42", "-o", "yaml"]);
+    assert!(code == 0 && yaml.contains("kind: notStarted") && !yaml.contains("s3cret-token"), "{yaml}");
+    let (text, code) = cli(&["get", "container", "cicada.container/none"]);
+    assert!(code == 1 && text.contains("container job cicada.container/none not found"), "{code}: {text}");
+    let (text, code) = cli(&["get", "container", "cicada.topic/none"]);
+    assert!(code == 1 && text.contains("The type cicada.topic is no container job"), "{code}: {text}");
+    assert_eq!(node.process.stop(), 0);
 }
 
 /// The reason why this server runs every image by default: whoever may send a message gets a plain container, and
