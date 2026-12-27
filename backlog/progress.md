@@ -498,6 +498,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-27, M15. The guide does not say that new claims of every type wait up to 5 s behind each pause of a type while an
   old claim hangs: no script should loop on that `503`. With a `socket_timeout` of 5 s or less such a pause can end as a
   plain `store-unavailable`. For the upgrade section: a pause of a type holds once every node is on 0.42.0.
+- 2026-12-27, T17. After a socket timeout the abandoned statement goes on waiting in PostgreSQL (seen: 82 s) and keeps its
+  place in the queue of a lock (`timed`, `store/postgres/store.rs`).
 
 ## Log
 
