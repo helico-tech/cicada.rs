@@ -491,6 +491,9 @@ Problems seen outside the task at hand that did not become a task.
   `ClusterRestartTest` failed once with lost claims while a fuzz run used the machine, and passed alone.
 - 2026-12-27, M20. For the upgrade section: a host command named `logs` needs another name; an `OutputStore` that drops
   lines implements `keeps`. A log that only an archiver stored is told as `cut` after the end, also when it is whole.
+- 2026-12-27, M15. On PostgreSQL the registration of a newer contract waits, as the pause of a type did, behind the locks of
+  steady creates of that type: a deploy under load can time out. Older than M15. The terminal UI says `active` for an
+  actor of a paused type, and `get run` does not say that the type of the run is paused.
 
 ## Log
 
