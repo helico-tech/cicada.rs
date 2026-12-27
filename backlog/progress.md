@@ -553,6 +553,9 @@ Problems seen outside the task at hand that did not become a task.
   make that text untrue without a red check.
 - N01: a `FlowHandle` with a limited token, at an address under a prefix of `App::routes`, names the missing operator scope
   instead of the words of its line. The command line does it right.
+- N03: a start of a flow with a bad request gets a `422` that does not name the wrong field
+  (`crates/cicada-actors/src/flow/routes.rs:429`): "State does not match the registered schema". For a run with a long
+  spec that is little help.
 
 ## Log
 
