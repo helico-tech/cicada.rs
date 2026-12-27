@@ -33,7 +33,7 @@ The owner's standing decisions. Only the owner's word changes this section.
 - 2026-12-27. After T13 comes new work: agent runs in the stock server, as Factory asked, first as a proof on a local branch
   that is not merged, and tokens that can be limited to actor types (ADR 0087 left that for later). This ends the wait of
   agent runs over HTTP of 2026-12-26. No push or release comes with it.
-- 2026-12-27. The owner said yes to pushing `main` and releasing 0.42.1: for this release alone, not for npm.
+- 0.42.1 went out on the owner's yes of 2026-12-27, which is used up as well.
 
 ## Decisions
 
@@ -255,6 +255,9 @@ Questions, blocked tasks, and what waits for a yes.
   runs over HTTP wait until someone needs them. The owner said yes to the proof on
   2026-12-27; whether it lands is decided on its result. Its case is one Linux machine with SQLite and a folder that both processes share, which a
   worker with `--server` ignores today.
+- The documents say in five places that this repository is private (`README.md`, `docs/how-to/install.md`,
+  `docs/guide/agents.md`, `docs/guide/typescript.md`, `docs/how-to/releasing.md`), and on GitHub it is public. Which of
+  the two is meant?
 
 ## Machine
 
@@ -925,3 +928,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   TypeScript flow start, read and cancel a run; a kill of the runner or the server (3 times each) gives one container and
   one end. 51 lines of wiring. It found N02. Missing for the real change: a live log, the cost of a cancelled run, tokens
   limited to types (N01), and what the proof left out: Linux, PostgreSQL, Claude Code with a key.
+- 2026-12-27, **0.42.1 released** on the owner's yes: Bun. `main` and `v0.42.1` at `4f8b1dc5`, three assets; the package
+  installs and loads on Bun. The guides name it in a commit after it, not pushed yet.

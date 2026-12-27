@@ -122,7 +122,7 @@
     {"id": "T19", "status": "done", "phase": 8, "touches": ["cicada-app"], "after": ["T18"], "title": "No false warning about the pool, and no race in the tests of the flow commands", "brief": "T19-the-default-pool-and-a-test-under-load.md"},
     {"id": "P04", "status": "done", "phase": 9, "touches": ["*"], "after": [], "title": "Open version 0.42.1", "brief": "P04-open-0.42.1.md"},
     {"id": "T13", "status": "done", "phase": 9, "touches": ["ts", "scripts", "e2e"], "after": ["P04"], "title": "Bun is a supported runtime of the TypeScript package", "brief": "T13-bun-as-a-runtime.md"},
-    {"id": "P05", "status": "blocked", "phase": 10, "touches": ["*"], "after": ["T13"], "title": "Open version 0.43.0", "brief": "P05-open-0.43.0.md", "note": "waits for the release of 0.42.1, or for the owner's word to skip it"},
+    {"id": "P05", "status": "doing", "phase": 10, "touches": ["*"], "after": ["T13"], "title": "Open version 0.43.0", "brief": "P05-open-0.43.0.md"},
     {"id": "N01", "status": "todo", "phase": 10, "touches": ["cicada", "cicada-axum", "cicada-app", "ts"], "after": ["P05"], "title": "A worker token for some types", "brief": "N01-a-worker-token-for-some-types.md"},
     {"id": "N02", "status": "todo", "phase": 10, "touches": ["cicada-containers", "cicada-agents", "e2e"], "after": ["P05"], "title": "An agent run survives a kill while its door starts", "brief": "N02-a-door-without-its-files.md"},
     {"id": "N03", "status": "todo", "phase": 10, "touches": ["cicada-agents", "cicada-containers", "cicada-app", "ts", "e2e", "scripts"], "after": ["N01", "N02"], "title": "Agent runs in the stock server", "brief": "N03-agent-runs-in-the-stock-server.md", "design": true}
