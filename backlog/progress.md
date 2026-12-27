@@ -852,3 +852,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   never runs in a browser: `GET …/files` and `…/files/content`, `cicada get files`, `cicada download`, both clients.
   An end after a failed collection counts what was stored. Three review rounds.
 - 2026-12-27, gate with E2E on `a0bde003`: green, full checks and E2E (M20, T16, M14, M15 and M21).
+- 2026-12-27, T17. On PostgreSQL a deploy with a changed contract gets through while actors of that type are created
+  without a gap: with 64 senders every such start failed after 30 s, and now it takes about 0.1 s. Found in the
+  review of M15; three review rounds.

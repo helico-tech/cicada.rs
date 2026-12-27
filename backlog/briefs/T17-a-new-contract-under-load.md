@@ -25,10 +25,10 @@ start. A node whose contracts did not change takes no lock and is not touched by
 
 ## Done when
 
-- [ ] The report has the numbers before and after.
-- [ ] If something changed: a test on PostgreSQL in which a registration gets through while creates go on without a gap,
+- [x] The report has the numbers before and after.
+- [x] If something changed: a test on PostgreSQL in which a registration gets through while creates go on without a gap,
       and one that a create and a replace at the same time leave state and contract that fit.
-- [ ] If something changed: creates per second before and after, and a line in `CHANGELOG.md`.
+- [x] If something changed: creates per second before and after, and a line in `CHANGELOG.md`.
 
 ## Check
 

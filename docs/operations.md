@@ -153,6 +153,19 @@ nothing, of any of their types, until they restart with the new code. Messages o
 contract runs, and an actor pinned to a node waits until that node restarts with the new code. `cicada get types`
 shows the registered version.
 
+On PostgreSQL the start that replaces a contract holds up the creation of actors, of every type, until the creations
+under way have ended. That normally takes some milliseconds. When one takes longer than a second, for example because its
+node froze, the others wait for a second and go on for up to 3 seconds, in turns. Every start with a changed contract
+does this while that creation hangs, one start at a time, not only the first; a start that waits longer than the socket
+timeout of the store (30 s) fails and can be repeated. Sends to actors that exist and their turns take no part in this.
+But when a node has more creations waiting than connections in its pool, its claims and other sends wait for a connection
+in that second too. Nodes that start with a contract that another one has registered in the meantime hold up nothing.
+
+The removal of a type holds up creations in the same way, also when it is refused because the type has actors. When the
+node that replaces or removes a type freezes or is cut off in the middle, creations and other registrations wait until
+PostgreSQL ends its session, 5 seconds after its last statement. Cicada sets `idle_in_transaction_session_timeout` for
+that transaction alone, and keeps a shorter value of yours.
+
 - **No way back.** Going back to a lower version after a higher one ran is refused at the start; it needs a backup.
 - **A change the new code cannot read**, or a flow whose steps change order or id, still needs a new type name or a
   maintenance window.

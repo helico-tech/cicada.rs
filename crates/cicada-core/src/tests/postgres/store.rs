@@ -895,10 +895,11 @@ async fn a_pause_of_a_type_does_not_wait_for_the_creates_of_its_actors() {
         async move { operator.remove_type(&other()).await }
     });
     timeout(Duration::from_secs(30), async {
-        let mut waiting = BTreeSet::new();
+        let mut waiting: BTreeSet<i32> = BTreeSet::new();
         while waiting.len() < 2 {
-            for pid in &creating {
-                waiting.extend(blocked_by(&mut probe, *pid).await);
+            // One of the two waits behind the other.
+            for pid in creating.iter().copied().chain(waiting.clone()) {
+                waiting.extend(blocked_by(&mut probe, pid).await);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1019,5 +1020,338 @@ async fn no_turn_of_a_type_starts_after_its_pause_has_answered() {
         let claimed: usize = join_all(claimers).await.into_iter().map(|claimed| claimed.unwrap()).sum();
         assert_eq!(claimed, at_the_answer, "round {round}: turns that started after the answer");
     }
+    db.cleanup().await;
+}
+
+/// The contract of `pg` in `version`, whose first state is `{"v": version}`.
+fn versioned(version: u32) -> crate::store::TypeDef {
+    let mut def = crate::tests::conformance::type_def(&type_name(), &format!("v{version}"));
+    def.version = version;
+    def.contract["createOnSend"] = json!({ "v": version });
+    def
+}
+
+/// A connection that is about to create the actor at `address`, so that a create of it waits, with its lock on the
+/// type, until this connection rolls back; and its backend.
+async fn hold_create(db: &super::common::TestDb, address: &str) -> (sqlx::PgConnection, i32) {
+    let mut probe = db.connect().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; INSERT INTO \"{}\".actors (address, type, state, created_at)
+             VALUES ('{address}', split_part('{address}', '/', 1), '{{}}', now())",
+        db.schema
+    )))
+    .execute(&mut probe)
+    .await
+    .unwrap();
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+    (probe, pid)
+}
+
+/// Sends that create actors of `pg` without a gap: each ends only once the next has its lock on the type, or waits
+/// behind a registration.
+struct Creates<'a> {
+    db: &'a super::common::TestDb,
+    store: std::sync::Arc<PostgresStore>,
+    count: usize,
+    under_way: Option<(sqlx::PgConnection, tokio::task::JoinHandle<Result<EnqueueResult, StoreError>>)>,
+}
+
+impl<'a> Creates<'a> {
+    async fn start(db: &'a super::common::TestDb) -> Self {
+        let mut creates = Self { db, store: db.open().await, count: 0, under_way: None };
+        creates.next().await;
+        creates
+    }
+
+    /// Begins a create, and then ends the one before it.
+    async fn next(&mut self) {
+        self.count += 1;
+        let to = addr(&format!("pg/{}", self.count));
+        let (mut probe, pid) = hold_create(self.db, to.as_str()).await;
+        let sent = tokio::spawn({
+            let store = self.store.clone();
+            async move { store.enqueue(OutgoingMessage::new(to, "T", json!(1))).await }
+        });
+        for _ in 0..10 {
+            if !blocked_by(&mut probe, pid).await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let before = self.under_way.replace((probe, sent));
+        Self::end(before).await;
+    }
+
+    /// Goes on until `task` has ended, for at most 15 seconds.
+    async fn until<T>(&mut self, task: tokio::task::JoinHandle<T>) -> T {
+        let started = std::time::Instant::now();
+        while !task.is_finished() {
+            assert!(started.elapsed() < Duration::from_secs(15), "the creates pass the registration or the removal");
+            self.next().await;
+        }
+        task.await.unwrap()
+    }
+
+    async fn end(create: Option<(sqlx::PgConnection, tokio::task::JoinHandle<Result<EnqueueResult, StoreError>>)>) {
+        let Some((mut probe, sent)) = create else { return };
+        sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+        assert!(matches!(sent.await.unwrap(), Ok(EnqueueResult::Enqueued(_))));
+    }
+}
+
+/// `store` registers `pg` in `version`, in a task.
+fn replace(store: &std::sync::Arc<PostgresStore>, version: u32) -> tokio::task::JoinHandle<RegisterResult> {
+    let store = store.clone();
+    tokio::spawn(async move { store.register(versioned(version)).await.unwrap() })
+}
+
+/// A new contract gets through while creates go on without a gap, and so does the removal of a type.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_contract_and_a_removal_get_through_while_creates_go_on_without_a_gap() {
+    let db = test_db!("register_load");
+    let operator = db.open().await;
+    operator.register(versioned(1)).await.unwrap();
+    let mut creates = Creates::start(&db).await;
+    let replaced = creates.until(replace(&operator, 2)).await;
+    assert!(matches!(replaced, RegisterResult::Replaced { .. }));
+    let removing = tokio::spawn({
+        let operator = operator.clone();
+        async move { operator.remove_type(&type_name()).await.unwrap() }
+    });
+    assert_eq!(creates.until(removing).await, RemoveTypeResult::InUse);
+    Creates::end(creates.under_way.take()).await;
+    db.cleanup().await;
+}
+
+/// A create that takes several seconds, of the type or of another, holds up a new contract no longer than it lasts,
+/// although the other creates go on without a gap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_contract_gets_through_after_a_slow_create_while_creates_go_on_without_a_gap() {
+    let db = test_db!("register_slow");
+    let (store, operator) = (db.open().await, db.open().await);
+    operator.register(versioned(1)).await.unwrap();
+    operator.register(crate::tests::conformance::type_def(&other(), "test")).await.unwrap();
+    let mut creates = Creates::start(&db).await;
+    for (at, version) in [("pg/slow", 2), ("pg-other/slow", 3)] {
+        let (mut probe, pid) = hold_create(&db, at).await;
+        let slow = tokio::spawn({
+            let store = store.clone();
+            async move { store.create(&addr(at), json!({}), None).await }
+        });
+        wait_until_blocked(&mut probe, pid, 1).await;
+        let replaced = replace(&operator, version);
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_millis(2500) {
+            creates.next().await;
+        }
+        assert!(!replaced.is_finished(), "{at} is under way");
+        sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+        assert!(matches!(slow.await.unwrap(), Ok(CreateResult::Created)));
+        assert!(matches!(creates.until(replaced).await, RegisterResult::Replaced { .. }));
+    }
+    Creates::end(creates.under_way.take()).await;
+    db.cleanup().await;
+}
+
+/// A send that creates its actor before a replace takes the first state of the old contract, and one that waited for
+/// the replace that of the new one, although it began before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_actor_created_beside_a_replace_has_the_first_state_of_the_contract_that_is_registered() {
+    let db = test_db!("register_state");
+    let (store, operator) = (db.open().await, db.open().await);
+    store.register(versioned(1)).await.unwrap();
+    let send = |to: &str| {
+        let (store, message) = (store.clone(), OutgoingMessage::new(addr(to), "T", json!(1)));
+        tokio::spawn(async move { store.enqueue(message).await })
+    };
+    let (mut probe, pid) = hold_create(&db, "pg/before").await;
+    let before = send("pg/before");
+    let creating = wait_until_blocked(&mut probe, pid, 1).await[0];
+    let asked = std::time::Instant::now();
+    let replaced = replace(&operator, 2);
+    let replacing = wait_until_blocked(&mut probe, creating, 1).await[0];
+    let behind = send("pg/behind");
+    wait_until_blocked(&mut probe, replacing, 1).await;
+    let in_time = asked.elapsed() < Duration::from_millis(800); // after a second the replace lets the send pass
+    sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+    for sent in [before, behind] {
+        assert!(matches!(sent.await.unwrap(), Ok(EnqueueResult::Enqueued(_))));
+    }
+    assert!(matches!(replaced.await.unwrap(), RegisterResult::Replaced { .. }));
+    let state = async |at: &str| store.get(&addr(at)).await.unwrap().unwrap().state;
+    assert_eq!(state("pg/before").await, json!({"v": 1}));
+    if in_time {
+        assert_eq!(state("pg/behind").await, json!({"v": 2}));
+    }
+
+    // The same under load: the contract of a new actor is never older than the last one that was registered before its
+    // send began, nor newer than the last one whose registration had begun when the send ended.
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    let (begun, done) = (std::sync::Arc::new(AtomicU32::new(2)), std::sync::Arc::new(AtomicU32::new(2)));
+    let senders: Vec<_> = (0..4)
+        .map(|sender| {
+            let (store, begun, done) = (store.clone(), begun.clone(), done.clone());
+            tokio::spawn(async move {
+                for n in 0.. {
+                    let oldest = done.load(SeqCst);
+                    if oldest == 30 {
+                        break;
+                    }
+                    let to = addr(&format!("pg/{sender}-{n}"));
+                    store.enqueue(OutgoingMessage::new(to.clone(), "T", json!(1))).await.unwrap();
+                    let newest = begun.load(SeqCst);
+                    let v = store.get(&to).await.unwrap().unwrap().state["v"].as_u64().unwrap() as u32;
+                    assert!((oldest..=newest).contains(&v), "{to} has {v}, not within {oldest} to {newest}");
+                }
+            })
+        })
+        .collect();
+    for version in 3..=30 {
+        begun.store(version, SeqCst);
+        assert!(matches!(operator.register(versioned(version)).await, Ok(RegisterResult::Replaced { .. })));
+        done.store(version, SeqCst);
+    }
+    for sender in senders {
+        sender.await.unwrap();
+    }
+    db.cleanup().await;
+}
+
+/// While a create hangs, of a node that froze in it, nodes that start with new contracts wait, and other creates keep
+/// most of the time, however many nodes start.
+#[tokio::test(flavor = "multi_thread")]
+async fn creates_keep_most_of_the_time_while_new_contracts_wait_for_a_create_that_hangs() {
+    let db = test_db!("register_hang");
+    let (store, operator) = (db.open().await, db.open().await);
+    store.register(versioned(1)).await.unwrap();
+    store.register(crate::tests::conformance::type_def(&other(), "test")).await.unwrap();
+    let (mut probe, pid) = hold_create(&db, "pg/hangs").await;
+    let hanging = tokio::spawn({
+        let store = store.clone();
+        async move { store.create(&addr("pg/hangs"), json!({}), None).await }
+    });
+    let creating = wait_until_blocked(&mut probe, pid, 1).await[0];
+    let replacing: Vec<_> = (2..=4).map(|version| replace(&operator, version)).collect();
+    wait_until_blocked(&mut probe, creating, 1).await;
+    let (started, mut held_up) = (std::time::Instant::now(), Duration::ZERO);
+    for n in 0.. {
+        if started.elapsed() > Duration::from_secs(9) {
+            break;
+        }
+        for name in ["pg", "pg-other"] {
+            let asked = std::time::Instant::now();
+            let created = store.create(&addr(&format!("{name}/goes-on-{n}")), json!({}), None).await;
+            assert!(matches!(created, Ok(CreateResult::Created)));
+            if asked.elapsed() > Duration::from_millis(300) {
+                held_up += asked.elapsed();
+            }
+        }
+    }
+    assert!(held_up < started.elapsed() / 2, "creates waited {held_up:?} of {:?}", started.elapsed());
+    assert!(replacing.iter().all(|r| !r.is_finished()), "the hanging create holds the old contract");
+    sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+    assert!(matches!(hanging.await.unwrap(), Ok(CreateResult::Created)));
+    for replaced in join_all(replacing).await {
+        replaced.unwrap(); // or refused, after a higher version
+    }
+    assert!(operator.list_types().await.unwrap().contains(&versioned(4)));
+    db.cleanup().await;
+}
+
+/// Of several registrations, also of other types, one at a time holds up the creates: only one waits for a create under
+/// way, and the others wait for that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_registration_at_a_time_waits_for_the_creates_under_way() {
+    let db = test_db!("register_turns");
+    let (store, operator) = (db.open().await, db.open().await);
+    store.register(versioned(1)).await.unwrap();
+    store.register(crate::tests::conformance::type_def(&other(), "test")).await.unwrap();
+    let (mut probe, pid) = hold_create(&db, "pg/hangs").await;
+    let hanging = tokio::spawn({
+        let store = store.clone();
+        async move { store.create(&addr("pg/hangs"), json!({}), None).await }
+    });
+    let creating = wait_until_blocked(&mut probe, pid, 1).await[0];
+    let first = replace(&operator, 2);
+    let waiting = wait_until_blocked(&mut probe, creating, 1).await;
+    let mut newer = crate::tests::conformance::type_def(&other(), "newer");
+    newer.version = 2;
+    let second = tokio::spawn({
+        let operator = operator.clone();
+        async move { operator.register(newer).await.unwrap() }
+    });
+    wait_until_blocked(&mut probe, waiting[0], 1).await;
+    assert_eq!(blocked_by(&mut probe, creating).await, waiting, "the second waits for the first alone");
+    sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+    assert!(matches!(hanging.await.unwrap(), Ok(CreateResult::Created)));
+    for replaced in [first, second] {
+        assert!(matches!(replaced.await.unwrap(), RegisterResult::Replaced { .. }));
+    }
+    db.cleanup().await;
+}
+
+/// A send to an actor that exists, a claim and a commit do not wait for the lock for which a registration queues, and
+/// a registration that is refused does not ask for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn turns_and_refused_contracts_do_not_wait_for_the_lock_of_a_new_contract() {
+    let db = test_db!("register_locked");
+    let store = db.open().await;
+    store.register(versioned(2)).await.unwrap();
+    let to = addr("pg/there");
+    store.create(&to, json!({}), None).await.unwrap();
+    let mut probe = db.connect().await;
+    let lock = format!("BEGIN; LOCK TABLE \"{}\".actor_types IN EXCLUSIVE MODE", db.schema);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(lock)).execute(&mut probe).await.unwrap();
+    timeout(Duration::from_secs(10), async {
+        store.enqueue(OutgoingMessage::new(to.clone(), "T", json!(1))).await.unwrap();
+        let hosted = crate::tests::hashed([type_name()], "v2");
+        let node = NodeId::new("n").unwrap();
+        let claim = store.claim_due(&hosted, &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
+        let commit = CommitRequest::new(to, claim.epoch, claim.message.id, TurnOutcome::Done);
+        assert!(matches!(store.commit(commit).await.unwrap(), CommitResult::Committed { .. }));
+        let mut other_contract = versioned(2);
+        other_contract.contract_hash = "other".into();
+        for refused in [versioned(1), other_contract] {
+            assert!(matches!(store.register(refused).await.unwrap(), RegisterResult::Conflict { .. }));
+        }
+    })
+    .await
+    .expect("none of these waits for the lock");
+    sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+    db.cleanup().await;
+}
+
+/// Nodes that start at one moment with different contracts of a type that is new: each gets its answer, and the highest
+/// version ends registered. Those that lose the insert wait for each other, which PostgreSQL ends and the store runs
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_registrations_of_one_type_at_one_moment_all_get_an_answer() {
+    let db = test_db!("register_new");
+    let store = db.open().await;
+    let (mut probe, pid) = {
+        let mut probe = db.connect().await;
+        // All four find no registration and then wait for this one, which never comes.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "BEGIN; INSERT INTO \"{}\".actor_types (name, contract, contract_hash) VALUES ('pg', '{{}}', 'probe')",
+            db.schema
+        )))
+        .execute(&mut probe)
+        .await
+        .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+        (probe, pid)
+    };
+    let registering: Vec<_> = (1..=4)
+        .map(|version| {
+            let store = store.clone();
+            tokio::spawn(async move { store.register(versioned(version)).await })
+        })
+        .collect();
+    wait_until_blocked(&mut probe, pid, 4).await;
+    sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+    for registered in join_all(registering).await {
+        registered.unwrap().unwrap();
+    }
+    assert_eq!(store.list_types().await.unwrap(), [versioned(4)]);
     db.cleanup().await;
 }

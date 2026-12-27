@@ -317,6 +317,12 @@ moves: a correction is a new version.
   place of 120, at 1,000,000 rows. This holds for actors by label, the rows of a projection and their counts, and with
   them the list of flow runs
   ([ADR 0131](docs/adr/0131-listings-are-planned-with-their-values.md)).
+- `cicada` — On PostgreSQL a node with a changed contract starts while other nodes keep creating actors of the type. The
+  registration waited until no create was under way: with 32 senders to new actors that took up to 23 seconds or failed the
+  start after 30, and with 64 every start failed. Now it takes less than 0.2 seconds, in which new creates wait. When a
+  create takes longer than a second, the others wait for a second and go on for up to 3, in turns, at every start with a
+  changed contract until that create has ended. Claims and other sends of a node wait too in that second when more creates
+  wait than its pool has connections ([changing a contract](docs/operations.md#changing-a-contract)).
 - `cicada` — A projection whose `takes` panics for a type logs one warning for each contract of the type, not one each
   minute.
 

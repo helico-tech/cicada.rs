@@ -131,6 +131,7 @@ macro_rules! transaction {
 /// row, or waits for the insert of another, before it reads the clock, as the creates of a commit do. `claim_due` locks
 /// candidates with `FOR UPDATE SKIP LOCKED`, so concurrent claims from many nodes never wait for each other and never
 /// share an instance (S4). They hold a shared advisory lock, for which the pause of a type waits ([`claims_lock`]).
+/// A replace and a removal of a type queue for the table of the types before the creates that come later ([`lock_type`]).
 /// Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8
 /// times.
 ///
@@ -464,17 +465,25 @@ impl PostgresStore {
         def: &TypeDef,
         rule: fn(TypeDef, &TypeDef) -> RegisterResult,
     ) -> Result<RegisterResult, TxError> {
-        // A row that a concurrent removal or registration changes between two statements is read again: a removal
-        // and a registration cannot alternate forever, so a few rounds are enough.
-        for _ in 0..3 {
-            // The common case, every node re-registering its types at start, needs no write and no lock.
-            if let Some(existing) = type_def_in(tx, &def.name, false).await? {
-                if existing.contract_hash == def.contract_hash {
-                    return Ok(RegisterResult::Registered(existing));
+        // The common case, every node re-registering its types at start, needs no write and no lock. Nor does a contract
+        // that the rule refuses.
+        if let Some(existing) = type_def_in(tx, &def.name).await? {
+            let result = rule(existing, def);
+            if !matches!(result, RegisterResult::Replaced { .. }) {
+                return Ok(result);
+            }
+            types_turn(tx).await?;
+            // The rule again, still without a lock that holds up creates: of nodes that start with one new contract, the
+            // first registers it while the others wait for their turn.
+            if let Some(existing) = type_def_in(tx, &def.name).await? {
+                let result = rule(existing, def);
+                if !matches!(result, RegisterResult::Replaced { .. }) {
+                    return Ok(result);
                 }
-                // The rule and a replace under the row's lock, so of two replaces the higher numbers end registered
-                // (ADR 0100). READ COMMITTED: the lock reads the row as the last committed write left it.
-                let Some(existing) = type_def_in(tx, &def.name, true).await? else { continue };
+            }
+            // The rule once more and a replace under the row's lock, so of two replaces the higher numbers end registered
+            // (ADR 0100). READ COMMITTED: the lock reads the row as the last committed write left it.
+            if let Some(existing) = lock_type(tx, &def.name).await? {
                 let result = rule(existing, def);
                 if let RegisterResult::Replaced { registered, .. } = &result {
                     sqlx::query(
@@ -491,6 +500,7 @@ impl PostgresStore {
                 }
                 return Ok(result);
             }
+        } else {
             // The primary key decides a race between nodes: the loser inserts nothing and reads the winner's row.
             let inserted = sqlx::query(
                 "INSERT INTO actor_types (name, contract, contract_hash, version, base_version)
@@ -507,7 +517,9 @@ impl PostgresStore {
                 return Ok(RegisterResult::Registered(def.clone()));
             }
         }
-        Err(corrupt(format!("type {} kept changing while registering", def.name)))
+        // Another registration or a removal came in between. In a new transaction, as an insert that lost still holds
+        // its lock on the table, for which [`lock_type`] would wait in another.
+        Err(TxError::Again(format!("The type {} changed while it was registered", def.name)))
     }
 }
 
@@ -750,6 +762,21 @@ fn projection_lock(seed: u64, kind: LockKind, value: &str) -> i64 {
     ((hash & !1) | bit) as i64
 }
 
+/// The SQLSTATE of a statement that waited for a lock longer than `lock_timeout`.
+const LOCK_TIMED_OUT: &str = "55P03";
+
+/// The SQLSTATE of a statement that took longer than `statement_timeout`.
+const STATEMENT_TIMED_OUT: &str = "57014";
+
+/// The result of a statement with a time limit, or `None` when it ran out.
+fn in_time<T>(result: Result<T, sqlx::Error>) -> Result<Option<T>, TxError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(sql_state(&e).as_deref(), Some(LOCK_TIMED_OUT | STATEMENT_TIMED_OUT)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// How long the pause of a type waits for the claims under way. New claims wait behind it for as long, so a claim that
 /// hangs, of a node that froze in it, holds up the others no longer than this.
 const CLAIMS_UNDER_WAY: Duration = Duration::from_secs(5);
@@ -761,6 +788,13 @@ const CLAIMS_UNDER_WAY: Duration = Duration::from_secs(5);
 /// alike.
 fn claims_lock(seed: u64) -> (i32, i32) {
     let hash = fnv64(seed, b"claims");
+    ((hash >> 32) as i32, hash as i32)
+}
+
+/// The key of the advisory lock under which replaces and removals of types take turns ([`types_turn`]): one per schema, in
+/// the key space of [`claims_lock`]. It must not change either.
+fn types_lock(seed: u64) -> (i32, i32) {
+    let hash = fnv64(seed, b"types");
     ((hash >> 32) as i32, hash as i32)
 }
 
@@ -794,7 +828,7 @@ enum TxError {
     Store(StoreError),
     /// The socket timeout elapsed.
     TimedOut,
-    /// The transaction must run again, as after a deadlock: it found a watch that was set while it wrote an event.
+    /// The transaction must run again, as after a deadlock: it found a write of another that came in between.
     Again(String),
 }
 
@@ -1192,15 +1226,80 @@ fn running_turn(row: &PgRow) -> Result<RunningTurn, TxError> {
 const RUNNING_TURN: &str = "address, lease_message, lease_owner, lease_until, claimed_at,
     cancel_epoch IS NOT DISTINCT FROM epoch AS cancel_requested";
 
-/// The registration of `name`, with its row locked for an update when `lock` is set.
-async fn type_def_in(tx: &mut Tx, name: &TypeName, lock: bool) -> Result<Option<TypeDef>, TxError> {
-    let sql = if lock {
-        "SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = $1 FOR UPDATE"
-    } else {
-        "SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = $1"
-    };
-    let row = sqlx::query(sql).bind(name.as_str()).fetch_optional(&mut *tx.c).await?;
+/// The registration of `name`.
+async fn type_def_in(tx: &mut Tx, name: &TypeName) -> Result<Option<TypeDef>, TxError> {
+    let row =
+        sqlx::query("SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = $1")
+            .bind(name.as_str())
+            .fetch_optional(&mut *tx.c)
+            .await?;
     row.as_ref().map(type_def).transpose()
+}
+
+/// How long a replace or a removal of a type holds up new creates at a time, while it waits for those under way.
+const HOLDS_CREATES: Duration = Duration::from_secs(1);
+
+/// How long it lets creates go on after that, before it holds them up again.
+const LETS_CREATES_GO: Duration = Duration::from_secs(3);
+
+/// How long the session of a replace or a removal may be silent between two statements before the server ends it. A node
+/// that froze, or was cut off, holds the locks of [`lock_type`] no longer than this.
+const SILENT_WITH_LOCKS: Duration = Duration::from_secs(5);
+
+/// Waits until this is the only transaction that replaces or removes a type, and keeps it so until it ends. Before
+/// [`lock_type`]: else several nodes that start would hold up the creates one after the other. A shorter limit on
+/// silence than [`SILENT_WITH_LOCKS`] that the host has set stays.
+async fn types_turn(tx: &mut Tx) -> Result<(), TxError> {
+    let silent = "idle_in_transaction_session_timeout";
+    sqlx::query(
+        "SELECT set_config(name, $2, true) FROM pg_settings
+         WHERE name = $1 AND setting::bigint NOT BETWEEN 1 AND $2::bigint",
+    )
+    .bind(silent)
+    .bind(SILENT_WITH_LOCKS.as_millis().to_string())
+    .execute(&mut *tx.c)
+    .await?;
+    let (high, low) = types_lock(tx.lock_seed);
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)").bind(high).bind(low).execute(&mut *tx.c).await?;
+    Ok(())
+}
+
+/// The registration of `name`, with its row locked for a replace or a removal, in a [`types_turn`]: no create of the type is under way, and
+/// a later one waits and then reads the row as this transaction leaves it.
+///
+/// Creates share the lock of the row, and one that comes later passes a writer that waits for it, so under a steady
+/// stream of them the row alone is never free. The lock of a table has a queue: `EXCLUSIVE` conflicts with the
+/// `ROW SHARE` that every `FOR KEY SHARE` takes on the table, so creates that come later, of any type, wait behind this
+/// one until those under way have ended. Plain reads, such as those of a claim, go on.
+///
+/// A create under way can take long, or hang with its node. So this waits for the table for [`HOLDS_CREATES`], then for
+/// the row alone for [`LETS_CREATES_GO`], and so on until it has one of them or the socket timeout ends it.
+async fn lock_type(tx: &mut Tx, name: &TypeName) -> Result<Option<TypeDef>, TxError> {
+    let table = format!(
+        "SAVEPOINT creates; SET LOCAL lock_timeout = {}; LOCK TABLE actor_types IN EXCLUSIVE MODE",
+        HOLDS_CREATES.as_millis()
+    );
+    // The limit of the whole statement: `lock_timeout` starts again for each create that the row's lock waits for.
+    let row_alone =
+        format!("ROLLBACK TO SAVEPOINT creates; SET LOCAL statement_timeout = {}", LETS_CREATES_GO.as_millis());
+    loop {
+        if in_time(sqlx::raw_sql(AssertSqlSafe(table.as_str())).execute(&mut *tx.c).await)?.is_none() {
+            sqlx::raw_sql(AssertSqlSafe(row_alone.as_str())).execute(&mut *tx.c).await?;
+        }
+        // `FOR UPDATE`, as the update of a replace by itself does not conflict with `FOR KEY SHARE`: when the table is not
+        // locked, a create would read the old contract beside it.
+        let row = sqlx::query(
+            "SELECT name, contract, contract_hash, version, base_version FROM actor_types WHERE name = $1 FOR UPDATE",
+        )
+        .bind(name.as_str())
+        .fetch_optional(&mut *tx.c)
+        .await;
+        if let Some(row) = in_time(row)? {
+            sqlx::raw_sql("SET LOCAL statement_timeout TO DEFAULT").execute(&mut *tx.c).await?;
+            return row.as_ref().map(type_def).transpose();
+        }
+        sqlx::raw_sql("ROLLBACK TO SAVEPOINT creates; RELEASE SAVEPOINT creates").execute(&mut *tx.c).await?;
+    }
 }
 
 async fn list_types_in(tx: &mut Tx) -> Result<Vec<TypeDef>, TxError> {
@@ -1941,14 +2040,11 @@ impl Backend for PostgresStore {
     async fn remove_type(&self, name: &TypeName) -> StoreResult<RemoveTypeResult> {
         let prefix = format!("{name}/");
         transaction!(self, Access::Write, |tx| -> RemoveTypeResult {
-            // The row lock makes this exclusive with `create`, which takes a key share lock on it: a create that started
+            // The lock makes this exclusive with `create`, which takes a key share lock on the row: a create that started
             // first is visible to the check below (a new statement, so a new snapshot), one that starts later waits and
             // then finds the type gone.
-            let registered: Option<i32> = sqlx::query_scalar("SELECT 1 FROM actor_types WHERE name = $1 FOR UPDATE")
-                .bind(name.as_str())
-                .fetch_optional(&mut *tx.c)
-                .await?;
-            if registered.is_none() {
+            types_turn(tx).await?;
+            if lock_type(tx, name).await?.is_none() {
                 return commit(RemoveTypeResult::Absent);
             }
             let used: Option<i32> = sqlx::query_scalar(
@@ -1991,7 +2087,7 @@ impl Backend for PostgresStore {
                     sqlx::query("SELECT pg_advisory_xact_lock($1, $2)").bind(high).bind(low).execute(&mut *tx.c).await;
                 match locked {
                     Ok(_) => commit(()),
-                    Err(e) if sql_state(&e).as_deref() == Some("55P03") => {
+                    Err(e) if sql_state(&e).as_deref() == Some(LOCK_TIMED_OUT) => {
                         Err(TxError::Store(StoreError::Unavailable(Box::new(ClaimUnderWay { name: name.clone() }))))
                     }
                     Err(e) => Err(e.into()),
@@ -3793,11 +3889,100 @@ mod tests {
         assert_ne!(projection_lock(lock_seed("other"), LockKind::Name, "orders.list"), -3_680_585_522_247_069_426);
     }
 
+    /// The contract of `pg` in `version`.
+    fn versioned(version: u32) -> TypeDef {
+        let mut def = crate::tests::conformance::type_def(&TypeName::parse("pg").unwrap(), &format!("v{version}"));
+        def.version = version;
+        def
+    }
+
+    /// A transaction of `store` that has its turn to replace a type.
+    async fn in_turn(store: &PostgresStore) -> Tx {
+        let Ok(mut tx) = store.begin(Access::Write).await else { panic!("no transaction") };
+        assert!(types_turn(&mut tx).await.is_ok());
+        tx
+    }
+
+    /// A node that froze, or was cut off, while it held the locks of a registration: the server ends its session, and the
+    /// creates and registrations of others go on. A shorter limit that the host has set stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_registration_that_goes_silent_with_its_locks_holds_up_others_for_seconds() {
+        let db = crate::tests::postgres::common::test_db!("silent");
+        let (frozen, store) = (db.open().await, db.open().await);
+        store.register(versioned(1)).await.unwrap();
+        let mut silent = in_turn(&frozen).await;
+        assert!(matches!(lock_type(&mut silent, &versioned(1).name).await, Ok(Some(_))));
+
+        let address = ActorAddress::parse("pg/a").unwrap();
+        let others =
+            async { tokio::join!(store.create(&address, serde_json::json!({}), None), store.register(versioned(2))) };
+        let (created, registered) =
+            tokio::time::timeout(Duration::from_secs(20), others).await.expect("the others go on");
+        assert!(matches!(created, Ok(CreateResult::Created)), "{created:?}");
+        assert!(matches!(registered, Ok(RegisterResult::Replaced { .. })), "{registered:?}");
+        drop(silent);
+
+        for (set, kept) in [("0", "5s"), ("2s", "2s"), ("1min", "5s")] {
+            let sign = if db.url.contains('?') { '&' } else { '?' };
+            let url = format!("{}{sign}options=-c%20idle_in_transaction_session_timeout={set}", db.url);
+            let host = PostgresStore::connect(&url, db.config()).await.unwrap();
+            let mut tx = in_turn(&host).await;
+            let limit: String =
+                sqlx::query_scalar("SHOW idle_in_transaction_session_timeout").fetch_one(&mut *tx.c).await.unwrap();
+            assert_eq!(limit, kept, "with {set} of the host");
+            drop(tx);
+            host.close().await;
+        }
+        db.cleanup().await;
+    }
+
+    /// Nodes that start with one new contract: once the first has registered it, the others wait for no create.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_whose_contract_was_registered_while_it_waited_locks_nothing() {
+        let db = crate::tests::postgres::common::test_db!("same");
+        let (first, store) = (db.open().await, db.open().await);
+        store.register(versioned(1)).await.unwrap();
+        let mut create = db.connect().await;
+        let lock = format!("BEGIN; SELECT 1 FROM {}.actor_types FOR KEY SHARE", db.schema);
+        sqlx::raw_sql(AssertSqlSafe(lock)).execute(&mut create).await.unwrap();
+
+        let mut tx = in_turn(&first).await;
+        let (high, low) = types_lock(tx.lock_seed);
+        let others: Vec<_> = (0..3)
+            .map(|_| {
+                let store = store.clone();
+                tokio::spawn(async move { store.register(versioned(2)).await })
+            })
+            .collect();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let waiting =
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND classid = $1::int4::oid AND objid = $2::int4::oid";
+            while sqlx::query_scalar::<_, i64>(waiting).bind(high).bind(low).fetch_one(&mut *tx.c).await.unwrap() < 3 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the others wait for their turn");
+        // Not through `lock_type`, as the create is still under way.
+        sqlx::raw_sql("UPDATE actor_types SET contract_hash = 'v2', version = 2; COMMIT")
+            .execute(&mut *tx.c)
+            .await
+            .unwrap();
+        let registered = tokio::time::timeout(Duration::from_secs(10), futures::future::join_all(others)).await;
+        for registered in registered.expect("they wait for no create") {
+            assert!(matches!(registered.unwrap(), Ok(RegisterResult::Registered(_))));
+        }
+        drop((tx, create)); // the cleanup waits for both
+        db.cleanup().await;
+    }
+
     #[test]
-    fn the_key_of_the_lock_of_claims_is_stable_and_one_per_schema() {
+    fn the_keys_of_the_locks_of_claims_and_of_types_are_stable_and_one_per_schema() {
         // Fixed values: with other ones a pause would not wait for the claims of a node of another version.
         assert_eq!(claims_lock(lock_seed("public")), (-924_519_818, -1_229_201_763));
         assert_ne!(claims_lock(lock_seed("other")), claims_lock(lock_seed("public")));
+        assert_eq!(types_lock(lock_seed("public")), (-845_179_203, 1_514_895_617));
+        assert_ne!(types_lock(lock_seed("other")), types_lock(lock_seed("public")));
     }
 
     #[test]

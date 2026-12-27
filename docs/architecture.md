@@ -170,9 +170,21 @@ each view of a type has `paused`. Once a pause has answered, no turn of the type
 PostgreSQL holds a shared advisory lock of the schema, taken in the statement that reads its clock, and the pause takes
 it exclusive once, in a transaction of its own after the one that set the flag: it waits for the claims that may not have
 seen the flag. It gives up after 5 seconds, with the flag set: `503 claim-under-way`. A create, a send that creates and a
-commit that creates lock the registration with `FOR KEY SHARE`, which holds off a removal and a replace and not a pause. The
-resume wakes the loop of its node, and on PostgreSQL notifies the others with the
+commit that creates lock the registration with `FOR KEY SHARE`, which holds off a removal and a replace and not a pause.
+The resume wakes the loop of its node, and on PostgreSQL notifies the others with the
 name of the type.
+
+**A replace and creates at the same time**, on PostgreSQL. An actor gets the first state of the contract that is
+registered when it is created, so a replace and a removal of a type wait for the creates under way. Creates share the
+lock of the registration's row and would pass a writer that waits for it, for as long as they keep coming. So the writer
+first takes the table `actor_types` in the mode `EXCLUSIVE`, for which PostgreSQL keeps a queue: creates that come later,
+of any type, and the pause of a type wait until the writer has committed. That takes as long as the longest create under
+way. When it takes more than a second, the writer lets the other creates go on for up to 3 seconds, in which it waits for
+the row alone, and then queues for the table again, until it has a lock or the socket timeout ends it. Writers do this
+one at a time, under an advisory lock of the schema; a registration applies the version rule again once it has that lock,
+so of the nodes that start with one new contract only the first takes the table. A writer whose node goes silent with these
+locks loses them after 5 seconds, by `idle_in_transaction_session_timeout` in its transaction. A registration that changes
+nothing, or that the version rule refuses, takes none of these locks. Nor does a send to an actor that exists, a claim or a commit that creates nothing.
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
 is versioned and migrated when a store opens a database; it is at version 28. `actors.state` is required in both stores,
