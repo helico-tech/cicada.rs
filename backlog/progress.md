@@ -555,6 +555,8 @@ Problems seen outside the task at hand that did not become a task.
 - N03: a start of a flow with a bad request gets a `422` that does not name the wrong field
   (`crates/cicada-actors/src/flow/routes.rs:429`): "State does not match the registered schema". For a run with a long
   spec that is little help.
+- P06: `docs/how-to/test-a-worker.md:28` installs the referee from v0.29.1, and `images/agent/Dockerfile:9` names 0.36.0 in
+  its example. Both can follow the version at the next release.
 
 ## Log
 
