@@ -1080,7 +1080,8 @@ Workers have no node row, retention sweep or claim limit of their own. A worker 
 (`ActorSystem::workers`, `GET /workers`) from its lease requests: display only, written at most once per 10
 s per serving system. The source grants TTLs and applies its claim limit. Concurrency includes in-flight lease requests.
 A worker never closes or stops its source. Its `worker_id` selects the pins it may claim; use a stable id for pinned
-work, independent of the server's node id.
+work, independent of the server's node id. `WorkerConfig::label` and `WorkerConfig::app_version` show in that list, beside
+the host name, the runtime and the concurrency that a worker [says about itself](http.md#say-what-the-worker-is).
 
 ### Configuration
 

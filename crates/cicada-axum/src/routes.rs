@@ -28,7 +28,7 @@ use cicada::api::{
     MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem,
     ProjectionListView, ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest,
     RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView,
-    TypeView, WatchRequest, WatchView, WorkerListView, problem_types,
+    TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
@@ -165,6 +165,13 @@ struct TypePath {
 struct NodePath {
     /// The node id.
     node: String,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct WorkerPath {
+    /// The worker id: the owner that its lease requests name.
+    worker: String,
 }
 
 #[allow(dead_code)]
@@ -680,9 +687,24 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
                     op,
                     &[Read],
                     "listWorkers",
-                    "Every worker seen in lease requests, with its status and the number of its running turns.",
+                    "Every worker seen in lease requests, with its status, what it says about itself and the number of \
+                     its running turns.",
                 )
                 .response::<200, Json<WorkerListView>>()
+            }),
+        )
+        .api_route(
+            "/workers/{worker}",
+            get_with(handlers::worker, |op| {
+                described(
+                    op,
+                    &[Read],
+                    "getWorker",
+                    "One worker with its status, what it says about itself, and its running turns; 404 when no worker \
+                     with this id was seen in the last day.",
+                )
+                .input::<Path<WorkerPath>>()
+                .response::<200, Json<WorkerDetailView>>()
             }),
         )
         .api_route(

@@ -300,9 +300,26 @@ const turnReport = tagged<"kind", TurnReport>("kind", {
 
 type Held<T> = Omit<T, "epoch"> & { epoch: Int64 };
 
+/** What a worker says about itself, for the node's list of workers. Every field may be left out. */
+export type WorkerAbout = wire.WorkerAbout;
+
+const about = object<WorkerAbout>({
+  label: optional(text),
+  hostname: optional(text),
+  runtime: optional(text),
+  clientVersion: optional(text),
+  appVersion: optional(text),
+  concurrency: optional(uint32),
+});
+
 /** The bodies of the four requests. */
 export const requests = {
-  lease: object<wire.LeaseTurnsRequest>({ owner, types: map(text, typeName), limit: integer(1, 100) }),
+  lease: object<wire.LeaseTurnsRequest>({
+    owner,
+    types: map(text, typeName),
+    limit: integer(1, 100),
+    about: optional(about),
+  }),
   renew: object<Held<wire.RenewTurnRequest>>({ actor: address, epoch: int64 }),
   release: object<Held<wire.ReleaseTurnRequest>>({ actor: address, epoch: int64 }),
   complete: object<Held<wire.CompleteTurnRequest>>({

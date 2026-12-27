@@ -171,7 +171,7 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `stats({ prefix })` | [The counts](http.md#count-what-is-stored) under a prefix, in total and per type in `types`: actors, paused ones, running turns, waiting and due messages, and failures with the open ones |
 | `node()` | The [node that answers](http.md#ask-a-node-what-it-is): its versions, the operations it serves, its settings, and what your token may do |
 | `nodes.list()`, `nodes.get(id)` | The nodes with their status and settings, and one with its running turns; `null` for an unknown id |
-| `workers.list()` | The workers that lease turns over HTTP |
+| `workers.list()`, `workers.get(id)` | The workers that lease turns over HTTP, with [what each says about itself](#write-an-actor-in-typescript), and one with its running turns; `null` for an id that asked for none in the last day |
 | `turns.list({ node, prefix })` | The turns that run now, as a listing |
 | `turns.get(actor)`, `turns.cancel(actor)` | The turn on one actor, or `null`; asks its node to stop it, `false` when none runs |
 | `purgeMailbox(actor)` | Gives the waiting messages the outcome `purged`, and tells how many; `null` for an unknown actor |
@@ -517,7 +517,29 @@ A stored state that does not fit the new schema fails its turn: make a new field
 The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. A worker has a random id.
 Set `owner` when you [pin](core.md#pin-an-actor-to-an-executor) actors to it: an id that stays the same when the worker
 starts again, and that no other worker has. To see which workers are up and what they run, use
-[`cicada-server get workers`](../operations.md#worker-list).
+[`cicada-server get workers`](../operations.md#worker-list), or ask from code. The worker tells the node its host name,
+its runtime (`node 26.15.1` or `bun 1.5.0`), its Cicada version and its `concurrency` by itself. `label` and
+`appVersion` are yours to set:
+
+```ts
+const scans = new Worker({
+  server: "http://127.0.0.1:8080",
+  token: process.env.CICADA_TOKEN,
+  actors: [tally],
+  owner: "vm-1",
+  label: "scans",
+  appVersion: "2.1",
+  concurrency: 4,
+});
+
+const seen = await cicada.workers.get("vm-1"); // null until it has asked for work
+if (seen) {
+  console.log(seen.about?.label, seen.about?.runtime, `${seen.runningTurns} of ${seen.about?.concurrency}`);
+  for (const turn of seen.turns) console.log(turn.actor, turn.startedAt);
+}
+```
+
+`about` is `null` for a worker of an older version. The node writes it at most every 10 seconds.
 
 `tally.ref(key)` is a reference for the [client](#typed-actors) that knows the state and the messages. To create actors
 when the program starts, call `worker.register()` first. The node knows the type from then on:

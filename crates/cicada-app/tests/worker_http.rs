@@ -256,10 +256,9 @@ async fn an_http_worker_runs_the_selected_actors_without_opening_the_store_of_th
     for store in ["postgres://cicada:secret@127.0.0.1:1/cicada".to_owned(), unused.display().to_string()] {
         let server = Server::start().await;
         let observed = Arc::new(Observed::default());
-        let blank_label = NodeConfig { label: Some(" ".into()), ..NodeConfig::default() };
-        let app = App::new().host(CounterActor).host(RegistryActor).observe(observed.clone()).node_config(blank_label);
+        let labelled = NodeConfig { label: Some("scans".into()), ..NodeConfig::default() };
+        let app = App::new().host(CounterActor).host(RegistryActor).observe(observed.clone()).node_config(labelled);
         let mut env = http_env();
-        env.insert("CICADA_NODE_LABEL".into(), "a\0b".into());
         env.insert("CICADA_STORE".into(), store.clone());
         env.insert("CICADA_LEASE_TTL".into(), "soon".into());
         env.insert("CICADA_RETENTION".into(), "forever".into());
@@ -275,6 +274,8 @@ async fn an_http_worker_runs_the_selected_actors_without_opening_the_store_of_th
         assert_eq!(observed.started.load(Ordering::SeqCst), 1);
         node.stop().await.expect("exit code 0");
         assert!(server.system.nodes().await.unwrap().len() == 1, "the worker added no node row");
+        let workers = client.workers().await.unwrap();
+        assert_eq!(workers[0].about.as_ref().unwrap().label.as_deref(), Some("scans"), "the host's label");
     }
     assert!(!unused.exists(), "the SQLite file was not created");
 }
@@ -441,8 +442,10 @@ async fn get_workers_shows_an_idle_worker_and_one_with_its_running_turn() {
     assert_eq!(json(&["workers"]).await, serde_json::json!([]));
 
     let gate = Gate { began: Arc::new(Notify::new()), open: watch::channel(false).0 };
-    let line = |id: &'static str| ["myapp", "worker", "--server", &server.base, "--node-id", id];
-    let idle = App::new().host(CounterActor).host(RegistryActor);
+    let line = |id: &'static str| {
+        ["myapp", "worker", "--server", &server.base, "--node-id", id, "--node-label", "scans", "--concurrency", "4"]
+    };
+    let idle = App::new().host(CounterActor).host(RegistryActor).version("myapp 2.1");
     let idle = Running::spawn(idle, &http_env(), &line("idle-1"));
     let busy = Running::spawn(App::new().host(GatedActor(gate.clone())), &http_env(), &line("busy-1"));
     server.registers("gated").await;
@@ -461,17 +464,34 @@ async fn get_workers_shows_an_idle_worker_and_one_with_its_running_turn() {
     assert_eq!(shown(&workers[1]), ("idle-1".into(), "alive".into(), 0.into()));
     assert_eq!(workers[1]["hosted"], serde_json::json!(["counter", "registry"]));
     assert!(workers[1]["firstSeen"].is_string() && workers[1]["lastSeen"].is_string(), "{workers}");
+    let hostname = server.system.hostname().expect("this machine has a name");
+    let version = env!("CARGO_PKG_VERSION");
+    let mut about = serde_json::json!({"label": "scans", "hostname": hostname, "runtime": "rust",
+        "clientVersion": version, "appVersion": "myapp 2.1", "concurrency": 4});
+    assert_eq!(workers[1]["about"], about);
+    about.as_object_mut().unwrap().remove("appVersion");
+    assert_eq!(workers[0]["about"], about, "an app without a version says none");
 
     let table = get(&["workers"]).await.unwrap();
     let cells: Vec<Vec<&str>> = table.lines().map(|line| line.split_whitespace().collect()).collect();
-    assert_eq!(cells[0], ["ID", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"], "{table}");
-    assert_eq!((&cells[1][..3], cells[1][5]), (&["busy-1", "alive", "1"][..], "gated"), "{table}");
-    assert_eq!((&cells[2][..3], cells[2][5]), (&["idle-1", "alive", "0"][..], "counter,registry"), "{table}");
+    let headers = ["ID", "LABEL", "HOSTNAME", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"];
+    assert_eq!(cells[0], headers, "{table}");
+    assert_eq!((&cells[1][..5], cells[1][7]), (&["busy-1", "scans", hostname, "alive", "1"][..], "gated"), "{table}");
+    let idle_1 = &["idle-1", "scans", hostname, "alive", "0"][..];
+    assert_eq!((&cells[2][..5], cells[2][7]), (idle_1, "counter,registry"), "{table}");
+    let wide = get(&["workers", "-o", "wide"]).await.unwrap();
+    let last = |line: usize, n: usize| -> Vec<&str> {
+        let cells: Vec<&str> = wide.lines().nth(line).unwrap().split_whitespace().collect();
+        cells[cells.len() - n..].to_vec()
+    };
+    assert_eq!(last(0, 4), ["RUNTIME", "VERSION", "APP-VERSION", "CONCURRENCY"], "{wide}");
+    assert_eq!(last(2, 5), ["rust", version, "myapp", "2.1", "4"], "{wide}");
 
     let one = json(&["worker", "busy-1"]).await;
     assert_eq!(shown(&one), shown(&workers[0]), "the fields of the list");
     let turns = one["turns"].as_array().unwrap();
     assert_eq!((turns.len(), &turns[0]["messageId"], &turns[0]["actor"]), (1, &message.into(), &"gated/g".into()));
+    assert!(turns[0]["startedAt"].is_string(), "{one}");
     let table = get(&["worker", "busy-1"]).await.unwrap();
     let lines: Vec<&str> = table.lines().collect();
     assert_eq!(lines.len(), 5, "the worker, an empty line and its turn: {table}");
@@ -750,7 +770,7 @@ async fn usage_errors_send_no_request_and_a_bad_applicable_setting_fails_the_sta
     for (env, args, says) in [
         (http_env(), vec!["myapp", "--server", base, "worker", "--store", store], "not both"),
         (http_env(), vec!["myapp", "worker", "--server", base, "--lease-ttl", "5s"], "does not take --lease-ttl"),
-        (http_env(), vec!["myapp", "worker", "--server", base, "--node-label", "x"], "has no row in the node table"),
+        (http_env(), vec!["myapp", "worker", "--server", base, "--node-label", " "], "must not be blank"),
         (bad_concurrency, vec!["myapp", "worker", "--server", base], "CICADA_CONCURRENCY"),
         (http_env(), vec!["myapp", "worker", "--token", "t"], "needs a store or a server"),
     ] {

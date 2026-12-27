@@ -54,8 +54,8 @@ use cicada::api::{
     ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse,
     MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
     OutcomeView, PageView, Problem, PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse,
-    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView, WorkerView,
-    problem_types,
+    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView,
+    WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::runtime::ActorApiError;
@@ -842,11 +842,25 @@ impl ActorClient {
         Ok(list.items)
     }
 
-    /// Every worker seen in lease requests, with its status and the number of its running turns (`GET /workers`, ADR
-    /// 0084). Display only. A server older than 0.28.1 answers `404`, an error.
+    /// Every worker seen in lease requests, with its status, what it says about itself and the number of its running
+    /// turns (`GET /workers`, ADR 0084). Display only. A server older than 0.28.1 answers `404`, an error.
     pub async fn workers(&self) -> ClientResult<Vec<WorkerView>> {
         let list: WorkerListView = self.call(Method::GET, self.url("/workers", &[])?, None).await?.ok()?;
         Ok(list.items)
+    }
+
+    /// One worker with its status, what it says about itself and its running turns (`GET /workers/{worker}`), or `None`;
+    /// its row goes a day after it was last seen. An id of `.` or `..` is as for [`Self::node`]. A server older than
+    /// 0.42.0 answers `404`, an error.
+    pub async fn worker(&self, id: &NodeId) -> ClientResult<Option<WorkerDetailView>> {
+        check_segment(id.as_str(), &format_args!("Worker id {id}"))?;
+        let url = self.url(&format!("/workers/{}", percent::encode(id.as_str())), &[])?;
+        let answer = self.call(Method::GET, url, None).await?;
+        match answer.status {
+            StatusCode::OK => answer.decode().map(Some),
+            StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_WORKER),
+            _ => Err(answer.failure()),
+        }
     }
 
     /// One node with its status and running turns (`GET /nodes/{node}`), or `None`.

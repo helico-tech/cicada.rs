@@ -260,6 +260,20 @@
       "direction": "request",
       "status": null,
       "body": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[],\"cancels\":[],\"watches\":[{\"target\":\"run/r1\",\"set\":true,\"existing\":true},{\"target\":\"run/r2\",\"set\":true}],\"controls\":[]}}}"
+    },
+    {
+      "name": "lease-request-about",
+      "operation": "lease",
+      "direction": "request",
+      "status": null,
+      "body": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":{\"label\":\"scans\",\"hostname\":\"vm-7\",\"runtime\":\"rust\",\"clientVersion\":\"0.42.0\",\"appVersion\":\"2.1\",\"concurrency\":16}}"
+    },
+    {
+      "name": "lease-request-about-empty",
+      "operation": "lease",
+      "direction": "request",
+      "status": null,
+      "body": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":{}}"
     }
   ],
   "accepted": [
@@ -381,6 +395,20 @@
       "direction": "request",
       "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[],\"cancels\":[],\"watches\":[{\"target\":\"run/r1\",\"set\":true,\"existing\":true},{\"target\":\"run/r2\",\"set\":true,\"existing\":false}],\"controls\":[]}}}",
       "expected": "complete-request-returned-watch-existing"
+    },
+    {
+      "name": "lease-request-about-null",
+      "operation": "lease",
+      "direction": "request",
+      "input": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":null}",
+      "expected": "lease-request"
+    },
+    {
+      "name": "lease-request-about-null-fields",
+      "operation": "lease",
+      "direction": "request",
+      "input": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":{\"label\":null,\"concurrency\":null}}",
+      "expected": "lease-request-about-empty"
     }
   ],
   "invalid": [
@@ -1013,6 +1041,27 @@
       "direction": "request",
       "input": "{\"actor\":\"counter/a%20b%2Fc\",\"epoch\":7,\"messageId\":\"m1\",\"report\":{\"kind\":\"returned\",\"state\":{\"kind\":\"unchanged\"},\"effects\":{\"sends\":[],\"creates\":[],\"cancels\":[],\"watches\":[{\"target\":\"run/r1\",\"set\":false,\"existing\":true}],\"controls\":[]}}}",
       "stage": "conversion"
+    },
+    {
+      "name": "lease-request-about-unknown-field",
+      "operation": "lease",
+      "direction": "request",
+      "input": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":{\"label\":\"scans\",\"extra\":1}}",
+      "stage": "decode"
+    },
+    {
+      "name": "lease-request-about-array",
+      "operation": "lease",
+      "direction": "request",
+      "input": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":[\"scans\"]}",
+      "stage": "decode"
+    },
+    {
+      "name": "lease-request-about-concurrency-text",
+      "operation": "lease",
+      "direction": "request",
+      "input": "{\"owner\":\"worker-1\",\"types\":{\"billing.invoices\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"counter\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\"},\"limit\":100,\"about\":{\"concurrency\":\"16\"}}",
+      "stage": "decode"
     }
   ]
 }

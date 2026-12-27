@@ -649,7 +649,8 @@ async fn get_workers_lists_a_worker_that_leased_and_get_nodes_only_the_node() {
         let items = listed["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{listed}");
         let fields: Vec<&str> = items[0].as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(fields, ["id", "hosted", "firstSeen", "lastSeen", "status", "runningTurns"]);
+        assert_eq!(fields, ["id", "hosted", "firstSeen", "lastSeen", "status", "runningTurns", "about"]);
+        assert_eq!(items[0]["about"], json!(null), "it says nothing about itself");
         assert_eq!(items[0]["id"], "worker-1");
         assert_eq!(items[0]["hosted"], json!(["counter"]));
         assert_eq!((items[0]["status"].clone(), items[0]["runningTurns"].clone()), (json!("alive"), json!(0)));
@@ -661,6 +662,47 @@ async fn get_workers_lists_a_worker_that_leased_and_get_nodes_only_the_node() {
     let listed = get_json(&read, "/workers").await;
     assert_eq!(listed["items"][0]["status"], "suspect", "{listed}");
     system.stop().await;
+}
+
+/// `GET /workers/{worker}` is the worker of the list with its running turns. What it said about itself is that of its
+/// latest record; an unknown field, a text that is too long and a NUL are refused (ADR 0139).
+#[tokio::test(start_paused = true)]
+async fn one_worker_opens_with_what_it_says_about_itself_and_its_running_turns() {
+    let store = memory_store();
+    let system = server(&store, config(Duration::from_secs(30)), &Heard::default()).await;
+    let message = pending_add(&system, "a", 1).await;
+    let app = actor_api(system.clone());
+    assert_problem(&get(&app, "/workers/vm%2F1").await, 404, pt::NO_SUCH_WORKER);
+    let lease = |owner: &str, about: Value| {
+        json!({"owner": owner, "types": {"counter": hash()}, "limit": 1, "about": about}).to_string()
+    };
+    let about = json!({"label": "scans", "hostname": "vm-1", "runtime": "node 26.15.1", "clientVersion": "0.42.0",
+        "appVersion": "2.1", "concurrency": 8});
+    assert_eq!(post(&app, "/leases", &lease("vm/1", about.clone())).await.status, 200);
+    assert_eq!(post(&app, "/leases", &lease("vm-2", json!(null))).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(1)).await; // the rows are written in tasks of their own
+
+    let mut one = get_json(&app, "/workers/vm%2F1").await;
+    let turns = one.as_object_mut().unwrap().remove("turns").unwrap();
+    let list = get_json(&app, "/workers").await;
+    assert_eq!(list["items"][1], one, "the worker of the list");
+    assert_eq!((&one["about"], &one["runningTurns"]), (&about, &json!(1)));
+    assert_eq!(turns.as_array().unwrap().len(), 1);
+    assert_eq!((&turns[0]["actor"], &turns[0]["messageId"]), (&json!("counter/a"), &json!(message)));
+    assert!(turns[0]["startedAt"].is_string(), "{turns}");
+    let silent = get_json(&app, "/workers/vm-2").await;
+    assert_eq!((&silent["about"], &silent["turns"]), (&json!(null), &json!([])));
+
+    for bad in [
+        json!({"label": "x".repeat(201)}),
+        json!({"runtime": "a\0"}),
+        json!({"concurrency": 0}),
+        json!({"gpu": 1}),
+        json!("scans"),
+    ] {
+        assert_problem(&post(&app, "/leases", &lease("vm-3", bad)).await, 400, pt::BAD_REQUEST);
+    }
+    assert_eq!(get_json(&app, "/workers").await["items"].as_array().unwrap().len(), 2, "a refusal records nothing");
 }
 
 /// Scenario: Lease request and runnable batch (claim-limit observers); Completion adds no server observer.

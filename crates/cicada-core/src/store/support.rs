@@ -19,7 +19,7 @@ use crate::retention::{Keep, Retention};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use crate::retry::RetryPolicy;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
-use crate::runtime::NodeSettings;
+use crate::runtime::{NodeSettings, WorkerAbout};
 use crate::time::{self, MAX_INSTANT, Timestamp};
 use crate::watch::{self, Failed, FailureCause, StopCause, Stopped, Watch, WatchChange, WatchTarget};
 
@@ -259,6 +259,19 @@ pub fn hosted_from_json(value: &Value) -> StoreResult<Vec<TypeName>> {
                 .ok_or_else(|| StoreError::Corrupt(format!("stored hosted type {name} is invalid")))
         })
         .collect()
+}
+
+/// The stored JSON form of what a worker says about itself: the one of a lease request.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub fn worker_about_to_json(about: &WorkerAbout) -> Value {
+    serde_json::to_value(about).expect("a worker's texts serialize")
+}
+
+/// Reads the stored JSON form of what a worker says about itself; as with [`node_settings_from_json`], a form that this
+/// version cannot read is none.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub fn worker_about_from_json(value: Value) -> Option<WorkerAbout> {
+    serde_json::from_value(value).ok()
 }
 
 /// The stored JSON form of a node's settings: the one `GET /nodes` serves.

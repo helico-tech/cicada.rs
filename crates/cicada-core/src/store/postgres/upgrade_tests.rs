@@ -544,7 +544,7 @@ async fn a_database_of_schema_version_8_keeps_its_nodes_and_gets_an_empty_worker
         );
         assert!(store.list_workers().await.unwrap().is_empty());
         let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
-        store.record_worker(&NodeId::new("w").unwrap(), &types).await.unwrap();
+        store.record_worker(&NodeId::new("w").unwrap(), &types, None).await.unwrap();
         let workers = store.list_workers().await.unwrap();
         let after = store.list_nodes().await.unwrap();
         store.close().await;
@@ -1195,6 +1195,36 @@ fn a_migration_that_builds_an_index_of_adr_0130_changes_no_table() {
         let builds = statements.iter().any(|sql| sql.starts_with("CREATE INDEX"));
         assert!(!builds || statements.len() == 1, "migration {version} does more than build one index");
     }
+}
+
+/// Migration 27 adds what a worker says about itself (ADR 0139): the row of a node of schema version 26 has nothing, and
+/// that node's record keeps working. A form that this version does not read is nothing too, and hides no other worker.
+#[tokio::test]
+async fn a_database_of_schema_version_26_keeps_its_workers_which_say_nothing_about_themselves() {
+    const V26_RECORD: &str = "INSERT INTO {s}.workers (id, hosted, first_seen, last_seen)
+        VALUES ('old', '[]', now(), now())
+        ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen";
+    Old::run(26, async |db| {
+        db.exec(V26_RECORD).await.unwrap();
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        let about = crate::runtime::WorkerAbout { label: Some("scans".into()), ..Default::default() };
+        store.record_worker(&NodeId::new("new").unwrap(), &Default::default(), Some(&about)).await.unwrap();
+        db.exec(V26_RECORD).await.unwrap();
+        db.exec(
+            r#"INSERT INTO {s}.workers (id, hosted, first_seen, last_seen, about)
+                VALUES ('other', '[]', now(), now(), '{"label": 1}')"#,
+        )
+        .await
+        .unwrap();
+        let workers = store.list_workers().await.unwrap();
+        store.close().await;
+        assert_eq!(
+            workers.into_iter().map(|w| (w.id.to_string(), w.about)).collect::<Vec<_>>(),
+            [("new".into(), Some(about)), ("old".into(), None), ("other".into(), None)]
+        );
+    })
+    .await;
 }
 
 /// An upgrade from schema version 14 (0.40.2) while a node of it commits a turn: the commit holds `actors` and then

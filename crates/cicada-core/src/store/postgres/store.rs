@@ -10,6 +10,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, HubItem, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::runtime::WorkerAbout;
 use crate::store::postgres::listing::{OutcomePage, PendingPage};
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
@@ -1137,6 +1138,7 @@ fn worker_record(row: &PgRow) -> Result<WorkerRecord, TxError> {
         hosted: support::hosted_from_json(&row.try_get::<Value, _>("hosted")?)?,
         first_seen: row.try_get("first_seen")?,
         last_seen: row.try_get("last_seen")?,
+        about: row.try_get::<Option<Value>, _>("about")?.and_then(support::worker_about_from_json),
     })
 }
 
@@ -3032,16 +3034,23 @@ impl Backend for PostgresStore {
         })
     }
 
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
         transaction!(self, Access::Write, |tx| -> () {
             let now = tx.now().await?;
             sqlx::query(
-                "INSERT INTO workers (id, hosted, first_seen, last_seen) VALUES ($1, $2, $3, $3)
-                 ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen",
+                "INSERT INTO workers (id, hosted, first_seen, last_seen, about) VALUES ($1, $2, $3, $3, $4)
+                 ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen,
+                   about = excluded.about",
             )
             .bind(id.as_str())
             .bind(support::hosted_to_json(hosted))
             .bind(now)
+            .bind(about.map(support::worker_about_to_json))
             .execute(&mut *tx.c)
             .await?;
             sqlx::query(
@@ -3058,7 +3067,7 @@ impl Backend for PostgresStore {
 
     async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {
         transaction!(self, Access::Lookup, |tx| -> Vec<WorkerRecord> {
-            let rows = sqlx::query("SELECT id, hosted, first_seen, last_seen FROM workers ORDER BY id")
+            let rows = sqlx::query("SELECT id, hosted, first_seen, last_seen, about FROM workers ORDER BY id")
                 .fetch_all(&mut *tx.c)
                 .await?;
             commit(rows.iter().map(worker_record).collect::<Result<Vec<_>, _>>()?)

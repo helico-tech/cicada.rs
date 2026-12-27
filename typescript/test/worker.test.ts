@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { hostname } from "node:os";
 import { type TestContext, test } from "node:test";
-import { InvalidError, type RetryPolicy, UnauthorizedError, UnavailableError } from "../src/index.ts";
+import { InvalidError, type RetryPolicy, UnauthorizedError, UnavailableError, version } from "../src/index.ts";
 import {
   type Codec,
   type CompleteResult,
@@ -16,6 +17,7 @@ import {
   type TurnReport,
   type TurnSource,
   Worker,
+  type WorkerAbout,
   type WorkerOptions,
 } from "../src/worker/index.ts";
 import { parseExact, parseJson, plain, writeJson } from "../src/json.ts";
@@ -763,6 +765,31 @@ test("a worker whose contract was replaced says why it stops", async () => {
   });
 });
 
+test("each request for turns says what the worker is", async () => {
+  const said = async (options: Partial<WorkerOptions>) => {
+    const { worker, source } = harness(() => {}, options);
+    let about: WorkerAbout | undefined;
+    source.lease = async (_owner, _types, _limit, _signal, given) => {
+      about = given;
+      return { result: "leased", leases: [] };
+    };
+    await worker.runOnce();
+    return about;
+  };
+  const runtime = `node ${process.versions.node}`;
+  const known = { hostname: hostname(), runtime, clientVersion: version, concurrency: 1 };
+  assert.deepEqual(await said({}), { ...known, label: undefined, appVersion: undefined });
+  const given = { label: "scans", appVersion: "2.1", concurrency: 8 };
+  assert.deepEqual(await said(given), { ...known, ...given });
+
+  Object.defineProperty(process.versions, "bun", { value: "1.5.0", configurable: true });
+  try {
+    assert.equal((await said({}))?.runtime, "bun 1.5.0", "also as Bun names a Node version");
+  } finally {
+    delete process.versions["bun"];
+  }
+});
+
 test("run waits between two requests without a turn, and asks again when the node is away", async t => {
   const stop = new AbortController();
   const { worker, source, logged } = harness(() => {});
@@ -985,6 +1012,8 @@ test("wrong settings are refused at once", () => {
   const { actor, source } = harness(() => {});
   const make = (options: Partial<WorkerOptions>) => () => new Worker({ source, owner: "w", actors: [actor], ...options });
   for (const owner of [" ", "a".repeat(201), "a\0"]) assert.throws(make({ owner }), TypeError);
+  for (const label of [" ", "a".repeat(201), "a\0"]) assert.throws(make({ label }), /The label of a worker/);
+  for (const appVersion of ["", "a".repeat(101)]) assert.throws(make({ appVersion }), /The application version of a/);
   assert.throws(make({ actors: [] }), TypeError);
   assert.throws(make({ actors: [actor, actor] }), /counter twice/);
   assert.throws(make({ maxTurnMs: 0 }), TypeError);

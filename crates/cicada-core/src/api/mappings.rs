@@ -6,11 +6,11 @@ use super::{
     ActorView, BulkResponse, FailingActorView, MailboxMessageView, MessageState, MessageStatusView, MessageView,
     NodeDetailView, NodeView, OutcomeView, PageView, ProjectedRowView, ProjectionFailingView, ProjectionRowsView,
     ProjectionView, RequestError, RunningTurnView, SendRequest, StatsView, StoredProjectionVersionView,
-    StoredProjectionView, TypeStatsView, TypeView, WatchView, WorkerView,
+    StoredProjectionView, TypeStatsView, TypeView, WatchView, WorkerDetailView, WorkerView,
 };
 use crate::address::TypeName;
 use crate::projection::{DeclaredProjection, ProjectionState, ProjectionStatus, RowsPage, StoredProjection};
-use crate::runtime::{ActorSnapshot, BulkResult, MailboxEntry, NodeInfo, RegisteredType, WorkerInfo};
+use crate::runtime::{ActorSnapshot, BulkResult, MailboxEntry, NodeInfo, RegisteredType, WorkerDetail, WorkerInfo};
 use crate::store::{
     Delivery, Message, MessageStatus, OutcomeRecord, OutcomeStatus, Page, RunningTurn, StoreStats, TypeStats,
 };
@@ -211,7 +211,14 @@ impl From<&WorkerInfo> for WorkerView {
             last_seen: w.last_seen,
             status: w.status,
             running_turns: w.running_turns,
+            about: w.about.clone(),
         }
+    }
+}
+
+impl From<WorkerDetail> for WorkerDetailView {
+    fn from(d: WorkerDetail) -> Self {
+        Self { worker: WorkerView::from(&d.worker), turns: d.turns.into_iter().map(RunningTurnView::from).collect() }
     }
 }
 

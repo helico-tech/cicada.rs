@@ -112,8 +112,8 @@ pub(crate) struct NodeArgs {
     /// The id of the node [env: CICADA_NODE_ID] [default: random]
     #[arg(long, value_name = "ID", value_parser = node_id, help_heading = "Node")]
     pub node_id: Option<NodeId>,
-    /// A text shown with the node in the node table, such as the application and its version; kept as given, display
-    /// only, not on a worker over HTTP [env: CICADA_NODE_LABEL] [default: none]
+    /// A text shown with the node in the node table, or with a worker over HTTP in the list of workers, such as the
+    /// application and its version; kept as given, display only [env: CICADA_NODE_LABEL] [default: none]
     #[arg(long, value_name = "TEXT", value_parser = node_label, help_heading = "Node")]
     pub node_label: Option<String>,
     /// The most turns that run at once [env: CICADA_CONCURRENCY] [default: 16]
@@ -493,9 +493,6 @@ pub(crate) fn parse_http(args: &NodeArgs, env: &Env, hosted: &[&'static str]) ->
             refused.join(", ")
         ));
     }
-    if args.node_label.is_some() {
-        return Err("a worker over HTTP does not take --node-label: it has no row in the node table".to_owned());
-    }
     let types = parse_types(Kind::Worker, args, env, hosted)?;
     let worker = NodeOverrides::parse(args, env, WorkerMode::Http)?;
     Ok(HttpSettings { types, worker })
@@ -530,19 +527,18 @@ impl NodeOverrides {
         let poll_interval = setting(args.poll_interval, env, "CICADA_POLL_INTERVAL", duration)?;
         let grace_period = setting(args.shutdown_grace_period, env, "CICADA_SHUTDOWN_GRACE_PERIOD", duration)?;
         let max_turn = setting(args.max_turn, env, "CICADA_MAX_TURN", duration)?;
-        let (max_lost_claims, label) = if mode == WorkerMode::Store {
-            let max_lost_claims = setting(args.max_lost_claims, env, "CICADA_MAX_LOST_CLAIMS", lost_claims)?;
-            // An empty label is unset, a blank one is an error and outer spaces are kept.
-            let label = match (&args.node_label, env.get("CICADA_NODE_LABEL").filter(|value| !value.is_empty())) {
-                (Some(label), _) => Some(label.clone()),
-                (None, Some(value)) => {
-                    Some(node_label(value).map_err(|e| format!("CICADA_NODE_LABEL: invalid value: {e}"))?)
-                }
-                (None, None) => None,
-            };
-            (max_lost_claims, label)
+        let max_lost_claims = if mode == WorkerMode::Store {
+            setting(args.max_lost_claims, env, "CICADA_MAX_LOST_CLAIMS", lost_claims)?
         } else {
-            (None, None)
+            None
+        };
+        // An empty label is unset, a blank one is an error and outer spaces are kept.
+        let label = match (&args.node_label, env.get("CICADA_NODE_LABEL").filter(|value| !value.is_empty())) {
+            (Some(label), _) => Some(label.clone()),
+            (None, Some(value)) => {
+                Some(node_label(value).map_err(|e| format!("CICADA_NODE_LABEL: invalid value: {e}"))?)
+            }
+            (None, None) => None,
         };
         Ok(Self {
             id,
@@ -581,6 +577,8 @@ impl NodeOverrides {
             default_max_turn: host.default_max_turn,
             shutdown_grace_period: host.shutdown_grace_period,
             shutdown_cancel_timeout: host.shutdown_cancel_timeout,
+            label: host.label,
+            app_version: None,
         });
         WorkerConfig {
             worker_id: self.id.unwrap_or(worker.worker_id),
@@ -588,6 +586,7 @@ impl NodeOverrides {
             poll_interval: self.poll_interval.unwrap_or(worker.poll_interval),
             shutdown_grace_period: self.grace_period.unwrap_or(worker.shutdown_grace_period),
             default_max_turn: self.max_turn.unwrap_or(worker.default_max_turn),
+            label: self.label.or(worker.label),
             ..worker
         }
     }
@@ -1323,15 +1322,18 @@ mod tests {
         );
     }
 
-    /// Scenarios: Label flag in HTTP mode; Unused label cannot break HTTP execution.
+    /// The label of a worker over HTTP, for the list of workers (ADR 0139), comes from where that of a node comes from.
     #[test]
-    fn a_worker_over_http_refuses_the_label_flag_and_never_reads_the_variable_or_the_host_s_label() {
-        let error = http(&["--node-label", "x"], &Env::new(), None).unwrap_err();
-        assert_eq!(error, "a worker over HTTP does not take --node-label: it has no row in the node table");
-        let host = NodeConfig { label: Some(String::new()), concurrency: 3, ..NodeConfig::default() };
-        let e = env(&[("CICADA_NODE_LABEL", " \t "), ("CICADA_CONCURRENCY", "7")]);
-        assert_eq!(http(&[], &e, Some(&host)).unwrap().worker.concurrency, 7);
-        assert_eq!(http(&[], &env(&[("CICADA_NODE_LABEL", "a\0b")]), Some(&host)).unwrap().worker.concurrency, 3);
+    fn a_worker_over_http_takes_the_label_of_the_flag_the_variable_or_the_host() {
+        let host = NodeConfig { label: Some("host".into()), ..NodeConfig::default() };
+        let label = |flags: &[&str], e: &Env| http(flags, e, Some(&host)).unwrap().worker.label;
+        let with_env = env(&[("CICADA_NODE_LABEL", " env ")]);
+        assert_eq!(label(&["--node-label", "flag"], &with_env).as_deref(), Some("flag"));
+        assert_eq!(label(&[], &with_env).as_deref(), Some(" env "));
+        assert_eq!(label(&[], &Env::new()).as_deref(), Some("host"));
+        assert_eq!(http(&[], &Env::new(), None).unwrap().worker.label, None);
+        let blank = http(&[], &env(&[("CICADA_NODE_LABEL", " \t ")]), None).unwrap_err();
+        assert!(blank.starts_with("CICADA_NODE_LABEL: invalid value: a label must not be blank"), "{blank}");
     }
 
     /// Scenario: Applicable settings (the types), and a value that cannot be read.

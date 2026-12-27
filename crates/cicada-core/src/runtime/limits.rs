@@ -36,6 +36,14 @@ pub const MAX_LABELS: usize = 16;
 /// Longest label value. A label name follows the rule of a [`TypeName`], at most [`TypeName::MAX_LENGTH`] characters.
 pub const MAX_LABEL_VALUE_LENGTH: usize = 100;
 
+/// What is wrong with the text `name` that is only for display, if anything: more than `max` characters, or a NUL.
+pub(crate) fn text_problem(name: &str, text: &str, max: usize) -> Option<String> {
+    if text.contains('\0') {
+        return Some(format!("{name} must not contain a NUL character"));
+    }
+    (text.chars().count() > max).then(|| format!("{name} must be at most {max} characters long"))
+}
+
 /// Checks the fields of one send, naming the first field that is out of bounds. Lengths count characters.
 pub(crate) fn check(
     id: &MessageId,

@@ -43,6 +43,7 @@ pub use sqlite::SqliteOptions;
 
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
+use crate::runtime::WorkerAbout;
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
 use projection::{
@@ -400,9 +401,14 @@ pub(crate) trait Backend: Send + Sync + 'static {
     async fn remove_node(&self, id: &NodeId) -> StoreResult<()>;
 
     /// Upserts the row of worker `id` (ADR 0084) with its `hosted` types, stamped with store time (`first_seen` only on
-    /// insert; `hosted` replaces the earlier set), and removes the rows of every worker last seen more than a day ago,
+    /// insert; `hosted` and `about` replace the earlier ones), and removes the rows of every worker last seen more than a day ago,
     /// except those whose id owns a lease valid at store now. Worker rows live apart from node rows.
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()>;
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()>;
 
     /// Every worker row, ordered by id.
     async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>>;

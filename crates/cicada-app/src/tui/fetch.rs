@@ -6,8 +6,9 @@ use anyhow::{anyhow, bail};
 use chrono::Utc;
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, OutcomeView, PageView, RunningTurnView, WatchView,
+    WorkerDetailView,
 };
-use cicada::runtime::NodeHealth;
+use cicada::runtime::{NodeHealth, WorkerAbout};
 use cicada::store::RemoveTypeResult;
 use cicada::time::{Timestamp, format_instant};
 use cicada::{ActorAddress, ActorFilter, OutcomesQuery};
@@ -18,7 +19,7 @@ use super::app::{Action, Fact, Item, Kind, Overview, ScreenData, Summary, Target
 use super::grid::{GridRow, Rows};
 use super::theme::{self, Tone};
 use crate::operator;
-use crate::output::{Columns, WorkerDetail, age, escaped, wire};
+use crate::output::{Columns, age, escaped, wire};
 
 /// Rows per listing.
 const LIMIT: usize = 1000;
@@ -122,13 +123,23 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
             let detail = client.node(id).await?.ok_or_else(|| anyhow!("node {id} not found"))?;
             let node = &detail.node;
             let started = fact("Started", when(node.started_at));
-            host_screen(Item::Node(id.clone()), node.status, started, node.last_seen, &node.hosted, &detail.turns)
+            let subject = Item::Node(id.clone());
+            host_screen(subject, node.status, started, node.last_seen, &node.hosted, None, &detail.turns)
         }
         Target::Worker(id) => {
-            let WorkerDetail { worker, turns } = operator::worker(client, id).await?;
+            let detail = client.worker(id).await?.ok_or_else(|| anyhow!("worker {id} not found"))?;
+            let WorkerDetailView { worker, turns } = detail;
             let first_seen = fact("First seen", when(worker.first_seen));
             let subject = Item::Worker(id.clone());
-            host_screen(subject, worker.status, first_seen, worker.last_seen, &worker.hosted, &turns)
+            host_screen(
+                subject,
+                worker.status,
+                first_seen,
+                worker.last_seen,
+                &worker.hosted,
+                worker.about.as_ref(),
+                &turns,
+            )
         }
         Target::Type(name) => {
             let view = client.get_type(name).await?.ok_or_else(|| anyhow!("type {name} not found"))?;
@@ -171,25 +182,37 @@ pub async fn screen(client: &ActorClient, target: &Target) -> anyhow::Result<Scr
     })
 }
 
-/// The screen of a node or a worker: its facts, the types it hosts and its turns.
+/// The screen of a node or a worker: its facts, with what a worker says about itself, the types it hosts and its turns.
 fn host_screen(
     subject: Item,
     status: NodeHealth,
     since: Fact,
     last_seen: Timestamp,
     hosted: &[String],
+    about: Option<&WorkerAbout>,
     turns: &[RunningTurnView],
 ) -> ScreenData {
     let health = wire(&status);
+    let about = about.cloned().unwrap_or_default();
+    let running = turns.len();
+    // On few lines, as a terminal of 24 shows only the first six facts.
+    let joined = |parts: &[Option<String>], by: &str| parts.iter().flatten().cloned().collect::<Vec<_>>().join(by);
+    let versions = [about.client_version.map(|v| format!("cicada {v}")), about.app_version.map(|v| format!("app {v}"))];
+    let said = [
+        ("Worker", joined(&[about.label, about.hostname], " on ")),
+        ("Runs", joined(&[&[about.runtime][..], &versions].concat(), ", ")),
+    ];
+    let mut facts = vec![
+        Fact { label: "Status", value: format!("● {health}"), tone: theme::status(&health) },
+        since,
+        fact("Last seen", when(last_seen)),
+        fact("Turns", about.concurrency.map_or(running.to_string(), |most| format!("{running} of {most}"))),
+    ];
+    facts.extend(said.into_iter().filter(|(_, value)| !value.is_empty()).map(|(label, value)| fact(label, value)));
+    facts.push(fact("Hosted", format!("{} types", hosted.len())));
     let overview = Overview {
         subject,
-        facts: vec![
-            Fact { label: "Status", value: format!("● {health}"), tone: theme::status(&health) },
-            since,
-            fact("Last seen", when(last_seen)),
-            fact("Turns", turns.len().to_string()),
-            fact("Hosted", format!("{} types", hosted.len())),
-        ],
+        facts,
         panes: vec![("hosted types".to_owned(), json!(hosted))],
         pane_follows_selection: false,
         caused_by: None,
@@ -335,7 +358,7 @@ async fn describe(client: &ActorClient, item: &Item) -> anyhow::Result<Value> {
         Item::Message(id) => client.status(id).await?.map(serde_json::to_value),
         Item::Turn(a) => client.turn(a).await?.map(serde_json::to_value),
         Item::Node(id) => client.node(id).await?.map(serde_json::to_value),
-        Item::Worker(id) => Some(serde_json::to_value(operator::worker(client, id).await?)),
+        Item::Worker(id) => client.worker(id).await?.map(serde_json::to_value),
         Item::Type(name) => client.get_type(name).await?.map(serde_json::to_value),
         Item::Failures(_) => bail!("the failures are shown as a list"),
         Item::Schema(_) => bail!("a schema is shown on its type's screen"),
@@ -630,7 +653,15 @@ mod tests {
         let types = [("order".parse().unwrap(), hash)].into();
         let (busy, idle) = (NodeId::new("busy-1").unwrap(), NodeId::new("idle-1").unwrap());
         for owner in [&busy, &idle] {
-            system.lease_turns(owner, &types, 1).await.unwrap();
+            let about = WorkerAbout {
+                label: Some("scans".into()),
+                hostname: Some("vm-1".into()),
+                runtime: Some("rust".into()),
+                client_version: Some("0.42.0".into()),
+                app_version: Some("2.1".into()),
+                concurrency: Some(4),
+            };
+            system.lease_turns_about(owner, &types, 1, Some(&about)).await.unwrap();
         }
         // The rows are written beside the answers.
         while client.workers().await.unwrap().len() < 2 {
@@ -640,17 +671,19 @@ mod tests {
         let list = async |prefix: &str| {
             let target = Target::List { kind: Kind::Workers, prefix: prefix.into(), status: None };
             let ScreenData::Grid(rows) = screen(&client, &target).await.unwrap() else { panic!("a list") };
-            rows.rows.into_iter().map(|row| (row.item, row.cells[1..3].join(" "))).collect::<Vec<_>>()
+            rows.rows.into_iter().map(|row| (row.item, row.cells[1..5].join(" "))).collect::<Vec<_>>()
         };
         let row = |id: &NodeId, cells: &str| (Item::Worker(id.clone()), cells.to_owned());
-        assert_eq!(list("").await, [row(&busy, "alive 1"), row(&idle, "alive 0")]);
-        assert_eq!(list("idle").await, [row(&idle, "alive 0")]);
+        assert_eq!(list("").await, [row(&busy, "scans vm-1 alive 1"), row(&idle, "scans vm-1 alive 0")]);
+        assert_eq!(list("idle").await, [row(&idle, "scans vm-1 alive 0")]);
 
         let ScreenData::Overview(overview, tabs) = screen(&client, &Target::Worker(busy.clone())).await.unwrap() else {
             panic!("an overview")
         };
         assert_eq!(overview.subject, Item::Worker(busy.clone()));
         assert_eq!(overview.facts[0].value, "● alive");
+        let said: Vec<_> = overview.facts[3..6].iter().map(|f| (f.label, f.value.as_str())).collect();
+        assert_eq!(said, [("Turns", "1 of 4"), ("Worker", "scans on vm-1"), ("Runs", "rust, cicada 0.42.0, app 2.1")]);
         assert_eq!(overview.panes, [("hosted types".to_owned(), json!(["order"]))]);
         assert_eq!(tabs[0].rows.len(), 1);
         assert_eq!(tabs[0].rows[0].item, Item::Turn(ActorAddress::parse("order/7").unwrap()));

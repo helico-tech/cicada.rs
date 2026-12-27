@@ -660,7 +660,7 @@ async fn a_database_of_schema_version_8_keeps_its_nodes_and_gets_an_empty_worker
     assert_eq!(nodes.iter().map(|n| (n.id.as_str(), n.label.as_deref())).collect::<Vec<_>>(), [("kept", Some("old"))]);
     assert!(store.list_workers().await.unwrap().is_empty());
     let types = std::collections::BTreeSet::from([crate::address::TypeName::parse("notes").unwrap()]);
-    store.record_worker(&crate::store::NodeId::new("w").unwrap(), &types).await.unwrap();
+    store.record_worker(&crate::store::NodeId::new("w").unwrap(), &types, None).await.unwrap();
     assert_eq!(store.list_workers().await.unwrap().iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w"]);
     assert_eq!(store.list_nodes().await.unwrap(), nodes, "a worker record leaves the node rows");
     store.close().await;
@@ -1447,6 +1447,40 @@ async fn a_database_of_schema_version_25_is_opened_and_its_paused_actors_are_lis
     assert_eq!(store.list(&paused, None, 10).await.unwrap().items, [address("notes/b"), address("notes/c")]);
     assert_eq!(store.stats("").await.unwrap().paused, 2);
     store.close().await;
+}
+
+/// Migration 27 adds what a worker says about itself (ADR 0139): the row of a node of schema version 26 has nothing, and
+/// that node's record keeps working. A form that this version does not read is nothing too, and hides no other worker.
+#[tokio::test]
+async fn a_database_of_schema_version_26_keeps_its_workers_which_say_nothing_about_themselves() {
+    const V26_RECORD: &str = "INSERT INTO workers (id, hosted, first_seen, last_seen) VALUES ('old', '[]', ?, ?)
+        ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen";
+    let db = Db::at_version(26).await;
+    db.exec(V26_RECORD, &[&now_micros(), &now_micros()]).await.unwrap();
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    let about = crate::runtime::WorkerAbout { label: Some("scans".into()), ..Default::default() };
+    let new = crate::store::NodeId::new("new").unwrap();
+    store.record_worker(&new, &Default::default(), Some(&about)).await.unwrap();
+    db.exec(V26_RECORD, &[&now_micros(), &now_micros()]).await.unwrap();
+    let insert = "INSERT INTO workers (id, hosted, first_seen, last_seen, about) VALUES (?, '[]', ?, ?, ?)";
+    for (id, text) in
+        [("other", "{\"label\": 1}"), ("text", "no JSON"), ("newer", "{\"label\": \"scans\", \"gpu\": 1}")]
+    {
+        db.exec(insert, &[id, &now_micros(), &now_micros(), text]).await.unwrap();
+    }
+    let workers = store.list_workers().await.unwrap();
+    store.close().await;
+    assert_eq!(
+        workers.into_iter().map(|w| (w.id.to_string(), w.about)).collect::<Vec<_>>(),
+        [
+            ("new".into(), Some(about.clone())),
+            ("newer".into(), Some(about)),
+            ("old".into(), None),
+            ("other".into(), None),
+            ("text".into(), None)
+        ]
+    );
 }
 
 /// Nodes of 0.41.0 claim turns beside new ones, with the statement of that version.

@@ -335,6 +335,7 @@ const calls: {
   { name: "nodes.list", call: c => c.nodes.list(), request: "GET /nodes", reply: json({ items: [node] }), gives: [node] },
   { name: "nodes.get", call: c => c.nodes.get("host a"), request: "GET /nodes/host%20a", reply: json({ ...node, turns: [turn] }), gives: { ...node, turns: [turn] } },
   { name: "workers.list", call: c => c.workers.list(), request: "GET /workers", reply: json({ items: [worker] }), gives: [worker] },
+  { name: "workers.get", call: c => c.workers.get("vm 1"), request: "GET /workers/vm%201", reply: json({ ...worker, turns: [turn] }), gives: { ...worker, turns: [turn] } },
   {
     name: "turns.list",
     call: c => read(c.turns.list({ node: "n1", prefix: "counter/", limit: 5 })),
@@ -452,6 +453,7 @@ test("one thing that is not there is a value, a listing of it an error, and any 
     ["no-such-type", null, c => c.type("counter")],
     ["no-such-message", null, c => c.waitOutcome("m1")],
     ["no-such-node", null, c => c.nodes.get("n1")],
+    ["no-such-worker", null, c => c.workers.get("w1")],
     ["no-running-turn", null, c => c.turns.get(counter)],
     ["no-running-turn", false, c => c.turns.cancel(counter)],
     ["no-such-instance", null, c => c.purgeMailbox(counter)],

@@ -1,10 +1,12 @@
+import { hostname } from "node:os";
 import { CicadaError, isUnavailable } from "../errors.ts";
 import { writeJson } from "../json.ts";
 import { nanoseconds } from "../duration.ts";
 import { LONGEST_TIMER, pause } from "../pause.ts";
+import { version } from "../version.ts";
 import type { ActorDefinition, HandlerEnd } from "./actor.ts";
 import { contractHash } from "./canonical.ts";
-import { owner as ownerId, type RegisteredType, type TurnLease, type TurnReport } from "./leases.ts";
+import { owner as ownerId, type RegisteredType, type TurnLease, type TurnReport, type WorkerAbout } from "./leases.ts";
 import { HttpTurnSource, type TurnSource } from "./source.ts";
 
 /** The settings of a {@link Worker}. */
@@ -20,6 +22,10 @@ export interface WorkerOptions {
    * again to pin actors to it, and to know it in the logs and in the node's list of workers.
    */
   owner?: string;
+  /** A text shown with this worker in the node's list of workers, such as `scans`; at most 200 characters. */
+  label?: string | undefined;
+  /** The version of your application, shown in the same list; at most 100 characters. */
+  appVersion?: string | undefined;
   /** The types it hosts: 1 to 100, together with the flows. */
   actors?: readonly ActorDefinition[];
   /** The flows it hosts, of `defineFlow`. */
@@ -40,6 +46,24 @@ export interface WorkerOptions {
 
 /** The most turns that one request may ask for. */
 const LARGEST_BATCH = 100;
+
+/** What a worker says about itself in each request for turns. It is for display, so what a node refuses is left out. */
+function about({ label, appVersion }: WorkerOptions, concurrency: number): WorkerAbout {
+  const text = (name: string, value: string | undefined, most: number) => {
+    if (value === undefined || (value.trim() !== "" && [...value].length <= most && !value.includes("\0"))) return value;
+    throw new TypeError(`The ${name} of a worker is a text of at most ${most} characters, not blank and without NUL`);
+  };
+  const host = hostname();
+  return {
+    label: text("label", label, 200),
+    hostname: host.trim() !== "" && host.length <= 255 ? host : undefined,
+    // Bun has `versions.node` too, for the Node it is compatible with.
+    runtime: process.versions["bun"] ? `bun ${process.versions["bun"]}` : `node ${process.versions.node}`,
+    clientVersion: version,
+    appVersion: text("application version", appVersion, 100),
+    concurrency: concurrency < 2 ** 32 ? concurrency : undefined,
+  };
+}
 
 /** Why the signal of a turn aborted. */
 type Why = "cancelled" | "lease lost" | "out of time" | "worker stops";
@@ -66,6 +90,7 @@ export class TurnInterrupted extends CicadaError {
 export class Worker {
   readonly #source: TurnSource;
   readonly #owner: string;
+  readonly #about: WorkerAbout;
   readonly #actors = new Map<string, ActorDefinition>();
   readonly #concurrency: number;
   readonly #pollIntervalMs: number;
@@ -109,6 +134,7 @@ export class Worker {
     for (const ms of [this.#pollIntervalMs, this.#maxTurnMs, this.#cancelTimeoutMs]) {
       if (!(ms > 0 && ms < Infinity)) throw new TypeError(`A time of a worker is more than 0 ms: ${ms}`);
     }
+    this.#about = about(options, this.#concurrency);
     for (const actor of [...(options.actors ?? []), ...(options.flows ?? [])]) {
       if (this.#actors.has(actor.type)) throw new TypeError(`The worker has the type ${actor.type} twice`);
       this.#actors.set(actor.type, actor);
@@ -240,7 +266,7 @@ export class Worker {
     if (shutdown.aborted) return 0;
     const sent = performance.now();
     // Without the signal: a lease that the node gave just then must be given back.
-    const answer = await this.#source.lease(this.#owner, this.#hashes ?? {}, limit);
+    const answer = await this.#source.lease(this.#owner, this.#hashes ?? {}, limit, undefined, this.#about);
     if (answer.result === "contractMismatch") {
       const found = answer.registered ?? "no contract";
       const why = answer.registered

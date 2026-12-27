@@ -277,8 +277,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every worker seen in lease requests, with its status and the number of its running turns. */
+        /** Every worker seen in lease requests, with its status, what it says about itself and the number of its running turns. */
         get: operations["listWorkers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workers/{worker}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One worker with its status, what it says about itself, and its running turns; 404 when no worker with this id was seen in the last day. */
+        get: operations["getWorker"];
         put?: never;
         post?: never;
         delete?: never;
@@ -981,6 +998,7 @@ export interface components {
              * @example urn:cicada:problem:no-such-instance
              * @example urn:cicada:problem:no-such-message
              * @example urn:cicada:problem:no-such-node
+             * @example urn:cicada:problem:no-such-worker
              * @example urn:cicada:problem:no-running-turn
              * @example urn:cicada:problem:no-such-watch
              * @example urn:cicada:problem:no-such-projection
@@ -1951,6 +1969,66 @@ export interface components {
              * @description The number of valid leases it holds now.
              */
             runningTurns: number;
+            /**
+             * @description What the worker said about itself (ADR 0139); null for a worker that says nothing.
+             * @default null
+             */
+            about?: components["schemas"]["WorkerAbout"] | null;
+        };
+        /**
+         * @description What a worker says about itself in its lease requests (ADR 0139). Display only: nothing proves it, and no decision
+         *     reads it. Every field is optional. A text has no NUL.
+         */
+        WorkerAbout: {
+            /** @description A label the worker was started with, such as `scans`; at most 200 characters. */
+            label?: string | null;
+            /** @description The host name of its machine or container; at most 255 characters. It is not authenticated and not an identity. */
+            hostname?: string | null;
+            /** @description What runs it, with its version, such as `node 26.15.1`, `bun 1.5.0` or `rust`; at most 100 characters. */
+            runtime?: string | null;
+            /** @description The version of the Cicada package or crate it uses, not that of its application; at most 100 characters. */
+            clientVersion?: string | null;
+            /** @description The version of its application, when it was given one; at most 100 characters. */
+            appVersion?: string | null;
+            /**
+             * Format: uint32
+             * @description The most turns it runs at once; compare it with `runningTurns`.
+             */
+            concurrency?: number | null;
+        };
+        /** @description Response of `GET /workers/{worker}`. */
+        WorkerDetailView: {
+            /** @description The worker: the owner its lease requests name. */
+            id: string;
+            /** @description The names of the types of its latest recorded lease request. */
+            hosted: string[];
+            /**
+             * Format: date-time
+             * @description Store time of its first recorded lease request.
+             */
+            firstSeen: string;
+            /**
+             * Format: date-time
+             * @description Store time of its latest recorded lease request; a serving system records one at most every 10 s.
+             */
+            lastSeen: string;
+            /**
+             * @description `alive` while it holds a valid lease or was seen under 30 s ago, `suspect` (under 2 min ago) or `dead`, in the
+             *     store's clock. A worker that is gone reads `alive` until its leases expire.
+             */
+            status: components["schemas"]["NodeHealth"];
+            /**
+             * Format: uint
+             * @description The number of valid leases it holds now.
+             */
+            runningTurns: number;
+            /**
+             * @description What the worker said about itself (ADR 0139); null for a worker that says nothing.
+             * @default null
+             */
+            about?: components["schemas"]["WorkerAbout"] | null;
+            /** @description The turns it runs now, each with its actor, its message and when it started. */
+            turns: components["schemas"]["RunningTurnView"][];
         };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
@@ -2225,6 +2303,11 @@ export interface components {
              * @description The most turns to lease, 1 to 100 (`MAX_LEASE_BATCH`).
              */
             limit: number;
+            /**
+             * @description What the worker says about itself, for `GET /workers`. A node before 0.42.0 refuses this field: upgrade the nodes
+             *     before the workers.
+             */
+            about?: components["schemas"]["WorkerAbout"] | null;
         };
         /** @description Response of `POST /leases` (`200`), tagged by `result`. */
         LeaseTurnsResponse: {
@@ -3271,6 +3354,8 @@ export type NodeHealth = components['schemas']['NodeHealth'];
 export type NodeDetailView = components['schemas']['NodeDetailView'];
 export type WorkerListView = components['schemas']['WorkerListView'];
 export type WorkerView = components['schemas']['WorkerView'];
+export type WorkerAbout = components['schemas']['WorkerAbout'];
+export type WorkerDetailView = components['schemas']['WorkerDetailView'];
 export type RunningTurnViewPage = components['schemas']['RunningTurnViewPage'];
 export type TypeListView = components['schemas']['TypeListView'];
 export type ProjectionListView = components['schemas']['ProjectionListView'];
@@ -4379,6 +4464,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkerListView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The worker id: the owner that its lease requests name. */
+                worker: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Response of `GET /workers/{worker}`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerDetailView"];
                 };
             };
             /** @description No known bearer token. */

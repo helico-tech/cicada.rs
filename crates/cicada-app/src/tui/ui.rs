@@ -730,6 +730,7 @@ mod tests {
             last_seen: now - chrono::Duration::minutes(age),
             status,
             running_turns,
+            about: Some(cicada::runtime::WorkerAbout { label: Some("scans".into()), ..Default::default() }),
         };
         use cicada::runtime::NodeHealth::{Alive, Dead};
         let views = [worker("w1", 0, Alive, 2), worker("w2", 5, Dead, 0)];
@@ -749,9 +750,12 @@ mod tests {
             let line = text.lines().find(|l| l.contains(id)).unwrap_or_else(|| panic!("{id} missing:\n{text}"));
             line.split(['│', ' ']).filter(|c| !c.is_empty()).collect()
         };
-        assert_eq!(cells("LAST-SEEN")[1..], ["STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"]);
-        assert_eq!(cells("w1 "), ["w1", "●", "alive", "2", "0s", "3h", "account,order"]);
-        assert_eq!(cells("w2 "), ["w2", "●", "dead", "0", "5m", "3h", "account,order"]);
+        assert_eq!(
+            cells("LAST-SEEN")[1..],
+            ["LABEL", "HOSTNAME", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"]
+        );
+        assert_eq!(cells("w1 "), ["w1", "scans", "-", "●", "alive", "2", "0s", "3h", "account,order"]);
+        assert_eq!(cells("w2 "), ["w2", "scans", "-", "●", "dead", "0", "5m", "3h", "account,order"]);
 
         let effects = app.on_key(KeyEvent::from(KeyCode::Enter));
         let w1 = Target::Worker(cicada::store::NodeId::new("w1").unwrap());

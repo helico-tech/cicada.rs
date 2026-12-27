@@ -972,7 +972,7 @@ Global options:
 ```text
 Every worker over HTTP, also one that finds no work.
 
-A worker is listed from its first request for work until a day after its last one. Its status is `alive`, `suspect` 30 seconds after its last request and `dead` after 2 minutes; one that runs a turn is `alive`.
+A worker is listed from its first request for work until a day after its last one. Its status is `alive`, `suspect` 30 seconds after its last request and `dead` after 2 minutes; one that runs a turn is `alive`. What a worker says about itself is its label and its host name; `-o wide` adds its runtime, its versions and its concurrency.
 
 Usage: cicada get workers [OPTIONS]
 
@@ -3122,7 +3122,7 @@ Node:
       --node-id <ID>
           The id of the node [env: CICADA_NODE_ID] [default: random]
       --node-label <TEXT>
-          A text shown with the node in the node table, such as the application and its version; kept as given, display only, not on a worker over HTTP [env: CICADA_NODE_LABEL] [default: none]
+          A text shown with the node in the node table, or with a worker over HTTP in the list of workers, such as the application and its version; kept as given, display only [env: CICADA_NODE_LABEL] [default: none]
       --concurrency <N>
           The most turns that run at once [env: CICADA_CONCURRENCY] [default: 16]
       --lease-ttl <DURATION>
@@ -3164,7 +3164,7 @@ Node:
       --node-id <ID>
           The id of the node [env: CICADA_NODE_ID] [default: random]
       --node-label <TEXT>
-          A text shown with the node in the node table, such as the application and its version; kept as given, display only, not on a worker over HTTP [env: CICADA_NODE_LABEL] [default: none]
+          A text shown with the node in the node table, or with a worker over HTTP in the list of workers, such as the application and its version; kept as given, display only [env: CICADA_NODE_LABEL] [default: none]
       --concurrency <N>
           The most turns that run at once [env: CICADA_CONCURRENCY] [default: 16]
       --lease-ttl <DURATION>

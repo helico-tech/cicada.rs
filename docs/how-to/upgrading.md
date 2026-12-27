@@ -3,7 +3,7 @@
 Use this procedure when changing the library version or an actor contract. Read the entries for every version you cross.
 
 
-Stores write schema version 19 and apply any missing migrations in place when they open a database. Migrations are
+Stores apply any missing migrations in place when they open a database. Migrations are
 additive, so nodes of the previous version keep working during a rolling deploy, unless a release says otherwise: a
 migration that is not additive breaks the nodes of the previous version, so every old node is stopped before the first
 new one starts. The changelog says so for each such release. From 0.11.0 on both stores name the columns they read, so
@@ -372,7 +372,7 @@ logs a warning. **The first node of 0.42.0 builds the list again**, beside the o
 `complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new fields. In Rust their
 `phase` is `None`.
 
-**The database moves to schema version 26, and the first new node builds four indexes while writes wait.** They are on
+**The database moves to schema version 27, and the first new node builds four indexes while writes wait.** They are on
 the outcomes (the open failures, and the correlation id), on the pending messages (the correlation id) and on the actors
 (the paused ones). A node builds them at its start, before it takes work.
 
@@ -430,6 +430,16 @@ every node and worker that hosts a type together. Running containers go on, and 
 upgrade has no times. If you [list the jobs](../guide/containers.md#see-container-jobs-over-http), add
 `.project(ContainerJobs)` and the routes in the same release or later.
 
+**Upgrade the nodes before the workers over HTTP.** A worker of 0.42.0, in Rust or in TypeScript, says
+[what it is](../guide/http.md#say-what-the-worker-is) in each request for work. A node of 0.41.0 does not know that field
+and refuses the request with `400`, and the worker stops. Workers of 0.41.0 keep running on nodes of 0.42.0.
+
+If you wrap a `TurnSource`, forward `lease_turns_about` as you do `lease_turns`; in TypeScript, pass the fifth parameter
+of `lease` on. Without that the turns still run, and the list of workers shows less.
+
+**`CICADA_NODE_LABEL` reaches a worker over HTTP too.** The list of workers shows it, and a blank one is a usage error
+there now, as it is for a node.
+
 **The routes of container jobs give their logs** ([ADR 0138](../adr/0138-the-log-of-a-container.md)). If your app has a
 command of its own named `logs`, rename it, as [`cicada logs`](../guide/containers.md#read-the-log-of-a-job) has that
 name now. If you wrote an output store that drops lines, implement
@@ -463,6 +473,8 @@ again, and an older node refuses the new filters with `400`.
 - `TurnSend` and `TurnSendView`: `retry_of: None`.
 - `RunningTurn` and `RunningTurnView`: `started_at: None`. A pattern on `MessageStatus::Running` without `..` names
   `started_at` too.
+- `WorkerInfo` and `WorkerView`: `about: None`. `LeaseTurnsRequest`: `about: None`.
+- `WorkerConfig`: end with `..WorkerConfig::default()`, for the new `label` and `app_version`.
 - `ContainerState`: `name: None`, `started_at: None` and `ended_at: None`; `ContainerState::new` has them.
 
 `StartFlowRunRequest` gets `labels: Default::default()`. `NodeInfo` and `NodeView` get `settings: None`. `PermitHolder`,

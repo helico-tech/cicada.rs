@@ -161,7 +161,7 @@ checks creates and sends of the type like a node without it, and logs that once 
 with `ActorSystemBuilder::replace_contracts` replaced a contract that the version rule refuses (ADR 0114).
 
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 26. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 27. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -249,6 +249,8 @@ the reads, until the index is built; 20, 22 and 23 lock their one table for a mo
 schema-19 node writes has no node and no start. While nodes older than 0.42.0 still run, a turn that such a node claimed
 has no start, or the start of an earlier turn of that actor; from the moment that every node is on 0.42.0, each turn
 that starts has its own.
+Migration 27 adds the nullable column `workers.about` ([ADR 0139](adr/0139-what-a-worker-is.md)), what a worker says
+about itself as JSON (`TEXT` on SQLite, `jsonb` on PostgreSQL). It is additive: a running schema-26 node writes none.
 The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
 another program, and opening it fails and leaves it as it was (ADR 0017).
 
@@ -433,6 +435,9 @@ Each accepted `lease_turns` records `owner` and its type names in the display-on
 never fails the lease. `ActorSystem::workers` lists the rows with the node status rule from `last_seen`, except that a
 worker holding a valid lease is `alive`. Rows last seen more than a day ago go, unless the worker holds a lease.
 Leases, renewals, sweeps, node liveness, node-down alerts and placement never read the table.
+A lease request may say what the worker is in `about` ([ADR 0139](adr/0139-what-a-worker-is.md)): label, host name,
+runtime, versions and concurrency, each optional. A value out of bounds refuses the request. The write of the row
+replaces the earlier one, also by nothing. `ActorSystem::worker` is one worker with its running turns.
 A `TurnLease` is the claim (actor, epoch, message, state, version, store times) plus the TTL the store was asked for.
 
 - **Admission.** A message at the serving system's claim limit is never handed out: one fenced commit fails it, as a

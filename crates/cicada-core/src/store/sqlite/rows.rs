@@ -112,13 +112,16 @@ pub(crate) fn node_record(row: &SqliteRow) -> StoreResult<NodeRecord> {
     })
 }
 
-/// A row of the columns `id, hosted, first_seen, last_seen` of `workers`.
+/// A row of the columns `id, hosted, first_seen, last_seen, about` of `workers`.
 pub(crate) fn worker_record(row: &SqliteRow) -> StoreResult<WorkerRecord> {
     Ok(WorkerRecord {
         id: node_id(col(row, "id")?)?,
         hosted: support::hosted_from_json(&parse_json(&col::<String>(row, "hosted")?, "hosted types")?)?,
         first_seen: instant(col(row, "first_seen")?),
         last_seen: instant(col(row, "last_seen")?),
+        about: col::<Option<String>>(row, "about")?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(support::worker_about_from_json),
     })
 }
 

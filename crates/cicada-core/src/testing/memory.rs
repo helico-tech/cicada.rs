@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeCollector, ChangeHub, SourceState};
+use crate::runtime::WorkerAbout;
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredProjection, StoredProjectionVersion, StoredRow,
@@ -1613,11 +1614,21 @@ impl Backend for InMemoryStore {
         })
     }
 
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
         self.locked(|s, now| {
             let first_seen = s.workers.get(id.as_str()).map_or(now, |row| row.first_seen);
-            let row =
-                WorkerRecord { id: id.clone(), hosted: hosted.iter().cloned().collect(), first_seen, last_seen: now };
+            let row = WorkerRecord {
+                id: id.clone(),
+                hosted: hosted.iter().cloned().collect(),
+                first_seen,
+                last_seen: now,
+                about: about.cloned(),
+            };
             s.workers.insert(id.as_str().to_owned(), row);
             let oldest = time::sub(now, support::WORKER_ROW_KEPT);
             let leasing: BTreeSet<&NodeId> =

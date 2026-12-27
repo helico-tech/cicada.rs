@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::completion::{CompleteTurnResult, TurnReport};
-use super::results::{LeaseTurnsResult, OpError, RegisterContractResult, RenewTurnResult};
+use super::results::{LeaseTurnsResult, OpError, RegisterContractResult, RenewTurnResult, WorkerAbout};
 use super::system::ActorSystem;
 use crate::address::{ActorAddress, TypeName};
 use crate::contract::Contract;
@@ -57,7 +57,7 @@ pub struct SourceTypes {
 }
 
 /// The operations a [`Worker`](super::Worker) needs from the system that serves its turns: the core results of
-/// [`ActorSystem::register_contract`], [`ActorSystem::types`], [`ActorSystem::lease_turns`],
+/// [`ActorSystem::register_contract`], [`ActorSystem::types`], [`ActorSystem::lease_turns_about`],
 /// [`ActorSystem::renew_turn`], [`ActorSystem::release_turn`] and [`ActorSystem::complete_turn`], with a
 /// [`SourceError`]. Implemented by [`ActorSystem`] (in process) and by `Arc<T>`; an HTTP client can implement it too.
 ///
@@ -84,6 +84,20 @@ pub trait TurnSource: Send + Sync {
         types: &BTreeMap<TypeName, String>,
         limit: usize,
     ) -> Result<LeaseTurnsResult, SourceError>;
+
+    /// Leases as [`Self::lease_turns`] does, with what the worker says `about` itself for the list of workers, as
+    /// [`ActorSystem::lease_turns_about`]. A [`Worker`](super::Worker) calls this one. By default it leaves `about` out: a
+    /// source that wraps another passes it on, or the list shows nothing about the worker.
+    async fn lease_turns_about(
+        &self,
+        owner: &NodeId,
+        types: &BTreeMap<TypeName, String>,
+        limit: usize,
+        about: Option<&WorkerAbout>,
+    ) -> Result<LeaseTurnsResult, SourceError> {
+        let _ = about;
+        self.lease_turns(owner, types, limit).await
+    }
 
     /// Renews the lease of `actor` under `epoch`, as [`ActorSystem::renew_turn`].
     async fn renew_turn(&self, actor: &ActorAddress, epoch: i64) -> Result<RenewTurnResult, SourceError>;
@@ -122,6 +136,16 @@ impl TurnSource for ActorSystem {
         Ok(ActorSystem::lease_turns(self, owner, types, limit).await?)
     }
 
+    async fn lease_turns_about(
+        &self,
+        owner: &NodeId,
+        types: &BTreeMap<TypeName, String>,
+        limit: usize,
+        about: Option<&WorkerAbout>,
+    ) -> Result<LeaseTurnsResult, SourceError> {
+        Ok(ActorSystem::lease_turns_about(self, owner, types, limit, about).await?)
+    }
+
     async fn renew_turn(&self, actor: &ActorAddress, epoch: i64) -> Result<RenewTurnResult, SourceError> {
         Ok(ActorSystem::renew_turn(self, actor, epoch).await?)
     }
@@ -158,6 +182,16 @@ impl<T: TurnSource + ?Sized> TurnSource for Arc<T> {
         limit: usize,
     ) -> Result<LeaseTurnsResult, SourceError> {
         (**self).lease_turns(owner, types, limit).await
+    }
+
+    async fn lease_turns_about(
+        &self,
+        owner: &NodeId,
+        types: &BTreeMap<TypeName, String>,
+        limit: usize,
+        about: Option<&WorkerAbout>,
+    ) -> Result<LeaseTurnsResult, SourceError> {
+        (**self).lease_turns_about(owner, types, limit, about).await
     }
 
     async fn renew_turn(&self, actor: &ActorAddress, epoch: i64) -> Result<RenewTurnResult, SourceError> {

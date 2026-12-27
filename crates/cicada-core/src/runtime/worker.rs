@@ -30,10 +30,10 @@ use tokio_util::task::TaskTracker;
 use super::executor::{Holder, HostedType, LeaseTiming, MIN_GRANT, TurnExecutor, lease_deadline};
 use super::limits;
 use super::resolver::{Registry, TypeResolver};
-use super::results::{LeaseTurnsResult, RegisterContractResult, TurnLease};
+use super::results::{LeaseTurnsResult, RegisterContractResult, TurnLease, WorkerAbout};
 use super::source::{SourceError, TurnSource};
 use super::system::{
-    MAX_LEASE_BATCH, MAX_LEASE_TYPES, NodeState, StartError, StartProblem, log_replace, start_conflicts,
+    MAX_LEASE_BATCH, MAX_LEASE_TYPES, NodeState, StartError, StartProblem, log_replace, node_hostname, start_conflicts,
 };
 use crate::actor::{Actor, ActorType, HostedActor};
 use crate::address::TypeName;
@@ -64,6 +64,12 @@ pub struct WorkerConfig {
     pub shutdown_grace_period: Duration,
     /// On stop, how long cancelled turns (and the polling loop) may take to end. Default 5 s.
     pub shutdown_cancel_timeout: Duration,
+    /// A text that the list of workers shows beside the id, such as `scans`: display only, not blank, no NUL and at most
+    /// [`MAX_ID_LENGTH`](super::limits::MAX_ID_LENGTH) characters. Default `None`.
+    pub label: Option<String>,
+    /// The version of the application, which the list of workers shows: display only, not blank, no NUL and at most 100
+    /// characters. Default `None`.
+    pub app_version: Option<String>,
 }
 
 impl Default for WorkerConfig {
@@ -75,6 +81,8 @@ impl Default for WorkerConfig {
             concurrency: 16,
             shutdown_grace_period: Duration::from_secs(30),
             shutdown_cancel_timeout: Duration::from_secs(5),
+            label: None,
+            app_version: None,
         }
     }
 }
@@ -97,6 +105,17 @@ impl WorkerConfig {
         }
         if self.concurrency < 1 {
             problems.push("concurrency must be at least 1".to_owned());
+        }
+        let texts = [
+            ("label", &self.label, limits::MAX_ID_LENGTH),
+            ("app_version", &self.app_version, WorkerAbout::MAX_APP_VERSION),
+        ];
+        for (name, text, max) in texts {
+            let Some(text) = text else { continue };
+            if text.trim().is_empty() {
+                problems.push(format!("{name} must not be blank"));
+            }
+            problems.extend(limits::text_problem(name, text, max));
         }
         let now = Instant::now();
         for (name, value) in [
@@ -186,10 +205,19 @@ impl WorkerBuilder {
     pub fn build(self) -> Worker {
         let resolver = Arc::new(TypeResolver::new(Registry::Source(self.source.clone())));
         let capacity = Arc::new(Capacity { limit: self.config.concurrency, used: Mutex::new(0) });
+        let about = WorkerAbout {
+            label: self.config.label.clone(),
+            hostname: node_hostname(None),
+            runtime: Some("rust".to_owned()),
+            client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            app_version: self.config.app_version.clone(),
+            concurrency: u32::try_from(self.config.concurrency).ok(),
+        };
         Worker {
             inner: Arc::new(Inner {
                 source: self.source,
                 config: self.config,
+                about,
                 hosted: self.hosted,
                 observers: self.observers,
                 resolver,
@@ -224,6 +252,8 @@ struct Lifecycle {
 struct Inner {
     source: Arc<dyn TurnSource>,
     config: WorkerConfig,
+    /// What each lease request says about this worker.
+    about: WorkerAbout,
     hosted: Vec<Arc<dyn HostedActor>>,
     observers: Observers,
     resolver: Arc<TypeResolver>,
@@ -639,6 +669,7 @@ impl Worker {
     async fn lease(&self, init: &Initialized, reservation: Reservation) -> Result<LeasedBatch, WorkerError> {
         let source = self.inner.source.clone();
         let owner = self.inner.config.worker_id.clone();
+        let about = self.inner.about.clone();
         let types = init.types.clone();
         let (tx, rx) = oneshot::channel();
         {
@@ -650,7 +681,7 @@ impl Worker {
             tokio::spawn(async move {
                 let limit = reservation.slots;
                 let sent = Instant::now();
-                let result = match source.lease_turns(&owner, &types, limit).await {
+                let result = match source.lease_turns_about(&owner, &types, limit, Some(&about)).await {
                     Ok(LeaseTurnsResult::Leased(leases)) => checked_batch(source, leases, &types, reservation, sent),
                     Ok(LeaseTurnsResult::ContractMismatch { type_name, registered, requested }) => {
                         Err(WorkerError::ContractMismatch { type_name, registered, requested })

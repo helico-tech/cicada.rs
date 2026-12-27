@@ -26,6 +26,7 @@ export type {
   TurnReport,
   TurnSend,
   WatchChange,
+  WorkerAbout,
 } from "./leases.ts";
 export { type Failed, notifications, type Stopped } from "./notifications.ts";
 export type { Contract, HttpTurnSourceOptions, RegisterResult, SourceTypes, TurnSource } from "./source.ts";

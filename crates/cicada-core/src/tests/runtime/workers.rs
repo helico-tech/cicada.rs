@@ -14,7 +14,8 @@ use crate::ActorSystem;
 use crate::actor::contract_of;
 use crate::address::TypeName;
 use crate::runtime::{
-    LeaseTurnsResult, NodeConfig, NodeHealth, OpError, RegisterContractResult, Worker, WorkerConfig, WorkerInfo,
+    LeaseTurnsResult, NodeConfig, NodeHealth, OpError, RegisterContractResult, Worker, WorkerAbout, WorkerConfig,
+    WorkerInfo,
 };
 use crate::store::{Backend, NodeId, StoreResult};
 
@@ -33,10 +34,11 @@ impl Faults for CountRecords {
         inner: &dyn Backend,
         id: &NodeId,
         hosted: &std::collections::BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
     ) -> StoreResult<()> {
         self.0.fetch_add(1, Ordering::SeqCst);
         sleep(self.1).await;
-        inner.record_worker(id, hosted).await
+        inner.record_worker(id, hosted, about).await
     }
 }
 
@@ -77,6 +79,7 @@ async fn a_worker_over_the_in_process_source_is_listed_alive_with_its_types_and_
     assert_eq!(row.hosted, [type_name::<super::remote_claim_limit::Job>()]);
     assert_eq!((row.status, row.running_turns), (NodeHealth::Alive, 0));
     assert_eq!(row.first_seen, row.last_seen);
+    assert_eq!(row.about.unwrap().runtime.as_deref(), Some("rust"));
     assert!(server.nodes().await.unwrap().is_empty(), "the worker has no node row");
 }
 
@@ -201,4 +204,68 @@ async fn a_lease_returns_its_turns_without_waiting_for_a_slow_worker_record() {
     assert!(server.workers().await.unwrap().is_empty(), "not written yet");
     sleep(secs(60)).await;
     assert_eq!(only(&server).await.running_turns, 1, "written once the slow write ends");
+}
+
+/// What a worker says about itself is in the list, and one opens with its running turns. A lease request without it works
+/// as before and shows nothing.
+#[tokio::test(start_paused = true)]
+async fn a_worker_says_what_it_is_and_opens_with_its_running_turns() {
+    let store = virtual_store();
+    let server = server(store, secs(30)).await;
+    server.create(&job("a"), &JobState::default()).await.unwrap();
+    let sent = accepted(server.send(&job("a"), JobMsg::Run).await.unwrap());
+    lease(&server).await;
+    settle().await;
+    let bare = server.worker(&worker()).await.unwrap().unwrap();
+    assert_eq!(bare.worker, only(&server).await, "the worker of the list");
+    assert_eq!((bare.worker.about, bare.worker.running_turns), (None, 1));
+    let turn = &bare.turns[..];
+    assert_eq!(turn.iter().map(|t| (&t.message_id, &t.node)).collect::<Vec<_>>(), [(&sent.id, &worker())]);
+    assert!(turn[0].started_at.is_some());
+
+    let id = NodeId::new("w-2").unwrap();
+    let config = WorkerConfig {
+        worker_id: id.clone(),
+        concurrency: 4,
+        label: Some("scans".into()),
+        app_version: Some("2.1".into()),
+        ..WorkerConfig::default()
+    };
+    let w = Worker::builder(server.clone()).host(JobActor).config(config).build();
+    w.run_due_turns(1).await.unwrap();
+    settle().await;
+    let found = server.worker(&id).await.unwrap().unwrap();
+    let about = found.worker.about.unwrap();
+    assert_eq!((about.label.as_deref(), about.app_version.as_deref()), (Some("scans"), Some("2.1")));
+    assert_eq!((about.runtime.as_deref(), about.concurrency), (Some("rust"), Some(4)));
+    assert_eq!(about.client_version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!((about.hostname.as_deref(), found.turns.len()), (server.hostname(), 0));
+    assert_eq!(server.worker(&NodeId::new("nobody").unwrap()).await.unwrap(), None);
+}
+
+/// Texts that no store can hold, or no table can show, are refused, by the system and at the start of a worker.
+#[tokio::test(start_paused = true)]
+async fn an_about_out_of_bounds_is_refused() {
+    let server = server(virtual_store(), secs(30)).await;
+    let bad = [
+        WorkerAbout { label: Some("x".repeat(201)), ..WorkerAbout::default() },
+        WorkerAbout { hostname: Some("x".repeat(256)), ..WorkerAbout::default() },
+        WorkerAbout { runtime: Some("x".repeat(101)), ..WorkerAbout::default() },
+        WorkerAbout { client_version: Some("a\0".into()), ..WorkerAbout::default() },
+        WorkerAbout { app_version: Some("x".repeat(101)), ..WorkerAbout::default() },
+        WorkerAbout { concurrency: Some(0), ..WorkerAbout::default() },
+    ];
+    for about in bad {
+        let refused = server.lease_turns_about(&worker(), &selection(), 1, Some(&about)).await;
+        assert!(matches!(&refused, Err(OpError::Invalid(why)) if why.starts_with("about.")), "{refused:?}");
+    }
+    let most = WorkerAbout { label: Some("é".repeat(200)), ..WorkerAbout::default() };
+    server.lease_turns_about(&worker(), &selection(), 1, Some(&most)).await.unwrap();
+    for config in [
+        WorkerConfig { label: Some(" ".into()), ..WorkerConfig::default() },
+        WorkerConfig { app_version: Some("x".repeat(101)), ..WorkerConfig::default() },
+    ] {
+        let w = Worker::builder(server.clone()).host(JobActor).config(config).build();
+        w.initialize().await.unwrap_err();
+    }
 }

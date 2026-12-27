@@ -1416,9 +1416,20 @@ async fn workers_lists_a_worker_that_leased_through_the_server() {
     eventually(async || !actors.workers().await.unwrap().is_empty()).await;
     let workers = actors.workers().await.unwrap();
     assert_eq!(workers.len(), 1, "{workers:?}");
-    assert_eq!((workers[0].id.clone(), workers[0].hosted.clone()), (owner, vec!["account".to_owned()]));
+    assert_eq!((workers[0].id.clone(), workers[0].hosted.clone()), (owner.clone(), vec!["account".to_owned()]));
     assert_eq!((workers[0].status, workers[0].running_turns), (cicada::runtime::NodeHealth::Alive, 0));
     assert!(actors.nodes().await.unwrap().iter().all(|n| n.id.as_str() != "worker-7"), "no node row");
+
+    let one = actors.worker(&owner).await.unwrap().unwrap();
+    assert_eq!((&one.worker, one.turns.len()), (&workers[0], 0));
+    assert_eq!(one.worker.about, None);
+    let about = cicada::runtime::WorkerAbout { label: Some("scans".into()), ..Default::default() };
+    let other = NodeId::new("vm/8").unwrap();
+    cicada::runtime::TurnSource::lease_turns_about(&actors, &other, &types, 1, Some(&about)).await.unwrap();
+    eventually(async || actors.worker(&other).await.unwrap().is_some()).await;
+    assert_eq!(actors.worker(&other).await.unwrap().unwrap().worker.about, Some(about));
+    assert!(actors.worker(&NodeId::new("nobody").unwrap()).await.unwrap().is_none());
+    assert!(matches!(actors.worker(&NodeId::new("..").unwrap()).await, Err(ClientError::Invalid(_))));
     system.stop().await;
 }
 

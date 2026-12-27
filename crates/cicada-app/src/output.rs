@@ -508,29 +508,35 @@ impl Columns for NodeDetailView {
 }
 
 impl Columns for WorkerView {
-    fn headers(_: bool) -> Vec<&'static str> {
-        vec!["ID", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"]
+    fn headers(wide: bool) -> Vec<&'static str> {
+        wide_cols(
+            vec!["ID", "LABEL", "HOSTNAME", "STATUS", "TURNS", "LAST-SEEN", "FIRST-SEEN", "TYPES"],
+            &["RUNTIME", "VERSION", "APP-VERSION", "CONCURRENCY"],
+            wide,
+        )
     }
     fn cells(&self, wide: bool, now: Timestamp) -> Vec<String> {
-        vec![
+        let about = self.about.clone().unwrap_or_default();
+        let mut cells = vec![
             self.id.to_string(),
+            dash(about.label.as_ref()),
+            dash(about.hostname.as_ref()),
             wire(&self.status),
             self.running_turns.to_string(),
             when(self.last_seen, wide, now),
             when(self.first_seen, wide, now),
             self.hosted.join(","),
-        ]
+        ];
+        if wide {
+            cells.extend([
+                dash(about.runtime.as_ref()),
+                dash(about.client_version.as_ref()),
+                dash(about.app_version.as_ref()),
+                dash(about.concurrency.as_ref()),
+            ]);
+        }
+        cells
     }
-}
-
-/// A worker with its turns, in the form of a [`NodeDetailView`].
-#[derive(Debug, Serialize)]
-pub struct WorkerDetail {
-    /// The worker.
-    #[serde(flatten)]
-    pub worker: WorkerView,
-    /// Its turns running now.
-    pub turns: Vec<RunningTurnView>,
 }
 
 /// The version of a type (ADR 0100): `2`, or `2+1` with a base version.

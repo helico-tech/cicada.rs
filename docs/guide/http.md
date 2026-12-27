@@ -218,7 +218,7 @@ canonical address, preserving its percent-encoded key.
 | [Ask a node what it is](#ask-a-node-what-it-is) | `GET /node` |
 | Inspect nodes | `GET /nodes`, `GET /nodes/{node}` |
 | [Count per type](#count-what-is-stored) | `GET /stats` |
-| Inspect workers | `GET /workers` |
+| [Inspect workers](#say-what-the-worker-is) | `GET /workers`, `GET /workers/{worker}` |
 | Inspect/register/remove types | `GET /types`; `GET`, `PUT`, `DELETE /types/{name}` |
 | Manage watches | `GET`, `PUT`, `DELETE /watches` |
 | Follow state changes | `GET /changes` (SSE) |
@@ -938,7 +938,7 @@ decide who runs what. A worker never deregisters; rows last seen more than a day
 - A random worker id leaves a dead row for up to a day after each restart; a stable `worker_id` avoids that.
 - An older server answers `404`, which `ActorClient::workers()` returns as an error.
 
-Upgrade all servers before a client or a worker sends a new request field, such as `pinnedTo`, `labels` or
+Upgrade all servers before a client or a worker sends a new request field, such as `about`, `pinnedTo`, `labels` or
 `defaultRetry`: an older server refuses a body or a report with a field it does not know.
 
 When constructing your own HTTP client, disable redirects and transport retry layers. Each lease call must issue
@@ -964,6 +964,35 @@ Workers need type reads as well as writes. No sticky session is required, but ev
 protocol. Size proxy/server body limits for a whole completion report, not one outgoing message:
 repeated 413 responses can exhaust the [claim limit](core.md#claim-limit). `serve` takes `--max-body`
 ([settings](app.md#settings)), and `actor_api_with` its `ApiConfig`.
+
+#### Say what the worker is
+
+`GET /workers/{worker}` (`ActorClient::worker(&id)`) is one worker of that list with its running turns in `turns`, each
+with its actor, its message and when it started. `404 no-such-worker` means that no worker with that id asked for work
+in the last day.
+
+`about` says what the worker is. It comes from the lease request and is optional there, as is each of its fields:
+
+```json
+{ "owner": "vm-1", "types": { "reports": "sha256:…" }, "limit": 4,
+  "about": { "label": "scans", "hostname": "vm-1.internal", "runtime": "node 26.15.1",
+             "clientVersion": "0.42.0", "appVersion": "2.1", "concurrency": 4 } }
+```
+
+| Field | What |
+| --- | --- |
+| `label` | A text of your choice, at most 200 characters |
+| `hostname` | The machine or the container, at most 255 characters |
+| `runtime` | What runs the worker, with its version, at most 100 characters |
+| `clientVersion` | The version of the Cicada package that it uses, at most 100 characters |
+| `appVersion` | The version of your application, at most 100 characters |
+| `concurrency` | The most turns it runs at once, at least 1. Compare it with `runningTurns` |
+
+The Rust `Worker` fills it in. Set `WorkerConfig::label` and `WorkerConfig::app_version` for the two that it cannot know.
+A worker that sends no `about` runs the same, and its `about` is `null`. An unknown field or a value out of bounds
+answers `400`. The list only displays it: nothing checks that it is true, and nothing decides by it.
+
+A worker that starts again within 10 seconds under the same id shows its earlier `about` until a later request for work.
 
 ### The actor API over HTTP
 

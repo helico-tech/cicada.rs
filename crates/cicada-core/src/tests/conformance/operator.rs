@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::runtime::NodeSettings;
+use crate::runtime::{NodeSettings, WorkerAbout};
 use crate::store::{
     ActorCreate, CommitRequest, CommitResult, CreateResult, DeliverNowResult, Delivery, MessageId, MessageStatus,
     NodeDetails, OutcomeStatus, OutgoingMessage, RemoveTypeResult, RenewResult, TurnOutcome,
@@ -279,8 +279,8 @@ pub async fn workers_a_record_upserts_the_row_with_store_time_and_workers_are_li
         let a = node("worker-a");
         let b = node("worker-b");
         let n = node("node-n");
-        store.record_worker(&b, &type_set(&[&TYPE, &OTHER])).await.unwrap();
-        store.record_worker(&a, &type_set(&[&TYPE])).await.unwrap();
+        store.record_worker(&b, &type_set(&[&TYPE, &OTHER]), None).await.unwrap();
+        store.record_worker(&a, &type_set(&[&TYPE]), None).await.unwrap();
         store.heartbeat_node(&n, &type_set(&[&TYPE]), &Default::default()).await.unwrap();
         let first = store.list_workers().await.unwrap();
         assert_eq!(first.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), [a.clone(), b.clone()]);
@@ -295,7 +295,7 @@ pub async fn workers_a_record_upserts_the_row_with_store_time_and_workers_are_li
             std::slice::from_ref(&n)
         );
         t.advance_ticks(1).await;
-        store.record_worker(&a, &type_set(&[&OTHER])).await.unwrap();
+        store.record_worker(&a, &type_set(&[&OTHER]), None).await.unwrap();
         let second = store.list_workers().await.unwrap();
         assert_eq!(second[0].first_seen, first[0].first_seen, "first_seen stays");
         assert!(second[0].last_seen > first[0].last_seen, "last_seen moves on in store time");
@@ -303,6 +303,27 @@ pub async fn workers_a_record_upserts_the_row_with_store_time_and_workers_are_li
         assert_eq!(second[1], first[1], "another worker's row is untouched");
         store.remove_node(&n).await.unwrap();
         assert_eq!(store.list_workers().await.unwrap().len(), 2, "removing a node leaves worker rows");
+    })
+    .await
+}
+
+/// workers - a record holds what the worker said about itself, and the next one replaces it, also with nothing
+pub async fn workers_a_record_replaces_what_the_worker_says_about_itself<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = node("worker-a");
+        let full = WorkerAbout {
+            label: Some("scans \u{1F980} \"x\"".into()),
+            hostname: Some("host-1".into()),
+            runtime: Some("rust".into()),
+            client_version: Some("0.42.0".into()),
+            app_version: Some("2.1".into()),
+            concurrency: Some(u32::MAX),
+        };
+        for about in [Some(full), Some(WorkerAbout::default()), None] {
+            store.record_worker(&a, &type_set(&[&TYPE]), about.as_ref()).await.unwrap();
+            assert_eq!(store.list_workers().await.unwrap()[0].about, about);
+        }
     })
     .await
 }
@@ -325,13 +346,13 @@ pub async fn workers_any_record_removes_rows_last_seen_more_than_a_day_ago_excep
         t.send(&a).await;
         let two_days = std::time::Duration::from_secs(2 * 24 * 3600);
         assert_eq!(t.claim_with(&[&TYPE], &busy, two_days, 10).await.len(), 1);
-        store.record_worker(&old, &BTreeSet::new()).await.unwrap();
-        store.record_worker(&busy, &type_set(&[&TYPE])).await.unwrap();
+        store.record_worker(&old, &BTreeSet::new(), None).await.unwrap();
+        store.record_worker(&busy, &type_set(&[&TYPE]), None).await.unwrap();
         t.advance(std::time::Duration::from_secs(24 * 3600)).await;
-        store.record_worker(&live, &BTreeSet::new()).await.unwrap();
+        store.record_worker(&live, &BTreeSet::new(), None).await.unwrap();
         assert_eq!(store.list_workers().await.unwrap().len(), 3, "exactly a day old stays");
         t.advance(std::time::Duration::from_micros(1)).await;
-        store.record_worker(&live, &BTreeSet::new()).await.unwrap();
+        store.record_worker(&live, &BTreeSet::new(), None).await.unwrap();
         assert_eq!(
             store.list_workers().await.unwrap().iter().map(|w| w.id.clone()).collect::<Vec<_>>(),
             [busy, live],

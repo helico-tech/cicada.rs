@@ -12,6 +12,7 @@ import {
   type RenewResult,
   requests,
   type TurnReport,
+  type WorkerAbout,
 } from "./leases.ts";
 
 /**
@@ -46,8 +47,18 @@ export interface TurnSource {
   types(signal?: AbortSignal): Promise<SourceTypes>;
   /** Registers a type. */
   register(name: string, contract: Contract, signal?: AbortSignal): Promise<RegisterResult>;
-  /** Leases at most `limit` turns of `types`, which has the hash of each contract by type name. */
-  lease(owner: string, types: Record<string, string>, limit: number, signal?: AbortSignal): Promise<LeaseResult>;
+  /**
+   * Leases at most `limit` turns of `types`, which has the hash of each contract by type name. `about` is what the
+   * worker says about itself, for display. A source that wraps another passes it on; one that does not runs the same
+   * turns.
+   */
+  lease(
+    owner: string,
+    types: Record<string, string>,
+    limit: number,
+    signal?: AbortSignal,
+    about?: WorkerAbout,
+  ): Promise<LeaseResult>;
   /** Renews the lease of an actor. */
   renew(actor: string, epoch: Int64, signal?: AbortSignal): Promise<RenewResult>;
   /** Gives a lease back whose handler did not end. */
@@ -120,8 +131,9 @@ export class HttpTurnSource implements TurnSource {
     types: Record<string, string>,
     limit: number,
     signal?: AbortSignal,
+    about?: WorkerAbout,
   ): Promise<LeaseResult> {
-    return this.#post("/leases", requests.lease({ owner, types, limit }), answers.lease, signal);
+    return this.#post("/leases", requests.lease({ owner, types, limit, about }), answers.lease, signal);
   }
 
   async renew(actor: string, epoch: Int64, signal?: AbortSignal): Promise<RenewResult> {

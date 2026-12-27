@@ -6,6 +6,7 @@
 //! error; states and payloads are plain JSON data. A field is required unless its documentation says it is optional:
 //! the arrays of [`TurnEffectsView`] default to empty, and the optional fields of a [`TurnSendView`] follow
 //! [`SendRequest`](super::SendRequest) (absent or null means the default; `headers` defaults to `{}` and cannot be null).
+//! What a worker says `about` itself is optional too, and so is each of its fields.
 //! Every record, in requests and responses alike, is a JSON object: its fields as a positional array are refused, also
 //! inside a retry or retention policy.
 //!
@@ -32,7 +33,7 @@ use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::runtime::{
     CompleteTurnResult, LeaseTurnsResult, RenewTurnResult, StateReport, TurnCompletion, TurnEffects, TurnFailure,
-    TurnLease, TurnReport, TurnSend,
+    TurnLease, TurnReport, TurnSend, WorkerAbout,
 };
 use crate::store::{ActorCreate, Control, ControlEffect, Delivery, Message, MessageId, NodeId, TurnOutcome};
 use crate::time::{Timestamp, iso_duration, serde_duration, serde_instant};
@@ -80,6 +81,29 @@ fn policy<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(deserialize
         }
         Some(value) => T::deserialize(value).map(Some).map_err(serde::de::Error::custom),
     }
+}
+
+/// The fields of a [`WorkerAbout`] in a request, which refuses an unknown one; in an answer the type itself ignores it.
+#[derive(Deserialize)]
+#[serde(remote = "WorkerAbout", rename_all = "camelCase", deny_unknown_fields)]
+struct WorkerAboutWire {
+    label: Option<String>,
+    hostname: Option<String>,
+    runtime: Option<String>,
+    client_version: Option<String>,
+    app_version: Option<String>,
+    concurrency: Option<u32>,
+}
+
+/// What a worker says about itself in a request, `null` read as nothing.
+fn about<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<WorkerAbout>, D::Error> {
+    struct Strict(WorkerAbout);
+    impl<'de> Deserialize<'de> for Strict {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            WorkerAboutWire::deserialize(ObjectOnly(deserializer)).map(Strict)
+        }
+    }
+    Ok(Option::<Strict>::deserialize(deserializer)?.map(|strict| strict.0))
 }
 
 /// The TTL in an answer: ISO-8601 alone, as a server writes it. The other forms are for what a person writes.
@@ -175,6 +199,10 @@ pub struct LeaseTurnsRequest via LeaseTurnsRequestWire = "LeaseTurnsRequest" {
     pub types: BTreeMap<TypeName, String>,
     /// The most turns to lease, 1 to 100 (`MAX_LEASE_BATCH`).
     pub limit: usize,
+    /// What the worker says about itself, for `GET /workers`. A node before 0.42.0 refuses this field: upgrade the nodes
+    /// before the workers.
+    #[serde(default, deserialize_with = "about", skip_serializing_if = "Option::is_none")]
+    pub about: Option<WorkerAbout>,
 }
 }
 

@@ -14,6 +14,15 @@ moves: a correction is a new version.
 - `cicada-app` — `cicada get workers` lists the workers over HTTP, in Rust and in TypeScript, with their status, types,
   running turns and first and last time seen. `cicada get worker ID` shows one with its running turns. The terminal UI
   has both as `:workers` and `:worker ID` ([the worker list](docs/operations.md#worker-list)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — What each worker is: its label, host
+  name, runtime, Cicada version, application version and concurrency, in `GET /workers`, `cicada get workers` and the
+  terminal UI. `GET /workers/{worker}` gives one worker with its running turns: `ActorClient::worker` in Rust,
+  `cicada.workers.get(id)` in TypeScript. The workers fill it in; `label` and the application version are options of both.
+  A worker of an `App` over HTTP now takes `--node-label` and `CICADA_NODE_LABEL`, as a node does.
+  **BREAKING**: upgrade the nodes before the workers, as an older node refuses the new field `about` of `POST /leases`.
+  In code that builds `WorkerInfo`, `WorkerView`, `LeaseTurnsRequest` or `WorkerConfig` with every field, add the new
+  ones ([say what the worker is](docs/guide/http.md#say-what-the-worker-is),
+  [ADR 0139](docs/adr/0139-what-a-worker-is.md)).
 - `@helico-tech/cicada` — A call for every route of the HTTP API but the lease routes, which the worker has, and the registration of a type, which a node does for the types it hosts: `stats`, `purgeMailbox`, `caused`,
   `bulkCancel`, `bulkRetry` and `removeType` on the client, and the groups `nodes`, `workers`, `turns`, `projections`
   (with `changes`, the hints of a projection) and `watches`. A test compares the routes of `docs/openapi.json` with the
@@ -191,7 +200,7 @@ moves: a correction is a new version.
   against an older node `stats` and `projections` of `ActorClient` fail, with those commands, and `cicada.stats` of the
   TypeScript client throws a `ResponseError`
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
-- `cicada` — The database moves to schema version 26 with additive migrations. **The first new node builds four indexes
+- `cicada` — The database moves to schema version 27 with additive migrations. **The first new node builds four indexes
   on the outcomes, the pending messages and the actors while writes wait**: with millions of rows, upgrade at a quiet
   time. Nodes of 0.41.0 keep running, but one cannot start again on the migrated database
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).

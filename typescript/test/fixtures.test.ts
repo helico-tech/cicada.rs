@@ -16,7 +16,7 @@ import {
 } from "../src/errors.ts";
 import { parseExact, parseJson, writeJson } from "../src/json.ts";
 import { canonicalContract, canonicalJson } from "../src/worker/canonical.ts";
-import { childKey, contractHash, HttpTurnSource, type TurnReport } from "../src/worker/index.ts";
+import { childKey, contractHash, HttpTurnSource, type TurnReport, type WorkerAbout } from "../src/worker/index.ts";
 import { answers, requests } from "../src/worker/leases.ts";
 import { fake } from "./fake.ts";
 
@@ -86,13 +86,13 @@ function node(...replies: { status: number; body: string | null }[]) {
 
 /** Sends the body of a request through the method of its operation. */
 function call(source: HttpTurnSource, operation: string, body: unknown = undefined): Promise<unknown> {
-  const { owner, types, limit, actor, epoch, messageId, report } = (body ?? {
+  const { owner, types, limit, about, actor, epoch, messageId, report } = (body ?? {
     ...{ owner: "w", types: { counter: "h" }, limit: 1 },
     ...{ actor: "counter/a", epoch: 1, messageId: "m", report: { kind: "cancelled" } },
-  }) as { owner: string; types: Record<string, string>; limit: number; actor: string; epoch: bigint; messageId: string; report: TurnReport };
+  }) as { owner: string; types: Record<string, string>; limit: number; about?: WorkerAbout; actor: string; epoch: bigint; messageId: string; report: TurnReport };
   switch (operation) {
     case "lease":
-      return source.lease(owner, types, limit);
+      return source.lease(owner, types, limit, undefined, about);
     case "renew":
       return source.renew(actor, epoch);
     case "release":

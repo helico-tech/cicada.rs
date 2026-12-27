@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 26.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 27.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences: `message_seq` for the store-wide `seq` of a message, and `epoch_seq` for the epoch of a claim and the number
@@ -64,8 +64,10 @@
 //! 19 that keeps running writes its outcomes without a node and a start. While nodes older than 0.42.0 still run, a
 //! turn that such a node claimed has no start, or the start of an earlier turn of that actor; from the moment that
 //! every node is on 0.42.0, each turn that starts has its own. Migration 26 is additive: it adds the index of the
-//! paused actors (ADR 0137), which a node of version 25 never uses, and holds writes to `actors` while it builds. Start
-//! the new nodes before stopping the old ones.
+//! paused actors (ADR 0137), which a node of version 25 never uses, and holds writes to `actors` while it builds.
+//! Migration 27 is additive: it adds what a worker says about itself (ADR 0139), and locks only `workers`, for a moment; a
+//! node of version 26 that keeps running writes a worker's row without it, and leaves what another node wrote. Start the
+//! new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -351,6 +353,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // 26: the paused actors (ADR 0137), in the order of the listing, which states the pause as a literal. It holds
     // writes to `actors` while it builds. Additive (see the module docs).
     &["CREATE INDEX actors_paused ON {s}.actors (address) WHERE paused"],
+    // 27: what a worker says about itself (ADR 0139), the object of its lease request; existing rows and the rows of
+    // nodes that do not write it have none. Additive (see the module docs).
+    &["ALTER TABLE {s}.workers ADD COLUMN about jsonb"],
 ];
 
 /// The schema version this code writes.
@@ -526,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_26() {
-        assert_eq!(VERSION, 26);
+    fn the_schema_is_at_version_27() {
+        assert_eq!(VERSION, 27);
     }
 }

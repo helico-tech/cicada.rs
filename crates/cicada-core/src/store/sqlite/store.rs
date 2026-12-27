@@ -10,6 +10,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ChangeBatch, ChangeCollector, ChangeHub, SourceState};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
+use crate::runtime::WorkerAbout;
 use crate::store::projection::{
     self, Behind, CompleteResult, CountRows, Group, Life, ProjectionRow, ProjectionVersion, ReadRows, RemoveResult,
     ReplaceResult, RowsFilter, StoredProjection, StoredProjectionVersion, StoredRow,
@@ -2930,20 +2931,27 @@ impl Backend for SqliteStore {
         tx.end(result).await
     }
 
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
         let mut tx = self.write().await?;
         let now = micros(tx.now);
         let result = async {
             execute(
                 tx.conn(),
                 sqlx::query(
-                    "INSERT INTO workers (id, hosted, first_seen, last_seen) VALUES (?, ?, ?, ?)
-                     ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen",
+                    "INSERT INTO workers (id, hosted, first_seen, last_seen, about) VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (id) DO UPDATE SET hosted = excluded.hosted, last_seen = excluded.last_seen,
+                       about = excluded.about",
                 )
                 .bind(id.as_str())
                 .bind(json(&support::hosted_to_json(hosted)))
                 .bind(now)
-                .bind(now),
+                .bind(now)
+                .bind(about.map(|a| json(&support::worker_about_to_json(a)))),
             )
             .await?;
             let oldest = micros(time::sub(tx.now, support::WORKER_ROW_KEPT));
@@ -2967,7 +2975,7 @@ impl Backend for SqliteStore {
         let mut tx = self.read().await?;
         let result = fetch_all(
             tx.conn(),
-            sqlx::query("SELECT id, hosted, first_seen, last_seen FROM workers ORDER BY id"),
+            sqlx::query("SELECT id, hosted, first_seen, last_seen, about FROM workers ORDER BY id"),
             rows::worker_record,
         )
         .await;

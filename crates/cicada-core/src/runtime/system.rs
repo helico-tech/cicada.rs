@@ -25,7 +25,7 @@ use super::resolver::{RegisteredType, Registry, TypeResolver};
 use super::results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, FailureSelection, LeaseTurnsResult, MailboxEntry,
     NodeHealth, NodeInfo, NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult,
-    TurnLease, WatchResult, WorkerInfo,
+    TurnLease, WatchResult, WorkerAbout, WorkerDetail, WorkerInfo,
 };
 use super::wait::{self, Wait};
 use crate::actor::{Actor, ActorType, HostedActor};
@@ -45,7 +45,7 @@ use crate::store::{
     EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId,
     OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
     RenewResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef,
-    support as store_support,
+    WorkerRecord, support as store_support,
 };
 use crate::time::{self, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
@@ -91,8 +91,8 @@ fn usable_hostname<E>(lookup: Result<String, E>) -> Result<String, &'static str>
     }
 }
 
-/// The host name this node writes to its row: `configured` when set, else the OS host name, looked up once.
-fn node_hostname(configured: Option<&str>) -> Option<String> {
+/// The host name a node writes to its row, and a worker sends: `configured` when set, else the OS host name, looked up once.
+pub(super) fn node_hostname(configured: Option<&str>) -> Option<String> {
     if let Some(name) = configured {
         return Some(name.to_owned());
     }
@@ -1166,7 +1166,24 @@ impl ActorSystem {
         types: &BTreeMap<TypeName, String>,
         limit: usize,
     ) -> Result<LeaseTurnsResult, OpError> {
+        self.lease_turns_about(owner, types, limit, None).await
+    }
+
+    /// Leases as [`Self::lease_turns`] does, and records what the worker says `about` itself with the worker's row, for
+    /// [`Self::workers`] (ADR 0139). It is for display: no decision reads it. An `about` that breaks the bounds of
+    /// [`WorkerAbout`] is [`OpError::Invalid`]. The row holds the `about` of the latest record, `None` when that request
+    /// had none.
+    pub async fn lease_turns_about(
+        &self,
+        owner: &NodeId,
+        types: &BTreeMap<TypeName, String>,
+        limit: usize,
+        about: Option<&WorkerAbout>,
+    ) -> Result<LeaseTurnsResult, OpError> {
         check_lease_request(owner, types, limit)?;
+        if let Some(why) = about.and_then(WorkerAbout::problem) {
+            return Err(OpError::Invalid(why));
+        }
         self.inner.config.check()?;
         self.check_admitting()?;
         let ttl = self.inner.config.lease_ttl;
@@ -1187,7 +1204,7 @@ impl ActorSystem {
         }
         let leases = self.lease_batch(owner, types, limit, ttl, deadline).await?;
         let hosted: BTreeSet<TypeName> = types.keys().cloned().collect();
-        self.record_worker(owner, hosted);
+        self.record_worker(owner, hosted, about.cloned());
         Ok(LeaseTurnsResult::Leased(leases))
     }
 
@@ -1224,13 +1241,13 @@ impl ActorSystem {
             .collect())
     }
 
-    /// Starts the write of the worker row of `owner` with `hosted` in a task of its own (ADR 0084), unless this system
+    /// Starts the write of the worker row of `owner` with `hosted` and `about` in a task of its own (ADR 0084), unless this system
     /// reserved that write less than [`WORKER_RECORD_EVERY`] ago. Nothing is awaited, so a lease request dropped after
     /// its claims were handed out cannot strand them. The reservation is taken under the lock before the write starts,
     /// so concurrent requests of one worker write once. A failed write is logged and gives the slot back, if it is
     /// still this write's, so the next request writes; the slot it replaced was older than the interval, so dropping
     /// it is the same as restoring it.
-    fn record_worker(&self, owner: &NodeId, hosted: BTreeSet<TypeName>) {
+    fn record_worker(&self, owner: &NodeId, hosted: BTreeSet<TypeName>, about: Option<WorkerAbout>) {
         let now = Instant::now();
         {
             let mut recorded = self.inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1243,7 +1260,7 @@ impl ActorSystem {
         let inner = self.inner.clone();
         let owner = owner.clone();
         tokio::spawn(async move {
-            if let Err(e) = inner.store.record_worker(&owner, &hosted).await {
+            if let Err(e) = inner.store.record_worker(&owner, &hosted, about.as_ref()).await {
                 tracing::warn!("Recording worker {owner} failed; the next lease request tries again: {e}");
                 let mut recorded = inner.workers_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if recorded.get(&owner) == Some(&now) {
@@ -2339,7 +2356,7 @@ impl ActorSystem {
         let records = self.inner.store.list_nodes().await?;
         let now = self.inner.store.now().await?;
         let mut turns: HashMap<NodeId, Vec<RunningTurn>> = HashMap::new();
-        for turn in self.all_running_turns().await? {
+        for turn in self.all_running_turns(None).await? {
             turns.entry(turn.node.clone()).or_default().push(turn);
         }
         Ok(records
@@ -2372,24 +2389,26 @@ impl ActorSystem {
         let records = self.inner.store.list_workers().await?;
         let now = self.inner.store.now().await?;
         let mut turns: HashMap<NodeId, usize> = HashMap::new();
-        for turn in self.all_running_turns().await? {
+        for turn in self.all_running_turns(None).await? {
             *turns.entry(turn.node).or_default() += 1;
         }
         Ok(records
             .into_iter()
             .map(|r| {
                 let running_turns = turns.get(&r.id).copied().unwrap_or(0);
-                let status = if running_turns > 0 { NodeHealth::Alive } else { health(r.last_seen, now) };
-                WorkerInfo {
-                    id: r.id,
-                    hosted: r.hosted,
-                    first_seen: r.first_seen,
-                    last_seen: r.last_seen,
-                    status,
-                    running_turns,
-                }
+                worker_info(r, now, running_turns)
             })
             .collect())
+    }
+
+    /// One worker of [`Self::workers`] with its running turns (`GET /workers/{worker}`), or `None`.
+    pub async fn worker(&self, id: &NodeId) -> Result<Option<WorkerDetail>, OpError> {
+        let Some(record) = self.inner.store.list_workers().await?.into_iter().find(|r| &r.id == id) else {
+            return Ok(None);
+        };
+        let now = self.inner.store.now().await?;
+        let turns = self.all_running_turns(Some(id)).await?;
+        Ok(Some(WorkerDetail { worker: worker_info(record, now, turns.len()), turns }))
     }
 
     /// One node as [`Self::nodes`] reports it (`GET /nodes/{node}`), or `None`.
@@ -2397,11 +2416,11 @@ impl ActorSystem {
         Ok(self.nodes().await?.into_iter().find(|n| &n.id == id))
     }
 
-    async fn all_running_turns(&self) -> Result<Vec<RunningTurn>, OpError> {
+    async fn all_running_turns(&self, node: Option<&NodeId>) -> Result<Vec<RunningTurn>, OpError> {
         let mut turns = Vec::new();
         let mut cursor = None;
         loop {
-            let page = self.inner.store.running_turns(None, "", cursor.as_ref(), PAGE_OF_TURNS).await?;
+            let page = self.inner.store.running_turns(node, "", cursor.as_ref(), PAGE_OF_TURNS).await?;
             turns.extend(page.items);
             match page.next {
                 Some(next) => cursor = Some(next),
@@ -2648,6 +2667,20 @@ fn open_failures(query: OutcomesQuery) -> Result<OutcomesQuery, OpError> {
     }
     let query = query.status(OutcomeStatus::Failed).handled(false).limit(BULK_LIMIT);
     Ok(OutcomesQuery { newest_first: false, cursor: None, ..query })
+}
+
+/// A worker of the list, from its row and the number of its running turns at store `now`.
+fn worker_info(record: WorkerRecord, now: Timestamp, running_turns: usize) -> WorkerInfo {
+    let status = if running_turns > 0 { NodeHealth::Alive } else { health(record.last_seen, now) };
+    WorkerInfo {
+        id: record.id,
+        hosted: record.hosted,
+        first_seen: record.first_seen,
+        last_seen: record.last_seen,
+        status,
+        running_turns,
+        about: record.about,
+    }
 }
 
 /// Checks the bounds of a [`ActorSystem::lease_turns`] request before anything reads the store.

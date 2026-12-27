@@ -166,11 +166,12 @@ impl Faults for FailFirstRecord {
         inner: &dyn Backend,
         id: &crate::store::NodeId,
         hosted: &std::collections::BTreeSet<crate::address::TypeName>,
+        about: Option<&crate::runtime::WorkerAbout>,
     ) -> StoreResult<()> {
         if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
             return Err(StoreError::unavailable("store unreachable"));
         }
-        inner.record_worker(id, hosted).await
+        inner.record_worker(id, hosted, about).await
     }
 }
 

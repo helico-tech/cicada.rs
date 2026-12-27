@@ -17,8 +17,8 @@ use cicada::api::{
     HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
     OutcomeView, PageView, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse,
     RegisterTypeRequest, RemoveProjectionResponse, RequestError, RunningTurnView, SendRequest, SendResponse,
-    ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest, WatchView, WorkerListView,
-    WorkerView, problem_types,
+    ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest, WatchView,
+    WorkerDetailView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
@@ -90,6 +90,15 @@ fn no_such_node(id: &str) -> ApiProblem {
         problem_types::NO_SUCH_NODE,
         "No such node",
         format!("No node {id} is known"),
+    )
+}
+
+fn no_such_worker(id: &str) -> ApiProblem {
+    ApiProblem::new(
+        StatusCode::NOT_FOUND,
+        problem_types::NO_SUCH_WORKER,
+        "No such worker",
+        format!("No worker {id} was seen in the last day"),
     )
 }
 
@@ -674,6 +683,16 @@ pub(crate) async fn workers(State(api): Shared, req: Request) -> Response {
     .await
 }
 
+pub(crate) async fn worker(State(api): Shared, Path(id): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let worker_id = NodeId::new(&id).map_err(|_| no_such_worker(&id))?;
+        let worker = api.system.worker(&worker_id).await?.ok_or_else(|| no_such_worker(&id))?;
+        Ok(json(StatusCode::OK, &WorkerDetailView::from(worker)))
+    })
+    .await
+}
+
 pub(crate) async fn node(State(api): Shared, Path(id): Path<String>, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
@@ -920,7 +939,7 @@ pub(crate) async fn lease_turns(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let body: LeaseTurnsRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
-        let result = api.system.lease_turns(&body.owner, &body.types, body.limit).await?;
+        let result = api.system.lease_turns_about(&body.owner, &body.types, body.limit, body.about.as_ref()).await?;
         Ok(json(StatusCode::OK, &LeaseTurnsResponse::from(result)))
     })
     .await

@@ -10,10 +10,9 @@ use cicada::api::{
     problem_types,
 };
 use cicada::projection::RemoveProjectionResult;
-use cicada::store::{MessageId, NodeId, RemoveTypeResult};
+use cicada::store::{MessageId, RemoveTypeResult};
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, MessageFilter, OutcomesQuery, SendOptions};
-use cicada_axum::MAX_PAGE_SIZE;
 use cicada_client::{ActorClient, CancelOutcome, ClientError, ClientResult, ContainersQuery, FlowRunsQuery, RowsQuery};
 use serde_json::json;
 
@@ -28,7 +27,7 @@ use crate::cli::{
     SendArgs, Signal, WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
-use crate::output::{self, Format, WorkerDetail, list, one, settings_table, structured};
+use crate::output::{self, Format, list, one, settings_table, structured};
 
 /// `error` and its causes, each cause only when the text so far does not already hold it (a `ClientError` repeats
 /// its source in its own message).
@@ -571,7 +570,7 @@ async fn get_command(
         }
         Get::Workers => list(out, format, &client.workers().await?),
         Get::Worker { id } => {
-            let detail = worker(client, &id).await?;
+            let detail = found(client.worker(&id).await?, || format!("worker {id}"))?;
             if matches!(format, Format::Json | Format::Yaml) {
                 return structured(out, format, &detail);
             }
@@ -609,16 +608,6 @@ async fn get_command(
             list(out, format, &rows(client, &name, query, page.all).await?)
         }
     }
-}
-
-/// The worker `id` of `GET /workers` with all its turns; an absent one is the error "worker … not found".
-pub(crate) async fn worker(client: &ActorClient, id: &NodeId) -> anyhow::Result<WorkerDetail> {
-    let worker = client.workers().await?.into_iter().find(|w| w.id == *id);
-    let worker = found(worker, || format!("worker {id}"))?;
-    let page = Page { limit: MAX_PAGE_SIZE, all: true };
-    let turns =
-        pages(page, |c| async move { Ok(client.turns(Some(id), "", c.as_deref(), Some(page.limit)).await?) }).await?;
-    Ok(WorkerDetail { worker, turns })
 }
 
 /// The rows of the projection `name` that `query` reads, of every page when `all`. The first page of a version that is

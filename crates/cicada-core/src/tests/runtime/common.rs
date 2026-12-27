@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::address::{ActorAddress, TypeName};
 use crate::observer::{ObservedTurn, TurnEnd, TurnObserver, TurnStart};
 use crate::prelude::*;
-use crate::runtime::{ActorSystemBuilder, NodeConfig, SendReceipt, SendResult};
+use crate::runtime::{ActorSystemBuilder, NodeConfig, SendReceipt, SendResult, WorkerAbout};
 use crate::store::projection::{
     Behind, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, RowsFilter,
 };
@@ -670,8 +670,14 @@ pub trait Faults: Send + Sync + 'static {
         inner.sweep_expired().await
     }
 
-    async fn record_worker(&self, inner: &dyn Backend, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
-        inner.record_worker(id, hosted).await
+    async fn record_worker(
+        &self,
+        inner: &dyn Backend,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
+        inner.record_worker(id, hosted, about).await
     }
 
     fn wake_ups(&self, inner: &dyn Backend, types: &BTreeSet<TypeName>) -> Option<BoxStream<'static, ()>> {
@@ -975,8 +981,13 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.remove_node(id).await
     }
 
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
-        self.faults.record_worker(&self.inner, id, hosted).await
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
+        self.faults.record_worker(&self.inner, id, hosted, about).await
     }
 
     async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {

@@ -19,7 +19,7 @@ pub use resolver::RegisteredType;
 pub use results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, FailureSelection, LeaseTurnsResult, MailboxEntry,
     NodeHealth, NodeInfo, NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult,
-    TurnLease, WatchResult, WorkerInfo,
+    TurnLease, WatchResult, WorkerAbout, WorkerDetail, WorkerInfo,
 };
 pub use source::{SourceError, SourceTypes, TurnSource};
 #[cfg(feature = "testing")]

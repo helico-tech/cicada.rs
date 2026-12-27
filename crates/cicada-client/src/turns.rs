@@ -58,7 +58,7 @@ use cicada::api::{TypeListView, TypeView, problem_types};
 use cicada::contract::Contract;
 use cicada::runtime::{
     CompleteTurnResult, LeaseTurnsResult, RegisterContractResult, RegisteredType, RenewTurnResult, SourceError,
-    SourceTypes, TurnReport, TurnSource,
+    SourceTypes, TurnReport, TurnSource, WorkerAbout,
 };
 use cicada::store::{MessageId, NodeId, TypeDef};
 use reqwest::{Method, StatusCode};
@@ -182,8 +182,19 @@ impl TurnSource for ActorClient {
         types: &std::collections::BTreeMap<TypeName, String>,
         limit: usize,
     ) -> Result<LeaseTurnsResult, SourceError> {
+        self.lease_turns_about(owner, types, limit, None).await
+    }
+
+    async fn lease_turns_about(
+        &self,
+        owner: &NodeId,
+        types: &std::collections::BTreeMap<TypeName, String>,
+        limit: usize,
+        about: Option<&WorkerAbout>,
+    ) -> Result<LeaseTurnsResult, SourceError> {
         const WHAT: &str = "Leasing turns";
-        let request = LeaseTurnsRequest { owner: owner.clone(), types: types.clone(), limit };
+        let about = about.cloned();
+        let request = LeaseTurnsRequest { owner: owner.clone(), types: types.clone(), limit, about };
         let answer = self.turn_call(WHAT, "/leases", &request).await?;
         if answer.status != StatusCode::OK {
             return Err(unexpected(WHAT, &answer));

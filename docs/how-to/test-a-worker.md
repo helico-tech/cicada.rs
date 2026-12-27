@@ -18,6 +18,10 @@ from it, and it records every call and checks the record.
 3. Read `CICADA_SERVER` (the server's URL), `CICADA_TOKEN` (send `Authorization: Bearer <token>` on every call) and
    `CICADA_NODE_ID` (the owner id), as `cicada worker --server` does, and end on `SIGTERM`.
 
+The field `about` of `POST /leases` is optional: your worker passes every rule without it. Send it when you want your
+worker to show [what it is](../guide/http.md#say-what-the-worker-is) in the list of workers. The bodies `lease-request`
+and `lease-request-about` in [fixtures/leases.json](../../fixtures/leases.json) are one without and one with it.
+
 ## Run the referee
 
 ```sh

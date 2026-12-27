@@ -240,9 +240,8 @@ impl App {
     }
 
     /// The host's `NodeConfig`. A flag of `serve` or `worker`, and its variable `CICADA_…`, override a field of it. A
-    /// worker over HTTP takes only its id, concurrency, poll interval, longest turn, grace period and cancel timeout:
-    /// it has no row in the node table, so its label is not read. The last call to this or [`Self::node_config_for`]
-    /// wins.
+    /// worker over HTTP takes only its id, label, concurrency, poll interval, longest turn, grace period and cancel
+    /// timeout. The last call to this or [`Self::node_config_for`] wins.
     pub fn node_config(mut self, config: NodeConfig) -> Self {
         self.node_config = Some(NodeConfigSource::Fixed(config));
         self
@@ -705,7 +704,10 @@ impl App {
                             let target = settings::http_target(&args, &env, &name).map_err(AppError::Failed)?;
                             let client = target.worker_client().map_err(AppError::Failed)?;
                             let config = self.take_node_config(&parsed.types)?;
-                            let settings = parsed.apply(config);
+                            let mut settings = parsed.apply(config);
+                            // For display, so a version that is too long for the list of workers is cut.
+                            let version: String = self.version.iter().flat_map(|v| v.chars()).take(100).collect();
+                            settings.worker.app_version = (!version.trim().is_empty()).then_some(version);
                             let source = Arc::new(client.clone());
                             let api_of: node::ApiOf =
                                 Box::new(move |worker| Arc::new(cicada_client::HttpActorApi::new(client, worker)));

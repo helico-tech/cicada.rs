@@ -657,6 +657,9 @@ fn a_request_refuses_unknown_fields_at_every_level_but_keeps_state_and_payload_k
             assert!(decode::<ReleaseTurnRequest>(v).is_err());
         }
     }
+    let about = |about: Value| json!({"owner": "w", "types": {"counter": "sha256:a"}, "limit": 1, "about": about});
+    decode::<LeaseTurnsRequest>(about(json!({"label": "scans"}))).unwrap();
+    assert!(decode::<LeaseTurnsRequest>(about(json!({"label": "scans", "extra": 1}))).is_err());
     // State and payload keys are data.
     let request: CompleteTurnRequest = decode(base).unwrap();
     let TurnReportView::Returned { state: StateReportView::Set { value }, effects } = request.report else { panic!() };

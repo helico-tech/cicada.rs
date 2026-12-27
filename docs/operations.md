@@ -669,12 +669,16 @@ control covers them.
 `cicada get workers` lists the workers over HTTP, in Rust and in TypeScript, also those that find no work:
 
 ```text
-ID      STATUS  TURNS  LAST-SEEN  FIRST-SEEN  TYPES
-busy-1  alive   1      4s         2h          reports
-idle-1  dead    0      5m         3h          counter,registry
+ID      LABEL  HOSTNAME  STATUS  TURNS  LAST-SEEN  FIRST-SEEN  TYPES
+busy-1  scans  vm-1      alive   1      4s         2h          reports
+idle-1  -      vm-2      dead    0      5m         3h          counter,registry
 ```
 
-`cicada get worker ID` shows one worker and, below it, its running turns. With `-o json` or `-o yaml` they are in
+`-o wide` adds `RUNTIME`, `VERSION` (of Cicada), `APP-VERSION` and `CONCURRENCY`. Each is what the worker
+[says about itself](guide/http.md#say-what-the-worker-is), or `-` when it says nothing. Compare `TURNS` with
+`CONCURRENCY` to see whether a worker is full.
+
+`cicada get worker ID` shows one worker and, below it, its running turns with their start. With `-o json` or `-o yaml` they are in
 `turns`. The terminal UI has the same as `:workers` and `:worker ID`.
 
 - A worker is `alive` for 30 s after its last request for work and while it runs a turn, then `suspect`, and `dead`

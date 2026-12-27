@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
 use crate::retry::RetryPolicy;
+use crate::runtime::WorkerAbout;
 use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
@@ -866,8 +867,13 @@ impl Backend for FaultStore {
         self.gate(Method::RemoveNode, || self.inner.remove_node(id)).await
     }
 
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
-        self.gate(Method::RecordWorker, || self.inner.record_worker(id, hosted)).await
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
+        self.gate(Method::RecordWorker, || self.inner.record_worker(id, hosted, about)).await
     }
 
     async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {

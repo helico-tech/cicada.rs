@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::address::{ActorAddress, TypeName};
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
-use crate::runtime::{NodeSettings, limits};
+use crate::runtime::{NodeSettings, WorkerAbout, limits};
 use crate::time::{self, MAX_DELAY, MAX_INSTANT, TimeError, Timestamp};
 use crate::watch::{FailureCause, WatchChange};
 
@@ -1066,6 +1066,9 @@ pub struct WorkerRecord {
     pub first_seen: Timestamp,
     /// Store time of its latest record.
     pub last_seen: Timestamp,
+    /// What the worker said about itself at its latest record (ADR 0139); `None` when it said nothing, or in a form that
+    /// this version does not read.
+    pub about: Option<WorkerAbout>,
 }
 
 /// What a node tells about itself at each heartbeat (ADR 0048, ADR 0127): captured once at start, display only. Every

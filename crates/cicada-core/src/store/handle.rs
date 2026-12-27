@@ -30,6 +30,7 @@ use super::{
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
+use crate::runtime::WorkerAbout;
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
 
@@ -383,8 +384,13 @@ impl Backend for Store {
         self.backend.remove_node(id).await
     }
 
-    async fn record_worker(&self, id: &NodeId, hosted: &BTreeSet<TypeName>) -> StoreResult<()> {
-        self.backend.record_worker(id, hosted).await
+    async fn record_worker(
+        &self,
+        id: &NodeId,
+        hosted: &BTreeSet<TypeName>,
+        about: Option<&WorkerAbout>,
+    ) -> StoreResult<()> {
+        self.backend.record_worker(id, hosted, about).await
     }
 
     async fn list_workers(&self) -> StoreResult<Vec<WorkerRecord>> {

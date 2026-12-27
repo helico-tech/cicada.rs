@@ -23,14 +23,14 @@ Operations, as `openapi.json` of the design has them (`operationId`): `leaseTurn
 
 ## Done when
 
-- [ ] A test: a worker without `about` works as before and shows null.
-- [ ] A test over HTTP: a Rust and a TypeScript worker show their runtime, label and concurrency, and a running turn
+- [x] A test: a worker without `about` works as before and shows null.
+- [x] A test over HTTP: a Rust and a TypeScript worker show their runtime, label and concurrency, and a running turn
       with its start.
-- [ ] The referee passes W1 to W12.
-- [ ] `docs/how-to/upgrading.md` says: nodes before workers, as an older node refuses the field.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] The referee passes W1 to W12.
+- [x] `docs/how-to/upgrading.md` says: nodes before workers, as an older node refuses the field.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/typescript.md` and `docs/guide/app.md` say it, with an example.
+- [x] `docs/guide/typescript.md` and `docs/guide/app.md` say it, with an example.
 
 ## Check
 

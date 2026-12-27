@@ -30,6 +30,7 @@
 //! | `GET /nodes` | 200 | |
 //! | `GET /nodes/{node}` | 200 | 404 |
 //! | `GET /workers` (workers seen in lease requests, display only, ADR 0084) | 200 | |
+//! | `GET /workers/{worker}` | 200 | 404 |
 //! | `GET /turns?node=&prefix=&cursor=&limit=` | 200 | |
 //! | `GET /messages/{id}/caused?cursor=&limit=` | 200 | 404 |
 //! | `GET /outcomes?address=&prefix=&status=&since=&until=&handled=&messageType=&errorContains=&node=&correlationId=&order=&cursor=&limit=` | 200 | 400 unknown status, an `order` other than `asc` or `desc`, a `handled` other than `true` or `false`, a filter that is empty or too long, `address` with `prefix` |

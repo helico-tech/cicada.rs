@@ -827,3 +827,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, T16. A container that ran out of memory always ends as `out of memory`, and no longer now and then as
   a bare code 137: Docker says it a moment after the exit, so Cicada looks again for up to a second. Found by the
   gate; one review round.
+- 2026-12-27, M14. Each worker over HTTP says what it is (label, host, runtime, versions, concurrency), and the API
+  shows it with the turns it runs now: `GET /workers/{worker}`, `cicada get workers`, the terminal UI,
+  `cicada.workers`. Schema 27; upgrade nodes before workers. One review round, then text.

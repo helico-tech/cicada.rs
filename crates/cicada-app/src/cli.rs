@@ -450,6 +450,8 @@ pub enum Get {
     ///
     /// A worker is listed from its first request for work until a day after its last one. Its status is `alive`,
     /// `suspect` 30 seconds after its last request and `dead` after 2 minutes; one that runs a turn is `alive`.
+    /// What a worker says about itself is its label and its host name; `-o wide` adds its runtime, its versions and its
+    /// concurrency.
     Workers,
     /// One worker over HTTP with its running turns.
     Worker {

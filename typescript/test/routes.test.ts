@@ -52,6 +52,7 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
   listNodes: c => c.nodes.list(),
   getNode: c => c.nodes.get("n1"),
   listWorkers: c => c.workers.list(),
+  getWorker: c => c.workers.get("w1"),
   listTurns: c => page(c.turns.list({ node: "n1", prefix: "counter/", limit: 1 })),
   listTypes: c => c.types(),
   getType: c => c.type("counter"),

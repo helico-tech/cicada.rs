@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::limits;
 use super::resolver::RegisteredType;
 use crate::address::{ActorAddress, TypeName};
 use crate::api::Nullable;
@@ -218,6 +219,58 @@ pub struct NodeInfo {
     pub running_turns: Vec<RunningTurn>,
 }
 
+/// What a worker says about itself in its lease requests (ADR 0139). Display only: nothing proves it, and no decision
+/// reads it. Every field is optional. A text has no NUL.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(deny_unknown_fields)]
+pub struct WorkerAbout {
+    /// A label the worker was started with, such as `scans`; at most 200 characters.
+    #[schemars(length(max = 200))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The host name of its machine or container; at most 255 characters. It is not authenticated and not an identity.
+    #[schemars(length(max = 255))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    /// What runs it, with its version, such as `node 26.15.1`, `bun 1.5.0` or `rust`; at most 100 characters.
+    #[schemars(length(max = 100))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// The version of the Cicada package or crate it uses, not that of its application; at most 100 characters.
+    #[schemars(length(max = 100))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+    /// The version of its application, when it was given one; at most 100 characters.
+    #[schemars(length(max = 100))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    /// The most turns it runs at once; compare it with `runningTurns`.
+    #[schemars(range(min = 1))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<u32>,
+}
+
+impl WorkerAbout {
+    /// The longest app version, in characters.
+    pub(crate) const MAX_APP_VERSION: usize = 100;
+
+    /// Why a system refuses it, if it does: a text that is too long or has a NUL, which PostgreSQL cannot store, or a
+    /// concurrency of 0.
+    pub(crate) fn problem(&self) -> Option<String> {
+        [
+            ("about.label", &self.label, limits::MAX_ID_LENGTH),
+            ("about.hostname", &self.hostname, 255),
+            ("about.runtime", &self.runtime, 100),
+            ("about.clientVersion", &self.client_version, 100),
+            ("about.appVersion", &self.app_version, Self::MAX_APP_VERSION),
+        ]
+        .into_iter()
+        .find_map(|(name, text, max)| limits::text_problem(name, text.as_deref()?, max))
+        .or_else(|| (self.concurrency == Some(0)).then(|| "about.concurrency must be at least 1".to_owned()))
+    }
+}
+
 /// One worker as `ActorSystem::workers` reports it (ADR 0084): its row, written from its accepted lease requests, its
 /// health from the store's clock, and its count of running turns. Display only: the worker list grants no authority to
 /// claim, move or fence actors; leases decide who runs what.
@@ -239,6 +292,17 @@ pub struct WorkerInfo {
     pub status: NodeHealth,
     /// How many leases valid at store now it holds; a lease owner equal to a node id counts for both.
     pub running_turns: usize,
+    /// What it said about itself in its latest recorded lease request; `None` for a worker that says nothing.
+    pub about: Option<WorkerAbout>,
+}
+
+/// One worker with its running turns, as `ActorSystem::worker` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerDetail {
+    /// The worker.
+    pub worker: WorkerInfo,
+    /// Its turns running now, as many as [`WorkerInfo::running_turns`] says.
+    pub turns: Vec<RunningTurn>,
 }
 
 /// One message of a mailbox listing.

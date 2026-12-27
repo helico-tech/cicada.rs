@@ -1582,7 +1582,7 @@
     },
     "/workers": {
       "get": {
-        "summary": "Every worker seen in lease requests, with its status and the number of its running turns.",
+        "summary": "Every worker seen in lease requests, with its status, what it says about itself and the number of its running turns.",
         "operationId": "listWorkers",
         "responses": {
           "default": {
@@ -1601,6 +1601,74 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkerListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/workers/{worker}": {
+      "get": {
+        "summary": "One worker with its status, what it says about itself, and its running turns; 404 when no worker with this id was seen in the last day.",
+        "operationId": "getWorker",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worker",
+            "description": "The worker id: the owner that its lease requests name.",
+            "required": true,
+            "schema": {
+              "description": "The worker id: the owner that its lease requests name.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /workers/{worker}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerDetailView"
                 }
               }
             }
@@ -5166,6 +5234,7 @@
               "urn:cicada:problem:no-such-instance",
               "urn:cicada:problem:no-such-message",
               "urn:cicada:problem:no-such-node",
+              "urn:cicada:problem:no-such-worker",
               "urn:cicada:problem:no-running-turn",
               "urn:cicada:problem:no-such-watch",
               "urn:cicada:problem:no-such-projection",
@@ -7092,6 +7161,18 @@
             "type": "integer",
             "format": "uint",
             "minimum": 0
+          },
+          "about": {
+            "description": "What the worker said about itself (ADR 0139); null for a worker that says nothing.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -7101,6 +7182,132 @@
           "lastSeen",
           "status",
           "runningTurns"
+        ]
+      },
+      "WorkerAbout": {
+        "description": "What a worker says about itself in its lease requests (ADR 0139). Display only: nothing proves it, and no decision\nreads it. Every field is optional. A text has no NUL.",
+        "type": "object",
+        "properties": {
+          "label": {
+            "description": "A label the worker was started with, such as `scans`; at most 200 characters.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          },
+          "hostname": {
+            "description": "The host name of its machine or container; at most 255 characters. It is not authenticated and not an identity.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          },
+          "runtime": {
+            "description": "What runs it, with its version, such as `node 26.15.1`, `bun 1.5.0` or `rust`; at most 100 characters.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "clientVersion": {
+            "description": "The version of the Cicada package or crate it uses, not that of its application; at most 100 characters.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "appVersion": {
+            "description": "The version of its application, when it was given one; at most 100 characters.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "concurrency": {
+            "description": "The most turns it runs at once; compare it with `runningTurns`.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkerDetailView": {
+        "description": "Response of `GET /workers/{worker}`.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The worker: the owner its lease requests name.",
+            "type": "string",
+            "minLength": 1
+          },
+          "hosted": {
+            "description": "The names of the types of its latest recorded lease request.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "firstSeen": {
+            "description": "Store time of its first recorded lease request.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeen": {
+            "description": "Store time of its latest recorded lease request; a serving system records one at most every 10 s.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "description": "`alive` while it holds a valid lease or was seen under 30 s ago, `suspect` (under 2 min ago) or `dead`, in the\nstore's clock. A worker that is gone reads `alive` until its leases expire.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/NodeHealth"
+              }
+            ]
+          },
+          "runningTurns": {
+            "description": "The number of valid leases it holds now.",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "about": {
+            "description": "What the worker said about itself (ADR 0139); null for a worker that says nothing.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerAbout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "turns": {
+            "description": "The turns it runs now, each with its actor, its message and when it started.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunningTurnView"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "hosted",
+          "firstSeen",
+          "lastSeen",
+          "status",
+          "runningTurns",
+          "turns"
         ]
       },
       "RunningTurnViewPage": {
@@ -7641,6 +7848,17 @@
             "type": "integer",
             "format": "uint",
             "minimum": 0
+          },
+          "about": {
+            "description": "What the worker says about itself, for `GET /workers`. A node before 0.42.0 refuses this field: upgrade the nodes\nbefore the workers.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkerAbout"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,

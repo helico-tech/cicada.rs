@@ -3,12 +3,12 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { type ActorRef, Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, WaitTimeoutError } from "../src/index.ts";
+import { type ActorRef, Cicada, ConflictError, InvalidError, NotFoundError, UnauthorizedError, version, WaitTimeoutError } from "../src/index.ts";
 import { DeadLetters } from "../src/actors.ts";
 import { addressOf } from "../src/address.ts";
 import { defineFlow, type FlowState, replyTo, sendReply } from "../src/flow/index.ts";
@@ -285,6 +285,48 @@ test("a worker written with the package runs a counter; a completion whose answe
 
   stop.abort();
   await running;
+});
+
+test("a worker is seen with what it is and the turn it runs", live, async context => {
+  const began = Promise.withResolvers<void>();
+  const open = Promise.withResolvers<void>();
+  const slow = defineActor({
+    type: "ts.slow",
+    state: t.object({}),
+    messages: { Work: t.object({}) },
+    async handle() {
+      began.resolve();
+      await open.promise;
+    },
+  });
+  const owner = `ts-${randomUUID()}`;
+  const options = { label: "scans", appVersion: "2.1", concurrency: 3, pollIntervalMs: 50, log: () => {} };
+  const worker = new Worker({ server: server ?? "", token, owner, actors: [slow], ...options });
+  await worker.register();
+  const stop = new AbortController();
+  const running = worker.run(stop.signal);
+  const cicada = new Cicada(server ?? "", { token });
+  const actor = { type: "ts.slow", key: randomUUID() };
+  context.after(async () => {
+    open.resolve();
+    stop.abort();
+    await running;
+    await cicada.delete(actor);
+  });
+  await cicada.create(actor, {}, { pinnedTo: owner });
+  const sent = await cicada.send(actor, "Work", {});
+  await began.promise;
+
+  const seen = await cicada.workers.get(owner);
+  assert.deepEqual(seen?.about, {
+    ...{ label: "scans", hostname: hostname(), runtime: `node ${process.versions.node}` },
+    ...{ clientVersion: version, appVersion: "2.1", concurrency: 3 },
+  });
+  assert.deepEqual([seen?.runningTurns, seen?.turns.length], [1, 1]);
+  const [turn] = seen?.turns ?? [];
+  assert.deepEqual([turn?.actor, turn?.messageId], [`ts.slow/${actor.key}`, sent.id]);
+  assert.ok(Date.parse(turn?.startedAt ?? "") <= Date.now() + 60_000, "when the turn started");
+  assert.equal(await cicada.workers.get("no-such-worker"), null);
 });
 
 test("a type with a retry policy is tried again by it, and by the sender's when there is one", live, async context => {

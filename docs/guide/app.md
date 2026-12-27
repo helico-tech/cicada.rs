@@ -641,9 +641,14 @@ For HTTP mode, resolve server/context/token as for [operator commands](#command-
 
 The server owns TTL, heartbeat, claim limit, retention and store configuration: their flags are rejected and their
 variables ignored. Worker id, concurrency, poll interval, maximum turn and grace period still apply.
-An HTTP worker has no node row: `--node-label` is refused, while `CICADA_NODE_LABEL` and the host's label are ignored.
-It does appear by its worker id in [`cicada get workers`](../operations.md#worker-list) from its first request for work,
-without a label.
+An HTTP worker has no node row. It is in [`cicada get workers`](../operations.md#worker-list) from its first request for
+work, with its label, its host name and, with `-o wide`, its runtime, its versions and its concurrency. Its label comes
+from where that of a node comes from, and `App::version` gives the version of your application:
+
+```sh
+myapp worker --server https://actors.internal --node-id vm-1 --node-label scans --concurrency 4
+cicada get worker vm-1 -o wide   # what it is, and the turns it runs now with their start
+```
 
 Hooks and tasks run over HTTP too ([ADR 0088](../adr/0088-start-hooks-in-workers-over-http.md)). The worker waits for
 the server, registers its contracts and starts leasing, then runs each `on_start` in order and then the tasks, with a

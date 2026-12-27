@@ -105,6 +105,14 @@ export class Workers {
   async list(): Promise<wire.WorkerView[]> {
     return decode<wire.WorkerListView>(await this.#calls.http.request("GET", "/workers")).items;
   }
+
+  /**
+   * One worker with what it says about itself and its running turns, or null when no worker with that id asked for
+   * leases in the last day.
+   */
+  async get(id: string): Promise<wire.WorkerDetailView | null> {
+    return this.#calls.read(`/workers/${segment(id, "id of a worker")}`, "no-such-worker");
+  }
 }
 
 /** The turns that run now, as `cicada.turns`. */

@@ -29,7 +29,7 @@ use serde_json::Value;
 use crate::address::ActorAddress;
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
-use crate::runtime::{BulkSelection, FailureSelection, NodeHealth, NodeSettings};
+use crate::runtime::{BulkSelection, FailureSelection, NodeHealth, NodeSettings, WorkerAbout};
 use crate::store::{MessageId, NodeId, OutcomesQuery};
 use crate::time::{Timestamp, serde_duration, serde_instant};
 use crate::watch::WatchTarget;
@@ -543,6 +543,9 @@ pub struct WorkerView {
     pub status: NodeHealth,
     /// The number of valid leases it holds now.
     pub running_turns: usize,
+    /// What the worker said about itself (ADR 0139); null for a worker that says nothing.
+    #[serde(default)]
+    pub about: Option<WorkerAbout>,
 }
 
 /// Response of `GET /workers`.
@@ -550,6 +553,16 @@ pub struct WorkerView {
 pub struct WorkerListView {
     /// Every worker, by id.
     pub items: Vec<WorkerView>,
+}
+
+/// Response of `GET /workers/{worker}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkerDetailView {
+    /// The worker.
+    #[serde(flatten)]
+    pub worker: WorkerView,
+    /// The turns it runs now, each with its actor, its message and when it started.
+    pub turns: Vec<RunningTurnView>,
 }
 
 /// Response of `GET /nodes/{node}`.
@@ -1078,6 +1091,8 @@ pub mod problem_types {
         NO_SUCH_MESSAGE = "urn:cicada:problem:no-such-message";
         /// 404: no node with this id is in the node table.
         NO_SUCH_NODE = "urn:cicada:problem:no-such-node";
+        /// 404: no worker with this id is in the worker table: its row goes a day after it was last seen.
+        NO_SUCH_WORKER = "urn:cicada:problem:no-such-worker";
         /// 404: no turn is running on the instance (there is no valid lease).
         NO_RUNNING_TURN = "urn:cicada:problem:no-running-turn";
         /// 404: the watch is not stored.
