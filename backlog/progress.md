@@ -221,6 +221,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   container files: no file in common.
 - 2026-12-27, M16 beside M22: they share only the TypeScript package (the owner's word of 2026-12-26).
 - 2026-12-27, M17 beside M22: they share only the TypeScript package too. ADR numbers: M22 0142, M17 0144.
+- 2026-12-27, M17: a `null` in the body of a bulk action on actors is refused, as a script that lost its labels sends one.
 
 ## For the owner
 
@@ -515,6 +516,10 @@ Problems seen outside the task at hand that did not become a task.
   way (`crates/cicada-server/src/guard.rs`); the review tried it. A folder that takes nothing is cleaned before the token
   is checked. At the release: `docs/guide/server.md:28` clones the tag of 0.41.0, whose image has no `CICADA_OUTPUTS`.
   For the upgrade section: `cicada.container` is version 2, so upgrade all its hosts together.
+- 2026-12-27, M17. After a yes `cicada delete actors` sends the listed addresses: 1000 keys of over 1 KB on average pass
+  the limit of the body, a 413 with nothing deleted; `--yes` avoids it. "No actor created since the question goes" leaves
+  out a new child of a listed actor and an address that was created again (`docs/operations.md:564`, ADR 0144, the help).
+  For the upgrade section: code that matches every `OpError` adds `DeleteStopped`.
 
 ## Log
 
