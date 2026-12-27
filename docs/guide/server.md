@@ -20,7 +20,7 @@ It is a small step: the whole server is one list of `App::host` calls in
 Build the image once, from a checkout of the release that your package has:
 
 ```sh
-git clone --depth 1 --branch v0.41.0 https://github.com/helico-tech/cicada.rs.git
+git clone --depth 1 --branch v0.42.0 https://github.com/helico-tech/cicada.rs.git
 docker build -t cicada-server -f cicada.rs/images/server/Dockerfile cicada.rs
 ```
 

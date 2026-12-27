@@ -29,9 +29,7 @@ The owner's standing decisions. Only the owner's word changes this section.
   second rebases, writes the wire types again and runs its checks again.
 - Pushing `main`: no standing yes. Commit locally; ask before a push.
 - A release, a tag, publishing a package or an image: no standing yes.
-- **0.42.0 may go out** (the owner, 2026-12-27): once M23 and T18 have landed and the gate with E2E is green, push `main`
-  and publish the release 0.42.0 on GitHub with `python3 scripts/gate.py release v0.42.0`. This yes is for this release
-  alone: not for npm, and not for a later push or release.
+- 0.42.0 went out on the owner's yes of 2026-12-27, which is used up: a later push, a release and npm need a new one.
 
 ## Decisions
 
@@ -900,3 +898,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, T19. The default pool on PostgreSQL counts the lists that a node keeps, so the stock server no longer
   warns at its start; the tests of the flow commands wait on conditions and no longer on the clock. One review
   round; the last fixes were text, read by the loop.
+- 2026-12-27, gate with E2E on `bfec669d`: green, full checks and E2E (T17, M16, M22, M17, M23, T18 and T19).
+- 2026-12-27, **0.42.0 released** on the owner's yes: `main` pushed to `bfec669d`, tag `v0.42.0`, the GitHub release with
+  the skill, the fixtures and the TypeScript package. The guides name 0.42.0 in a commit after it, not pushed yet.

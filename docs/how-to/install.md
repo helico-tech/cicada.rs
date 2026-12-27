@@ -9,7 +9,7 @@ One line has everything. For an app binary backed by SQLite, with flows and cont
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["app", "sqlite", "actors", "docker"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.0", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
 The core is at the root of `cicada`. Each other part is a module behind a feature, such as `cicada::actors::Flow`:
@@ -39,7 +39,7 @@ the `FakeRuntime`:
 
 ```toml
 [dev-dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.41.0", features = ["test"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.0", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 ```
 
@@ -93,8 +93,8 @@ For a service or script in TypeScript, install the npm package `@helico-tech/cic
 each release, in the release's version. It needs Node 26 or later:
 
 ```sh
-gh release download v0.41.0 --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
-npm install ./cicada-typescript-v0.41.0.tgz
+gh release download v0.42.0 --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
+npm install ./cicada-typescript-v0.42.0.tgz
 ```
 
 `npm install` writes the path of the file into your `package.json`, so commit the file with your project. In CI,
@@ -155,8 +155,8 @@ For a **first install** into a project without either skill folder:
 
 ```sh
 staging=$(mktemp -d)
-gh release download v0.41.0 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
-tar -xzf "$staging/cicada-skill-v0.41.0.tar.gz" -C "$staging"
+gh release download v0.42.0 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
+tar -xzf "$staging/cicada-skill-v0.42.0.tar.gz" -C "$staging"
 # Inspect both skills, the helper and the design template before copying them.
 mkdir -p .claude/skills
 cp -R "$staging/cicada" "$staging/actor-design" .claude/skills/
