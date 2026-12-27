@@ -245,6 +245,12 @@ Questions, blocked tasks, and what waits for a yes.
   there: they created the actor `e2e.counter/demo` and sent it two `Step` messages. That type exists only in the
   sample service. The builder of T02 had run such a node on that port 20 minutes earlier, with a throwaway store; that
   it was still up is likely, not proven. If you had a sample node of your own on that port, it now has that actor.
+- **Factory asks for agent runs in the stock server** (2026-12-27, from its session, which says that its user agreed):
+  `cicada-server` hosts `cicada.agent-run` and its two containers from a catalog file, in a worker process of its own that
+  alone holds the Docker socket and the LLM key; a proof on a branch comes first. The Direction of 2026-12-26 lets agent
+  runs over HTTP wait until someone needs them. Two questions: may the proof be built on a branch, without a merge, and
+  does Cicada want this at all. Its case is one Linux machine with SQLite and a folder that both processes share, which a
+  worker with `--server` ignores today.
 
 ## Machine
 
