@@ -815,3 +815,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, T15. The random fault test no longer fails when a turn that was claimed before a restart starts after
   it: the check was wrong, the runtime right. The check now also refuses overlaps that it missed before. Found in
   the review of M13; one review round.
+- 2026-12-27, gate with E2E on `4d4b4c5b` (T14, M12, M09, M13 and T15): full checks green, E2E red with 118 of 119:
+  `out_of_memory_is_failed`. Not from the batch, which changed nothing of containers: Docker says a moment late that a
+  container ran out of memory. T16 mends it; the E2E run is started again.
