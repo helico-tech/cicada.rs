@@ -90,7 +90,7 @@ For Docker builds, use a BuildKit secret in the build step; never bake the token
 ## Install the TypeScript package
 
 For a service or script in TypeScript, install the npm package `@helico-tech/cicada`. From 0.41.0 it is attached to
-each release, in the release's version. It needs Node 26 or later:
+each release, in the release's version. It needs Node 26 or later, or Bun 1.5.0 or later:
 
 ```sh
 gh release download v0.42.0 --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
@@ -98,7 +98,7 @@ npm install ./cicada-typescript-v0.42.0.tgz
 ```
 
 `npm install` writes the path of the file into your `package.json`, so commit the file with your project. In CI,
-`npm ci` then needs no access to this repository. The [TypeScript guide](../guide/typescript.md) goes on from here.
+`npm ci` then needs no access to this repository. With Bun, `bun add ./cicada-typescript-v0.42.0.tgz` does the same. The [TypeScript guide](../guide/typescript.md) goes on from here.
 
 ## Upgrade
 

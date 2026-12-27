@@ -5,7 +5,7 @@ workers, and the log of a running container. It changes nothing, so a `read` tok
 a script of your own: [Build a UI or a script](../../../docs/guide/http.md#build-a-ui-or-a-script) explains each call,
 and how to keep a screen up to date.
 
-You need Node 26 or later and the address of a node. `cicada-server` has all that the script shows. On another host it
+You need Node 26 or later or Bun 1.5.0 or later, and the address of a node. `cicada-server` has all that the script shows. On another host it
 leaves out the runs or the containers when the host keeps no list of them, or did not add the routes that read it.
 
 ## Run it
@@ -58,5 +58,5 @@ that run. The script follows it until the job ends; stop it with Ctrl-C.
   others wrote. `print` shows control characters and marks that turn the direction of text as `\u{1b}`, also in the
   colours of a log.
 
-The script is plain TypeScript, which Node 26 runs as it is. To check the types as well, install `typescript` and
+The script is plain TypeScript, which Node 26 and Bun run as they are. To check the types as well, install `typescript` and
 `@types/node` and run `npx tsc -p .` here.

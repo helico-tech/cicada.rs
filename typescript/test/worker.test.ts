@@ -310,8 +310,9 @@ test("a send is what it was at the call, and the state what it was when the hand
 test("a value that no node takes fails at the call and for good, and names what is wrong", async () => {
   const circle: Record<string, unknown> = {};
   circle.self = circle;
-  const cases: [string, (turn: CounterTurn) => void][] = [
-    ["circular", turn => turn.send("other/a", "Go", circle)],
+  // V8 says "circular structure", JavaScriptCore "cyclic structures".
+  const cases: [string | RegExp, (turn: CounterTurn) => void][] = [
+    [/circular|cyclic/, turn => turn.send("other/a", "Go", circle)],
     ["send: JSON has no NaN: 'n'", turn => turn.send("other/a", "Go", { n: Number.NaN })],
     ["send: payload: expected a value", turn => turn.send("other/a", "Go", undefined)],
     ["surrogate", turn => turn.send("other/a", "Go", "\ud800")],
@@ -328,7 +329,8 @@ test("a value that no node takes fails at the call and for good, and names what 
     });
     await worker.runOnce();
     assert.deepEqual(failure(reports[0]), ["refused", false]);
-    assert.ok(reports[0]?.kind === "failed" && reports[0].reason.includes(reason), JSON.stringify(reports[0]));
+    const said = reports[0]?.kind === "failed" ? reports[0].reason : "";
+    assert.ok(typeof reason === "string" ? said.includes(reason) : reason.test(said), JSON.stringify(reports[0]));
   }
   // A handler that catches it goes on, without the send.
   const { worker, reports } = harness(turn => {
@@ -776,7 +778,10 @@ test("each request for turns says what the worker is", async () => {
     await worker.runOnce();
     return about;
   };
-  const runtime = `node ${process.versions.node}`;
+  // Bun has `process.versions.bun`, and Node has not: the test sets it, and puts back what it found.
+  const own = Object.getOwnPropertyDescriptor(process.versions, "bun");
+  const restore = () => (own ? Object.defineProperty(process.versions, "bun", own) : delete process.versions["bun"]);
+  const runtime = own ? `bun ${process.versions["bun"]}` : `node ${process.versions.node}`;
   const known = { hostname: hostname(), runtime, clientVersion: version, concurrency: 1 };
   assert.deepEqual(await said({}), { ...known, label: undefined, appVersion: undefined });
   const given = { label: "scans", appVersion: "2.1", concurrency: 8 };
@@ -786,7 +791,7 @@ test("each request for turns says what the worker is", async () => {
   try {
     assert.equal((await said({}))?.runtime, "bun 1.5.0", "also as Bun names a Node version");
   } finally {
-    delete process.versions["bun"];
+    restore();
   }
 });
 

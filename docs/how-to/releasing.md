@@ -6,13 +6,14 @@ A change to the documentation alone lands on `main` after its checks, without a 
 A release is a tag `vX.Y.Z` on `main` (ADR 0016). All crates share the version in `[workspace.package]`.
 
 Prerequisites: Python 3.11+, the Rust toolchain with fmt/clippy, local PostgreSQL, Docker for E2E, Node 26 or later
-as `node` on PATH, `jq`, and `gh` signed in with release rights. The full gate's `client-tests` check runs the example
+as `node` on PATH, Bun 1.5.0 or later as `bun` on PATH, `jq`, and `gh` signed in with release rights. The full gate's `client-tests` check runs the example
 client's JavaScript tests with Node's built-in test runner, without npm packages. Its `typescript` check installs the
 locked packages of `typescript/` with `npm ci`, which needs the network, and runs that package's type check and tests.
 It starts a sample node for them, on SQLite in a temporary folder and on a free port: first with `serve` for all tests,
-then with `dev` for the live tests (`typescript/test/live.test.ts`). A test that skips there fails the check. Last, it
-runs the package's worker through the [referee](test-a-worker.md).
-Missing or older Node fails both. The Python script tests build that package too, also in the checks of a
+then with `dev` for the live tests (`typescript/test/live.test.ts`), and it does both once with Node and once with Bun
+(`bun test`). A test that skips there fails the check. Last, it runs the package's worker through the
+[referee](test-a-worker.md), on Node and on Bun. The oldest Bun is `engines.bun` of `typescript/package.json`, the
+oldest Node `engines.node`. Missing or older Node fails both checks, and a missing or older Bun fails `typescript`. The Python script tests build that package too, also in the checks of a
 documentation change; they take its npm packages from npm's cache or the network. With nvm, select Node 26+
 in the shell running the gate and pre-push hook; the gate preserves PATH.
 `CICADA_GATE_PG_URL` defaults to the compose database on port 55432. Only the

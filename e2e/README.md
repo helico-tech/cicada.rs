@@ -114,7 +114,13 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `typescript/examples/quickstart` as its README says: `npm ci` and `npm pack` in a copy of `typescript/` in a temporary
   folder (the checkout gets no `node_modules` or `dist`), `npm install` of that file in a copy of the example in a
   folder of its own, its worker, and `node start.ts`, whose output must hold the greeting of its container; the worker's
-  output is in `target/e2e-logs/typescript-quickstart-worker.log`. The class's hook and the suite's teardown remove the
+  output is in `target/e2e-logs/typescript-quickstart-worker.log`. A last step compiles a worker for Linux, with
+  `bun build --compile --target bun-linux-arm64` or `bun-linux-x64` as the Docker machine is (Bun 1.5.0 or later as
+  `bun` on the `PATH`, and the network for Bun's target), from `e2e/typescript/bun-worker.ts`. It runs that file in a
+  `debian:12-slim` container, `cicada-rs-e2e-flows-bun-worker`, on the compose project's network. The worker's flow
+  `bun.pause` does a step, sleeps 12 seconds and does a step. The test kills the container after the first step, waits
+  until the sleep is over, and starts the container again: the run ends `done` with the runtime `bun 1.x`, and the
+  second step ran in another start of the program (`target/e2e-logs/typescript-bun-worker.log`). The class's hook and the suite's teardown remove the
   project with its volumes and those containers, and the hook stops `node`; the worker's output is in
   `target/e2e-logs/typescript-worker.log`. Run only this class with `CICADA_E2E_ONLY=TypeScriptFlowDockerTest` (the
   stack still comes up first).

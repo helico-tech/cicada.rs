@@ -5,6 +5,8 @@
 //! and a Rust parent a TypeScript child; a run cancelled while its container works leaves none. The quickstart of
 //! `typescript/examples/quickstart` runs as its README says, with the packed package, against the same server. The
 //! dashboard of `typescript/examples/dashboard` runs beside a flow that runs a container, with a token that only reads.
+//! A worker that `bun build --compile` made for Linux (`e2e/typescript/bun-worker.ts`) runs in a container on the
+//! server's network, is killed while its flow sleeps, and the run ends after the worker is started again (T13).
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -16,7 +18,7 @@ use cicada::{ActorAddress, SendOptions, TypeName, Worker};
 use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowState, Step, Target};
 use cicada_client::{ContainerLogQuery, ContainersQuery};
 use cicada_e2e::cluster::{Node, eventually, run_id};
-use cicada_e2e::docker::{root, stock};
+use cicada_e2e::docker::{docker, docker_blocking, root, stock};
 use cicada_e2e::{Class, logs_dir, save_logs, step};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -97,6 +99,7 @@ typescript_flow!(TsReport, "ts.report");
 typescript_flow!(TsSleeper, "ts.sleeper");
 typescript_flow!(TsParent, "ts.parent");
 typescript_flow!(TsTalker, "ts.talker");
+typescript_flow!(BunPause, "bun.pause");
 
 /// The tokens of the server: `OPERATOR` for this process, and what a user gives to each program. The one of the
 /// quickstart's client is in the variables for reading and for a worker, which gives it both scopes.
@@ -119,6 +122,7 @@ pub fn class() -> Class {
                 step!(a_cancel_while_the_container_runs_leaves_no_container),
                 step!(the_dashboard_shows_the_node_with_a_read_token),
                 step!(the_quickstart_runs_as_its_readme_says),
+                step!(a_compiled_bun_worker_runs_a_flow_and_goes_on_after_a_kill),
             ],
         )
     }
@@ -185,7 +189,16 @@ async fn start() {
     assert!(PARTS.set(parts).is_ok(), "the class starts once");
 }
 
+/// The container of the compiled Bun worker, on the network of the class's compose project.
+const BUN_WORKER: &str = "cicada-rs-e2e-flows-bun-worker";
+
 async fn stop() {
+    // Before the project goes: a container on its network keeps the network.
+    let log = docker_blocking(&["logs", BUN_WORKER]);
+    if log.ok() {
+        let _ = std::fs::write(logs_dir().join("typescript-bun-worker.log"), log.text);
+    }
+    docker_blocking(&["rm", "-f", "-v", BUN_WORKER]);
     if let Some(parts) = PARTS.get() {
         parts.worker.stop().await;
         let child = parts.typescript.lock().unwrap().take();
@@ -415,4 +428,60 @@ async fn the_quickstart_runs_as_its_readme_says() {
     assert!(printed.contains(&format!("greeting: 'Welcome, {name}!'")), "{printed}");
     assert!(printed.contains("approvedBy: 'you'"), "{printed}");
     assert!(printed.contains("greeted: "), "{printed}");
+}
+
+/// A worker that `bun build --compile` made for Linux: it runs in a container on the server's network, does the first
+/// step of a flow, is killed while the flow sleeps, and is started again after the sleep: the run goes on in the new
+/// process and ends. The target is the architecture of the Docker machine.
+async fn a_compiled_bun_worker_runs_a_flow_and_goes_on_after_a_kill() {
+    let node = &parts().node;
+    let arch = docker_blocking(&["info", "--format", "{{.Architecture}}"]).text;
+    let target = match arch.trim() {
+        "aarch64" | "arm64" => "bun-linux-arm64",
+        "x86_64" | "amd64" => "bun-linux-x64",
+        other => panic!("no Bun target for the Docker architecture {other}"),
+    };
+    let folder = tempfile::tempdir().expect("a folder of its own");
+    let program = folder.path().join("worker");
+    let program_path = program.to_str().unwrap();
+    let args = ["build", "--compile", "--target", target, "--outfile", program_path, "e2e/typescript/bun-worker.ts"];
+    run_in(root(), "bun", &args, &[]).await;
+
+    docker_blocking(&["rm", "-f", "-v", BUN_WORKER]);
+    let network = format!("{}_default", stock::FLOWS_PROJECT);
+    let token = format!("CICADA_TOKEN={WORKER}");
+    let created = ["create", "--name", BUN_WORKER, "--network", &network, "-e", "CICADA_SERVER=http://cicada:8080"];
+    let created = docker(&[&created[..], &["-e", &token, "debian:12-slim", "/worker"]].concat(), secs(180), true).await;
+    created.unwrap();
+    docker(&["cp", program_path, &format!("{BUN_WORKER}:/worker")], secs(120), true).await.unwrap();
+    docker(&["start", BUN_WORKER], secs(60), true).await.unwrap();
+    eventually("the Bun worker registers its flow", secs(60), async || {
+        let types = node.client.types().await?;
+        Ok(types.iter().any(|t| t.name.as_str() == "bun.pause").then_some(()))
+    })
+    .await;
+
+    let key = key("bun");
+    let run = FlowRun::<BunPause>::named(&key).start(&node.client, json!({})).await.unwrap();
+    // The run's state shows the sleep when the first step is done and the turn is over: nothing runs in the worker now.
+    let address = ActorAddress::of(&TypeName::parse("bun.pause").unwrap(), &key).unwrap();
+    eventually("the run sleeps", secs(60), async || {
+        let view = node.client.get_actor(&address).await?;
+        let sleeps = |entry: &Value| entry["kind"] == "sleep" && entry["id"] == "pause";
+        let journal = view.as_ref().and_then(|view| view.state["journal"].as_array());
+        Ok(journal.is_some_and(|journal| journal.iter().any(sleeps)).then_some(()))
+    })
+    .await;
+    docker(&["kill", BUN_WORKER], secs(30), true).await.unwrap();
+    // The sleep is 12 seconds: wait until it is over, so that the run waits for a worker that is not there.
+    tokio::time::sleep(secs(14)).await;
+    let ended = tokio::time::timeout(secs(1), run.result(secs(1))).await;
+    assert!(!matches!(ended, Ok(Ok(FlowOutcome::FlowDone { .. }))), "the run ended without its worker: {ended:?}");
+
+    docker(&["start", BUN_WORKER], secs(60), true).await.unwrap();
+    let outcome = run.result(secs(90)).await.unwrap();
+    let FlowOutcome::FlowDone { output, .. } = outcome else { panic!("{outcome:?}") };
+    let (first, last) = (output["first"].as_str().unwrap(), output["last"].as_str().unwrap());
+    assert!(output["runtime"].as_str().unwrap().starts_with("bun 1."), "{output}");
+    assert!(!first.is_empty() && first != last, "the second step ran in another start of the program: {output}");
 }

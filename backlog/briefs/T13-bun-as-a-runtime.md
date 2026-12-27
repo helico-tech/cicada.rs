@@ -40,12 +40,12 @@ of a reviver in `src/json.ts`; `crypto.subtle` and `Uint8Array.toHex` in `src/wo
 
 ## Done when
 
-- [ ] The tests and the live tests pass on Bun with none skipped, and still on Node.
-- [ ] The referee passes W1 to W12 with the worker on Bun.
-- [ ] An E2E test: a compiled Bun worker on Linux runs a flow on the stock server, is killed in the middle, and the run
+- [x] The tests and the live tests pass on Bun with none skipped, and still on Node.
+- [x] The referee passes W1 to W12 with the worker on Bun.
+- [x] An E2E test: a compiled Bun worker on Linux runs a flow on the stock server, is killed in the middle, and the run
       ends after its restart.
-- [ ] `docs/guide/typescript.md` says which versions of Node and Bun work, and how to run and compile a worker with Bun.
-- [ ] The ADR and its row in `docs/adr/README.md`.
+- [x] `docs/guide/typescript.md` says which versions of Node and Bun work, and how to run and compile a worker with Bun.
+- [x] The ADR and its row in `docs/adr/README.md`.
 
 ## Check
 

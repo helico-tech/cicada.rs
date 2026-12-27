@@ -1,4 +1,4 @@
-# TypeScript: use Cicada from Node
+# TypeScript: use Cicada from Node or Bun
 
 The package `@helico-tech/cicada` is for services and scripts written in TypeScript. It talks to a Cicada node over
 HTTP, and it can run [actors](#write-an-actor-in-typescript) and [durable flows](#write-a-flow-in-typescript) that you
@@ -11,7 +11,7 @@ three commands. The rest of this page goes from the first call to the limits: [i
 
 ## What it needs
 
-- Node 26 or later.
+- Node 26 or later, or [Bun](#run-it-on-bun) 1.5.0 or later.
 - A project of ES modules: `"type": "module"` in its `package.json`. There is no CommonJS build.
 - A running node that serves the [HTTP API](http.md). [The stock server](server.md) is one that needs no Rust.
 
@@ -975,6 +975,17 @@ ends the worker. A promise of your own does: when it is rejected and nobody awai
 turn runs again in the next one. A forgotten `await` before a function of your own that calls steps is such a promise,
 so let a linter look for them, such as `no-floating-promises` of typescript-eslint.
 
+Bun ends the process for such a promise too, but not while a top-level `await` is pending, such as the
+`await worker.run(…)` of this guide. It then prints the error and goes on, and the process exits with 1 after a clean
+stop. For the behaviour of Node, add this at the top of the file of your worker:
+
+```ts
+process.on("unhandledRejection", error => {
+  console.error(error);
+  process.exit(1);
+});
+```
+
 For a deadline use the `timeout` of a wait, or the `signal` of a call. Fix the code, start the worker again and send the
 run a `Continue`: it goes on with what it has saved.
 
@@ -1588,6 +1599,8 @@ test("a tally counts on a real node", async () => {
   in `t.after(…)`. `stop()` sends SIGTERM, waits for the end and removes the folder of the node (`node.dir`). A test
   process that ends without it takes the node and its folder away too, also when it is stopped with SIGINT, SIGTERM or
   SIGHUP: it then ends as that signal ends it, unless your program has a listener of its own for it, which decides.
+  Not so in a test file of `bun test` that imports `bun:test`: Bun fires no exit event there, so the node and its folder
+  stay. Use `await using`, or `stop()` in `afterEach` or `afterAll`. Files that import `node:test` are not affected.
 - **What can leave the node and its folder:** SIGKILL, and a start in a worker thread. No signal arrives in a worker
   thread, and nothing runs in it when the main thread ends the process or the thread. Call `stop()` there, or start the
   node in the main thread.
@@ -1595,11 +1608,66 @@ test("a tally counts on a real node", async () => {
   `{ CICADA_CONTAINER_IMAGES: "alpine:3" }`. `timeoutMs` is how long the start may take, 30 seconds by default.
 - **It is a `dev` node:** no tokens, and a changed contract replaces the stored one. It is for tests, not for production.
 
+## Run it on Bun
+
+The package runs on Bun 1.5.0 or later as it does on Node 26 or later: the same files. Bun runs TypeScript as it is,
+so a worker needs no build:
+
+```sh
+bun add ./cicada-typescript-vX.Y.Z.tgz
+bun worker.ts
+```
+
+`bun add` reads the file that [the install](#install) downloads. The worker tells the node `bun 1.5.0` as its runtime
+instead of `node 26.15.1`. To restart it after each change, use `bun --watch worker.ts`.
+
+To ship a worker as one file, with Bun and the package in it, compile it. The file needs no Node, no Bun and no
+`node_modules` where it runs:
+
+```sh
+bun build --compile --target bun-linux-x64 --outfile worker worker.ts
+CICADA_SERVER=http://node:8080 CICADA_TOKEN=… ./worker
+```
+
+Leave out `--target` to build for the machine you work on. The targets of Linux are `bun-linux-x64` and
+`bun-linux-arm64`, and `bun-linux-x64-musl` and `bun-linux-arm64-musl` for Alpine. The file is large, over 100 MB,
+as it holds Bun. A worker that is killed in the middle of a flow goes on where it was when it starts again, as one on
+Node does. The [tests](#test-a-flow-and-run-a-node-in-a-test) work on Bun too: run them with `bun test`, which stops a
+test after 5 seconds unless you give `--timeout 60000`.
+
+Four things differ from Node:
+
+- **Bun runs at most 256 HTTP requests of `fetch` at once in a process,** and the others wait. The calls that your
+  handlers and steps make with `fetch` and the streams that you open with the client (`changes`, the log of a container)
+  all count, one place each. The worker's own calls do not: on Bun it sends them through `node:http`, so a lease is
+  renewed and a turn is reported while 256 slow calls of yours are open. Your own calls still wait behind each other,
+  so a step that makes many slow calls takes longer than on Node, and a stream waits for a place when 256 are in use. To
+  raise the limit, set `BUN_CONFIG_MAX_HTTP_REQUESTS=2000` in the environment of the process. A client that you start
+  in your own program, next to the worker, and that sends to the same node has the same limit.
+- **The worker's own calls read the proxy variables more strictly than Bun's `fetch`.** They take the proxy of
+  `HTTP_PROXY` and `HTTPS_PROXY` only as a whole URL, such as `http://proxy:3128`: without `http://` it is ignored, and
+  so is `ALL_PROXY`. In `NO_PROXY` write the exact host (`node.example.com`), or `.example.com` or `*.example.com` for
+  the hosts below a domain. A range such as `10.0.0.0/8` does not work, and `example.com` does not cover
+  `node.example.com`: Bun's `fetch` then goes straight to the node, but the worker's calls go to the proxy, with the
+  token. For Bun's own rules, give the worker Bun's `fetch`, with `HttpTurnSource` of `@helico-tech/cicada/worker`:
+  `new Worker({ source: new HttpTurnSource(url, { token, fetch }), actors })`. Its calls then count for the limit of 256.
+  A `fetch` that you put in the place of the global one before you make the worker, such as that of a tracer, is used
+  for the worker's calls without this option, as on Node. They then count for the limit too.
+- **A rejected promise that nobody awaits does not end the program while a top-level `await` is pending,** such as
+  `await worker.run(…)`. Without one it does, as on Node.
+  [The guide above](#what-may-stand-between-the-steps) has the handler that gives Node's behaviour.
+- **`startDevNode` leaves its node in a test file that imports `bun:test`,** unless the test stops it: see
+  [Start a node in a test](#start-a-node-in-a-test).
+
+The package itself uses no API of Bun: it is one source for both. A worker that you write may use `Bun.serve` or
+`bun:sqlite`, and then it runs on Bun alone.
+
 ## Limits
 
 What the package does not do, and where it stops, in one place:
 
-- **Node 26 or later, ES modules only.** There is no CommonJS build, and the package has no dependencies.
+- **Node 26 or later or Bun 1.5.0 or later, ES modules only.** There is no CommonJS build, no support for Deno, and
+  the package has no dependencies.
 - **No browsers.** A node sends no CORS headers, and its tokens are for operators and workers: a token in a page is
   open to everyone who reads the page. Call the node from a server of your own.
 - **Large integers.** An integer beyond 2^53 is a `bigint` in states, payloads and rows, so such a field has the type

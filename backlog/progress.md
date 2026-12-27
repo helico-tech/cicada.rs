@@ -911,3 +911,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, **0.42.0 released** on the owner's yes: `main` pushed to `bfec669d`, tag `v0.42.0`, the GitHub release with
   the skill, the fixtures and the TypeScript package. The guides name 0.42.0 in a commit after it, not pushed yet.
 - 2026-12-27, P04. Version 0.42.1 is open.
+- 2026-12-27, T13. Bun 1.5.0 or later runs the TypeScript package: workers, flows, tests and compiled programs, and
+  the gate checks it. A worker keeps its lease calls out of the limit of 256 requests of Bun.

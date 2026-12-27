@@ -1,3 +1,6 @@
+import { Agent as HttpAgent, type IncomingMessage, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { buffer } from "node:stream/consumers";
 import { typeName } from "../address.ts";
 import { ApiError, ConflictError, InvalidError, NotFoundError, ResponseError, UnavailableError } from "../errors.ts";
 import { type Answer, type Call, Http } from "../http.ts";
@@ -73,13 +76,89 @@ export interface TurnSource {
   ): Promise<CompleteResult>;
 }
 
+const NO_BODY = new Set([204, 205, 304]);
+
+/** The connections of {@link requestFetch}: its own, so that a limit on the global agents holds up no lease. */
+let agents: { http: HttpAgent; https: HttpsAgent } | undefined;
+
+function agentFor(url: URL): HttpAgent {
+  // `proxyEnv` reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, but not all that Bun's `fetch` does: no CIDR range, no
+  // subdomain of a plain domain, no `ALL_PROXY` and no proxy without `http://`. `timeout` is for idle connections.
+  const settings = { keepAlive: true, timeout: 5_000, proxyEnv: process.env };
+  agents ??= { http: new HttpAgent(settings), https: new HttpsAgent(settings) };
+  return url.protocol === "https:" ? agents.https : agents.http;
+}
+
+/**
+ * A `fetch` over `node:http`, for the calls of a worker on Bun. Bun runs at most 256 requests of `fetch` at once in a
+ * process, the others wait. A worker whose handlers hold many slow calls would wait for its own `/leases/renew` and
+ * `/leases/complete` behind them, and lose its leases. `node:http` is outside that limit. It reads the whole answer, as
+ * the lease routes need, asks for one that is not compressed, and follows no redirect.
+ */
+export const requestFetch: typeof fetch = (input, init = {}) => {
+  const ended = new AbortController();
+  return new Promise<Response>((resolve, reject) => {
+    const signal = init.signal ?? undefined;
+    signal?.throwIfAborted();
+    // Not left to `node:http`, which ends no call whose connection it gave away or waits for.
+    signal?.addEventListener("abort", () => reject(signal.reason), { signal: ended.signal });
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const open = url.protocol === "https:" ? httpsRequest : httpRequest;
+    const headers = { "accept-encoding": "identity", ...(init.headers as Record<string, string>) };
+    const call = open(url, { method: init.method, headers, signal, agent: agentFor(url) }, answer => {
+      // `buffer` also rejects for an answer that breaks off.
+      buffer(answer)
+        .then(body => resolve(responseOf(answer, body)))
+        .catch(reject);
+    });
+    call.on("error", reject);
+    call.on("upgrade", (_answer, socket) => {
+      socket.destroy();
+      reject(new Error("the answer changes the protocol"));
+    });
+    call.end(typeof init.body === "string" ? init.body : undefined);
+  }).finally(() => ended.abort());
+};
+
+function responseOf(answer: IncomingMessage, body: Buffer<ArrayBuffer>): Response {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(answer.headers)) {
+    for (const one of [value ?? []].flat()) headers.append(name, one);
+  }
+  const status = answer.statusCode ?? 0;
+  // Set after, as the constructor refuses a status such as 999, which `fetch` passes on.
+  return Object.defineProperties(new Response(NO_BODY.has(status) ? null : body, { headers }), {
+    status: { value: status },
+    statusText: { value: answer.statusMessage ?? "" },
+    ok: { value: status >= 200 && status < 300 },
+  });
+}
+
+/**
+ * Whether `fetch` is the one of Bun, and not one that the program put in its place, before this module loaded or after.
+ * A function of the program shows its source in its text, a Proxy another name in it, a bound function has another
+ * `name`, and a mock of `bun:test` has a `prototype`. In doubt it is the program's, and a worker uses it, as on Node.
+ */
+function isBunsFetch(fetch: typeof globalThis.fetch): boolean {
+  const own = /^function fetch\(\) \{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(fetch));
+  return own && fetch.name === "fetch" && !("prototype" in fetch);
+}
+
+/** The `fetch` of a worker: {@link requestFetch} in place of Bun's own, else the global one. */
+function workerFetch(): typeof fetch {
+  return process.versions["bun"] && isBunsFetch(globalThis.fetch) ? requestFetch : globalThis.fetch;
+}
+
 /** The settings of an {@link HttpTurnSource}. */
 export interface HttpTurnSourceOptions {
   /** Sent as `Authorization: Bearer <token>`: a token with the scope `worker`, or `operator`. */
   token?: string | undefined;
   /** The time one request may take, its answer included; 10 seconds by default. */
   timeoutMs?: number;
-  /** Used in place of the global `fetch`. */
+  /**
+   * Used in place of the global `fetch`. On Bun the default is `node:http`, which has no limit of 256 requests, unless
+   * the program replaced the global `fetch`.
+   */
   fetch?: typeof fetch;
 }
 
@@ -89,7 +168,7 @@ export class HttpTurnSource implements TurnSource {
 
   /** The turns of the node whose API is at `url`. */
   constructor(url: string, options: HttpTurnSourceOptions = {}) {
-    this.#http = new Http(url, options.token, options.timeoutMs ?? 10_000, options.fetch ?? fetch);
+    this.#http = new Http(url, options.token, options.timeoutMs ?? 10_000, options.fetch ?? workerFetch());
   }
 
   async types(signal?: AbortSignal): Promise<SourceTypes> {

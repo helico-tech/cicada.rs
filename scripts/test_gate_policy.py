@@ -140,7 +140,7 @@ class PolicyTests(unittest.TestCase):
         full = [c["argv"] for c in REAL_POLICY["kinds"]["full"]]
         checks = {
             "client-tests": ["node --test examples/tests/websocket_session_client.test.mjs"],
-            "typescript": ["npm ci", "npm run check", "npm test", "cargo run --quiet -p cicada-conformance"],
+            "typescript": ["npm ci", "npm run check", "npm test", "bun test", "cargo run --quiet -p cicada-conformance"],
         }
         for name, commands in checks.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as temp:
@@ -165,15 +165,44 @@ class PolicyTests(unittest.TestCase):
                 self.assertNotEqual(old.returncode, 0, "an old node fails, it does not pass by running nothing")
                 self.assertIn(f"{name}: node v24.22.1 is older than 26", old.stderr)
 
+    def test_the_typescript_check_needs_the_bun_of_its_package(self):
+        script = ROOT / "scripts/ci/typescript.sh"
+        engines = json.loads((ROOT / "typescript/package.json").read_text())["engines"]
+        self.assertRegex(engines["bun"], r"^>=\d+\.\d+\.\d+$", "the one place of the oldest Bun")
+        oldest = engines["bun"][2:]
+        with tempfile.TemporaryDirectory() as temp:
+            bin_dir = Path(temp) / "bin"
+            bin_dir.mkdir()
+            for tool in ("bash", "env", "sed", "sort", "head", "printf"):
+                found = subprocess.run(["sh", "-c", f"command -v {tool}"], capture_output=True, text=True)
+                (bin_dir / tool).symlink_to(found.stdout.strip())
+            node = bin_dir / "node"
+            node.write_text("#!/bin/sh\necho 26\n")
+            node.chmod(0o755)
+            env = {"PATH": str(bin_dir), "TMPDIR": temp}
+            run = lambda: subprocess.run([str(bin_dir / "bash"), str(script)], cwd=ROOT, env=env,
+                                         capture_output=True, text=True)
+            missing = run()
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn(f"typescript: bun not found on PATH; install Bun {oldest} or later", missing.stderr)
+            bun = bin_dir / "bun"
+            bun.write_text("#!/bin/sh\necho 1.0.0\n")
+            bun.chmod(0o755)
+            old = run()
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIn(f"typescript: bun 1.0.0 is older than {oldest}", old.stderr)
+
     def typescript_check(self, temp: str):
         """scripts/ci/typescript.sh in an empty repository before fake tools. FAIL names what fails: the npm
-        command, `cargo`, or the node (`serve` or `dev`); SKIPPED the test that `npm test` skips; HANG the npm command
+        command, `bun test` as `bun test`, `cargo`, or the node (`serve` or `dev`); SKIPPED the test that `npm test` skips
+        and BUN_SKIPPED the one that `bun test` skips; BUN_VERSION the version of bun; HANG the npm command
         that does not end: its file `hangs` is written by the shell itself, as a process that ends after the signal
         lets the shell go on to its next command. `nodes` in the folder gets the process id of each node that started,
         `env` the environment of the last."""
         root, bin_dir, scratch = (Path(temp) / name for name in ("repo", "bin", "tmp"))
         for folder in (root / "typescript", bin_dir, scratch):
             folder.mkdir(parents=True)
+        (root / "typescript/package.json").write_text('{\n  "engines": {\n    "bun": ">=1.5.0",\n    "node": ">=26"\n  }\n}\n')
         tools = {
             "node": "echo 26",
             "npm": """mkdir -p node_modules dist
@@ -190,6 +219,9 @@ class PolicyTests(unittest.TestCase):
                 env > "$ROOT/env"
                 echo "Listening on http://127.0.0.1:1"
                 exec sleep 60""",
+            "bun": """[ "$1" != --version ] || { echo "$BUN_VERSION"; exit 0; }
+                [ -z "$BUN_SKIPPED" ] || { echo "(skip) $BUN_SKIPPED"; echo " 1 skip"; }
+                [ "bun $1" != "$FAIL" ]""",
             "curl": "exit 0",
         }
         for tool, body in tools.items():
@@ -198,7 +230,7 @@ class PolicyTests(unittest.TestCase):
 
         def start(**settings) -> subprocess.Popen:
             env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(scratch), "ROOT": temp,
-                   "FAIL": "", "SKIPPED": "", "HANG": "", **settings}
+                   "FAIL": "", "SKIPPED": "", "HANG": "", "BUN_VERSION": "1.5.0", "BUN_SKIPPED": "", **settings}
             return subprocess.Popen(["bash", str(ROOT / "scripts/ci/typescript.sh")], cwd=root, env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
@@ -223,12 +255,14 @@ class PolicyTests(unittest.TestCase):
                 process.communicate(timeout=30)
                 return process.returncode
 
-            self.assertEqual((run(), list(package.iterdir()), nodes_left()), (0, [], (2, [])))
-            for command, nodes in (("ci", 0), ("run", 0), ("cargo", 0), ("serve", 0), ("test", 1), ("dev", 1)):
+            own = [package / "package.json"]
+            self.assertEqual((run(), list(package.iterdir()), nodes_left()), (0, own, (4, [])))
+            for command, nodes in (("ci", 0), ("run", 0), ("cargo", 0), ("serve", 0), ("test", 1), ("bun test", 2),
+                                   ("dev", 2)):
                 self.assertNotEqual(run(fail=command), 0, command)
-                self.assertEqual((list(package.iterdir()), nodes_left()), ([], (nodes, [])), command)
+                self.assertEqual((list(package.iterdir()), nodes_left()), (own, (nodes, [])), command)
             (package / "node_modules").mkdir()
-            self.assertEqual((run(), list(package.iterdir())), (0, [package / "node_modules"]))
+            self.assertEqual((run(), sorted(package.iterdir())), (0, [package / "node_modules", *own]))
 
     def test_an_interrupted_typescript_check_stops_its_node(self):
         for stop, sent in ((os.killpg, signal.SIGINT), (os.killpg, signal.SIGTERM), (os.kill, signal.SIGTERM)):
@@ -241,10 +275,12 @@ class PolicyTests(unittest.TestCase):
                 stop(process.pid, sent)
                 process.communicate(timeout=30)
                 self.assertNotEqual(process.returncode, 0)
-                self.assertEqual((list(package.iterdir()), nodes_left()), ([], (1, [])))
+                self.assertEqual((list(package.iterdir()), nodes_left()), ([package / "package.json"], (1, [])))
 
     def test_the_typescript_check_fails_for_a_skipped_test_and_for_a_node_that_does_not_start(self):
         cases = (({"SKIPPED": "create and send"}, ["were skipped", "create and send # SKIP a reason"]),
+                 ({"BUN_SKIPPED": "create and send"}, ["skipped on bun", "(skip) create and send"]),
+                 ({"BUN_VERSION": "1.4.9"}, ["bun 1.4.9 is older than 1.5.0"]),
                  ({"FAIL": "serve"}, ["the sample node did not start", "the store is broken"]))
         for settings, texts in cases:
             with self.subTest(settings), tempfile.TemporaryDirectory() as temp:

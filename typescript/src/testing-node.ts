@@ -35,7 +35,9 @@ const TAIL = 20_000;
  * `GET /ready` answers. `stop()` ends the process and removes the folder. If the test fails before that, the process and
  * the folder go when the test process ends, also for SIGINT, SIGTERM and SIGHUP, after which it ends as it would have.
  * SIGKILL leaves them, and so can a worker thread: no signal arrives there, and nothing runs in it when the main thread
- * ends the process or the thread. `stop` in `t.after(…)` or `await using` removes them at once.
+ * ends the process or the thread. Bun fires no exit event in a test file of `bun test` that imports `bun:test`, so
+ * there they stay unless the test stops the node. `stop` in `t.after(…)`, `afterEach` or
+ * `await using` removes them at once.
  *
  * ```ts
  * await using node = await startDevNode();
@@ -69,8 +71,9 @@ export async function startDevNode(options: DevNodeOptions = {}): Promise<DevNod
   const server = child;
   // A test that fails before `stop` ends its process, and `cleanup` ends the node with it.
   server.unref();
-  (server.stdout as unknown as { unref(): void }).unref();
-  (server.stderr as unknown as { unref(): void }).unref();
+  // Bun's pipes have no `unref`: there the child's own `unref` lets go of them.
+  (server.stdout as unknown as { unref?(): void }).unref?.();
+  (server.stderr as unknown as { unref?(): void }).unref?.();
   watch(cleanup);
   let output = "";
   const exited = new Promise<number | string | null>(resolveExit => {

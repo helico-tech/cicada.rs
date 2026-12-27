@@ -364,7 +364,7 @@ test("a worker is seen with what it is and the turn it runs", live, async contex
 
   const seen = await cicada.workers.get(owner);
   assert.deepEqual(seen?.about, {
-    ...{ label: "scans", hostname: hostname(), runtime: `node ${process.versions.node}` },
+    ...{ label: "scans", hostname: hostname(), runtime: process.versions["bun"] ? `bun ${process.versions["bun"]}` : `node ${process.versions.node}` },
     ...{ clientVersion: version, appVersion: "2.1", concurrency: 3 },
   });
   assert.deepEqual([seen?.runningTurns, seen?.turns.length], [1, 1]);

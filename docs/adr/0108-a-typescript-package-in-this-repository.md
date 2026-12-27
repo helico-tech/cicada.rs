@@ -53,8 +53,9 @@ write no Rust at all.
    A flow in TypeScript has the state and the messages of a Rust flow, so a flow of one language starts and awaits a
    flow of the other, and `cicada.flow-runs` lists both.
 
-4. **No dependencies at run time.** The package uses `fetch` and Web Crypto only. It needs Node 26 or later and is
-   ESM only. Its sources use the part of TypeScript that Node runs as it is, so the tests need no build. The
+4. **No dependencies at run time.** The package uses `fetch` and Web Crypto only. It needs Node 26 or later (and runs on
+   Bun 1.5.0 or later, [ADR 0145](0145-bun-is-a-runtime-of-the-typescript-package.md)) and is ESM only. Its sources use
+   the part of TypeScript that Node runs as it is, so the tests need no build. The
    development dependencies are `typescript`, `@types/node` and `openapi-typescript`, pinned to exact versions with a
    lockfile. The gate runs `npm ci`, which needs the network, as the advisories check does.
 
@@ -75,7 +76,7 @@ write no Rust at all.
 ## Not in the first version
 
 - Browsers. A node has no CORS handling and only two token scopes, `operator` and `worker`.
-- Deno and Bun as supported runtimes, and CommonJS.
+- Deno as a supported runtime, and CommonJS. Bun came with [ADR 0145](0145-bun-is-a-runtime-of-the-typescript-package.md).
 - A client generated whole from the OpenAPI document: payloads would stay `unknown`, without a retry that keeps the
   message id and without the change stream.
 

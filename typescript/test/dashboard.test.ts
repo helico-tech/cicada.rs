@@ -11,11 +11,16 @@ import { promisify } from "node:util";
 
 const script = fileURLToPath(new URL("../examples/dashboard/dashboard.ts", import.meta.url));
 
-/** Makes the package's name mean the sources, so that the example runs without a build. */
-const hooks = `import { registerHooks } from "node:module";
-registerHooks({ resolve: (name, context, next) => name === "@helico-tech/cicada"
-  ? { url: ${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)}, shortCircuit: true }
-  : next(name, context) });`;
+/** Makes the package's name mean the sources, so that the example runs without a build: a hook of Node, a plugin of Bun. */
+const sources = JSON.stringify(new URL("../src/index.ts", import.meta.url).href);
+const hooks = `if (globalThis.Bun) {
+  Bun.plugin({ name: "sources", setup: build => build.onResolve({ filter: /^@helico-tech\\/cicada$/ }, () => ({ path: process.getBuiltinModule("node:url").fileURLToPath(${sources}) })) });
+} else {
+  const { registerHooks } = await import("node:module");
+  registerHooks({ resolve: (name, context, next) => name === "@helico-tech/cicada"
+    ? { url: ${sources}, shortCircuit: true }
+    : next(name, context) });
+}`;
 
 const runs = ["listFlowRuns", "getFlowStats"];
 const containers = ["listContainers", "getContainer", "streamContainerLog"];

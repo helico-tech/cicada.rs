@@ -11,9 +11,23 @@ moves: a correction is a new version.
 
 ### Added
 
+- `@helico-tech/cicada` — Bun 1.5.0 or later is a supported runtime, next to Node 26: the gate runs the tests, the live
+  tests and the referee on both, `engines.bun` names the oldest Bun, and a worker that `bun build --compile` made for
+  Linux runs a flow in the E2E suite, also after it was killed in the middle
+  ([ADR 0145](docs/adr/0145-bun-is-a-runtime-of-the-typescript-package.md),
+  [run it on Bun](docs/guide/typescript.md#run-it-on-bun)).
+
 ### Changed
 
 ### Fixed
+
+- `@helico-tech/cicada` — `startDevNode` works on Bun: it called `unref` on the pipes of the node, and Bun's pipes have
+  none.
+- `@helico-tech/cicada` — A worker on Bun sends its own calls over `node:http`: Bun runs at most 256 requests of `fetch`
+  at once, and slow calls in steps held up `/leases/renew`, so leases were lost and work was done again. These calls
+  read `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, but `NO_PROXY` without CIDR ranges and without the subdomains of a
+  plain domain. A `fetch` that your program put in place of the global one is still used. The guide names what else
+  differs on Bun, such as that limit for your own calls and `BUN_CONFIG_MAX_HTTP_REQUESTS`.
 
 ## 0.42.0 — 2026-12-27
 

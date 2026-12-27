@@ -329,7 +329,9 @@ async function check(t: TestContext, given: Json): Promise<{ count: number; prob
   const names = new Set<Json>();
   const covered = new Set<Json>();
   const clock = { now: 0 };
-  t.mock.method(performance, "now", () => clock.now);
+  // Restored here: a test calls this more than once, and a method that a test mocks twice stays mocked after the test,
+  // on Node as on Bun; Bun runs the next file in this process.
+  const now = t.mock.method(performance, "now", () => clock.now);
   for (const one of file.cases) {
     const { name = "", rule = "" } = one;
     if (!name || names.has(name)) problems.push(`a case has a name of its own, not ${JSON.stringify(name)}`);
@@ -345,6 +347,7 @@ async function check(t: TestContext, given: Json): Promise<{ count: number; prob
   }
   for (const rule of rules) if (!covered.has(rule)) problems.push(`the rule ${rule} has no case`);
   for (const name of Object.keys(UNREACHABLE)) if (!names.has(name)) problems.push(`there is no case ${name}`);
+  now.mock.restore();
   return { count: file.cases.length, problems };
 }
 
