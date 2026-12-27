@@ -33,6 +33,7 @@ The owner's standing decisions. Only the owner's word changes this section.
 - 2026-12-27. After T13 comes new work: agent runs in the stock server, as Factory asked, first as a proof on a local branch
   that is not merged, and tokens that can be limited to actor types (ADR 0087 left that for later). This ends the wait of
   agent runs over HTTP of 2026-12-26. No push or release comes with it.
+- 2026-12-27. The owner said yes to pushing `main` and releasing 0.42.1: for this release alone, not for npm.
 
 ## Decisions
 

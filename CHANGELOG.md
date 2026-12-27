@@ -7,7 +7,7 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.42.1 — unreleased
+## 0.42.1 — 2026-12-27
 
 ### Added
 
@@ -16,8 +16,6 @@ moves: a correction is a new version.
   Linux runs a flow in the E2E suite, also after it was killed in the middle
   ([ADR 0145](docs/adr/0145-bun-is-a-runtime-of-the-typescript-package.md),
   [run it on Bun](docs/guide/typescript.md#run-it-on-bun)).
-
-### Changed
 
 ### Fixed
 

@@ -18,7 +18,7 @@ Add one line to `[dependencies]` in `Cargo.toml`. It names a release, and turns 
 actors (the flow engine) and Docker:
 
 ```toml
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.0", features = ["app", "sqlite", "actors", "docker"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
 ## 2. An actor
@@ -433,7 +433,7 @@ cost no real time. Add the test feature and `tokio` to `Cargo.toml`:
 
 ```toml
 [dev-dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.0", features = ["test"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 ```
 
