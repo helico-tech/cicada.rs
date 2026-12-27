@@ -10,12 +10,11 @@ leaves out the runs or the containers when the host keeps no list of them, or di
 
 ## Run it
 
-Copy this folder, and install the package in it. The package is a file of each release, so sign in with `gh auth login`
-first, and name the version that your node runs:
+Copy this folder, and install the package in it, in the version that your node runs. npm 12 first needs the line
+`allow-remote=root` in a file `.npmrc` here:
 
 ```sh
-gh release download vX.Y.Z --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
-npm install ./cicada-typescript-vX.Y.Z.tgz
+npm install https://github.com/helico-tech/cicada.rs/releases/download/vX.Y.Z/cicada-typescript-vX.Y.Z.tgz
 ```
 
 Then start it with the node and the token. Without the two variables it asks `http://127.0.0.1:8080` without a token,

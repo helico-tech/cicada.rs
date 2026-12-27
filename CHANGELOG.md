@@ -25,6 +25,10 @@ moves: a correction is a new version.
 
 ### Changed
 
+- The repository is public, so no way to install needs a GitHub account. A token and `git-fetch-with-cli` that you set up
+  for Cicada in your CI can go. The TypeScript package installs by the URL of its release file, with `npm install` or
+  `bun add`; a file that you committed keeps working
+  ([install the TypeScript package](docs/how-to/install.md#install-the-typescript-package)).
 - **BREAKING** `cicada-server` — A token in `CICADA_OPERATOR_TOKEN`, `CICADA_WORKER_TOKEN` or `CICADA_READ_TOKEN` cannot
   have a space any more: what follows a space is a word that limits it to types. The server does not start with one and
   names the variable. Replace such a token; those of `openssl rand` have no space.

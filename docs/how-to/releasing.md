@@ -95,8 +95,8 @@ claude plugin validate .claude-plugin/plugin.json
 claude plugin validate .
 ```
 
-The gate does not require the Claude CLI. Public-directory findings about a missing LICENSE or icon do not block
-this private marketplace. Validation does not prove Git access, installation or skill loading
+The gate does not require the Claude CLI. Findings that are only about a public plugin directory, such as a missing
+LICENSE or icon, do not block: the marketplace is this repository. Validation does not prove installation or skill loading
 (see [ADR 0049](../adr/0049-consumer-skills-as-a-plugin.md)).
 
 The tag's `scripts/skill-archive-format` selects the archive layout. A tag with neither that file nor
@@ -112,7 +112,8 @@ This is the owner's step, and no script does it. Download the file of the publis
 npm publish ./cicada-typescript-vX.Y.Z.tgz
 ```
 
-The registry comes from `publishConfig` in the package. A published version cannot be replaced.
+The registry comes from `publishConfig` in the package. A published version cannot be replaced. GitHub Packages asks for
+a token to install a public package too, so the guides install the file of the release, which needs no account.
 
 ## Resume a release
 

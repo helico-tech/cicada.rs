@@ -1447,8 +1447,7 @@ reference = "agent-command"
 pull = "never"
 ```
 
-- No image is published. The repository is private, so the build from the tag's URL needs Docker to have Git access
-  to it; otherwise build from a checkout of the tag.
+- No image is published: build it from the tag's URL or from a checkout of the tag.
 - The binary is static (musl), so it runs in any Linux image of its machine type. Build it on the machine type of your
   Docker hosts; amd64 and arm64 build natively.
 - The Claude Code version is pinned on purpose: the harness is tested on that version's output.

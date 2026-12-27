@@ -20,16 +20,16 @@ operators and workers.
 
 ## Install
 
-The package is a file of each [release](../../CHANGELOG.md), not of the npm registry. The repository is private, so sign
-in first with `gh auth login`. Then, in your project, with the version that your nodes run:
+The package is a file of each [release](../../CHANGELOG.md), not of the npm registry. Install it by its URL, with the
+version that your nodes run:
 
 ```sh
-gh release download vX.Y.Z --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
-npm install ./cicada-typescript-vX.Y.Z.tgz
+npm install https://github.com/helico-tech/cicada.rs/releases/download/vX.Y.Z/cicada-typescript-vX.Y.Z.tgz
 ```
 
-Your `package.json` now names that file, so commit it with your project. To upgrade, install the file of the new release
-and delete the old one.
+With Bun, use `bun add` and the same URL. npm 12 refuses a URL until your project's `.npmrc` has the line
+`allow-remote=root` ([install](../how-to/install.md#install-the-typescript-package)). To upgrade, install the URL of the
+new release.
 
 ## Start a node
 
@@ -1615,12 +1615,12 @@ The package runs on Bun 1.5.0 or later as it does on Node 26 or later: the same 
 so a worker needs no build:
 
 ```sh
-bun add ./cicada-typescript-vX.Y.Z.tgz
+bun add https://github.com/helico-tech/cicada.rs/releases/download/vX.Y.Z/cicada-typescript-vX.Y.Z.tgz
 bun worker.ts
 ```
 
-`bun add` reads the file that [the install](#install) downloads. The worker tells the node `bun 1.5.0` as its runtime
-instead of `node 26.15.1`. To restart it after each change, use `bun --watch worker.ts`.
+The worker tells the node `bun 1.5.0` as its runtime instead of `node 26.15.1`. To restart it after each change, use
+`bun --watch worker.ts`.
 
 To ship a worker as one file, with Bun and the package in it, compile it. The file needs no Node, no Bun and no
 `node_modules` where it runs:

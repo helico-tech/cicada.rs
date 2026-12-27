@@ -19,10 +19,10 @@ of `typescript/examples/quickstart` and `typescript/examples/dashboard`.
 
 ## Done when
 
-- [ ] No document says or implies that the repository is private.
-- [ ] Each way to install was run without credentials, in an empty folder with an empty home and no `gh` login: Cargo
+- [x] No document says or implies that the repository is private.
+- [x] Each way to install was run without credentials, in an empty folder with an empty home and no `gh` login: Cargo
       from the tag, the TypeScript package on npm and Bun from the release v0.42.1, and the resolver of the skills.
-- [ ] The docs and skill tests pass.
+- [x] The docs and skill tests pass.
 
 ## Check
 

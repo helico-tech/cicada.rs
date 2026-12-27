@@ -9,12 +9,11 @@ You need Node 26 or later or Bun 1.5.0 or later, Docker (for the container step)
 
 ## Run it
 
-Copy this folder, and install the package in it. The package is a file of each release, so sign in with `gh auth login`
-first, and name the version that your node runs:
+Copy this folder, and install the package in it, in the version that your node runs. npm 12 first needs the line
+`allow-remote=root` in a file `.npmrc` here:
 
 ```sh
-gh release download vX.Y.Z --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
-npm install ./cicada-typescript-vX.Y.Z.tgz
+npm install https://github.com/helico-tech/cicada.rs/releases/download/vX.Y.Z/cicada-typescript-vX.Y.Z.tgz
 ```
 
 Then three commands, each in a terminal of its own:
@@ -25,7 +24,8 @@ node worker.ts           # hosts the actor and the flow
 node start.ts Ann        # starts a run, signals it and waits
 ```
 
-With Bun, install the file with `bun add` and start the two programs with `bun worker.ts` and `bun start.ts Ann`.
+With Bun, install the package with `bun add` and the same URL, and start the two programs with `bun worker.ts` and
+`bun start.ts Ann`.
 
 The last one prints, after about two seconds and the start of the container:
 

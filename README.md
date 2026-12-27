@@ -6,8 +6,7 @@ code whose steps, sleeps and containers go on where they were after a crash or a
 
 ## Quick start
 
-One dependency line, in the `Cargo.toml` of a project of your own (`cargo new quickstart`) with
-[access to this repository](docs/how-to/install.md#authenticate-cargo):
+One dependency line, in the `Cargo.toml` of a project of your own (`cargo new quickstart`):
 
 ```toml
 [dependencies]
@@ -218,14 +217,14 @@ module:
 
 ## Using a release in another project
 
-Cicada is a private Git dependency, one line as in the [quick start](#quick-start). With a flow and containers on
+Cicada is a Git dependency, one line as in the [quick start](#quick-start). With a flow and containers on
 Docker:
 
 ```toml
 cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
-[Installation](docs/how-to/install.md) lists the features and covers repository access, workspaces and CI.
+[Installation](docs/how-to/install.md) lists the features and covers workspaces, the TypeScript package and the skills.
 [`examples/one-line`](examples/one-line/src/main.rs) is a whole program on this line.
 Read the [changelog](CHANGELOG.md) and [upgrade procedure](docs/how-to/upgrading.md) when changing tags.
 

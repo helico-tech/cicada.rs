@@ -3,9 +3,8 @@
 You write one Rust program, start a node with it and drive it from the command line. It has an actor, a flow that
 sleeps and fails once and goes on, and a container step. At the end you test it on virtual time, with no waiting.
 
-You need Rust 1.94 or newer, [access to this repository](how-to/install.md#authenticate-cargo) for Cargo, and, from
-step 6, Docker. Every command below was run as it is shown. Message ids, times and the path of the store differ on your
-machine.
+You need Rust 1.94 or newer and, from step 6, Docker. Every command below was run as it is shown. Message ids, times
+and the path of the store differ on your machine.
 
 ## 1. Create the project
 

@@ -1144,8 +1144,7 @@ For a worker implementation in another language, test against the portable fixtu
 server version; for 0.42.1:
 
 ```sh
-gh release download v0.42.1 --repo helico-tech/cicada.rs --pattern 'cicada-fixtures-*.tar.gz'
-tar -xzf cicada-fixtures-v0.42.1.tar.gz
+curl -fL https://github.com/helico-tech/cicada.rs/releases/download/v0.42.1/cicada-fixtures-v0.42.1.tar.gz | tar -xz
 ```
 
 `cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The six files declare `format: 1`:

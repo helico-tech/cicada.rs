@@ -129,6 +129,6 @@
     {"id": "N04", "status": "todo", "phase": 10, "touches": ["cicada-agents", "cicada-containers", "cicada-axum", "cicada", "ts"], "after": ["N03"], "title": "The routes of an agent run", "brief": "N04-the-routes-of-an-agent-run.md"},
     {"id": "N05", "status": "todo", "phase": 10, "touches": ["ts", "e2e"], "after": ["N04"], "title": "Agent runs from TypeScript", "brief": "N05-agent-runs-from-typescript.md"},
     {"id": "N06", "status": "todo", "phase": 10, "touches": ["cicada-agents", "cicada-sandbox", "ts"], "after": ["N03"], "title": "Counts, models and thoughts of an agent run", "brief": "N06-counts-models-and-thoughts.md"},
-    {"id": "P06", "status": "doing", "phase": 10, "touches": ["docs"], "after": ["P05"], "title": "The repository is public", "brief": "P06-the-repository-is-public.md"}
+    {"id": "P06", "status": "done", "phase": 10, "touches": ["docs"], "after": ["P05"], "title": "The repository is public", "brief": "P06-the-repository-is-public.md"}
   ]
 }

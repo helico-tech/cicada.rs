@@ -949,3 +949,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   is made again, at most 5 times: Docker shows that its command never ran (ADR 0147). An agent run survives a kill
   while its door starts.
 - 2026-12-27, gate with E2E on `22b673fd` (P05, N01, N02): green, 35 minutes.
+- 2026-12-27, P06. The documents say that the repository is public: Cargo, the TypeScript package, the skills and
+  the plugin install without an account. npm 12 needs `allow-remote=root` for a package by URL.

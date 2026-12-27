@@ -1,6 +1,6 @@
 # Install Cicada
 
-Add Cicada as a Git dependency. The repository is private and the crates are not published to a registry.
+Add Cicada as a Git dependency: the crates are not published to a registry. No step on this page needs a GitHub account.
 Choose a release from the [changelog](../../CHANGELOG.md).
 
 ## Choose the features
@@ -72,37 +72,29 @@ From 0.20.6, Cicada's dependency floors are `schemars` 1.2.3 and, with `sqlite`,
 A dependency that holds `libsqlite3-sys` below 0.39 causes a resolution error. Its upper bound comes from `sqlx`.
 Run `cargo update` in your project too: Cicada's lockfile does not choose your project's dependency versions.
 
-## Authenticate Cargo
-
-Configure Cargo to use Git's credentials in `~/.cargo/config.toml`:
-
-```toml
-[net]
-git-fetch-with-cli = true
-```
-
-On a developer machine, run `gh auth login`, then `gh auth setup-git`.
-
-In CI, use a token with read access to this repository; the default `GITHUB_TOKEN` only reaches its own repository.
-Keep credentials out of manifests and lockfiles. Supply the credential to Git through your CI's secret mechanism.
-For Docker builds, use a BuildKit secret in the build step; never bake the token into an image layer.
-
 ## Install the TypeScript package
 
 For a service or script in TypeScript, install the npm package `@helico-tech/cicada`. From 0.41.0 it is attached to
 each release, in the release's version. It needs Node 26 or later, or Bun 1.5.0 or later:
 
 ```sh
-gh release download v0.42.1 --repo helico-tech/cicada.rs --pattern 'cicada-typescript-*.tgz'
-npm install ./cicada-typescript-v0.42.1.tgz
+npm install https://github.com/helico-tech/cicada.rs/releases/download/v0.42.1/cicada-typescript-v0.42.1.tgz
 ```
 
-`npm install` writes the path of the file into your `package.json`, so commit the file with your project. In CI,
-`npm ci` then needs no access to this repository. With Bun, `bun add ./cicada-typescript-v0.42.1.tgz` does the same. The [TypeScript guide](../guide/typescript.md) goes on from here.
+With Bun, use `bun add` and the same URL. Your `package.json` then has the URL, and your lockfile the hash of the file.
+
+**npm 12 refuses a URL** with `EALLOWREMOTE`. Allow it for the packages that your own `package.json` names, with this line
+in an `.npmrc` next to it. `npm ci` reads the line too, so commit the file:
+
+```ini
+allow-remote=root
+```
+
+The [TypeScript guide](../guide/typescript.md) goes on from here.
 
 ## Upgrade
 
-Change the tag of every Cicada line together, and the file of the TypeScript package with them. Then follow the
+Change the tag of every Cicada line together, and the version of the TypeScript package with them. Then follow the
 [upgrade procedure](upgrading.md).
 While the version is 0.x, breaking changes raise the minor version; other changes raise the patch.
 Public Rust APIs, HTTP formats, schema versions, contract hashes and guarantees are compatibility boundaries.
@@ -135,8 +127,7 @@ not a proof of correctness. Neither mode implements fixes or commits its output.
 Source discovery needs Python 3.11+, Cargo, rustc and Git. It is locked and offline; it does not fetch, upgrade
 dependencies or write a lockfile. Missing sources and multiple source groups are reported explicitly.
 
-**Claude Code plugin.** With Git read access to this private repository through your own credentials (an SSH key or
-`gh auth setup-git` for HTTPS), run:
+**Claude Code plugin.** Run:
 
 ```sh
 claude plugin marketplace add helico-tech/cicada.rs
@@ -144,8 +135,7 @@ claude plugin install cicada@cicada
 ```
 
 Start a new Claude Code session and look for `/cicada:cicada` and `/cicada:actor-design`. The shell command installs
-at user scope; [Claude Code's plugin guide](https://code.claude.com/docs/en/discover-plugins) covers other scopes and
-Git access failures.
+at user scope; [Claude Code's plugin guide](https://code.claude.com/docs/en/discover-plugins) covers other scopes.
 The plugin follows `main`: its version matches the workspace, but its files can include documentation committed
 after that release tag. It has no `SOURCE.json`, so the helper reports `revision_match: unknown`.
 
@@ -155,8 +145,7 @@ For a **first install** into a project without either skill folder:
 
 ```sh
 staging=$(mktemp -d)
-gh release download v0.42.1 --repo helico-tech/cicada.rs --pattern 'cicada-skill-*.tar.gz' --dir "$staging"
-tar -xzf "$staging/cicada-skill-v0.42.1.tar.gz" -C "$staging"
+curl -fL https://github.com/helico-tech/cicada.rs/releases/download/v0.42.1/cicada-skill-v0.42.1.tar.gz | tar -xz -C "$staging"
 # Inspect both skills, the helper and the design template before copying them.
 mkdir -p .claude/skills
 cp -R "$staging/cicada" "$staging/actor-design" .claude/skills/
