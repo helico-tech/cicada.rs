@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use aide::axum::ApiRouter;
-use aide::axum::routing::{get_with, post_with};
+use aide::axum::routing::{get_with, post_with, put_with};
 use aide::generate::GenContext;
 use aide::openapi::{
     Header, HeaderStyle, Info, MediaType, OpenApi, Operation, ParameterSchemaOrContent, ReferenceOr, Response,
@@ -27,8 +27,8 @@ use cicada::api::{
     ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView,
     MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem,
     ProjectionListView, ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest,
-    RemoveProjectionResponse, RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView,
-    TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView, problem_types,
+    RemoveProjectionResponse, ReplaceStateRequest, RunningTurnView, SendRequest, SendResponse, ServingNodeView,
+    StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView, problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
@@ -820,6 +820,28 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                 .input::<(Path<ActorPath>, Json<SendRequest>)>()
                 .response_with::<202, Json<SendResponse>, _>(|r| r.description("Accepted."))
                 .response_with::<200, Json<SendResponse>, _>(|r| r.description("That id was already accepted."))
+            }),
+        )
+        .api_route(
+            "/actors/{type}/{key}/state",
+            put_with(handlers::replace_state, |op| {
+                described(
+                    op,
+                    &[Operator],
+                    "replaceActorState",
+                    "Replaces the state of an existing actor, to repair it. Refused while a turn runs on the actor, and \
+                     when its version is not the expected one.",
+                )
+                .description(
+                    "The state must match the registered state schema, as for a create; a node that hosts the type also \
+                     decodes it. The schema does not know what a state means: a changed journal of a flow can match and \
+                     still break the run. The version goes up by 1. The mailbox, children, labels, pin and paused flag \
+                     stay. A busy actor: pause it, wait until its turn ended, read it, replace the state and resume it. \
+                     Problems: 404 no-such-instance, 404 no-such-type, 409 turn-running, 409 state-version-changed (its \
+                     detail names the version now), 422 invalid-state, 422 invalid-address.",
+                )
+                .input::<(Path<ActorPath>, Json<ReplaceStateRequest>)>()
+                .response_with::<200, Json<ActorView>, _>(|r| r.description("Replaced: the actor as it is now."))
             }),
         )
         .api_route(

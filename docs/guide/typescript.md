@@ -174,6 +174,7 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `workers.list()`, `workers.get(id)` | The workers that lease turns over HTTP, with [what each says about itself](#write-an-actor-in-typescript), and one with its running turns; `null` for an id that asked for none in the last day |
 | `turns.list({ node, prefix })` | The turns that run now, as a listing |
 | `turns.get(actor)`, `turns.cancel(actor)` | The turn on one actor, or `null`; asks its node to stop it, `false` when none runs |
+| `replaceState(actor, state, expectedVersion)` | [Repairs the state of an actor](../operations.md#repair-the-state-of-an-actor) and gives the actor as it is then, `null` for an unknown one; a `ConflictError` while a turn runs, or when its `version` is no longer the one you read |
 | `purgeMailbox(actor)` | Gives the waiting messages the outcome `purged`, and tells how many; `null` for an unknown actor |
 | `caused(id)` | The messages that the turn of a message sent, as a listing |
 | `bulkCancel(selection)` | `{ affected, more }`: the waiting messages of these `ids`, or of a `prefix` and `messageType`; at most 1000 a call |

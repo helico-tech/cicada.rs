@@ -592,9 +592,10 @@ pub struct Message {
     pub attempt: u32,
     /// Number of failed handler runs that were retried, under the message's `retry` policy or its type's.
     pub failures: u32,
-    /// Number of claims of the message that were lost: another claim took their place although their turn neither
-    /// committed nor gave the lease back (its node died, its lease ran out, or its commit could not get through). The
-    /// claim that replaces such a lease counts it (ADR 0025); it never goes back. 0 for a new message.
+    /// Number of claims of the message that were lost: their turn neither committed nor gave the lease back (its node
+    /// died, its lease ran out, or its commit could not get through). The claim that replaces such a lease counts it
+    /// (ADR 0025), or a replace of the instance's state that clears it (ADR 0143); it never goes back. 0 for a new
+    /// message.
     pub lost_claims: u32,
     /// The error of the most recent failed run that was retried.
     pub last_error: Option<String>,
@@ -947,7 +948,8 @@ pub struct ActorRecord {
     pub address: ActorAddress,
     /// Its state.
     pub state: Value,
-    /// Starts at 0 and increases by 1 with every commit that writes state.
+    /// Starts at 0 and increases by 1 with every write of the state: by a commit, or by an operator who replaces it
+    /// (ADR 0143).
     pub version: i64,
     /// Store time of creation.
     pub created_at: Timestamp,

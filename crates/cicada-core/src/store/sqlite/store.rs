@@ -21,8 +21,9 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn,
     NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
-    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StateChange,
-    StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, TypeStats, WorkerRecord,
+    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn,
+    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, TypeStats,
+    WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -906,6 +907,49 @@ impl SqliteStore {
         let existing =
             Self::get_in(c, address).await?.ok_or_else(|| StoreError::Corrupt(format!("{address} vanished")))?;
         Ok(CreateResult::Exists(existing))
+    }
+
+    async fn replace_state_in(
+        c: &mut SqliteConnection,
+        address: &ActorAddress,
+        state: &Value,
+        expected_version: i64,
+        now: Timestamp,
+    ) -> StoreResult<ReplaceStateResult> {
+        let row = fetch_optional(
+            c,
+            sqlx::query("SELECT version, lease_owner, lease_until, lease_message FROM actors WHERE address = ?")
+                .bind(address.as_str()),
+        )
+        .await?;
+        let Some(row) = row else { return Ok(ReplaceStateResult::NoSuchInstance) };
+        let leased = col::<Option<String>>(&row, "lease_owner")?.is_some();
+        if leased && col::<Option<i64>>(&row, "lease_until")?.is_some_and(|until| instant(until) > now) {
+            return Ok(ReplaceStateResult::TurnRunning);
+        }
+        let version = col::<i64>(&row, "version")?;
+        if version != expected_version {
+            return Ok(ReplaceStateResult::VersionChanged(version));
+        }
+        // A lease that ran out goes, so that its turn cannot commit over the new state, and its claim is lost (ADR 0025).
+        if leased && let Some(lost) = col::<Option<String>>(&row, "lease_message")? {
+            execute(c, sqlx::query("UPDATE messages SET lost_claims = lost_claims + 1 WHERE id = ?").bind(lost))
+                .await?;
+        }
+        execute(
+            c,
+            sqlx::query(
+                "UPDATE actors SET state = ?, version = version + 1,
+                     lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
+                 WHERE address = ?",
+            )
+            .bind(json(state))
+            .bind(address.as_str()),
+        )
+        .await?;
+        let replaced =
+            Self::get_in(c, address).await?.ok_or_else(|| StoreError::Corrupt(format!("{address} vanished")))?;
+        Ok(ReplaceStateResult::Replaced(replaced))
     }
 
     async fn type_registered(c: &mut SqliteConnection, name: &TypeName) -> StoreResult<bool> {
@@ -2080,6 +2124,22 @@ impl Backend for SqliteStore {
             Ok(DeleteResult::Deleted { purged })
         }
         .await;
+        tx.end(result).await
+    }
+
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult> {
+        let mut tx = self.write().await?;
+        let now = tx.now;
+        let (c, changes) = tx.parts();
+        let result = Self::replace_state_in(c, address, &state, expected_version, now).await;
+        if let Ok(ReplaceStateResult::Replaced(_)) = result {
+            changes.add(address);
+        }
         tx.end(result).await
     }
 

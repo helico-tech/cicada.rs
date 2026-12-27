@@ -16,13 +16,15 @@ use cicada::api::{
     ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CallerView, CreateActorRequest, CreateActorResponse,
     HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
     OutcomeView, PageView, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse,
-    RegisterTypeRequest, RemoveProjectionResponse, RequestError, RunningTurnView, SendRequest, SendResponse,
-    ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest, WatchView,
+    RegisterTypeRequest, RemoveProjectionResponse, ReplaceStateRequest, RequestError, RunningTurnView, SendRequest,
+    SendResponse, ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest, WatchView,
     WorkerDetailView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
-use cicada::runtime::{BulkResult, RegisterContractResult, RegisteredType, RetryResult, TurnReport, WatchResult};
+use cicada::runtime::{
+    BulkResult, RegisterContractResult, RegisteredType, ReplaceActorStateResult, RetryResult, TurnReport, WatchResult,
+};
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
 use cicada::{ActorAddress, ActorSystem, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
 use futures::FutureExt;
@@ -125,6 +127,14 @@ pub fn unprocessable(problem_type: &'static str, title: &'static str, detail: im
     ApiProblem::new(StatusCode::UNPROCESSABLE_ENTITY, problem_type, title, detail)
 }
 
+fn invalid_state(why: String) -> ApiProblem {
+    unprocessable(problem_types::INVALID_STATE, "Invalid state", why)
+}
+
+fn invalid_address(why: String) -> ApiProblem {
+    unprocessable(problem_types::INVALID_ADDRESS, "Invalid address", why)
+}
+
 // ---- /actors/{type}/{key} ----
 
 pub(crate) async fn put_actor(State(api): Shared, req: Request) -> Response {
@@ -159,13 +169,46 @@ pub async fn create(
         CreateActorResult::Created => Ok(true),
         CreateActorResult::Exists(_) => Ok(false),
         CreateActorResult::NoSuchType => Err(no_such_type(address).into()),
-        CreateActorResult::InvalidState(e) => {
-            Err(unprocessable(problem_types::INVALID_STATE, "Invalid state", e).into())
-        }
-        CreateActorResult::InvalidAddress(e) => {
-            Err(unprocessable(problem_types::INVALID_ADDRESS, "Invalid address", e).into())
-        }
+        CreateActorResult::InvalidState(e) => Err(invalid_state(e).into()),
+        CreateActorResult::InvalidAddress(e) => Err(invalid_address(e).into()),
     }
+}
+
+pub(crate) async fn replace_state(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let address = request::address(req.uri(), "/actors/")?;
+        let body: ReplaceStateRequest =
+            request::body(req, api.config.max_request_body_bytes).await?.ok_or_else(|| {
+                ApiProblem::bad_request(
+                    r#"A replace needs a body with the new state and the version it replaces: {"state": ..., "expectedVersion": ...}"#,
+                )
+            })?;
+        let what = format!("the state of {}", address.type_name());
+        let check = |schema: &Value, state: &Value| schema_check::check(schema, state, &what);
+        match api.system.replace_state_checked(&address, body.state, body.expected_version, &check).await? {
+            ReplaceActorStateResult::Replaced(now) => Ok(json(StatusCode::OK, &ActorView::from(now))),
+            ReplaceActorStateResult::NoSuchType => Err(no_such_type(&address).into()),
+            ReplaceActorStateResult::NoSuchInstance => Err(no_such_instance(&address).into()),
+            ReplaceActorStateResult::InvalidState(e) => Err(invalid_state(e).into()),
+            ReplaceActorStateResult::InvalidAddress(e) => Err(invalid_address(e).into()),
+            ReplaceActorStateResult::TurnRunning => Err(ApiProblem::new(
+                StatusCode::CONFLICT,
+                problem_types::TURN_RUNNING,
+                "A turn is running",
+                format!("A turn is running on {address}; pause the actor and wait until it has ended"),
+            )
+            .into()),
+            ReplaceActorStateResult::VersionChanged { version } => Err(ApiProblem::new(
+                StatusCode::CONFLICT,
+                problem_types::STATE_VERSION_CHANGED,
+                "The state has another version",
+                format!("{address} has version {version}, not {}; read it again", body.expected_version),
+            )
+            .into()),
+        }
+    })
+    .await
 }
 
 pub(crate) async fn get_actor(State(api): Shared, req: Request) -> Response {

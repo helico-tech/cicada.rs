@@ -21,9 +21,9 @@ use crate::store::{
     ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, ClaimUnderWay, CommitRequest, CommitResult,
     CreateResult, DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId,
     MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
-    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, TypeStats,
-    WorkerRecord,
+    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult,
+    RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef,
+    TypeStats, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -2218,6 +2218,52 @@ impl Backend for PostgresStore {
             let purged = remove_tree(tx, &tree).await?;
             notify(tx, event, notices).await?;
             commit(DeleteResult::Deleted { purged })
+        })
+    }
+
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult> {
+        transaction!(self, Access::Write, |tx| -> ReplaceStateResult {
+            let row: Option<(i64, Option<String>, Option<Timestamp>, Option<String>)> = sqlx::query_as(
+                "SELECT version, lease_owner, lease_until, lease_message FROM actors WHERE address = $1 FOR UPDATE",
+            )
+            .bind(address.as_str())
+            .fetch_optional(&mut *tx.c)
+            .await?;
+            let Some((version, owner, until, claimed)) = row else {
+                return commit(ReplaceStateResult::NoSuchInstance);
+            };
+            let now = tx.now().await?;
+            if owner.is_some() && until.is_some_and(|until| until > now) {
+                return commit(ReplaceStateResult::TurnRunning);
+            }
+            if version != expected_version {
+                return commit(ReplaceStateResult::VersionChanged(version));
+            }
+            // A lease that ran out goes, so that its turn cannot commit over the new state, and its claim is lost
+            // (ADR 0025).
+            if let (Some(_), Some(lost)) = (owner, claimed) {
+                sqlx::query("UPDATE messages SET lost_claims = lost_claims + 1 WHERE id = $1")
+                    .bind(lost)
+                    .execute(&mut *tx.c)
+                    .await?;
+            }
+            let replaced = sqlx::query(concat!(
+                "UPDATE actors SET state = $2, version = version + 1,
+                     lease_owner = NULL, lease_until = NULL, lease_message = NULL, claimed_at = NULL
+                 WHERE address = $1 RETURNING ",
+                actor_columns!()
+            ))
+            .bind(address.as_str())
+            .bind(&state)
+            .fetch_one(&mut *tx.c)
+            .await?;
+            tx.changes.add(address);
+            commit(ReplaceStateResult::Replaced(actor_record(&replaced)?))
         })
     }
 

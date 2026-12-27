@@ -345,6 +345,14 @@ const calls: {
   },
   { name: "turns.get", call: c => c.turns.get(counter), request: "GET /actors/counter/a/turn", reply: json(turn), gives: turn },
   { name: "turns.cancel", call: c => c.turns.cancel(counter), request: "POST /actors/counter/a/turn/cancel", reply: empty(202), gives: true },
+  {
+    name: "replaceState",
+    call: c => c.replaceState(counter, { count: 1 }, 4),
+    request: "PUT /actors/counter/a/state",
+    body: { state: { count: 1 }, expectedVersion: 4 },
+    reply: json({ address: "counter/a", state: { count: 1 }, version: 5 }),
+    gives: { address: "counter/a", state: { count: 1 }, version: 5 },
+  },
   { name: "purgeMailbox", call: c => c.purgeMailbox(counter), request: "POST /actors/counter/a/mailbox/purge", reply: json({ purged: 4 }), gives: 4 },
   {
     name: "caused",
@@ -459,6 +467,7 @@ test("one thing that is not there is a value, a listing of it an error, and any 
     ["no-running-turn", null, c => c.turns.get(counter)],
     ["no-running-turn", false, c => c.turns.cancel(counter)],
     ["no-such-instance", null, c => c.purgeMailbox(counter)],
+    ["no-such-instance", null, c => c.replaceState(counter, {}, 0)],
     ["no-such-type", false, c => c.removeType("counter")],
     ["no-such-type", false, c => c.pauseType("counter")],
     ["no-such-type", false, c => c.resumeType("counter")],
@@ -482,6 +491,21 @@ test("a pause of a type that waited in vain says that the type is paused", async
   const pausing = fake(problem(503, "claim-under-way")).cicada.pauseType("counter");
   await assert.rejects(pausing, (error: unknown) =>
     error instanceof UnavailableError && error.problem.type === "urn:cicada:problem:claim-under-way");
+});
+
+test("a replaced state is refused while a turn runs, over another version, and for a type that is not there", async () => {
+  for (const slug of ["turn-running", "state-version-changed"]) {
+    await assert.rejects(fake(problem(409, slug)).cicada.replaceState(counter, {}, 3), (error: unknown) =>
+      error instanceof ConflictError && error.problem.type === `urn:cicada:problem:${slug}`);
+  }
+  await assert.rejects(fake(problem(422, "invalid-state")).cicada.replaceState(counter, {}, 3), InvalidError);
+  await assert.rejects(fake(problem(404, "no-such-type")).cicada.replaceState(counter, {}, 3), NotFoundError);
+});
+
+test("a replaced state keeps its large integers on the wire", async () => {
+  const { cicada, seen } = fake(json({ address: "counter/a", state: {}, version: 5 }));
+  await cicada.replaceState(counter, { count: 2n ** 63n - 1n }, 4);
+  assert.equal(seen[0]?.body, '{"state":{"count":9223372036854775807},"expectedVersion":4}');
 });
 
 test("a cancel says why it did nothing", async () => {

@@ -473,6 +473,10 @@ Over HTTP and on the command line a retry by ids, prefix or type works as before
 on the new nodes. An older node does not know it and goes on with the type, for its workers over HTTP too. Until then
 pause actor by actor, as before.
 
+**`replace` is a built-in command now**, for [the repair of a state](../operations.md#repair-the-state-of-an-actor)
+([ADR 0143](../adr/0143-an-operator-replaces-a-state.md)). If your app has a command of its own named `replace`, rename
+it. The repair needs a node of 0.42.0: an older one answers it with a `404`.
+
 **Dismiss failures only once every node is on 0.42.0.** A bulk retry through an older node sends a dismissed message
 again, and an older node refuses the new filters with `400`.
 

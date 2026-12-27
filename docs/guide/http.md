@@ -206,6 +206,7 @@ canonical address, preserving its percent-encoded key.
 | Task | Routes |
 | --- | --- |
 | Create, inspect, delete | `PUT`, `GET`, `DELETE /actors/{type}/{key}` |
+| [Repair a state](../operations.md#repair-the-state-of-an-actor) | `PUT /actors/{type}/{key}/state` |
 | List addresses or state, by prefix, [labels](#list-actors-with-their-state) or [pause](#list-the-paused-actors) | `GET /actors`, `GET /actors/states` |
 | List direct children | `GET /actors/{type}/{key}/children` |
 | Send | `POST /actors/{type}/{key}/messages` |
@@ -833,7 +834,7 @@ Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<
 | --- | --- |
 | 400 | Invalid envelope, query, path, order or cursor; unknown request keys; invalid policy; NUL or excessive depth |
 | 404 | No such actor, message, type, node or running turn |
-| 409 | An id belongs to another target/type, a flow run whose status does not allow the call, a contract the [version rule](#register-a-type-over-http) refuses, or operation cannot apply now |
+| 409 | An id belongs to another target/type, a flow run whose status does not allow the call, a contract the [version rule](#register-a-type-over-http) refuses, a state to replace while a turn runs or at another version, or operation cannot apply now |
 | 413 | Body exceeds the configured byte limit |
 | 422 | Schema/decoder refused the payload, state, address or contract |
 | 503 | Store unavailable; operations may be retried according to their idempotency rules |

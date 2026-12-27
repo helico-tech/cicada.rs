@@ -372,12 +372,13 @@ Adding the two variants changes your contract. [Supervision](../../examples/src/
 
 The `_at` variants take raw addresses. Missing targets are ignored. To hold every actor of a type, also one
 created later, an operator [pauses the type](../operations.md#pause-a-type); in host code call
-`ActorSystem::pause_type` and `resume_type`. No turn can do it. A turn stops itself with `stop()`, and cannot
-delete an ancestor. To restart a child, call `delete` then `create_child`; creating before deleting is invalid.
-A send to an actor that the turn deletes and does not create again fails the turn, unless its type has
-[`create_on_send`](#create-an-actor): then it starts a new life.
-Effects apply in a fixed order, regardless of call order: [turn semantics](../architecture.md#turn-semantics).
-An old handler may briefly continue after deletion, but cannot commit. Its external calls still need idempotency.
+`ActorSystem::pause_type` and `resume_type`. No turn can do it. Nor can a turn write the state of another actor; an
+operator can [repair one](../operations.md#repair-the-state-of-an-actor), with `ActorSystem::replace_state` in host
+code. A turn stops itself with `stop()`, and cannot delete an ancestor. To restart a child, call `delete` then
+`create_child`; creating before deleting is invalid. A send to an actor that the turn deletes and does not create again
+fails the turn, unless its type has [`create_on_send`](#create-an-actor): then it starts a new life. Effects apply in a
+fixed order, regardless of call order: [turn semantics](../architecture.md#turn-semantics). An old handler may briefly
+continue after deletion, but cannot commit. Its external calls still need idempotency.
 
 ## Open a store and run a node
 
@@ -662,7 +663,7 @@ for actor in &page.items {
 | Sets `last_turn_at` | Leaves it |
 | --- | --- |
 | A done, failed or cancelled turn, and a retried attempt | A claim, a renewal, a release or a lost claim |
-| A claim-limit failure, which runs no handler | A cancel of a pending message; a purge, pause or resume from outside |
+| A claim-limit failure, which runs no handler | A cancel of a pending message; a purge, pause, resume or [replace of the state](../operations.md#repair-the-state-of-an-actor) from outside |
 | A turn that pauses, resumes or purges its own actor | Another actor's turn, even one that pauses or purges this one |
 
 It is the latest commit of a turn, not the latest handler run, and equals the `finished_at` of the outcome that commit
@@ -1187,15 +1188,17 @@ let last = !policy.retries_after(message.failures + 1);
 # }
 ```
 
-`attempt` counts claims, `failures` counts failed runs rescheduled by policy, and `lost_claims` counts replaced claims.
+`attempt` counts claims, `failures` counts failed runs rescheduled by policy, and `lost_claims` counts
+[lost claims](#claim-limit).
 A crash recovery does not consume a policy attempt. A stored policy that this version cannot read is ignored, with a
 warning: the message then follows its type.
 
 ## Claim limit
 
 After 5 lost claims by default, the next claimant commits `failed` without running the handler or consulting retry.
-A lost claim is one replaced without a commit or release. It can come from a crash, an expired lease or an uncertain
-commit; it may belong to work running beside the message that crashed the process.
+A lost claim is one replaced without a commit or release, or one whose lease ran out before an operator
+[replaced the state](../operations.md#repair-the-state-of-an-actor) of the actor. It can come from a crash, an expired
+lease or an uncertain commit; it may belong to work running beside the message that crashed the process.
 
 Set `max_lost_claims` consistently across nodes; `None` disables it, `Some(0)` is invalid.
 [Operations](../operations.md#the-claim-limit) covers diagnosis and recovery.

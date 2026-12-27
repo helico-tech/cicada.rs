@@ -33,6 +33,7 @@ Commands:
   deliver-now  Make a pending message due now
   pause        Pause an actor's mailbox, or a whole type: messages queue up, no turn starts
   resume       Resume a paused actor, or a paused type
+  replace      Replace the state of an actor, to repair it
   purge        Give outcome `purged` to every pending message of an actor
   stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total
   health       Whether the node runs and its store answers

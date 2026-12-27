@@ -131,6 +131,9 @@ pub enum Command {
     Pause(Paused),
     /// Resume a paused actor, or a paused type.
     Resume(Paused),
+    /// Replace the state of an actor, to repair it.
+    #[command(subcommand)]
+    Replace(Replace),
     /// Give outcome `purged` to every pending message of an actor.
     Purge {
         /// The actor, `type/key`.
@@ -838,6 +841,28 @@ impl Paused {
             (None, None) => unreachable!("clap requires one of the two"),
         }
     }
+}
+
+/// `replace` targets.
+#[derive(Debug, Subcommand)]
+pub enum Replace {
+    /// Replace the state of an actor with that in a file, to repair one that its type no longer decodes.
+    ///
+    /// Its messages, children, labels and pause stay. Pause the actor and wait until `get turn` finds none: a replace
+    /// is refused while a turn runs, and when the actor has another version than you expect. The state must match the
+    /// schema of the type. The schema does not know what a state means: a changed journal of a flow can match and still
+    /// break the run.
+    State {
+        /// The actor, `type/key`.
+        #[arg(value_parser = address)]
+        actor: ActorAddress,
+        /// The file with the whole new state as JSON: the `state` of `get actor ACTOR -o json`, changed.
+        #[arg(long, value_name = "FILE")]
+        file: PathBuf,
+        /// The `version` of the actor when you read its state.
+        #[arg(long, value_name = "VERSION")]
+        expected_version: i64,
+    },
 }
 
 /// `cancel` targets.

@@ -119,6 +119,20 @@ pub enum DeliverNowResult {
     NotFound,
 }
 
+/// Result of replacing the state of an instance.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // as `CreateResult`
+pub enum ReplaceStateResult {
+    /// The state was replaced; the instance as it is now.
+    Replaced(ActorRecord),
+    /// The instance does not exist.
+    NoSuchInstance,
+    /// A turn runs on the instance under a valid lease. Nothing changed.
+    TurnRunning,
+    /// The instance has another version than the expected one: this one. Nothing changed.
+    VersionChanged(i64),
+}
+
 /// Result of a commit.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommitResult {

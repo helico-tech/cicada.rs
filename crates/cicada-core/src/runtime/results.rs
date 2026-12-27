@@ -31,6 +31,38 @@ pub enum CreateActorResult {
     InvalidAddress(String),
 }
 
+/// Result of [`ActorSystem::replace_state`](super::ActorSystem::replace_state) (`PUT /actors/{type}/{key}/state`).
+/// HTTP: `200`, `404`, `404`, `422`, `422`, `409`, `409`. After every refusal the instance is as it was.
+#[allow(clippy::large_enum_variant)] // as `CreateActorResult`
+#[derive(Debug, Clone, PartialEq)]
+#[must_use = "a refusal is a value here, not an error"]
+pub enum ReplaceActorStateResult {
+    /// The state was replaced; the instance as it is now.
+    Replaced(ActorSnapshot),
+    /// No registered type matches the address.
+    NoSuchType,
+    /// The instance does not exist. A replace creates nothing.
+    NoSuchInstance,
+    /// The new state was refused, as [`CreateActorResult::InvalidState`] says. Why.
+    InvalidState(String),
+    /// The address cannot be an instance of its type, as [`CreateActorResult::InvalidAddress`] says.
+    InvalidAddress(String),
+    /// A turn runs on the instance. Pause it, wait until the turn ended, and read it again.
+    TurnRunning,
+    /// The instance has another version than the expected one. Read it again before you replace its state.
+    VersionChanged {
+        /// The version it has now.
+        version: i64,
+    },
+}
+
+/// Why a state is refused before the store is asked, for a create and for a replace.
+pub(super) enum StateRefusal {
+    NoSuchType,
+    InvalidState(String),
+    InvalidAddress(String),
+}
+
 /// Result of [`ActorSystem::register_contract`](super::ActorSystem::register_contract) (`PUT /types/{name}`). HTTP:
 /// `200`, `409`, `422`.
 #[derive(Debug, Clone)]

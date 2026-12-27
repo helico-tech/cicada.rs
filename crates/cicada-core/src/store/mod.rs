@@ -37,7 +37,9 @@ pub use model::{EndedWake, NextTurn, NextTurnOf, PendingWake};
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresOptions;
 pub use results::{CancelResult, DeleteResult, DeliverNowResult, RemoveTypeResult};
-pub(crate) use results::{CommitResult, CreateResult, EnqueueResult, RegisterResult, RenewResult, SetWatchResult};
+pub(crate) use results::{
+    CommitResult, CreateResult, EnqueueResult, RegisterResult, RenewResult, ReplaceStateResult, SetWatchResult,
+};
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteOptions;
 
@@ -257,6 +259,19 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// it.
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult>;
 
+    /// Replaces the state of the instance (ADR 0143), atomically and under the lock of its row, and returns it as it is
+    /// then: `state`, the version one higher, and everything else as it was, its last turn included. Refused, with
+    /// nothing written, in this order: the instance is absent, a turn holds a valid lease on it, its version is not
+    /// `expected_version`. A lease that ran out is cleared, so its turn can neither renew nor commit, and its claim is
+    /// lost: it adds 1 to the [`Message::lost_claims`] of its message, as the claim that replaces such a lease does. The
+    /// store does not check `state`.
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult>;
+
     // ---- watches ----
 
     /// Sets the watch of `watcher` on `target`, under the lock of the watcher's row. Idempotent. Refused when the
@@ -314,7 +329,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// A claim of an instance that still holds a lease that ran out, which no commit, release, cancel or purge cleared,
     /// replaces a lost claim (ADR 0025): it adds 1 to the [`Message::lost_claims`] of the message of that lease, when
     /// that message is still pending, in the same transaction. That is always the head it claims, which it returns
-    /// with the new count. Nothing else changes the count.
+    /// with the new count. Only [`Self::replace_state`] counts one too, as it clears such a lease.
     async fn claim_due(
         &self,
         types: &BTreeMap<TypeName, String>,

@@ -25,8 +25,8 @@ use super::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf,
     NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StoreResult, StoreStats, TypeDef,
-    WorkerRecord,
+    RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, StoreResult,
+    StoreStats, TypeDef, WorkerRecord,
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
@@ -345,6 +345,15 @@ impl Backend for Store {
 
     async fn cancel(&self, id: &MessageId) -> StoreResult<CancelResult> {
         self.backend.cancel(id).await
+    }
+
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult> {
+        self.backend.replace_state(address, state, expected_version).await
     }
 
     async fn set_paused(&self, address: &ActorAddress, paused: bool) -> StoreResult<bool> {

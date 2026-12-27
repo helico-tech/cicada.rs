@@ -475,6 +475,61 @@ async fn a_turn_completed_over_http_sets_the_last_turn_and_one_released_leaves_i
     assert_eq!(items(&get_json(&app, "/actors/states?prefix=counter/w").await)[0]["lastTurnAt"], finished);
 }
 
+/// The replace of a state (ADR 0143): the answer is the view of the actor as it is then.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_state_is_answered_with_the_actor_and_the_next_turn_starts_from_it() {
+    let app = app().await;
+    let path = "/actors/counter/a";
+    put(&app, path, r#"{"state": {"total": 1}, "labels": {"team": "red"}}"#).await;
+    post(&app, &format!("{path}/mailbox/pause"), "").await;
+    let sent = send_id(&app, &format!("{path}/messages"), r#"{"type": "Add", "payload": {"n": 2}}"#).await;
+    let read = get_json(&app, path).await;
+
+    let reply = put(&app, &format!("{path}/state"), r#"{"state": {"total": 40}, "expectedVersion": 0}"#).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let now = reply.json();
+    assert_eq!((&now["state"], &now["version"]), (&json!({"total": 40}), &json!(1)));
+    for same in ["address", "type", "createdAt", "paused", "parent", "pinnedTo", "labels", "lastTurnAt"] {
+        assert_eq!(now[same], read[same], "{same}");
+    }
+    assert_eq!(get_json(&app, path).await, now);
+    assert_eq!(items(&get_json(&app, &format!("{path}/mailbox")).await)[0]["id"], sent.as_str());
+
+    post(&app, &format!("{path}/mailbox/resume"), "").await;
+    eventually(async || get_json(&app, path).await["state"]["total"] == 42).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replace_is_refused_for_what_it_cannot_repair_and_writes_nothing() {
+    let app = app().await;
+    let path = "/actors/counter/a/state";
+    let body = |state: Value, version: i64| json!({"state": state, "expectedVersion": version}).to_string();
+    let good = json!({"total": 5});
+    assert_problem(&put(&app, "/actors/nope/a/state", &body(good.clone(), 0)).await, 404, pt::NO_SUCH_TYPE);
+    assert_problem(&put(&app, path, &body(good.clone(), 0)).await, 404, pt::NO_SUCH_INSTANCE);
+
+    put(&app, "/actors/counter/a", r#"{"state": {"total": 1}}"#).await;
+    for state in [json!({"total": "many"}), json!(null)] {
+        assert_problem(&put(&app, path, &body(state, 0)).await, 422, pt::INVALID_STATE);
+    }
+    let unknown_key = r#"{"state": {}, "expectedVersion": 0, "force": true}"#;
+    for bad in ["", "{}", r#"{"state": {"total": 5}}"#, r#"{"expectedVersion": 0}"#, unknown_key] {
+        assert_problem(&put(&app, path, bad).await, 400, pt::BAD_REQUEST);
+    }
+    let other = put(&app, path, &body(good.clone(), 3)).await;
+    assert_problem(&other, 409, pt::STATE_VERSION_CHANGED);
+    assert_eq!(other.json()["detail"], "counter/a has version 0, not 3; read it again");
+
+    let gate = unique();
+    let block = json!({"type": "Block", "payload": {"gate": gate}}).to_string();
+    let blocked = send_id(&app, "/actors/counter/a/messages", &block).await;
+    eventually(async || get(&app, "/actors/counter/a/turn").await.status == StatusCode::OK).await;
+    assert_problem(&put(&app, path, &body(good, 0)).await, 409, pt::TURN_RUNNING);
+    gates::open(&gate);
+    eventually(async || get_json(&app, &format!("/messages/{blocked}")).await["status"] == "done").await;
+    assert_eq!(get_json(&app, "/actors/counter/a").await["state"]["total"], 1);
+}
+
 /// Labels (ADR 0098): `PUT` takes them and `GET` shows them, `{}` for none; labels beyond their bounds are a `400` and
 /// create nothing; a create of an actor that exists keeps its labels; a child a worker's report creates through
 /// `POST /leases/complete` inherits the leased actor's labels.

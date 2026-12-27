@@ -17,9 +17,9 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
     DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
     NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
-    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
-    TypeStats, WorkerRecord,
+    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult,
+    RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock,
+    TurnOutcome, TypeDef, TypeStats, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -804,6 +804,36 @@ impl Backend for InMemoryStore {
             let purged = self.remove_all(s, &tree, now);
             self.notify(s, event, notices, now)?;
             Ok(DeleteResult::Deleted { purged })
+        })
+    }
+
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult> {
+        self.locked(|s, now| {
+            let Some(row) = s.actors.get_mut(address.as_str()) else { return Ok(ReplaceStateResult::NoSuchInstance) };
+            if row.has_valid_lease(now) {
+                return Ok(ReplaceStateResult::TurnRunning);
+            }
+            if row.version != expected_version {
+                return Ok(ReplaceStateResult::VersionChanged(row.version));
+            }
+            // A lease that ran out goes, so that its turn cannot commit over the new state, and its claim is lost
+            // (ADR 0025).
+            if row.lease_owner.is_some()
+                && let Some(lost) = row.lease_message.as_ref().and_then(|id| s.messages.get_mut(id))
+            {
+                lost.lost_claims += 1;
+            }
+            row.clear_lease();
+            row.state = state;
+            row.version += 1;
+            let replaced = row.snapshot();
+            s.changes.add(address);
+            Ok(ReplaceStateResult::Replaced(replaced))
         })
     }
 

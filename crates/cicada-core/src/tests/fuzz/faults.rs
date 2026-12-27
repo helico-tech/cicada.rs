@@ -23,8 +23,8 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult,
     DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
     NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult,
-    StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, StateChange,
+    StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
@@ -49,6 +49,7 @@ pub enum Method {
     ListRecords,
     Children,
     Delete,
+    ReplaceState,
     Watch,
     Unwatch,
     Watches,
@@ -83,7 +84,7 @@ pub enum Method {
 
 impl Method {
     /// Every method.
-    pub const ALL: [Method; 42] = [
+    pub const ALL: [Method; 43] = [
         Method::Now,
         Method::Register,
         Method::ListTypes,
@@ -96,6 +97,7 @@ impl Method {
         Method::ListRecords,
         Method::Children,
         Method::Delete,
+        Method::ReplaceState,
         Method::Watch,
         Method::Unwatch,
         Method::Watches,
@@ -749,6 +751,15 @@ impl Backend for FaultStore {
 
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult> {
         self.gate(Method::Delete, || self.do_delete(address, event)).await
+    }
+
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult> {
+        self.gate(Method::ReplaceState, || self.inner.replace_state(address, state, expected_version)).await
     }
 
     async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> StoreResult<SetWatchResult> {

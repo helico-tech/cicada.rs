@@ -348,6 +348,7 @@ async fn generated_lists_reach_deep_states() {
         ("cancel requests", "cancel-requested", 5),
         ("refused requests", "\"error\":\"invalid\"", 300),
         ("pinned actors read", "\"pinnedTo\":\"n", 50),
+        ("replaced states", "\"replaced\":{", 20),
     ];
     // Trees: listings of children that found some, and children removed together with their parent. Control effects:
     // commits that apply some, and lists that restart an actor that was there.

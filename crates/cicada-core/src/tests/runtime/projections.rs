@@ -15,7 +15,7 @@ use super::common::*;
 use crate::ActorSystem;
 use crate::address::{ActorAddress, TypeName};
 use crate::projection::{ProjectionState, ProjectionStatus, RowsError};
-use crate::runtime::NodeState;
+use crate::runtime::{NodeState, ReplaceActorStateResult};
 use crate::store::projection::{Behind, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, RowsFilter};
 use crate::store::{
     Backend, MessageId, MessageStatus, OutcomeStatus, Page, PageCursor, Store, StoreError, StoreResult,
@@ -172,6 +172,20 @@ async fn a_change_reaches_the_rows_from_its_hint_without_a_scan() {
     let scans = switch.lag_calls().len();
     add(&system, "c1", 3).await;
     wait_total(&system, "c1", 3).await;
+    assert_eq!(switch.lag_calls().len(), scans, "no scan wrote it");
+    system.stop().await;
+}
+
+/// A state that an operator replaced (ADR 0143) reaches the rows as a turn's does, from its hint.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_state_reaches_the_rows_without_a_turn() {
+    let switch = Switch::default();
+    let system = started(Faulty::new(virtual_store(), switch.clone()), &Control::default(), &["c1"]).await;
+    let scans = switch.lag_calls().len();
+    let state = serde_json::json!({"total": 42, "log": []});
+    let replaced = system.replace_state(&counter("c1").address(), state, 0).await.unwrap();
+    assert!(matches!(replaced, ReplaceActorStateResult::Replaced(_)), "{replaced:?}");
+    wait_total(&system, "c1", 42).await;
     assert_eq!(switch.lag_calls().len(), scans, "no scan wrote it");
     system.stop().await;
 }

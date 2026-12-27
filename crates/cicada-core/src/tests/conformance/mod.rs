@@ -74,6 +74,7 @@ mod next_turns;
 mod operator;
 mod placement;
 mod projections;
+mod replace_state;
 mod reschedule;
 mod retention;
 mod retry;
@@ -105,6 +106,7 @@ pub mod cases {
     pub use super::operator::*;
     pub use super::placement::*;
     pub use super::projections::*;
+    pub use super::replace_state::*;
     pub use super::reschedule::*;
     pub use super::retention::*;
     pub use super::retry::*;
@@ -376,6 +378,12 @@ macro_rules! for_each_case {
             lost_claims_a_commit_after_the_lease_ran_out_succeeds_and_counts_nothing,
             lost_claims_the_message_of_a_lost_claim_is_cancelled_or_purged_and_the_next_one_has_none,
             lost_claims_the_message_in_an_outcome_keeps_its_count,
+            // replace_state.rs
+            replace_state_writes_the_state_and_the_next_version_and_keeps_everything_else,
+            replace_state_refuses_an_absent_instance_a_running_turn_and_another_version,
+            replace_state_a_turn_whose_lease_ran_out_cannot_commit_over_it_and_its_claim_is_lost,
+            replace_state_refused_for_its_version_leaves_a_lease_that_ran_out,
+            replace_state_of_many_at_once_with_one_version_writes_once,
             // label_filter.rs
             label_filter_lists_matching_instances_across_types,
             label_filter_every_label_must_match,
@@ -441,6 +449,7 @@ macro_rules! for_each_case {
             paused_filter_lists_the_paused_actors_or_the_others,
             // changes.rs
             changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit,
+            changes_a_replaced_state_is_reported_after_it_commits_and_a_refused_one_is_not,
             changes_a_turn_reports_its_new_state_even_an_equal_one_its_creates_controls_and_restarts_once_each,
             changes_a_stop_and_a_delete_by_a_commit_report_every_removed_actor_with_its_descendants,
             changes_mailbox_lease_watch_registry_node_and_sweep_work_and_a_turn_that_keeps_its_state_report_nothing,
@@ -513,6 +522,7 @@ fn every_case_is_generated() {
         include_str!("operator.rs"),
         include_str!("placement.rs"),
         include_str!("projections.rs"),
+        include_str!("replace_state.rs"),
         include_str!("reschedule.rs"),
         include_str!("retention.rs"),
         include_str!("retry.rs"),

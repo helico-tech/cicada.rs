@@ -331,6 +331,7 @@ async fn the_read_router_has_no_route_that_changes_anything() {
         call(&app, Method::POST, &format!("{actor}/mailbox/resume"), "").await,
         call(&app, Method::POST, &format!("{actor}/mailbox/purge"), "").await,
         call(&app, Method::POST, &format!("{actor}/turn/cancel"), "").await,
+        call(&app, Method::PUT, &format!("{actor}/state"), r#"{"state": {}, "expectedVersion": 0}"#).await,
         call(&app, Method::POST, "/types/counter/pause", "").await,
         call(&app, Method::POST, "/types/counter/resume", "").await,
         call(&app, Method::POST, "/messages/x/cancel", "").await,

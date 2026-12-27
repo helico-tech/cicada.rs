@@ -73,6 +73,7 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
   pauseMailbox: c => c.pause(counter),
   resumeMailbox: c => c.resume(counter),
   purgeMailbox: c => c.purgeMailbox(counter),
+  replaceActorState: c => c.replaceState(counter, {}, 0),
   bulkCancelMessages: c => c.bulkCancel({ ids: ["m1"] }),
   bulkRetryMessages: c => c.bulkRetry({ prefix: "counter/" }),
   bulkDismissMessages: c => c.bulkDismiss({ prefix: "counter/" }),

@@ -305,7 +305,7 @@
             }
           },
           "200": {
-            "description": "Response of `GET /actors/{type}/{key}`: an instance snapshot.",
+            "description": "Response of `GET /actors/{type}/{key}` and of `PUT /actors/{type}/{key}/state`: an instance snapshot.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2841,6 +2841,97 @@
           {
             "bearer": [
               "worker"
+            ]
+          }
+        ]
+      }
+    },
+    "/actors/{type}/{key}/state": {
+      "put": {
+        "summary": "Replaces the state of an existing actor, to repair it. Refused while a turn runs on the actor, and when its version is not the expected one.",
+        "description": "The state must match the registered state schema, as for a create; a node that hosts the type also decodes it. The schema does not know what a state means: a changed journal of a flow can match and still break the run. The version goes up by 1. The mailbox, children, labels, pin and paused flag stay. A busy actor: pause it, wait until its turn ended, read it, replace the state and resume it. Problems: 404 no-such-instance, 404 no-such-type, 409 turn-running, 409 state-version-changed (its detail names the version now), 422 invalid-state, 422 invalid-address.",
+        "operationId": "replaceActorState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "description": "The type name, e.g. `sync`.",
+            "required": true,
+            "schema": {
+              "description": "The type name, e.g. `sync`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "description": "The key: one name, percent-encoded, e.g. `acme`, `acme:7` or `jan%40example.com`; `_` for a singleton.",
+            "required": true,
+            "schema": {
+              "description": "The key: one name, percent-encoded, e.g. `acme`, `acme:7` or `jan%40example.com`; `_` for a singleton.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "requestBody": {
+          "description": "Body of `PUT /actors/{type}/{key}/state` (ADR 0143).",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceStateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Replaced: the actor as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
             ]
           }
         ]
@@ -5574,6 +5665,8 @@
               "urn:cicada:problem:not-found",
               "urn:cicada:problem:method-not-allowed",
               "urn:cicada:problem:message-running",
+              "urn:cicada:problem:turn-running",
+              "urn:cicada:problem:state-version-changed",
               "urn:cicada:problem:message-finished",
               "urn:cicada:problem:message-id-conflict",
               "urn:cicada:problem:message-not-retryable",
@@ -5633,7 +5726,7 @@
         ]
       },
       "ActorView": {
-        "description": "Response of `GET /actors/{type}/{key}`: an instance snapshot.",
+        "description": "Response of `GET /actors/{type}/{key}` and of `PUT /actors/{type}/{key}/state`: an instance snapshot.",
         "type": "object",
         "properties": {
           "address": {
@@ -5649,7 +5742,7 @@
             "description": "Current state; never null."
           },
           "version": {
-            "description": "Number of commits that wrote state.",
+            "description": "How often the state was written: by a turn, or by an operator who replaced it (ADR 0143).",
             "type": "integer",
             "format": "int64"
           },
@@ -5822,7 +5915,7 @@
             "default": 0
           },
           "lostClaims": {
-            "description": "Number of claims that another claim replaced although their turn neither committed nor gave the lease back\n(their node died, their lease ran out, or their commit did not get through). A node fails the message at its\nclaim limit (ADR 0025). Never goes back; 0 when a view without it is read.",
+            "description": "Number of lost claims: their turn neither committed nor gave the lease back (their node died, their lease ran\nout, or their commit did not get through). The next claim counts it (ADR 0025), or a replace of the actor's state\nthat comes before it (ADR 0143). A node fails the message at its claim limit. Never goes back; 0 when a view\nwithout it is read.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -6270,7 +6363,7 @@
             "default": 0
           },
           "lostClaims": {
-            "description": "Number of claims that another claim replaced although their turn neither committed nor gave the lease back\n(their node died, their lease ran out, or their commit did not get through). A node fails the message at its\nclaim limit (ADR 0025). Never goes back; 0 when a view without it is read.",
+            "description": "Number of lost claims: their turn neither committed nor gave the lease back (their node died, their lease ran\nout, or their commit did not get through). The next claim counts it (ADR 0025), or a replace of the actor's state\nthat comes before it (ADR 0143). A node fails the message at its claim limit. Never goes back; 0 when a view\nwithout it is read.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -8036,6 +8129,26 @@
           "id"
         ]
       },
+      "ReplaceStateRequest": {
+        "description": "Body of `PUT /actors/{type}/{key}/state` (ADR 0143).",
+        "type": "object",
+        "properties": {
+          "state": {
+            "description": "The whole new state; never null. It must match the state schema of the type (`GET /types/{name}`), or it is\nrefused with `422 invalid-state`."
+          },
+          "expectedVersion": {
+            "description": "The `version` of the actor as it was read. When the actor has another version, nothing is written and the answer\nis `409 state-version-changed`. An actor that was deleted and created again starts at 0, so its version can be\nthe one you read: compare `createdAt` too when that can happen.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "expectedVersion"
+        ]
+      },
       "PurgeResponse": {
         "description": "Response of `POST /actors/{type}/{key}/mailbox/purge`.",
         "type": "object",
@@ -8398,7 +8511,7 @@
             "minimum": 0
           },
           "lostClaims": {
-            "description": "Number of claims another claim replaced.",
+            "description": "Number of lost claims, which another claim or a replace of the state (ADR 0143) counted.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0

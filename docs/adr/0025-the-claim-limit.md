@@ -4,7 +4,8 @@ Date: 2026-11-12
 
 ## Status
 
-Accepted
+Accepted. Extended by [ADR 0143](0143-an-operator-replaces-a-state.md): a replace of a state that finds a lease that ran
+out counts its claim as lost too.
 
 ## Context
 

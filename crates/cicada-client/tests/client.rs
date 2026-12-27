@@ -1143,6 +1143,29 @@ async fn stats_of_an_older_server_without_the_counts_per_type_are_an_error() {
 }
 
 #[tokio::test]
+async fn a_state_is_replaced_at_the_version_that_was_read() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let address = acme().address().unwrap();
+    assert!(actors.replace_state(&address, json!({"balance": 1}), 0).await.unwrap().is_none(), "no such actor");
+    actors.create(&acme(), &AccountState::default()).await.unwrap();
+    let now = actors.replace_state(&address, json!({"balance": 7}), 0).await.unwrap().expect("replaced");
+    assert_eq!((now.version, balance(&actors, &acme()).await), (1, Some(7)));
+    let again = actors.replace_state(&address, json!({"balance": 8}), 0).await;
+    assert_problem(again, 409, pt::STATE_VERSION_CHANGED);
+    assert_problem(actors.replace_state(&address, json!({"balance": "x"}), 1).await, 422, pt::INVALID_STATE);
+    let unknown = ActorAddress::parse("nope/1").unwrap();
+    assert_problem(actors.replace_state(&unknown, json!({}), 0).await, 404, pt::NO_SUCH_TYPE);
+
+    let gate = MessageId::random().to_string();
+    let held = actors.send(&acme(), AccountMsg::Hold { gate: gate.clone() }).await.unwrap();
+    eventually(async || actors.turn(&address).await.unwrap().is_some()).await;
+    assert_problem(actors.replace_state(&address, json!({"balance": 8}), 1).await, 409, pt::TURN_RUNNING);
+    gates::open(&gate);
+    eventually(async || actors.status(&held.id).await.unwrap().unwrap().status == MessageState::Done).await;
+    assert_eq!(balance(&actors, &acme()).await, Some(7));
+}
+
+#[tokio::test]
 async fn a_type_is_paused_and_resumed_and_an_unknown_one_is_not() {
     let (actors, _, _) = client_test(|r| r).await;
     let account = TypeName::parse("account").unwrap();

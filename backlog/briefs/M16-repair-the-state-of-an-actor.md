@@ -22,12 +22,12 @@ Operations, as `openapi.json` of the design has them (`operationId`): `replaceAc
 
 ## Done when
 
-- [ ] Conformance on every store: each refusal, and a turn whose lease ran out cannot commit over the repair.
-- [ ] A test of the whole recipe: pause, wait, replace, resume, bulk retry.
-- [ ] A projection of the actor reads the new state.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] Conformance on every store: each refusal, and a turn whose lease ran out cannot commit over the repair.
+- [x] A test of the whole recipe: pause, wait, replace, resume, bulk retry.
+- [x] A projection of the actor reads the new state.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/operations.md` says it, with an example.
+- [x] `docs/operations.md` says it, with an example.
 
 ## Check
 

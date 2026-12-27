@@ -32,6 +32,7 @@ Commands:
   deliver-now  Make a pending message due now
   pause        Pause an actor's mailbox, or a whole type: messages queue up, no turn starts
   resume       Resume a paused actor, or a paused type
+  replace      Replace the state of an actor, to repair it
   purge        Give outcome `purged` to every pending message of an actor
   stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total
   health       Whether the node runs and its store answers
@@ -2901,6 +2902,90 @@ Arguments:
           The type name
 
 Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada replace`
+
+```text
+Replace the state of an actor, to repair it
+
+Usage: cicada replace [OPTIONS] <COMMAND>
+
+Commands:
+  state  Replace the state of an actor with that in a file, to repair one that its type no longer decodes
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada replace state`
+
+```text
+Replace the state of an actor with that in a file, to repair one that its type no longer decodes.
+
+Its messages, children, labels and pause stay. Pause the actor and wait until `get turn` finds none: a replace is refused while a turn runs, and when the actor has another version than you expect. The state must match the schema of the type. The schema does not know what a state means: a changed journal of a flow can match and still break the run.
+
+Usage: cicada replace state [OPTIONS] --file <FILE> --expected-version <VERSION> <ACTOR>
+
+Arguments:
+  <ACTOR>
+          The actor, `type/key`
+
+Options:
+      --file <FILE>
+          The file with the whole new state as JSON: the `state` of `get actor ACTOR -o json`, changed
+
+      --expected-version <VERSION>
+          The `version` of the actor when you read its state
+
   -h, --help
           Print help (see a summary with '-h')
 

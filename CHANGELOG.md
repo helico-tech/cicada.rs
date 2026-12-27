@@ -11,6 +11,12 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Repair the state of an actor that no
+  longer decodes, and keep its messages and children: `cicada replace state ADDR --file FILE --expected-version N`,
+  `PUT /actors/{type}/{key}/state`, `replace_state` on `ActorSystem` and `ActorClient`, and `cicada.replaceState` in
+  TypeScript. It is refused while a turn runs, and when the actor has another version than you read
+  ([repair a state](docs/operations.md#repair-the-state-of-an-actor),
+  [ADR 0143](docs/adr/0143-an-operator-replaces-a-state.md)).
 - `cicada-app` — `cicada get workers` lists the workers over HTTP, in Rust and in TypeScript, with their status, types,
   running turns and first and last time seen. `cicada get worker ID` shows one with its running turns. The terminal UI
   has both as `:workers` and `:worker ID` ([the worker list](docs/operations.md#worker-list)).
@@ -188,7 +194,8 @@ moves: a correction is a new version.
 - **BREAKING** `cicada` — The store needs PostgreSQL 12 or later. A node refuses to start on an older server, with both
   versions in the error, and leaves the database as it is. Check `SHOW server_version`, and move to 12 or later before
   the first new node starts ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
-- **BREAKING** `cicada-app` — `logs` is a command now. A host command of that name fails the start: rename it.
+- **BREAKING** `cicada-app` — `logs` and `replace` are commands now. A host command with one of these names fails the
+  start: rename it.
 - **BREAKING** `cicada-containers` — An `OutputStore` of your own that drops lines in `append_logs` must say which, with
   the new method `keeps`, which gives a closure (`LineRule`); without it a reader can miss lines when it goes from the
   container to the store. A store that keeps every line needs no change, and one that wraps another passes the call on.

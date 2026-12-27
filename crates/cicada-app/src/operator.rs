@@ -23,8 +23,8 @@ use containers::LogPrinter;
 
 use crate::Env;
 use crate::cli::{
-    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, PauseTarget, Retry,
-    Selection, SendArgs, Signal, WatchArgs,
+    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, PauseTarget, Replace,
+    Retry, Selection, SendArgs, Signal, WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
 use crate::output::{self, Format, list, one, settings_table, structured};
@@ -245,6 +245,13 @@ async fn run_on(
             };
             found(done.then_some(()), || what.clone())?;
             say(out, &format!("{what} resumed"))
+        }
+        Command::Replace(Replace::State { actor, file, expected_version }) => {
+            let name = file.display();
+            let text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {name}"))?;
+            let state = serde_json::from_str(&text).with_context(|| format!("{name} is not JSON"))?;
+            let now = found(client.replace_state(&actor, state, expected_version).await?, || format!("actor {actor}"))?;
+            done(out, format, &format!("state of actor {actor} replaced, now version {}", now.version), json!(now))
         }
         Command::Purge { actor } => {
             let purged = found(client.purge_mailbox(&actor).await?, || format!("actor {actor}"))?;

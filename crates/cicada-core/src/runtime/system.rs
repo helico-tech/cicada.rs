@@ -24,8 +24,8 @@ use super::limits;
 use super::resolver::{RegisteredType, Registry, TypeResolver};
 use super::results::{
     ActorSnapshot, BulkResult, BulkSelection, CreateActorResult, FailureSelection, LeaseTurnsResult, MailboxEntry,
-    NodeHealth, NodeInfo, NodeSettings, OpError, RegisterContractResult, RenewTurnResult, RetryResult, SendResult,
-    TurnLease, WatchResult, WorkerAbout, WorkerDetail, WorkerInfo,
+    NodeHealth, NodeInfo, NodeSettings, OpError, RegisterContractResult, RenewTurnResult, ReplaceActorStateResult,
+    RetryResult, SendResult, StateRefusal, TurnLease, WatchResult, WorkerAbout, WorkerDetail, WorkerInfo,
 };
 use super::wait::{self, Wait};
 use crate::actor::{Actor, ActorType, HostedActor};
@@ -44,8 +44,8 @@ use crate::store::{
     ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
     EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId,
     OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreError, StoreStats, TurnOutcome, TypeDef,
-    WorkerRecord, support as store_support,
+    RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreError, StoreStats,
+    TurnOutcome, TypeDef, WorkerRecord, support as store_support,
 };
 use crate::time::{self, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
@@ -1550,32 +1550,115 @@ impl ActorSystem {
         check: SchemaCheck<'_>,
     ) -> Result<CreateActorResult, OpError> {
         options.check().map_err(OpError::Invalid)?;
-        let init = self.initialized().await?.clone();
-        let Some(resolved) = self.inner.resolver.resolve(address).await? else {
-            return Ok(CreateActorResult::NoSuchType);
-        };
-        limits::check_json("state", Some(&state)).map_err(OpError::Invalid)?;
-        if let Err(e) = message::check_not_null("state", &state) {
-            return Ok(CreateActorResult::InvalidState(e));
-        }
-        if !check(resolved.contract.state_schema(), &state) {
-            let error =
-                format!("State does not match the registered schema; GET /types/{} has it", address.type_name());
-            return Ok(CreateActorResult::InvalidState(refusal(error)));
-        }
-        if let Some(own) = checker(&init.executor.hosted, &resolved) {
-            if let Some(problem) = own.actor.address_problem(address) {
-                return Ok(CreateActorResult::InvalidAddress(problem));
-            }
-            if let Err(e) = own.actor.check_state(&state) {
-                return Ok(CreateActorResult::InvalidState(refusal(format!("State cannot be decoded: {e}"))));
-            }
+        match self.check_state(address, &state, check).await? {
+            Ok(()) => {}
+            Err(StateRefusal::NoSuchType) => return Ok(CreateActorResult::NoSuchType),
+            Err(StateRefusal::InvalidState(why)) => return Ok(CreateActorResult::InvalidState(why)),
+            Err(StateRefusal::InvalidAddress(why)) => return Ok(CreateActorResult::InvalidAddress(why)),
         }
         Ok(match self.inner.store.create_with(address, state, options.pinned_to.as_ref(), &options.labels).await? {
             CreateResult::Created => CreateActorResult::Created,
             CreateResult::Exists(existing) => CreateActorResult::Exists(existing),
             // The type was removed between the lookup and the insert; the store refused atomically.
             CreateResult::NoSuchType => CreateActorResult::NoSuchType,
+        })
+    }
+
+    /// What a create and a replace of a state check before the store is asked, in the order that
+    /// [`Self::create_actor_checked`] describes.
+    async fn check_state(
+        &self,
+        address: &ActorAddress,
+        state: &Value,
+        check: SchemaCheck<'_>,
+    ) -> Result<Result<(), StateRefusal>, OpError> {
+        let init = self.initialized().await?.clone();
+        let Some(resolved) = self.inner.resolver.resolve(address).await? else {
+            return Ok(Err(StateRefusal::NoSuchType));
+        };
+        limits::check_json("state", Some(state)).map_err(OpError::Invalid)?;
+        if let Err(e) = message::check_not_null("state", state) {
+            return Ok(Err(StateRefusal::InvalidState(e)));
+        }
+        if !check(resolved.contract.state_schema(), state) {
+            let error =
+                format!("State does not match the registered schema; GET /types/{} has it", address.type_name());
+            return Ok(Err(StateRefusal::InvalidState(refusal(error))));
+        }
+        if let Some(own) = checker(&init.executor.hosted, &resolved) {
+            if let Some(problem) = own.actor.address_problem(address) {
+                return Ok(Err(StateRefusal::InvalidAddress(problem)));
+            }
+            if let Err(e) = own.actor.check_state(state) {
+                return Ok(Err(StateRefusal::InvalidState(refusal(format!("State cannot be decoded: {e}")))));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// Replaces the state of an existing instance (`PUT /actors/{type}/{key}/state`), to repair one that its type no
+    /// longer decodes (ADR 0143). The version goes up by 1; the mailbox, children, parent, labels, pin, pause and the
+    /// time of the last turn stay.
+    ///
+    /// `state` is checked as [`Self::create_actor`] checks it, so not against the schema;
+    /// [`Self::replace_state_checked`] is this call with that check. Neither knows what a state means: a changed
+    /// journal of a flow can pass and still break the run.
+    ///
+    /// `expected_version` is the [`version`](ActorSnapshot::version) of the instance as you read it. An instance that
+    /// went on since is left as it is ([`ReplaceActorStateResult::VersionChanged`]), and so is one that runs a turn
+    /// ([`ReplaceActorStateResult::TurnRunning`]). So pause a busy actor first, and wait until no turn runs:
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::time::Duration;
+    ///
+    /// use cicada::ActorAddress;
+    /// use cicada::runtime::ReplaceActorStateResult;
+    ///
+    /// let order = ActorAddress::parse("order/7")?;
+    /// system.pause_mailbox(&order).await?;
+    /// while system.running_turn(&order).await?.is_some() {
+    ///     tokio::time::sleep(Duration::from_millis(100)).await;
+    /// }
+    /// let broken = system.get_actor(&order).await?.ok_or("no such order")?;
+    /// let mut state = broken.state;
+    /// state["lines"] = serde_json::json!([]);
+    /// match system.replace_state(&order, state, broken.version).await? {
+    ///     ReplaceActorStateResult::Replaced(now) => println!("{order} has version {}", now.version),
+    ///     refused => println!("{order} is as it was: {refused:?}"),
+    /// }
+    /// system.resume_mailbox(&order).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> Result<ReplaceActorStateResult, OpError> {
+        self.replace_state_checked(address, state, expected_version, &|_, _| true).await
+    }
+
+    /// [`Self::replace_state`] with `check`, which gets the state schema of the registered contract and `state`, as
+    /// that of [`Self::create_actor_checked`] does.
+    pub async fn replace_state_checked(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+        check: SchemaCheck<'_>,
+    ) -> Result<ReplaceActorStateResult, OpError> {
+        match self.check_state(address, &state, check).await? {
+            Ok(()) => {}
+            Err(StateRefusal::NoSuchType) => return Ok(ReplaceActorStateResult::NoSuchType),
+            Err(StateRefusal::InvalidState(why)) => return Ok(ReplaceActorStateResult::InvalidState(why)),
+            Err(StateRefusal::InvalidAddress(why)) => return Ok(ReplaceActorStateResult::InvalidAddress(why)),
+        }
+        Ok(match self.inner.store.replace_state(address, state, expected_version).await? {
+            ReplaceStateResult::Replaced(record) => ReplaceActorStateResult::Replaced(snapshot(record)),
+            ReplaceStateResult::NoSuchInstance => ReplaceActorStateResult::NoSuchInstance,
+            ReplaceStateResult::TurnRunning => ReplaceActorStateResult::TurnRunning,
+            ReplaceStateResult::VersionChanged(version) => ReplaceActorStateResult::VersionChanged { version },
         })
     }
 

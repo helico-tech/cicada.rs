@@ -568,6 +568,56 @@ async fn pending_messages_can_be_listed_moved_cancelled_and_purged() {
     assert_eq!(cicada(&s, &["delete", "actor", "account/acme:1"]).await, "actor account/acme:1 deleted\n");
 }
 
+/// The recipe of the operations guide for a state that no longer decodes (ADR 0143), command by command.
+#[tokio::test]
+async fn the_state_of_an_actor_is_repaired_from_a_file_and_what_failed_is_retried() {
+    let store = cicada::Store::memory();
+    let s = server_on(store.clone(), |node| node.host(AccountActor), |app| app).await;
+    // As a build with another state type left it: a node that does not host the type cannot decode it.
+    let other = ActorSystem::builder(store).build();
+    let address = Account { name: "acme:7".into() }.address().unwrap();
+    let broken = other.create_actor(&address, serde_json::json!({"balance": "ten"})).await.unwrap();
+    assert_eq!(broken, cicada::CreateActorResult::Created);
+    let deposit = ["send", "account/acme:7", "--type", "Deposit", "--payload"];
+    cicada(&s, &[&deposit[..], &[r#"{"amount":1}"#, "--id", "f1"]].concat()).await;
+    eventually_status(&s, "f1", "failed").await;
+
+    cicada(&s, &["pause", "account/acme:7"]).await;
+    cicada(&s, &[&deposit[..], &[r#"{"amount":2}"#, "--id", "w1"]].concat()).await;
+    assert!(cicada_fails(&s, &["get", "turn", "account/acme:7"]).await.contains("not found"), "no turn runs");
+    let actor = json(&s, &["get", "actor", "account/acme:7"]).await;
+    assert_eq!((&actor["state"]["balance"], &actor["version"]), (&"ten".into(), &0.into()));
+
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("state.json");
+    let file = file.to_str().unwrap();
+    let replace =
+        |version: &'static str| ["replace", "state", "account/acme:7", "--file", file, "--expected-version", version];
+    assert!(cicada_fails(&s, &replace("0")).await.starts_with(&format!("cannot read {file}")));
+    std::fs::write(file, "{balance: 10}").unwrap();
+    assert!(cicada_fails(&s, &replace("0")).await.starts_with(&format!("{file} is not JSON")));
+    std::fs::write(file, r#"{"balance": "11"}"#).unwrap();
+    assert!(cicada_fails(&s, &replace("0")).await.contains("does not match the registered schema"));
+    std::fs::write(file, r#"{"balance": 10}"#).unwrap();
+    assert!(cicada_fails(&s, &replace("4")).await.contains("account/acme:7 has version 0, not 4"));
+    assert_eq!(cicada(&s, &replace("0")).await, "state of actor account/acme:7 replaced, now version 1\n");
+    let now = json(&s, &replace("1")).await;
+    assert_eq!((&now["version"], &now["paused"]), (&2.into(), &true.into()), "-o json gives the actor");
+
+    cicada(&s, &["resume", "account/acme:7"]).await;
+    eventually_status(&s, "w1", "done").await;
+    let retried = cicada(&s, &["retry", "messages", "--address", "account/acme:7", "--since", "2000-01-01T00:00:00Z"]);
+    assert_eq!(retried.await, "1 messages retried\n");
+    common::eventually("the retried deposit", async || {
+        json(&s, &["get", "actor", "account/acme:7"]).await["state"]["balance"] == 13
+    })
+    .await;
+
+    let absent = ["replace", "state", "account/none", "--file", file, "--expected-version", "0"];
+    assert_eq!(cicada_fails(&s, &absent).await, "actor account/none not found");
+    assert!(usage_error(&["replace", "state", "account/a", "--file", file]).await.contains("--expected-version"));
+}
+
 /// `pause type` holds every actor of a type, also one created later, beside the pause of one actor (ADR 0140).
 #[tokio::test]
 async fn a_type_is_paused_and_resumed_beside_its_actors() {

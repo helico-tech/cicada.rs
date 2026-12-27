@@ -38,8 +38,8 @@ use crate::store::{
     ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, Control,
     ControlEffect, CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageFilter,
     MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor,
-    RegisterResult, RemoveTypeResult, RenewResult, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult,
-    TurnOutcome, TypeDef,
+    RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RunningTurn, SetWatchResult, StateChange,
+    StoreError, StoreResult, TurnOutcome, TypeDef,
 };
 use crate::testing::{InMemoryStore, VirtualClock};
 use crate::time::{self, Timestamp};
@@ -213,6 +213,11 @@ pub enum Op {
     Delete {
         to: usize,
     },
+    ReplaceState {
+        to: usize,
+        state: usize,
+        version: i64,
+    },
     Watch {
         target: usize,
         watcher: usize,
@@ -331,6 +336,7 @@ impl Op {
             Op::List { .. } => "list",
             Op::Children { .. } => "children",
             Op::Delete { .. } => "delete",
+            Op::ReplaceState { .. } => "replace_state",
             Op::Watch { .. } => "watch",
             Op::Unwatch { .. } => "unwatch",
             Op::Watches { .. } => "watches",
@@ -360,7 +366,7 @@ impl Op {
     }
 
     /// The names of every operation the generator can produce.
-    pub const ALL: [&'static str; 36] = [
+    pub const ALL: [&'static str; 37] = [
         "advance",
         "now",
         "register",
@@ -372,6 +378,7 @@ impl Op {
         "list",
         "children",
         "delete",
+        "replace_state",
         "watch",
         "unwatch",
         "watches",
@@ -632,6 +639,8 @@ pub fn op() -> BoxedStrategy<Op> {
             .prop_map(|(prefix, paused, limit)| Op::List { prefix, paused, limit }),
         2 => (address(), limit()).prop_map(|(to, limit)| Op::Children { to, limit }),
         1 => address().prop_map(|to| Op::Delete { to }),
+        1 => (address(), states(), 0..3_i64)
+            .prop_map(|(to, state, version)| Op::ReplaceState { to, state, version }),
         2 => (target(), address()).prop_map(|(target, watcher)| Op::Watch { target, watcher }),
         1 => (target(), address()).prop_map(|(target, watcher)| Op::Unwatch { target, watcher }),
         1 => (prop::option::of(address()), prop::option::of(target()), limit())
@@ -684,7 +693,7 @@ pub fn op() -> BoxedStrategy<Op> {
             .prop_map(|(node, prefix, limit)| Op::RunningTurns { node, prefix, limit }),
         1 => address().prop_map(|to| Op::RunningTurn { to }),
         2 => address().prop_map(|to| Op::RequestCancel { to }),
-        12 => commit().prop_map(Op::Commit),
+        13 => commit().prop_map(Op::Commit),
         1 => (0..LISTINGS, 0..CURSORS.len(), limit())
             .prop_map(|(listing, cursor, limit)| Op::ProbeCursor { listing, cursor, limit }),
     ]
@@ -1210,6 +1219,14 @@ impl Side {
                 DeleteResult::Deleted { purged } => json!({"deleted": purged}),
                 DeleteResult::Absent => json!("absent"),
             }),
+            Op::ReplaceState { to, state, version } => {
+                answer(store.replace_state(&address_at(*to), STATES[*state](), *version).await, |r| match r {
+                    ReplaceStateResult::Replaced(record) => json!({"replaced": Self::record(&record)}),
+                    ReplaceStateResult::NoSuchInstance => json!("absent"),
+                    ReplaceStateResult::TurnRunning => json!("running"),
+                    ReplaceStateResult::VersionChanged(version) => json!({"version": version}),
+                })
+            }
             Op::Watch { target, watcher } => {
                 answer(store.watch(&target_at(*target), &address_at(*watcher)).await, |r| match r {
                     SetWatchResult::Created => json!("created"),

@@ -280,6 +280,26 @@ export class Cicada {
     return (await this.get(actor))?.state ?? null;
   }
 
+  /**
+   * Replaces the state of an actor, to repair one that its type no longer decodes, and gives the actor as it is then.
+   * Its messages, children, labels and pause stay. Null when it does not exist.
+   *
+   * `expectedVersion` is the `version` that `get` gave with the state you changed. Nothing is written when the actor went
+   * on since, or while a turn runs on it: both are a `ConflictError`, of the problem type `state-version-changed` or
+   * `turn-running`. So pause a busy actor first, and wait until `turns.get` gives null. A state that does not fit the
+   * schema of the type is an `InvalidError`. The schema does not know what a state means: a changed journal of a flow can
+   * fit and still break the run.
+   */
+  async replaceState<State>(
+    actor: ActorRef<State> | string,
+    state: NoInfer<State>,
+    expectedVersion: number,
+  ): Promise<ActorView<State> | null> {
+    const body = { state, expectedVersion };
+    const answer = await this.#find("PUT", `${actorPath(actor)}/state`, "no-such-instance", { body });
+    return answer && decode<ActorView<State>>(answer);
+  }
+
   /** Deletes an actor, everything below it and their messages. False when it does not exist. */
   async delete(actor: ActorRef | string): Promise<boolean> {
     return this.#act("DELETE", actorPath(actor), "no-such-instance");

@@ -18,7 +18,8 @@ use crate::store::{
     ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
     OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
-    RetryUnless, RunningTurn, SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef,
+    WorkerRecord,
 };
 use crate::testing::{TokioClock, default_start};
 use crate::time::{self, Timestamp};
@@ -855,6 +856,15 @@ impl<F: Faults> Backend for Faulty<F> {
 
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult> {
         self.inner.delete(address, event).await
+    }
+
+    async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> StoreResult<ReplaceStateResult> {
+        self.inner.replace_state(address, state, expected_version).await
     }
 
     async fn watch(&self, target: &WatchTarget, watcher: &ActorAddress) -> StoreResult<SetWatchResult> {

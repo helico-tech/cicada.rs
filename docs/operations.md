@@ -215,7 +215,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Every node unready, HTTP 503 | Store connectivity/pool | Restore the store; nodes retry automatically. One broken new connection to PostgreSQL is no outage: the call tries again by itself |
 | Mailbox grows | [What waits](#what-waits-for-a-node), hosted types, paused flag, pin, turn duration, concurrency | `get actors --paused` lists the paused ones and `get types` [the paused types](#pause-a-type). Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
 | Process run shows `NeedsReconciliation` | Old host process, restart or another live host sharing the node id | [Check and clean up the outside process](#process-runs-needing-reconciliation), then explicitly replace the run if needed |
-| Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |
+| Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults, or [repair the state](#repair-the-state-of-an-actor) of the actors that have it |
 | `claim limit: N lost claims` | Node crashes, pauses, blocked handlers, uncertain commits | Fix cause, then retry selected messages |
 | Failures under a type | `cicada stats --prefix TYPE/` for the count still visible, and `OPEN` for those that need work; `cicada get outcomes --status failed --handled false --prefix TYPE/` for each one that is [open](#open-failures) | Fix the cause, then retry or redrive the failed messages, and [dismiss](#dismiss-a-failure) the others; the count drops as outcomes expire |
 | Failed send at commit | Target exists, or its type has [`create_on_send`](guide/core.md#create-an-actor); child-parent/control conflicts | Repair the target/configuration before retrying |
@@ -533,12 +533,82 @@ cicada resume type mailer
 - **Every node must run 0.42.0 or later.** An older one goes on with the type.
 - Over HTTP it is `POST /types/mailer/pause` and `/resume`, with an `operator` token.
 
+### Repair the state of an actor
+
+When the state of an actor no longer decodes, each of its messages fails with the cause `state`. First see whether new
+code can read the old state, for example with a serde default: that repairs every actor at once. To repair one actor,
+replace its state. Its messages, children, parent, labels and pin stay.
+
+1. Pause the actor, and wait until no turn runs on it. `get turn` then says that there is none:
+
+   ```sh
+   cicada pause order/1042
+   cicada get turn order/1042
+   ```
+
+2. Save the actor once, and take its state and its version from that file. Two reads could give you the state of one
+   moment and the version of another, and the replace would then undo what was written in between. `order.json` is also
+   your copy of the old state: keep it.
+
+   ```sh
+   cicada get actor order/1042 -o json > order.json
+   jq .state order.json > state.json
+   jq .version order.json
+   ```
+
+   Use `jq` 1.7 or later (`jq --version`). An older one rounds every integer beyond 2^53, also those you do not touch,
+   and the schema accepts the wrong number.
+
+3. Correct `state.json`, and put it back with that version, here 17:
+
+   ```text
+   $ cicada replace state order/1042 --file state.json --expected-version 17
+   state of actor order/1042 replaced, now version 18
+   ```
+
+4. Resume the actor, and send what failed since the incident again:
+
+   ```sh
+   cicada resume order/1042
+   cicada retry messages --address order/1042 --since 2026-01-07T09:00:00Z
+   ```
+
+**The schema does not know what a state means.** The new state must match the state schema of its type, and nothing else
+is checked. Know what the code does with each field that you change.
+
+**Leave the journal of a flow alone.** The state of a flow run holds the results of its steps. A changed journal can
+match the schema, and still make the run do a step twice, skip one, or fail because it no longer fits the code. For a
+run that failed in a step, use [`retry run`](#retry-or-cancel-many-flow-runs) instead. Only when the state of the run
+itself no longer decodes does `retry run` not help: then use this recipe, and change no more than what does not decode.
+
+**The actor may be another one by now.** When an actor is deleted and created again, by its supervisor for instance, its
+version starts at 0 again and can be the one that you read. The replace then writes your state to the new actor. So stop
+the supervisor first, or compare the `createdAt` of the actor with that in `order.json` just before you replace.
+
+- **`409 turn-running`**: a turn runs. Pause the actor and wait, or stop the turn with `cancel turn`.
+- **`409 state-version-changed`**: the state was written after you read it, by a turn, by another operator, or by your
+  own earlier try whose answer was lost. This call wrote nothing. Read the actor again: if it has your state, you are
+  done, and else start from what it has.
+- **`413`**: the request is over 1 MiB, the default limit. Start the node with a higher
+  [`--max-body`](#sizing).
+- **A turn that lost its lease** may still call other systems for a moment, but it cannot commit over your repair.
+- **The order changes.** The retried messages run after those that waited.
+- Projections and change streams see the new state at once, like one that a turn wrote.
+- Over HTTP it is `PUT /actors/order/1042/state`, with an `operator` token. In Rust it is
+  `ActorClient::replace_state`, and in TypeScript `cicada.replaceState`:
+
+```sh
+curl -X PUT http://localhost:8080/actors/order/1042/state -H 'Content-Type: application/json' \
+  -d '{"state": {"lines": []}, "expectedVersion": 17}'
+```
+
 ### Destructive controls
 
 | Operation | Effect |
 | --- | --- |
 | Pause | Stop new claims of one actor, or of [a whole type](#pause-a-type); keep running turns and pending messages |
 | Purge | End pending messages except the running one as purged |
+| [Replace the state](#repair-the-state-of-an-actor) | Write a new state in place of the stored one; keep the messages and children |
 | Cancel running turn | Request cancellation at heartbeat; only wins before the handler ends |
 | Delete | Remove actor and descendants; purge all their pending/running messages |
 | Operator retry | Create a new message/id; may repeat external work |
@@ -670,7 +740,8 @@ shows what goes. Over HTTP it is `POST /messages/bulk-dismiss`, with the body of
 
 ### The claim limit
 
-The default limit is 5 lost claims. A claim is counted lost when another claimant replaces it without a commit/release.
+The default limit is 5 lost claims. A claim is counted lost when another claimant replaces it without a commit/release,
+or when its lease ran out and an operator [replaces the state](#repair-the-state-of-an-actor) of the actor.
 Hard kills, lease expiry and uncertain commits can cause it; committed handler retries and confirmed releases do not.
 The count never decreases, and includes losses beside the work that actually crashed a node.
 

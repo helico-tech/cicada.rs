@@ -4,13 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::common::*;
-use crate::runtime::{BulkSelection, FailureSelection, NodeConfig, NodeHealth, RetryResult};
+use crate::address::ActorAddress;
+use crate::runtime::{BulkSelection, FailureSelection, NodeConfig, NodeHealth, ReplaceActorStateResult, RetryResult};
+use crate::schema::SchemaCheck;
 use crate::store::{
-    Backend, CommitRequest, CommitResult, DeliverNowResult, MessageStatus, OutcomeStatus, OutcomesQuery, Store,
-    StoreResult,
+    Backend, CommitRequest, CommitResult, CreateResult, DeliverNowResult, MessageStatus, OutcomeStatus, OutcomesQuery,
+    Store, StoreResult,
 };
 use crate::{ActorSystem, SendOptions};
 use async_trait::async_trait;
+use serde_json::json;
 use tokio::time::{Instant, sleep};
 
 fn a() -> Counter {
@@ -267,6 +270,85 @@ async fn a_request_from_an_earlier_epoch_does_not_cancel_a_later_turn() {
     assert_eq!(system.run_due_turns(1).await.unwrap(), 1);
     assert_eq!(started.elapsed(), Duration::from_secs(30), "the later turn runs to its end");
     assert_eq!(outcome_of(&memory, &later.id).await.unwrap().status, OutcomeStatus::Done);
+}
+
+// ---- repair of a state ----
+
+/// The recipe of the operations guide (ADR 0143), on a started node: an actor whose state no longer decodes fails every
+/// message; pause it, wait until no turn runs, replace the state, resume it, and retry what failed since.
+#[tokio::test(start_paused = true)]
+async fn a_state_that_no_longer_decodes_is_repaired_and_what_failed_since_runs() {
+    let memory = virtual_store();
+    let system = node(memory.clone(), "n1").host(CounterActor).build();
+    system.start().await.unwrap();
+    settle().await;
+    let address = a().address();
+    // As a build with another state type left it.
+    assert_eq!(memory.create(&address, json!({"total": "ten"}), None).await.unwrap(), CreateResult::Created);
+    let since = memory.now().await.unwrap();
+    let mut failed = Vec::new();
+    for n in [1, 2] {
+        failed.push(accepted(system.send(&a(), CounterMsg::Add { n }).await.unwrap()).id);
+    }
+    settle().await;
+    for id in &failed {
+        assert_eq!(outcome_of(&memory, id).await.expect("ended").status, OutcomeStatus::Failed);
+    }
+
+    assert!(system.pause_mailbox(&address).await.unwrap());
+    system.send(&a(), CounterMsg::Add { n: 4 }).await.unwrap();
+    while system.running_turn(&address).await.unwrap().is_some() {
+        sleep(Duration::from_millis(100)).await;
+    }
+    let broken = system.get_actor(&address).await.unwrap().unwrap();
+    for wrong in [json!({"total": "11"}), json!(null)] {
+        let refused = system.replace_state(&address, wrong.clone(), broken.version).await.unwrap();
+        assert!(matches!(refused, ReplaceActorStateResult::InvalidState(_)), "{wrong}: {refused:?}");
+    }
+    let repaired = json!({"total": 10, "log": []});
+    let replaced = system.replace_state(&address, repaired.clone(), broken.version).await.unwrap();
+    let ReplaceActorStateResult::Replaced(now) = replaced else { panic!("{replaced:?}") };
+    assert_eq!((&now.state, now.version, now.paused), (&repaired, broken.version + 1, true));
+
+    assert!(system.resume_mailbox(&address).await.unwrap());
+    settle().await;
+    let total = async || system.get_actor(&address).await.unwrap().unwrap().state["total"].clone();
+    assert_eq!(total().await, json!(14), "the message that waited");
+    let query = OutcomesQuery::new().address(&address).since(since);
+    let retried = system.bulk_retry(FailureSelection::Matching(query)).await.unwrap();
+    assert_eq!((retried.affected, retried.more), (2, false));
+    settle().await;
+    assert_eq!(total().await, json!(17), "and what failed before the repair");
+    system.stop().await;
+}
+
+/// Every refusal of a replaced state on a running node, and that the running turn commits as if nobody had asked.
+#[tokio::test(start_paused = true)]
+async fn a_state_is_not_replaced_under_a_running_turn_nor_over_a_newer_version() {
+    let memory = virtual_store();
+    let system = slow_node(memory.clone(), "n1");
+    let address = a().address();
+    let state = || json!({"total": 5, "log": []});
+    let absent = system.replace_state(&address, state(), 0).await.unwrap();
+    assert_eq!(absent, ReplaceActorStateResult::NoSuchInstance);
+    let unknown = ActorAddress::parse("nobody/1").unwrap();
+    assert_eq!(system.replace_state(&unknown, state(), 0).await.unwrap(), ReplaceActorStateResult::NoSuchType);
+
+    system.create(&a(), &CounterState::default()).await.unwrap();
+    system.send(&a(), CounterMsg::Sleep { millis: 60_000 }).await.unwrap();
+    let turn = run_one(&system);
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(system.replace_state(&address, state(), 0).await.unwrap(), ReplaceActorStateResult::TurnRunning);
+    assert_eq!(turn.await.unwrap(), 1);
+    let newer = system.replace_state(&address, state(), 0).await.unwrap();
+    assert_eq!(newer, ReplaceActorStateResult::VersionChanged { version: 1 });
+
+    let no: SchemaCheck<'_> = &|_, _| false;
+    let refused = system.replace_state_checked(&address, state(), 1, no).await.unwrap();
+    let ReplaceActorStateResult::InvalidState(why) = refused else { panic!("{refused:?}") };
+    assert_eq!(why, "State does not match the registered schema; GET /types/counter has it");
+    let kept = system.get_actor(&address).await.unwrap().unwrap();
+    assert_eq!((kept.version, &kept.state["log"]), (1, &json!(["sleep:60000", "woke"])));
 }
 
 // ---- pause, purge ----

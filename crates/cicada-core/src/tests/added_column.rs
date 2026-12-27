@@ -11,7 +11,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::store::{
     ActorCreate, Backend, CancelResult, CommitRequest, Control, ControlEffect, CreateResult, DeleteResult,
     DeliverNowResult, Delivery, MessageId, MessageStatus, NodeId, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
-    PageCursor, RemoveTypeResult, StateChange, TurnOutcome,
+    PageCursor, RemoveTypeResult, ReplaceStateResult, StateChange, TurnOutcome,
 };
 use crate::tests::conformance::{committed, enqueue_ok, type_def};
 use crate::watch::{WatchChange, WatchTarget};
@@ -161,6 +161,9 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     // The operator's calls, and the end of the actor and its child.
     assert!(matches!(store.cancel(&to_cancel.id).await.unwrap(), CancelResult::Cancelled(_)));
     assert!(matches!(store.deliver_now(&to_deliver.id).await.unwrap(), DeliverNowResult::Delivered(_)));
+    let version = store.get(&actor).await.unwrap().expect("there").version;
+    let replaced = store.replace_state(&actor, json!({"n": 5}), version).await.unwrap();
+    assert!(matches!(replaced, ReplaceStateResult::Replaced(_)), "{replaced:?}");
     assert!(store.set_paused(&actor, true).await.unwrap());
     assert!(store.set_paused(&actor, false).await.unwrap());
     assert_eq!(store.purge(&actor).await.unwrap(), Some(2), "the retry and the message made due");

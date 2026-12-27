@@ -499,6 +499,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/actors/{type}/{key}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replaces the state of an existing actor, to repair it. Refused while a turn runs on the actor, and when its version is not the expected one.
+         * @description The state must match the registered state schema, as for a create; a node that hosts the type also decodes it. The schema does not know what a state means: a changed journal of a flow can match and still break the run. The version goes up by 1. The mailbox, children, labels, pin and paused flag stay. A busy actor: pause it, wait until its turn ended, read it, replace the state and resume it. Problems: 404 no-such-instance, 404 no-such-type, 409 turn-running, 409 state-version-changed (its detail names the version now), 422 invalid-state, 422 invalid-address.
+         */
+        put: operations["replaceActorState"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/actors/{type}/{key}/turn/cancel": {
         parameters: {
             query?: never;
@@ -1074,6 +1094,8 @@ export interface components {
              * @example urn:cicada:problem:not-found
              * @example urn:cicada:problem:method-not-allowed
              * @example urn:cicada:problem:message-running
+             * @example urn:cicada:problem:turn-running
+             * @example urn:cicada:problem:state-version-changed
              * @example urn:cicada:problem:message-finished
              * @example urn:cicada:problem:message-id-conflict
              * @example urn:cicada:problem:message-not-retryable
@@ -1116,7 +1138,7 @@ export interface components {
              */
             instance?: string | null;
         };
-        /** @description Response of `GET /actors/{type}/{key}`: an instance snapshot. */
+        /** @description Response of `GET /actors/{type}/{key}` and of `PUT /actors/{type}/{key}/state`: an instance snapshot. */
         ActorView: {
             /** @description The instance's canonical address. */
             address: string;
@@ -1126,7 +1148,7 @@ export interface components {
             state: unknown;
             /**
              * Format: int64
-             * @description Number of commits that wrote state.
+             * @description How often the state was written: by a turn, or by an operator who replaced it (ADR 0143).
              */
             version: number;
             /**
@@ -1235,9 +1257,10 @@ export interface components {
             failures?: number;
             /**
              * Format: uint32
-             * @description Number of claims that another claim replaced although their turn neither committed nor gave the lease back
-             *     (their node died, their lease ran out, or their commit did not get through). A node fails the message at its
-             *     claim limit (ADR 0025). Never goes back; 0 when a view without it is read.
+             * @description Number of lost claims: their turn neither committed nor gave the lease back (their node died, their lease ran
+             *     out, or their commit did not get through). The next claim counts it (ADR 0025), or a replace of the actor's state
+             *     that comes before it (ADR 0143). A node fails the message at its claim limit. Never goes back; 0 when a view
+             *     without it is read.
              * @default 0
              */
             lostClaims?: number;
@@ -1414,9 +1437,10 @@ export interface components {
             failures?: number;
             /**
              * Format: uint32
-             * @description Number of claims that another claim replaced although their turn neither committed nor gave the lease back
-             *     (their node died, their lease ran out, or their commit did not get through). A node fails the message at its
-             *     claim limit (ADR 0025). Never goes back; 0 when a view without it is read.
+             * @description Number of lost claims: their turn neither committed nor gave the lease back (their node died, their lease ran
+             *     out, or their commit did not get through). The next claim counts it (ADR 0025), or a replace of the actor's state
+             *     that comes before it (ADR 0143). A node fails the message at its claim limit. Never goes back; 0 when a view
+             *     without it is read.
              * @default 0
              */
             lostClaims?: number;
@@ -2302,6 +2326,21 @@ export interface components {
              */
             deliverAt?: string | null;
         };
+        /** @description Body of `PUT /actors/{type}/{key}/state` (ADR 0143). */
+        ReplaceStateRequest: {
+            /**
+             * @description The whole new state; never null. It must match the state schema of the type (`GET /types/{name}`), or it is
+             *     refused with `422 invalid-state`.
+             */
+            state: unknown;
+            /**
+             * Format: int64
+             * @description The `version` of the actor as it was read. When the actor has another version, nothing is written and the answer
+             *     is `409 state-version-changed`. An actor that was deleted and created again starts at 0, so its version can be
+             *     the one you read: compare `createdAt` too when that can happen.
+             */
+            expectedVersion: number;
+        };
         /** @description Response of `POST /actors/{type}/{key}/mailbox/purge`. */
         PurgeResponse: {
             /**
@@ -2478,7 +2517,7 @@ export interface components {
             failures: number;
             /**
              * Format: uint32
-             * @description Number of claims another claim replaced.
+             * @description Number of lost claims, which another claim or a replace of the state (ADR 0143) counted.
              */
             lostClaims: number;
             /** @description The error of the most recent retried failure, or null. */
@@ -3472,6 +3511,7 @@ export type ProjectionSchemaView = components['schemas']['ProjectionSchemaView']
 export type HealthView = components['schemas']['HealthView'];
 export type SendRequest = components['schemas']['SendRequest'];
 export type SendResponse = components['schemas']['SendResponse'];
+export type ReplaceStateRequest = components['schemas']['ReplaceStateRequest'];
 export type PurgeResponse = components['schemas']['PurgeResponse'];
 export type BulkRequest = components['schemas']['BulkRequest'];
 export type BulkResponse = components['schemas']['BulkResponse'];
@@ -3700,7 +3740,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Response of `GET /actors/{type}/{key}`: an instance snapshot. */
+            /** @description Response of `GET /actors/{type}/{key}` and of `PUT /actors/{type}/{key}/state`: an instance snapshot. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5460,6 +5500,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SendResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceActorState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The type name, e.g. `sync`. */
+                type: string;
+                /** @description The key: one name, percent-encoded, e.g. `acme`, `acme:7` or `jan%40example.com`; `_` for a singleton. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        /** @description Body of `PUT /actors/{type}/{key}/state` (ADR 0143). */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceStateRequest"];
+            };
+        };
+        responses: {
+            /** @description Replaced: the actor as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActorView"];
                 };
             };
             /** @description No known bearer token. */

@@ -147,6 +147,20 @@ test("a paused type holds its actors, also one created later, until it is resume
   assert.equal(await cicada.pauseType("no.such.type"), false);
 });
 
+test("a state is replaced at the version that was read, and not after it", live, async t => {
+  const { cicada, counter, address } = await setUp(t);
+  const read = await cicada.get<Counter>(counter);
+  assert.ok(read);
+  const replaced = await cicada.replaceState<Counter>(counter, { ...read.state, count: 41 }, read.version);
+  assert.deepEqual([replaced?.address, replaced?.state.count, replaced?.version], [address, 41, read.version + 1]);
+  await assert.rejects(cicada.replaceState(counter, read.state, read.version), ConflictError);
+  await assert.rejects(cicada.replaceState<unknown>(counter, { count: "many" }, read.version + 1), InvalidError);
+  assert.equal(await cicada.replaceState({ type: "e2e.counter", key: "no-such-actor" }, read.state, 0), null);
+  const { id } = await cicada.send(counter, "Step", { seq: 1 });
+  await cicada.waitOutcome(id, { timeoutMs: 10_000 });
+  assert.equal((await cicada.state<Counter>(counter))?.count, 42, "the next turn starts from it");
+});
+
 test("the change stream says what to read again", live, async t => {
   const { cicada, counter, address } = await setUp(t);
   const stop = new AbortController();

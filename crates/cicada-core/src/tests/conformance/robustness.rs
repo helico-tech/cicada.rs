@@ -606,6 +606,7 @@ pub async fn closed_after_close_every_operation_fails_as_unavailable<B: FixtureF
             store.list_pending(&"".into(), None, 10),
             store.deliver_now(&m.id),
             store.cancel(&m.id),
+            store.replace_state(&a, json!({}), 0),
             store.set_paused(&a, true),
             store.purge(&a),
             store.status(&m.id),

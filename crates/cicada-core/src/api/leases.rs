@@ -530,7 +530,7 @@ pub struct TurnMessageView via TurnMessageViewWire = "TurnMessageView" {
     pub attempt: u32,
     /// Number of failed runs that were retried.
     pub failures: u32,
-    /// Number of claims another claim replaced.
+    /// Number of lost claims, which another claim or a replace of the state (ADR 0143) counted.
     pub lost_claims: u32,
     /// The error of the most recent retried failure, or null.
     #[serde(deserialize_with = "nullable")]

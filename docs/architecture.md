@@ -60,7 +60,7 @@ state plus a mailbox; it occupies memory only while one message is being handled
 | Commit | The single atomic write that applies a turn's effects, completes its message and writes the notifications of its event. It applies them in a fixed order: watches, outcome, cancels, deletes, creates, purges, pauses and resumes, sends, state, release of the lease, notifications. |
 | Lease | A claim owner's exclusive, time-limited right to run a turn for one instance. |
 | Epoch | Per-instance counter, increased on every claim. The fencing token for commits. |
-| Lost claim | A claim that another claim replaced although its turn neither committed nor gave the lease back: its node died, its lease ran out, or its commit did not get through. The claim that replaces it adds 1 to the `lostClaims` of its message, which never goes back (ADR 0025). |
+| Lost claim | A claim that another claim replaced although its turn neither committed nor gave the lease back: its node died, its lease ran out, or its commit did not get through. The claim that replaces it adds 1 to the `lostClaims` of its message, which never goes back (ADR 0025). A [replace of the state](#replace-a-state) that finds the lease run out does the same (ADR 0143). |
 | Claim limit | The most lost claims a node lets a message have (`NodeConfig::max_lost_claims`, 5 by default): a message with that many ends `failed` when the node claims it, without running (ADR 0025). |
 | Outcome | The terminal result of a message: `done`, `failed`, `cancelled` or `purged`. |
 | Observer | Code added to a node (`TurnObserver`) that is told when each of its turns starts and, once its commit succeeded, how it ended; a turn without a commit that the node saw succeed is dropped instead. It cannot refuse a turn or change what it commits, except that it may add headers to the turn's sends (ADR 0018): to all of them, to its timers or to the others (ADR 0032). The core uses none. |
@@ -420,6 +420,21 @@ message. A dismissal writes `dismissedAt` and deletes nothing. A failure without
 `bulk_dismiss` take ids or an `OutcomesQuery` over the open failures, page by page in the order of the list, at most 1000
 per call. A retry with a query checks both marks again in the transaction that sends, under the lock of the target, so
 two of them send one copy. A retry by id looks at no mark. A retry and a dismissal at the same moment can both apply.
+
+### Replace a state
+
+Next to a turn, an operator can write the state of an actor: `PUT /actors/{type}/{key}/state` with `state` and
+`expectedVersion` ([ADR 0143](adr/0143-an-operator-replaces-a-state.md)). It repairs a state that no longer decodes. The
+state is checked as that of a create. Then one transaction, under the lock of the actor's row, does this:
+
+1. An actor that does not exist is `404 no-such-instance`.
+2. An unexpired lease is `409 turn-running`. A turn that runs is never overruled.
+3. A version other than `expectedVersion` is `409 state-version-changed`.
+4. The state is written and `version` goes up by 1. A lease that ran out is cleared, and the pending message of that
+   lease gets `lostClaims` + 1. The turn that held it can no longer commit or renew (S5).
+
+A refusal changes nothing. The mailbox, children, parent, labels, pin, pause and `lastTurnAt` stay. Change hints and
+projections see the new state like one from a commit.
 
 ### How the runtime maps to tokio
 
@@ -1650,13 +1665,14 @@ disables.
 carries no state, version or kind of change, because a version starts again at 0 in an actor's next life.
 
 - **What publishes.** A committed transaction that inserts an actor (a create from outside or by a turn, a child, a
-  restart), writes a turn's new state (also an equal one), pauses or resumes one, or removes one (a delete, a turn's
-  delete or a stop, with every descendant). It collects each address once, at most 100 and 7,998 encoded bytes;
-  beyond either, or when it cannot name its addresses from the work it does anyway, it publishes one `Resync`. Mailbox,
-  lease, watch, node and sweep work publish nothing, and neither does a rolled-back, rejected or fenced commit. The
-  prefix is literal, as for the listing; a `Resync` reaches every prefix. A commit of a turn that writes no state, such
-  as a failed or retried attempt, publishes no hint, though it moves the actor's `lastTurnAt` (ADR 0094): a view kept
-  up by hints can show an older `lastTurnAt` until it rereads the actor or the state listing.
+  restart), writes a turn's new state (also an equal one), replaces a state for an operator (ADR 0143), pauses or
+  resumes one, or removes one (a delete, a turn's delete or a stop, with every descendant). It collects each address
+  once, at most 100 and 7,998 encoded bytes; beyond either, or when it cannot name its addresses from the work it does
+  anyway, it publishes one `Resync`. Mailbox, lease, watch, node and sweep work publish nothing, and neither does a
+  rolled-back, rejected or fenced commit. The prefix is literal, as for the listing; a `Resync` reaches every prefix. A
+  commit of a turn that writes no state, such as a failed or retried attempt, publishes no hint, though it moves the
+  actor's `lastTurnAt` (ADR 0094): a view kept up by hints can show an older `lastTurnAt` until it rereads the actor or
+  the state listing.
 - **The hub.** Each store owns one bounded broadcast (1024 items) and a source state, `Up`, `Down` or `Closed`, shared
   by its clones. One short lock orders state changes, publication and a subscription with its reading of the state. A
   stream's first and every later resync takes a fresh receiver and the state together: `Up` yields `Resync`, `Down`

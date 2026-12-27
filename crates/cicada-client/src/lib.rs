@@ -54,9 +54,9 @@ use cicada::address::{TypeName, percent};
 use cicada::api::{
     ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse,
     MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
-    OutcomeView, PageView, Problem, PurgeResponse, RegisterTypeRequest, RunningTurnView, SendRequest, SendResponse,
-    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView,
-    WorkerView, problem_types,
+    OutcomeView, PageView, Problem, PurgeResponse, RegisterTypeRequest, ReplaceStateRequest, RunningTurnView,
+    SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView,
+    WorkerDetailView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::runtime::ActorApiError;
@@ -523,6 +523,27 @@ impl ActorClient {
             StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_INSTANCE),
             _ => Err(answer.failure()),
         }
+    }
+
+    /// Replaces the state of `address` (`PUT /actors/{path}/state`), to repair one that its type no longer decodes, and
+    /// returns the actor as it is then, or `None` when it does not exist. The mailbox, children, labels, pin and pause
+    /// stay. `expected_version` is the `version` of the actor as you read it.
+    ///
+    /// Nothing is written when the server refuses: a [`ClientError::Api`] with the problem type
+    /// [`TURN_RUNNING`](problem_types::TURN_RUNNING) while a turn runs,
+    /// [`STATE_VERSION_CHANGED`](problem_types::STATE_VERSION_CHANGED) when the actor has another version by now, and
+    /// [`INVALID_STATE`](problem_types::INVALID_STATE) for a state that does not match the schema of the type. So pause
+    /// a busy actor first, wait until its turn ended, and read it again. The schema does not know what a state means: a
+    /// changed journal of a flow can match and still break the run.
+    pub async fn replace_state(
+        &self,
+        address: &ActorAddress,
+        state: Value,
+        expected_version: i64,
+    ) -> ClientResult<Option<ActorView>> {
+        let url = self.url(&format!("{}/state", http_path(address)?), &[])?;
+        let body = encode(&ReplaceStateRequest { state, expected_version })?;
+        actor_view(&self.call(Method::PUT, url, Some(body)).await?)
     }
 
     /// Pauses the mailbox of `address` (`POST /actors/{path}/mailbox/pause`). False when the instance does not exist.

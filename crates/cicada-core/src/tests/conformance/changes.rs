@@ -12,7 +12,7 @@ use crate::address::{ActorAddress, TypeName};
 use crate::change::{ActorChange, ActorChanges};
 use crate::store::{
     ActorCreate, CommitRequest, CommitResult, Control, ControlEffect, CreateResult, DeleteResult, Delivery, MessageId,
-    OutgoingMessage, SetWatchResult, StateChange, StoreError, TurnOutcome,
+    OutgoingMessage, ReplaceStateResult, SetWatchResult, StateChange, StoreError, TurnOutcome,
 };
 use crate::watch::{WatchChange, WatchTarget};
 
@@ -87,6 +87,25 @@ async fn turn_of<F: StoreFixture>(t: &Env<F>, actor: &ActorAddress) -> crate::st
 async fn create_seen<F: StoreFixture>(t: &Env<F>, changes: &mut ActorChanges, address: &ActorAddress) {
     assert_eq!(t.store().create(address, json!({}), None).await.unwrap(), CreateResult::Created);
     assert_eq!(next(changes).await, Some(changed(address)));
+}
+
+pub async fn changes_a_replaced_state_is_reported_after_it_commits_and_a_refused_one_is_not<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let mut changes = subscribe(t).await;
+        let store = t.store();
+        let a = at("a");
+        create_seen(t, &mut changes, &a).await;
+        assert!(matches!(store.replace_state(&a, json!({"n": 1}), 0).await.unwrap(), ReplaceStateResult::Replaced(_)));
+        assert_eq!(next(&mut changes).await, Some(changed(&a)));
+        assert_eq!(store.get(&a).await.unwrap().expect("committed before the hint").state, json!({"n": 1}));
+        let refused = store.replace_state(&a, json!({"n": 2}), 0).await.unwrap();
+        assert_eq!(refused, ReplaceStateResult::VersionChanged(1));
+        assert_eq!(store.replace_state(&at("b"), json!({}), 0).await.unwrap(), ReplaceStateResult::NoSuchInstance);
+        assert_eq!(until_marker(t, &mut changes).await, vec![], "refused");
+    })
+    .await
 }
 
 pub async fn changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit<

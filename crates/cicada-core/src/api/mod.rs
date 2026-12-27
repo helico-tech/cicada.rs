@@ -84,7 +84,21 @@ pub struct CreateActorResponse {
     pub created: bool,
 }
 
-/// Response of `GET /actors/{type}/{key}`: an instance snapshot.
+/// Body of `PUT /actors/{type}/{key}/state` (ADR 0143).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplaceStateRequest {
+    /// The whole new state; never null. It must match the state schema of the type (`GET /types/{name}`), or it is
+    /// refused with `422 invalid-state`.
+    pub state: Value,
+    /// The `version` of the actor as it was read. When the actor has another version, nothing is written and the answer
+    /// is `409 state-version-changed`. An actor that was deleted and created again starts at 0, so its version can be
+    /// the one you read: compare `createdAt` too when that can happen.
+    #[schemars(range(min = 0))]
+    pub expected_version: i64,
+}
+
+/// Response of `GET /actors/{type}/{key}` and of `PUT /actors/{type}/{key}/state`: an instance snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActorView {
@@ -95,7 +109,7 @@ pub struct ActorView {
     pub type_name: String,
     /// Current state; never null.
     pub state: Value,
-    /// Number of commits that wrote state.
+    /// How often the state was written: by a turn, or by an operator who replaced it (ADR 0143).
     pub version: i64,
     /// Store time of creation.
     #[schemars(with = "Timestamp")]
@@ -323,9 +337,10 @@ pub struct MessageView {
     /// Number of failed runs that were retried, under [`Self::retry`] or the actor type's policy; 0 when it never failed.
     #[serde(default)]
     pub failures: u32,
-    /// Number of claims that another claim replaced although their turn neither committed nor gave the lease back
-    /// (their node died, their lease ran out, or their commit did not get through). A node fails the message at its
-    /// claim limit (ADR 0025). Never goes back; 0 when a view without it is read.
+    /// Number of lost claims: their turn neither committed nor gave the lease back (their node died, their lease ran
+    /// out, or their commit did not get through). The next claim counts it (ADR 0025), or a replace of the actor's state
+    /// that comes before it (ADR 0143). A node fails the message at its claim limit. Never goes back; 0 when a view
+    /// without it is read.
     #[serde(default)]
     pub lost_claims: u32,
     /// The error of the most recent retried failure, or null.
@@ -1112,6 +1127,12 @@ pub mod problem_types {
         METHOD_NOT_ALLOWED = "urn:cicada:problem:method-not-allowed";
         /// 409: the message is being handled and cannot be cancelled.
         MESSAGE_RUNNING = "urn:cicada:problem:message-running";
+        /// 409: a turn runs on the actor, so its state is not replaced (ADR 0143). Pause the actor and wait until the
+        /// turn has ended.
+        TURN_RUNNING = "urn:cicada:problem:turn-running";
+        /// 409: the actor has another version than the one given with its new state, so the state is not replaced (ADR
+        /// 0143). The detail names the version it has now: read the actor again.
+        STATE_VERSION_CHANGED = "urn:cicada:problem:state-version-changed";
         /// 409: the message already has an outcome.
         MESSAGE_FINISHED = "urn:cicada:problem:message-finished";
         /// 409: the message id was already accepted for a different message (another target or type).
@@ -1138,7 +1159,7 @@ pub mod problem_types {
         REQUEST_TOO_LARGE = "urn:cicada:problem:request-too-large";
         /// 500: an unexpected error in the node; not retryable as such.
         INTERNAL_ERROR = "urn:cicada:problem:internal-error";
-        /// 422: the state of a create is `null`, does not match the registered state schema (every node; the detail
+        /// 422: the state of a create or a replace is `null`, does not match the registered state schema (every node; the detail
         /// names no place, the same on every node), or matches and cannot be decoded (hosting node); the detail says
         /// which check refused it.
         INVALID_STATE = "urn:cicada:problem:invalid-state";

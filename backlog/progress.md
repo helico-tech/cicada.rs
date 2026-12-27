@@ -858,3 +858,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, T17. On PostgreSQL a deploy with a changed contract gets through while actors of that type are created
   without a gap: with 64 senders every such start failed after 30 s, and now it takes about 0.1 s. Found in the
   review of M15; three review rounds.
+- 2026-12-27, M16. An operator repairs the state of an actor that no longer decodes, and it keeps its mailbox,
+  children and parent: `PUT /actors/{type}/{key}/state` with the version that was read, `cicada replace state`, both
+  clients, with a recipe in the operations guide (ADR 0143). One review round of three lenses; the last fixes were
+  text, read by the loop.
