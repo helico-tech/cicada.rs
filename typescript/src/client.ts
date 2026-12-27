@@ -1,3 +1,4 @@
+import { AgentRunHandle } from "./agent-runs.ts";
 import { type ActorRef, addressOf, type FlowRef, type Messages, segment, type Signals, watchTarget } from "./address.ts";
 import {
   ConflictError,
@@ -402,6 +403,22 @@ export class Cicada {
   flow<Input, Output, S extends Signals>(flow: FlowRef<Input, Output, S>, key: string): FlowRun<Input, Output, S> {
     const client = { http: this.#http, sendAttempts: this.#sendAttempts, retryDelayMs: this.#retryDelayMs };
     return new FlowRun(client, flow, key);
+  }
+
+  /**
+   * One agent run of the stock type `cicada.agent-run`: a {@link flow} run with four more calls, `stop`, `transcript`,
+   * `files` and `download`. The node needs the type hosted by a runner for a start, and no catalog for the rest.
+   *
+   * ```ts
+   * const run = cicada.agentRun("scan-42");
+   * await run.start({ author: { id: "app" }, spec: { image: "scanner", prompt: "", harness: { kind: "command", argv: ["scan"] } } });
+   * for await (const event of run.transcript()) console.log(event.seq, event.kind);
+   * const outcome = await run.result({ timeoutMs: 600_000 });
+   * if (outcome.status === "done") console.log(outcome.output.outcome, await (await run.download("report.json"))?.text());
+   * ```
+   */
+  agentRun(key: string): AgentRunHandle {
+    return new AgentRunHandle({ http: this.#http, sendAttempts: this.#sendAttempts, retryDelayMs: this.#retryDelayMs }, key);
   }
 
   // ---- messages ----

@@ -109,8 +109,10 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
 - `StockAgentRunsDockerTest` runs thirteenth: agent runs in the stock server (ADR 0148), from the images above. A node,
   `serve --types none` without the Docker socket, and a runner, `worker --server` with it and with a catalog, share a
   volume for the logs and files. A token that may only call `cicada.agent-run` starts `command` runs that print a line
-  each second. The node shows more and more of the log while the run goes on, and the file of the run after its end. In a
-  second run the test kills the runner and the node, and starts them again: the run goes on in the same container, each
+  each second. The node shows more and more of the log while the run goes on, and the file of the run after its end. A
+  TypeScript program, `e2e/typescript/agent-run.ts` run by the host's `node` (version 26 or later on the `PATH`), is the app: it
+  follows the transcript of a run while it goes on, through a restart of the node, stops another run, and reads both
+  ends and a file. In a third run the test kills the runner and the node, and starts them again: the run goes on in the same container, each
   line is there once, and it has one end. Everything is named `cicada-rs-e2e-agent-stock-*`, and the volumes have the
   suite's label. Run only this class with `CICADA_E2E_ONLY=StockAgentRunsDockerTest` (the stack still comes up first).
 - `TypeScriptFlowDockerTest` runs fourteenth: flows across languages and containers. A stock server from the image of

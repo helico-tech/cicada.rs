@@ -34,7 +34,22 @@ export {
   UnavailableError,
   WaitTimeoutError,
 } from "./errors.ts";
-export type { Change, ContainerLogEnd, ProjectionChange } from "./events.ts";
+export { AgentRunHandle } from "./agent-runs.ts";
+export type {
+  RunEnd,
+  RunRequest,
+  RunSpec,
+  StopOptions,
+  TranscriptOptions,
+} from "./agent-runs.ts";
+export type {
+  Change,
+  ContainerLogEnd,
+  ProjectionChange,
+  TranscriptEnd,
+  TranscriptEvent,
+  UnknownEvent,
+} from "./events.ts";
 export type {
   ContainerFilter,
   ContainerLogOptions,

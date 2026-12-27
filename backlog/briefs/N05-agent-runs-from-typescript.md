@@ -16,10 +16,10 @@ After N04 an app in TypeScript still calls the routes of a run by hand, and conn
 
 ## Done when
 
-- [ ] E2E in Docker: a node without the Docker socket, a runner with it, and a TypeScript program with a limited token
+- [x] E2E in Docker: a node without the Docker socket, a runner with it, and a TypeScript program with a limited token
       that starts a `command` run, follows its transcript while it runs, stops another, and reads both ends and a file.
-- [ ] The tests run on Node and on Bun; `transcript()` survives a restart of the node.
-- [ ] An event of a kind that the package does not know reaches the program, and does not end the loop.
+- [x] The tests run on Node and on Bun; `transcript()` survives a restart of the node.
+- [x] An event of a kind that the package does not know reaches the program, and does not end the loop.
 
 ## Check
 

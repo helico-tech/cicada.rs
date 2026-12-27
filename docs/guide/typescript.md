@@ -7,7 +7,7 @@ write in TypeScript. The node keeps the store; a TypeScript program never opens 
 To see it work first, run [the quickstart](../../typescript/examples/quickstart/README.md): one actor and one flow, in
 three commands. The rest of this page goes from the first call to the limits: [install](#install),
 [start a node](#start-a-node), [the client](#send-a-message-and-read-the-state), [actors](#write-an-actor-in-typescript),
-[flows](#write-a-flow-in-typescript), [tests](#test-a-flow-and-run-a-node-in-a-test) and [the limits](#limits).
+[flows](#write-a-flow-in-typescript), [agent runs](#run-an-agent), [tests](#test-a-flow-and-run-a-node-in-a-test) and [the limits](#limits).
 
 ## What it needs
 
@@ -1482,6 +1482,74 @@ if (patch?.body) await pipeline(Readable.fromWeb(patch.body), createWriteStream(
 
 [The guide of containers](containers.md#download-the-files-of-a-job) says how a job keeps files, and who can read them.
 
+## Run an agent
+
+`cicada.agentRun(key)` is the run `key` of [the stock server's agent runs](server.md#run-agents). It is a
+[flow run](#run-a-flow-from-a-client) of the type `cicada.agent-run`, so `start`, `get`, `cancel` and `result` are as
+there, with four calls more for what the agent does. The app needs a token of `calls=cicada.agent-run`; the node needs no
+catalog and no Docker for these calls, as a runner that has them hosts the type.
+
+```ts
+const agent = cicada.agentRun("agent-42");
+await agent.start({
+  author: { id: "app" },
+  spec: { image: "scanner", prompt: "", harness: { kind: "command", argv: ["scan", "/in"] } },
+});
+
+for await (const event of agent.transcript()) {
+  if (event.kind === "progress") console.log(event.text);
+}
+
+const finished = await agent.result({ timeoutMs: 600_000 });
+if (finished.status === "done" && finished.output.outcome === "completed") {
+  const report = await agent.download("report.json"); // a path below /out, one of agent.files()
+  console.log(await report?.text());
+}
+await cicada.agentRun("agent-43").stop(); // its result is a RunEnd with the outcome "stopped"
+```
+
+| Call | What it does |
+| --- | --- |
+| `transcript({ from, signal })` | The events of the run so far, then each new one, until the run has ended |
+| `files()` | The files that the agent left below `/out`, or `null` when there is no such run. `complete` is `false` until the agent has ended |
+| `download(path, { signal })` | One of them as the `Response` of `fetch`, or `null` when it is not there |
+| `stop({ timeoutMs, signal })` | Tells the agent to stop; the run then ends with the outcome `stopped`, its files and its costs |
+
+To know how the transcript ended, read it with `next()`:
+
+```ts
+const events = cicada.agentRun("agent-44").transcript();
+for (let next = await events.next(); ; next = await events.next()) {
+  if (next.done) {
+    console.log(next.value?.cut ? "events are missing" : "all events read");
+    break;
+  }
+  console.log(next.value.seq, next.value.kind);
+}
+```
+
+- **`transcript` connects again by itself,** after the last event that it gave, so none is lost or comes twice, also when
+  the node restarts or another one answers. The first connection throws what is wrong, such as a `NotFoundError` when the
+  run does not exist. After it a node that is away is waited for: end the reading with a `break` or a `signal`.
+- **It ends with the run.** The generator returns `{ cut }`, which `for await` leaves out: read it with `next()`.
+  `cut` is `true` when events are missing, such as when the node does not read the folder of the runner: [a run over
+  HTTP](agents.md#a-run-over-http) says when.
+- **An event of a kind that your version does not know** reaches you as the agent wrote it, and the loop goes on. It is
+  an `UnknownEvent`: test `kind` with `switch` and the fields of each known kind have their own types, and a
+  misspelled kind does not compile. Read the kind of an unknown one with `String(event.kind)`.
+- **`cut` of one event** is a different thing: its `text`, `input` or `output` is cut to the start of its text, as the
+  container's log has it. The whole event is in `transcript.jsonl`, which `files()` lists.
+- **The events come some seconds late** from a node that does not hold the container, and without `delta`s.
+- **`stop` repeats a `409` for 30 seconds.** A run that has not asked for its container, as while it waits for a runner,
+  has nothing to stop. The error after `timeoutMs` names `cancel()`, which ends such a run `cancelled`, without a
+  `RunEnd`. A run that has ended is left alone.
+- **A stop does not undo what the agent did** before it. Read the end of the run with `result` for its files and costs.
+- **The files come from the agent.** Do not put one into a page as it is.
+
+`RunRequest`, `RunSpec` and `RunEnd` are the types of the input and of `finished.output`, and `TranscriptEvent` that of an
+event. A host that names its runs with a type of its own uses `cicada.flow` and the routes of [the HTTP
+guide](http.md) instead.
+
 ## Test a flow, and run a node in a test
 
 Two helpers in `@helico-tech/cicada/testing` test what you wrote: `testFlow` runs a flow without a node, and
@@ -1639,7 +1707,7 @@ test after 5 seconds unless you give `--timeout 60000`.
 Four things differ from Node:
 
 - **Bun runs at most 256 HTTP requests of `fetch` at once in a process,** and the others wait. The calls that your
-  handlers and steps make with `fetch` and the streams that you open with the client (`changes`, the log of a container)
+  handlers and steps make with `fetch` and the streams that you open with the client (`changes`, the log of a container, the transcript of an agent run)
   all count, one place each. The worker's own calls do not: on Bun it sends them through `node:http`, so a lease is
   renewed and a turn is reported while 256 slow calls of yours are open. Your own calls still wait behind each other,
   so a step that makes many slow calls takes longer than on Node, and a stream waits for a place when 256 are in use. To

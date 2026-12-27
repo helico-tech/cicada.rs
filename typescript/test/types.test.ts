@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { type ActorRef, Cicada } from "../src/index.ts";
+import { type ActorRef, Cicada, type TranscriptEvent } from "../src/index.ts";
 import { type Codec, defineActor } from "../src/worker/index.ts";
 import { counter as generated, delete_ } from "./contracts.gen.ts";
 
@@ -83,6 +83,50 @@ async function plain(cicada: Cicada, ref: ActorRef): Promise<void> {
   await cicada.send(ref, "Add", {}, { delay: "30" });
 }
 
+/** The agent runs: a spec that is `as const` starts a run, and the events of a transcript narrow by their kind. */
+async function agentRuns(cicada: Cicada, events: AsyncIterable<TranscriptEvent>): Promise<void> {
+  const spec = { image: "scanner", prompt: "", harness: { kind: "command", argv: ["scan", "/in"] } } as const;
+  const run = cicada.agentRun("scan-42");
+  await run.start({ author: { id: "app" }, spec });
+  // @ts-expect-error: no such harness field
+  await run.start({ author: { id: "app" }, spec: { ...spec, harnes: 1 } });
+  // @ts-expect-error: a spec needs its image
+  await run.start({ author: { id: "app" }, spec: { prompt: "", harness: spec.harness } });
+  for await (const event of events) {
+    const seq: number = event.seq;
+    seq.toFixed();
+    switch (event.kind) {
+      case "message": {
+        const text: string = event.text;
+        const role: "assistant" | "user" = event.role;
+        void [text, role];
+        break;
+      }
+      case "toolResult": {
+        const failed: boolean = event.isError;
+        void failed;
+        break;
+      }
+      case "usage":
+        event.inputTokens.toFixed();
+        break;
+      // @ts-expect-error: not a kind
+      case "mesage":
+        break;
+      default: {
+        const other: TranscriptEvent & { kind: unknown } = event;
+        String(other.kind);
+        // @ts-expect-error: a kind that is handled has no part of this case's type
+        event.isError;
+      }
+    }
+    if (event.kind === "progress") {
+      const stream: "out" | "err" = event.stream;
+      void stream;
+    }
+  }
+}
+
 const text: Codec<{ text: string }> = { schema: {}, parse: input => input as { text: string } };
 const count: Codec<{ count: number }> = { schema: {}, parse: input => input as { count: number } };
 
@@ -113,4 +157,5 @@ test("a reference with types is checked and a plain one is not", () => {
   void fromContracts;
   void plain;
   void actor;
+  void agentRuns;
 });

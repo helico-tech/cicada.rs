@@ -969,3 +969,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, N04. An app that knows only the key of an agent run reads its transcript while it goes on, some 4
   seconds late with a runner of its own, lists and downloads its files, and stops it with a `RunEnd` (ADR 0149).
   BREAKING: `AgentRuns::transcript_router` is `AgentRuns::routes`.
+- 2026-12-27, N05. `cicada.agentRun(key)` in the TypeScript package starts an agent run, follows its transcript over
+  breaks and restarts, stops it, and lists and downloads its files.

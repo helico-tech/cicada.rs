@@ -19,5 +19,5 @@
       "@helico-tech/cicada/testing": ["./src/testing.ts"]
     }
   },
-  "include": ["src", "test", "conformance", "examples"]
+  "include": ["src", "test", "conformance", "examples", "../e2e/typescript/agent-run.ts"]
 }

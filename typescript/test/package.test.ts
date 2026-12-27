@@ -20,6 +20,7 @@ test("the packed package holds what a user needs, and a project can use it", t =
       "actors",
       "actors.gen",
       "address",
+      "agent-runs",
       "cli",
       "client",
       "duration",

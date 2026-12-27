@@ -33,6 +33,10 @@ moves: a correction is a new version.
 - `@helico-tech/cicada` — `AgentRunFlow` in `@helico-tech/cicada/actors`: `cicada.flow(AgentRunFlow, key)` starts an agent
   run of the stock server and waits for its end. `AgentRun`, `AgentContainer` and `DoorContainer` are the references of
   its three types.
+- `@helico-tech/cicada` — `cicada.agentRun(key)`, an agent run of the stock server: a flow run with `transcript`, which
+  follows what the agent does and connects again by itself, `files`, `download` and `stop`, which waits while the run has
+  no container yet. `RunRequest`, `RunSpec`, `RunEnd` and `TranscriptEvent` are its types; an event of a kind that the
+  package does not know reaches the program as it came ([run an agent](docs/guide/typescript.md#run-an-agent)).
 - `cicada-containers` — `expire_except` of `FolderOutputStore` and `ObjectOutputStore` leaves the outputs that you name,
   such as those of the jobs that still run, and `stored_name` gives the name to compare with
   ([retention](docs/guide/containers.md#retention)).

@@ -418,10 +418,9 @@ you see that they do not. Run the node, the runner and the app as different user
 
 ```ts
 import { Cicada } from "@helico-tech/cicada";
-import { AgentRunFlow } from "@helico-tech/cicada/actors";
 
 const cicada = new Cicada("http://127.0.0.1:8080", { token: process.env.CICADA_TOKEN });
-const run = cicada.flow(AgentRunFlow, "scan-42");
+const run = cicada.agentRun("scan-42");
 await run.start({
   author: { id: "app" },
   spec: { image: "scanner", prompt: "", harness: { kind: "command", argv: ["scan", "/in"] } },
@@ -430,7 +429,8 @@ const end = await run.result({ timeoutMs: 600_000 });
 ```
 
 `end.output` is the [`RunEnd`](agents.md#how-a-run-ends), with how the run ended and its result. A start is a
-`NotFoundError` until the runner has connected once, as the runner registers the type.
+`NotFoundError` until the runner has connected once, as the runner registers the type. `run` also follows, reads and stops
+the run: [run an agent from TypeScript](typescript.md#run-an-agent).
 
 - **The catalog holds for every app with such a token.** The app writes the `author` of a run itself, so allow in the
   catalog only what each of these apps may ask for.
