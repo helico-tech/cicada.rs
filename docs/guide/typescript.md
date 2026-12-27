@@ -112,7 +112,7 @@ type's schema is an `InvalidError`. To have your editor and the compiler check b
 | `retry(id)` | Sends a failed or cancelled message again, with a new id |
 | `deliverNow(id)` | Makes a waiting message due now |
 | `waitOutcome(id, …)`, `waitState(actor, until, …)` | See [Wait](#wait) |
-| `types()`, `type(name)` | The registered types with their JSON Schemas |
+| `types()`, `type(name)` | The registered types with their JSON Schemas, and whether each is `paused` |
 | `watch(watcher, target)` | Has `watcher` told when a message to `target` fails or `target` goes away; types tell of failures only. See [watches](core.md#watches). `false` when it was set already |
 | `changes({ prefix, signal })` | See [Follow changes](#follow-changes) |
 | `health()` | `true` when the node runs and reaches its store |
@@ -179,6 +179,7 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `bulkCancel(selection)` | `{ affected, more }`: the waiting messages of these `ids`, or of a `prefix` and `messageType`; at most 1000 a call |
 | `bulkRetry(selection)`, `bulkDismiss(selection)` | `{ affected, more }`: sends failures again, or [marks them as seen](../operations.md#dismiss-a-failure). `selection` has `ids`, or filters of `outcomes`: `actor`, `prefix`, `messageType`, `errorContains`, `since`, `until`. A filter takes only failures that were neither retried nor dismissed; a retry by `ids` sends another copy each time |
 | `removeType(name)` | `false` when absent; a `ConflictError` while actors of the type exist |
+| `pauseType(name)`, `resumeType(name)` | [Hold every actor of a type](../operations.md#pause-a-type), also one created later, and let them go on. `false` when the type is absent |
 | `projections.list()`, `projections.schema(name)` | The projections that the node declares, and the schema of a row |
 | `projections.undeclared()` | The projections that are stored and that the node does not declare, with their versions |
 | `projections.remove(name)` | The number of versions removed, `null` when none is stored; a `ConflictError` while the node declares it |

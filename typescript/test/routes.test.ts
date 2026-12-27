@@ -57,6 +57,8 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
   listTypes: c => c.types(),
   getType: c => c.type("counter"),
   removeType: c => c.removeType("counter"),
+  pauseType: c => c.pauseType("counter"),
+  resumeType: c => c.resumeType("counter"),
   listProjections: c => c.projections.list(),
   listProjectionRows: c => page(c.rows("p", { filter: { a: "b" }, order: "desc", limit: 1 })),
   removeProjection: c => c.projections.remove("p"),

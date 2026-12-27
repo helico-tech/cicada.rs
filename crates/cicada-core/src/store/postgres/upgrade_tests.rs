@@ -1227,6 +1227,26 @@ async fn a_database_of_schema_version_26_keeps_its_workers_which_say_nothing_abo
     .await;
 }
 
+/// Migration 28 adds the pause of a type (ADR 0140): a type of schema version 27 is not paused, and a contract that a
+/// node of that version replaces keeps the pause.
+#[tokio::test]
+async fn a_database_of_schema_version_27_has_no_paused_type_and_an_older_node_keeps_a_pause() {
+    Old::run(27, async |db| {
+        db.exec("INSERT INTO {s}.actor_types (name, contract, contract_hash) VALUES ('notes', '{}', 'h1')")
+            .await
+            .unwrap();
+        let store = db.open().await;
+        assert_eq!(db.version().await, schema::VERSION);
+        assert!(store.paused_types().await.unwrap().is_empty());
+        let notes = crate::address::TypeName::parse("notes").unwrap();
+        assert!(store.set_type_paused(&notes, true).await.unwrap());
+        db.exec("UPDATE {s}.actor_types SET contract_hash = 'h2', version = 2 WHERE name = 'notes'").await.unwrap();
+        assert_eq!(store.paused_types().await.unwrap(), [notes].into());
+        store.close().await;
+    })
+    .await;
+}
+
 /// An upgrade from schema version 14 (0.40.2) while a node of it commits a turn: the commit holds `actors` and then
 /// reads `outcomes`. Migrations 15 to 17 lock `outcomes` and migration 18 locks `actors`, so they run in two
 /// transactions: in one, the upgrade and the commit would wait for each other.

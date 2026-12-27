@@ -327,8 +327,10 @@ fn versions_are_optional_on_a_registration_and_always_on_a_type_view() {
 
     let older: TypeView = serde_json::from_str(r#"{"name": "n", "hash": "h", "state": {}, "messages": {}}"#).unwrap();
     assert_eq!((older.version, older.base_version), (1, 0), "a view of an older server");
+    assert!(!older.paused, "an older server has no pause");
     let view = TypeView { version: 2, base_version: 0, ..older };
     let written = serde_json::to_value(&view).unwrap();
+    assert_eq!(written["paused"], false, "always written");
     assert_eq!((written["version"].clone(), written["baseVersion"].clone()), (json!(2), json!(0)), "always written");
     assert_eq!(serde_json::from_value::<TypeView>(written).unwrap(), view);
 }

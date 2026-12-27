@@ -30,8 +30,8 @@ Commands:
   retry        Send failed or cancelled messages again, or run a failed flow run again
   dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
   deliver-now  Make a pending message due now
-  pause        Pause an actor's mailbox: messages queue up, no turn starts
-  resume       Resume a paused actor
+  pause        Pause an actor's mailbox, or a whole type: messages queue up, no turn starts
+  resume       Resume a paused actor, or a paused type
   purge        Give outcome `purged` to every pending message of an actor
   stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total
   health       Whether the node runs and its store answers

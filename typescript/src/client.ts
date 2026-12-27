@@ -537,7 +537,7 @@ export class Cicada {
 
   // ---- types, projections, changes, health ----
 
-  /** Every registered type with the JSON Schemas of its state and its messages. */
+  /** Every registered type with the JSON Schemas of its state and its messages, and whether it is `paused`. */
   async types(): Promise<wire.TypeView[]> {
     return decode<wire.TypeListView>(await this.#http.request("GET", "/types")).items;
   }
@@ -550,6 +550,21 @@ export class Cicada {
   /** Removes a type's registration. False when it is not registered; a `ConflictError` while actors of it exist. */
   async removeType(name: string): Promise<boolean> {
     return this.#act("DELETE", `/types/${segment(name, "name of a type")}`, "no-such-type");
+  }
+
+  /**
+   * Pauses a whole type: messages wait, and once this resolves no new turn starts on any actor of it, also not on one
+   * created later. False when the type is not registered. An `UnavailableError` whose `problem.type` is
+   * `urn:cicada:problem:claim-under-way` says that the type is paused too, but that a claim from before the pause hangs,
+   * whose turn may still start: pause it again to wait again.
+   */
+  async pauseType(name: string): Promise<boolean> {
+    return this.#act("POST", `/types/${segment(name, "name of a type")}/pause`, "no-such-type");
+  }
+
+  /** Resumes a paused type; an actor that was paused by itself stays paused. False when the type is not registered. */
+  async resumeType(name: string): Promise<boolean> {
+    return this.#act("POST", `/types/${segment(name, "name of a type")}/resume`, "no-such-type");
   }
 
   /**

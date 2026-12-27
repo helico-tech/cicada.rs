@@ -114,6 +114,8 @@ struct OutcomeRow {
 #[derive(Default)]
 struct State {
     types: BTreeMap<String, TypeDef>,
+    /// The names of the registered types that are paused (ADR 0140).
+    paused_types: BTreeSet<TypeName>,
     actors: BTreeMap<String, ActorRow>,
     nodes: BTreeMap<String, NodeRecord>,
     workers: BTreeMap<String, WorkerRecord>,
@@ -631,9 +633,10 @@ fn superseded(s: &State, name: &str, version: u32) -> bool {
     s.projections.iter().any(|((n, v), stored)| n == name && *v > version && stored.complete)
 }
 
-/// True when `types` gives `name` the hash it is registered with (ADR 0100).
+/// True when `types` gives `name` the hash it is registered with (ADR 0100) and the type is not paused (ADR 0140).
 fn admitted(s: &State, types: &BTreeMap<TypeName, String>, name: &TypeName) -> bool {
-    types.get(name).is_some_and(|hash| s.types.get(name.as_str()).is_some_and(|d| &d.contract_hash == hash))
+    !s.paused_types.contains(name)
+        && types.get(name).is_some_and(|hash| s.types.get(name.as_str()).is_some_and(|d| &d.contract_hash == hash))
 }
 
 #[async_trait]
@@ -663,8 +666,27 @@ impl Backend for InMemoryStore {
                 return Ok(RemoveTypeResult::InUse);
             }
             s.types.remove(name.as_str());
+            s.paused_types.remove(name);
             Ok(RemoveTypeResult::Removed)
         })
+    }
+
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool> {
+        self.locked(|s, _| {
+            if !s.types.contains_key(name.as_str()) {
+                return Ok(false);
+            }
+            if paused {
+                s.paused_types.insert(name.clone());
+            } else {
+                s.paused_types.remove(name);
+            }
+            Ok(true)
+        })
+    }
+
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>> {
+        self.locked(|s, _| Ok(s.paused_types.clone()))
     }
 
     async fn create_with(

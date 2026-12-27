@@ -55,6 +55,8 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     store.register(type_def(&name, "added")).await.unwrap();
     store.register(type_def(&spare, "spare")).await.unwrap();
     assert!(store.list_types().await.unwrap().iter().any(|t| t.name == spare));
+    assert!(store.set_type_paused(&spare, true).await.unwrap());
+    assert_eq!(store.paused_types().await.unwrap(), [spare.clone()].into());
     assert_eq!(store.remove_type(&spare).await.unwrap(), RemoveTypeResult::Removed);
     for address in [&actor, &other, &watcher] {
         assert_eq!(store.create(address, json!({"n": 0}), None).await.unwrap(), CreateResult::Created);

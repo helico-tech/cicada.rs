@@ -395,6 +395,7 @@ fn probe_view() -> TypeView {
         version: contract.version(),
         base_version: contract.base_version(),
         create_on_send: contract.create_on_send().cloned(),
+        paused: false,
     }
 }
 
@@ -424,6 +425,7 @@ fn register(name: &str, body: &Bytes) -> Answer {
         version: contract.version(),
         base_version: contract.base_version(),
         create_on_send: contract.create_on_send().cloned(),
+        paused: false,
     };
     json_answer(200, &view)
 }

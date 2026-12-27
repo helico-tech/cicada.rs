@@ -261,9 +261,10 @@ pub struct MessageFilter {
     /// Only messages with this correlation id. Together with [`Self::overdue`] a page may be short, as with
     /// [`Self::message_type`].
     pub correlation_id: Option<String>,
-    /// Only the first message of each actor that is due while no turn runs and the actor is not paused, the longest
-    /// overdue first: what waits because there are too few nodes, or none that hosts the type. Without it the messages
-    /// come in the order of address, delivery time and sequence.
+    /// Only the first message of each actor that is due while no turn runs and the actor itself is not paused, the
+    /// longest overdue first: what waits because there are too few nodes, none that hosts the type, or because the type
+    /// is paused ([`ActorSystem::pause_type`](crate::ActorSystem::pause_type)). Without it the messages come in the
+    /// order of address, delivery time and sequence.
     pub overdue: bool,
     /// The most messages (with `overdue` actors) that a page looks at with a filter that has no index, for tests;
     /// `None` for [`MOST_LOOKED_AT`].

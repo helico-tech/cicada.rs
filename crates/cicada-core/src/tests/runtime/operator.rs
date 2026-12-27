@@ -289,6 +289,44 @@ async fn a_paused_mailbox_runs_nothing_until_resumed_and_the_snapshot_says_so() 
     assert!(!system.pause_mailbox(&Counter::new("nope").address()).await.unwrap());
 }
 
+/// A paused type on a started node (ADR 0140): the turn that runs ends, an actor created during the pause waits with the
+/// others, and the resume wakes the dispatch loop, which would else sleep for its poll interval.
+#[tokio::test(start_paused = true)]
+async fn a_paused_type_starts_no_turn_also_of_a_new_actor_and_its_resume_wakes_the_node_at_once() {
+    let memory = virtual_store();
+    let config = NodeConfig { poll_interval: Duration::from_secs(3600), ..node_config("n1") };
+    let system = ActorSystem::builder(memory.clone()).config(config).host(SlowCounter).build();
+    let counter = type_name::<Counter>();
+    assert!(!system.pause_type(&counter).await.unwrap(), "not registered yet");
+    system.start().await.unwrap();
+    system.create(&a(), &CounterState::default()).await.unwrap();
+    let running = accepted(system.send(&a(), CounterMsg::Sleep { millis: 30_000 }).await.unwrap());
+    let queued = accepted(system.send(&a(), CounterMsg::Add { n: 1 }).await.unwrap());
+    settle().await;
+    assert!(system.running_turn(&a().address()).await.unwrap().is_some());
+
+    assert!(system.pause_type(&counter).await.unwrap());
+    assert_eq!(system.paused_types().await.unwrap(), [counter.clone()].into());
+    let new = Counter::new("new");
+    system.create(&new, &CounterState::default()).await.unwrap();
+    let to_new = accepted(system.send(&new, CounterMsg::Add { n: 1 }).await.unwrap());
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(outcome_of(&memory, &running.id).await.unwrap().status, OutcomeStatus::Done, "the running turn ends");
+    for waiting in [&queued, &to_new] {
+        assert!(outcome_of(&memory, &waiting.id).await.is_none(), "{} waits", waiting.id);
+    }
+    assert!(!system.get_actor(&new.address()).await.unwrap().unwrap().paused, "its type is paused, not the actor");
+
+    assert!(system.resume_type(&counter).await.unwrap());
+    sleep(Duration::from_millis(50)).await;
+    for waiting in [&queued, &to_new] {
+        let outcome = outcome_of(&memory, &waiting.id).await.expect("handled at once, not after the next poll");
+        assert_eq!(outcome.status, OutcomeStatus::Done);
+    }
+    assert!(system.paused_types().await.unwrap().is_empty());
+    system.stop().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_mailbox_marks_the_running_message_and_purge_spares_it() {
     let memory = virtual_store();

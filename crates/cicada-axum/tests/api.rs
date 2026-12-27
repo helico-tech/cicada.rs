@@ -1225,7 +1225,7 @@ async fn types_return_the_generated_schemas() {
     assert_eq!(names, [&json!("counter"), &json!("ping")]);
     let counter = &types[0];
     let keys: Vec<&str> = counter.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion"]);
+    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion", "paused"]);
     assert_eq!((counter["version"].clone(), counter["baseVersion"].clone()), (json!(1), json!(0)), "always written");
     assert!(counter["hash"].as_str().unwrap().starts_with("sha256:"));
     let messages: Vec<&str> = counter["messages"].as_object().unwrap().keys().map(String::as_str).collect();
@@ -1346,7 +1346,7 @@ async fn a_type_registered_over_http_answers_its_view_and_gates_creates_and_send
     assert_eq!(reply.content_type(), "application/json");
     let view = reply.json();
     let keys: Vec<&str> = view.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion"]);
+    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion", "paused"]);
     assert_eq!((view["version"].clone(), view["baseVersion"].clone()), (json!(1), json!(0)), "always written");
     assert_eq!(view["name"], "counter");
     assert_eq!(view["hash"], hash_of("counter", COUNTER_SCHEMAS));
@@ -1498,9 +1498,11 @@ async fn a_newer_version_registered_over_http_replaces_the_type_and_an_older_one
     assert!(detail.contains("version 2 is registered"), "{detail}");
     assert_eq!(get_json(&app, "/types/counter").await, v2);
 
+    assert_eq!(post(&app, "/types/counter/pause", "").await.status, StatusCode::NO_CONTENT);
     let based = put(&app, "/types/counter", &with_fields(other, json!({"version": 2, "baseVersion": 1}))).await;
     assert_eq!(based.status, StatusCode::OK, "{}", based.text);
     assert_eq!(based.json()["baseVersion"], 1);
+    assert_eq!((&v1["paused"], &based.json()["paused"]), (&json!(false), &json!(true)), "a new contract keeps it");
 
     for bad in [
         json!({"version": 0}),

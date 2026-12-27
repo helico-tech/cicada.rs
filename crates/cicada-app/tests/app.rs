@@ -23,8 +23,6 @@ use cicada_client::ActorClient;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-// Only `retrying`: these tests open no plain connection.
-#[allow(dead_code)]
 #[path = "../../cicada-core/src/tests/postgres/connect.rs"]
 mod pg;
 
@@ -764,6 +762,72 @@ fn node_command_reads_the_arguments_as_the_command_line_does() {
     for (line, expected) in cases {
         assert_eq!(node_command(&args(line)), expected, "{line:?}");
     }
+}
+
+/// With `CICADA_PG_URL`: a pause of a type that waited in vain for a claim says over HTTP and on the command line that
+/// the type is paused, and that a turn may still start (ADR 0140).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_that_waited_in_vain_for_a_claim_says_that_the_type_is_paused() {
+    let Ok(url) = std::env::var("CICADA_PG_URL") else {
+        eprintln!("CICADA_PG_URL is not set; skipping");
+        return;
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let schema = format!("app_pause_{:012x}", nanos & 0xffff_ffff_ffff);
+    let none = no_config();
+    let mut env = none.clone();
+    env.insert("CICADA_STORE".into(), url.clone());
+    env.insert("CICADA_STORE_SCHEMA".into(), schema.clone());
+    env.insert("CICADA_POLL_INTERVAL".into(), "50ms".into());
+    let (node, base) = Running::serve(counter_app(), &env, &LOOPBACK_ANY).await;
+    let client = ActorClient::new(&base);
+    let counter = Counter { name: "c".into() };
+    client.create(&counter, &CounterState::default()).await.unwrap();
+    let pause = ["myapp", "pause", "type", "counter", "--server", &base];
+    let resume = ["myapp", "resume", "type", "counter", "--server", &base];
+    run(counter_app(), &none, &pause).await.unwrap();
+    let sent = client.send(&counter, CounterMsg::Add { amount: 1 }).await.unwrap();
+
+    // The probe holds the row of the message, so the claim of the node hangs after the resume.
+    let mut probe = pg::connect(&url).await.unwrap();
+    let lock = format!("BEGIN; SELECT 1 FROM \"{schema}\".messages FOR UPDATE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(lock)).execute(&mut probe).await.unwrap();
+    run(counter_app(), &none, &resume).await.unwrap();
+    let mut waiting = 0;
+    for _ in 0..500 {
+        let blocked =
+            "SELECT count(*) FROM pg_locks WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)) AND NOT granted";
+        waiting = sqlx::query_scalar::<_, i64>(blocked).fetch_one(&mut probe).await.unwrap();
+        if waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(waiting > 0, "the claim of the node waits for the probe");
+
+    let http = reqwest::Client::new().post(format!("{base}/types/counter/pause")).send();
+    let (answer, command) = tokio::join!(http, run(counter_app(), &none, &pause));
+    let says = "The type counter is paused, but a claim from before the pause has not ended, so a turn of it may still \
+                start; pause it again to wait for that claim";
+    let answer = answer.unwrap();
+    assert_eq!(answer.status(), 503);
+    let problem: cicada::api::Problem = answer.json().await.unwrap();
+    assert_eq!(problem.problem_type, cicada::api::problem_types::CLAIM_UNDER_WAY);
+    assert_eq!(problem.detail.as_deref(), Some(says));
+    let error = command.unwrap_err().to_string();
+    assert!(error.contains(says), "{error}");
+    assert!(client.get_type(&"counter".parse().unwrap()).await.unwrap().unwrap().paused);
+
+    // Once the claim went on, a pause has nothing to wait for.
+    sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();
+    assert_eq!(run(counter_app(), &none, &pause).await.unwrap(), "type counter paused\n");
+    eventually("the end of the claimed turn", || async {
+        client.status(&sent.id).await.unwrap().is_some_and(|status| status.status == MessageState::Done)
+    })
+    .await;
+    node.stop().await.unwrap();
+    let drop = format!("DROP SCHEMA \"{schema}\" CASCADE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(drop)).execute(&mut probe).await.unwrap();
 }
 
 /// With `CICADA_PG_URL`: a worker handles a message on PostgreSQL, in a schema of its own.

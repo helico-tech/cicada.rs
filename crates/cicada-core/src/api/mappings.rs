@@ -240,8 +240,9 @@ impl From<BulkResult> for BulkResponse {
     }
 }
 
-impl From<&RegisteredType> for TypeView {
-    fn from(t: &RegisteredType) -> Self {
+impl TypeView {
+    /// The view of `t`, which is `paused` or not ([`ActorSystem::paused_types`](crate::ActorSystem::paused_types)).
+    pub fn of(t: &RegisteredType, paused: bool) -> Self {
         Self {
             name: t.name().as_str().to_owned(),
             hash: t.definition.contract_hash.clone(),
@@ -250,6 +251,7 @@ impl From<&RegisteredType> for TypeView {
             version: t.definition.version,
             base_version: t.definition.base_version,
             create_on_send: t.contract.create_on_send().cloned(),
+            paused,
         }
     }
 }

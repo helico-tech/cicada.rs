@@ -23,8 +23,8 @@ use containers::LogPrinter;
 
 use crate::Env;
 use crate::cli::{
-    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, Retry, Selection,
-    SendArgs, Signal, WatchArgs,
+    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, PauseTarget, Retry,
+    Selection, SendArgs, Signal, WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
 use crate::output::{self, Format, list, one, settings_table, structured};
@@ -227,13 +227,21 @@ async fn run_on(
             let message = found(client.deliver_now(&id).await?, || format!("message {id}"))?;
             done(out, format, &format!("message {id} due now"), json!(message))
         }
-        Command::Pause { actor } => {
-            found(client.pause_mailbox(&actor).await?.then_some(()), || format!("actor {actor}"))?;
-            say(out, &format!("actor {actor} paused"))
+        Command::Pause(paused) => {
+            let (done, what) = match paused.target() {
+                PauseTarget::Actor(actor) => (client.pause_mailbox(&actor).await?, format!("actor {actor}")),
+                PauseTarget::Type(name) => (client.pause_type(&name).await?, format!("type {name}")),
+            };
+            found(done.then_some(()), || what.clone())?;
+            say(out, &format!("{what} paused"))
         }
-        Command::Resume { actor } => {
-            found(client.resume_mailbox(&actor).await?.then_some(()), || format!("actor {actor}"))?;
-            say(out, &format!("actor {actor} resumed"))
+        Command::Resume(paused) => {
+            let (done, what) = match paused.target() {
+                PauseTarget::Actor(actor) => (client.resume_mailbox(&actor).await?, format!("actor {actor}")),
+                PauseTarget::Type(name) => (client.resume_type(&name).await?, format!("type {name}")),
+            };
+            found(done.then_some(()), || what.clone())?;
+            say(out, &format!("{what} resumed"))
         }
         Command::Purge { actor } => {
             let purged = found(client.purge_mailbox(&actor).await?, || format!("actor {actor}"))?;

@@ -916,13 +916,13 @@ impl ActorClient {
 
     // ---- types and health ----
 
-    /// All registered types with their JSON Schemas (`GET /types`).
+    /// All registered types with their JSON Schemas and whether they are paused (`GET /types`).
     pub async fn types(&self) -> ClientResult<Vec<TypeView>> {
         let list: TypeListView = self.call(Method::GET, self.url("/types", &[])?, None).await?.ok()?;
         Ok(list.items)
     }
 
-    /// One registered type with its JSON Schemas (`GET /types/{name}`), or `None`.
+    /// One registered type with its JSON Schemas and whether it is paused (`GET /types/{name}`), or `None`.
     pub async fn get_type(&self, name: &TypeName) -> ClientResult<Option<TypeView>> {
         let answer = self.call(Method::GET, self.url(&format!("/types/{name}"), &[])?, None).await?;
         match answer.status {
@@ -958,6 +958,31 @@ impl ActorClient {
             StatusCode::CONFLICT if answer.problem().problem_type == problem_types::TYPE_IN_USE => {
                 Ok(RemoveTypeResult::InUse)
             }
+            _ => Err(answer.failure()),
+        }
+    }
+
+    /// Pauses the type `name` (`POST /types/{name}/pause`): no new turn starts on any actor of it, also not on one created
+    /// later. Messages queue up and running turns finish. False when the type is not registered.
+    ///
+    /// Once it returns, no turn of the type starts. A [`ClientError::Api`] with the problem type
+    /// [`CLAIM_UNDER_WAY`](problem_types::CLAIM_UNDER_WAY) says that the type is paused too, but that a claim from before
+    /// the pause hangs, whose turn may still start: pause it again to wait again.
+    pub async fn pause_type(&self, name: &TypeName) -> ClientResult<bool> {
+        self.type_action(name, "pause").await
+    }
+
+    /// Resumes the type `name` (`POST /types/{name}/resume`). An actor that was paused by itself stays paused. False when
+    /// the type is not registered.
+    pub async fn resume_type(&self, name: &TypeName) -> ClientResult<bool> {
+        self.type_action(name, "resume").await
+    }
+
+    async fn type_action(&self, name: &TypeName, action: &str) -> ClientResult<bool> {
+        let answer = self.call(Method::POST, self.url(&format!("/types/{name}/{action}"), &[])?, None).await?;
+        match answer.status {
+            StatusCode::NO_CONTENT => Ok(true),
+            StatusCode::NOT_FOUND => answer.absent::<()>(problem_types::NO_SUCH_TYPE).map(|_| false),
             _ => Err(answer.failure()),
         }
     }

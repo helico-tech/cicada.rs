@@ -1143,6 +1143,23 @@ async fn stats_of_an_older_server_without_the_counts_per_type_are_an_error() {
 }
 
 #[tokio::test]
+async fn a_type_is_paused_and_resumed_and_an_unknown_one_is_not() {
+    let (actors, _, _) = client_test(|r| r).await;
+    let account = TypeName::parse("account").unwrap();
+    let paused = async || actors.get_type(&account).await.unwrap().unwrap().paused;
+    assert!(!paused().await);
+    assert!(actors.pause_type(&account).await.unwrap());
+    assert!(paused().await);
+    let listed = actors.types().await.unwrap();
+    assert_eq!(listed.iter().filter(|t| t.paused).map(|t| t.name.as_str()).collect::<Vec<_>>(), ["account"]);
+    assert!(actors.resume_type(&account).await.unwrap());
+    assert!(!paused().await);
+    let unknown = TypeName::parse("nope").unwrap();
+    assert!(!actors.pause_type(&unknown).await.unwrap());
+    assert!(!actors.resume_type(&unknown).await.unwrap());
+}
+
+#[tokio::test]
 async fn remove_type_answers_removed_absent_and_in_use() {
     let (actors, _, _) = client_test(|r| r).await;
     let beacon = TypeName::parse("beacon").unwrap();
@@ -1558,6 +1575,8 @@ fn the_client_only_calls_documented_routes() {
         ("get", "/types/{name}"),
         ("put", "/types/{name}"),
         ("delete", "/types/{name}"),
+        ("post", "/types/{name}/pause"),
+        ("post", "/types/{name}/resume"),
         ("get", "/health"),
     ];
     for (method, path) in used {

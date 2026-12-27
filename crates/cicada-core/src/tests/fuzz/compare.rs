@@ -189,6 +189,10 @@ pub enum Op {
         ty: usize,
     },
     ListTypes,
+    SetTypePaused {
+        ty: usize,
+        paused: bool,
+    },
     Create {
         to: usize,
         state: usize,
@@ -321,6 +325,7 @@ impl Op {
             Op::Register { .. } => "register",
             Op::RemoveType { .. } => "remove_type",
             Op::ListTypes => "list_types",
+            Op::SetTypePaused { .. } => "set_type_paused",
             Op::Create { .. } => "create",
             Op::Get { .. } => "get",
             Op::List { .. } => "list",
@@ -355,12 +360,13 @@ impl Op {
     }
 
     /// The names of every operation the generator can produce.
-    pub const ALL: [&'static str; 35] = [
+    pub const ALL: [&'static str; 36] = [
         "advance",
         "now",
         "register",
         "remove_type",
         "list_types",
+        "set_type_paused",
         "create",
         "get",
         "list",
@@ -617,6 +623,9 @@ pub fn op() -> BoxedStrategy<Op> {
         1 => (0..TYPES.len(), 0u8..2).prop_map(|(ty, variant)| Op::Register { ty, variant }),
         1 => (0..TYPES.len()).prop_map(|ty| Op::RemoveType { ty }),
         1 => Just(Op::ListTypes),
+        // Mostly a resume, as nothing of a paused type runs.
+        1 => (0..TYPES.len(), prop::bool::weighted(0.3))
+            .prop_map(|(ty, paused)| Op::SetTypePaused { ty, paused }),
         3 => (address(), states(), pin()).prop_map(|(to, state, pin)| Op::Create { to, state, pin }),
         2 => address().prop_map(|to| Op::Get { to }),
         2 => (prefix(), prop::option::of(any::<bool>()), limit())
@@ -1152,9 +1161,16 @@ impl Side {
                 RemoveTypeResult::Absent => json!("absent"),
                 RemoveTypeResult::InUse => json!("in-use"),
             }),
-            Op::ListTypes => answer(store.list_types().await, |types| {
-                Value::from(types.iter().map(Self::type_def).collect::<Vec<_>>())
-            }),
+            Op::ListTypes => {
+                let types = match store.list_types().await {
+                    Ok(types) => store.paused_types().await.map(|paused| (types, paused)),
+                    Err(e) => Err(e),
+                };
+                answer(types, |(types, paused)| json!([types.iter().map(Self::type_def).collect::<Vec<_>>(), paused]))
+            }
+            Op::SetTypePaused { ty, paused } => {
+                answer(store.set_type_paused(&type_at(*ty), *paused).await, |found| json!(found))
+            }
             Op::Create { to, state, pin } => {
                 let pin = pin.map(node_at);
                 answer(store.create(&address_at(*to), STATES[*state](), pin.as_ref()).await, |r| match r {

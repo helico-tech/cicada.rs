@@ -266,11 +266,11 @@ fn placeholders(n: usize) -> String {
     format!("({})", vec!["?"; n].join(", "))
 }
 
-/// A subquery of the names of `n` types that are registered with the hash bound after each name: the claim's check of
-/// the registered hash (ADR 0100). Bind a name, then its hash, `n` times.
+/// A subquery of the names of `n` types that are not paused (ADR 0140) and are registered with the hash bound after each
+/// name: the claim's check of the registered hash (ADR 0100). Bind a name, then its hash, `n` times.
 fn admitted_types(n: usize) -> String {
     let pairs = vec!["(name = ? AND contract_hash = ?)"; n].join(" OR ");
-    format!("(SELECT name FROM actor_types WHERE {pairs})")
+    format!("(SELECT name FROM actor_types WHERE ({pairs}) AND paused = 0)")
 }
 
 /// The SQL `substr(column, 1, n) = prefix` compares characters; this is `n`.
@@ -1950,6 +1950,20 @@ impl Backend for SqliteStore {
         }
         .await;
         tx.end(result).await
+    }
+
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool> {
+        let mut tx = self.write().await?;
+        let query = sqlx::query("UPDATE actor_types SET paused = ? WHERE name = ?");
+        let updated = execute(tx.conn(), query.bind(i64::from(paused)).bind(name.as_str())).await;
+        tx.end(updated.map(|updated| updated == 1)).await
+    }
+
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>> {
+        let mut tx = self.read().await?;
+        let query = sqlx::query("SELECT name FROM actor_types WHERE paused = 1");
+        let names = fetch_all(tx.conn(), query, |row| rows::type_name(&col::<String>(row, "name")?)).await;
+        tx.end(names.map(BTreeSet::from_iter)).await
     }
 
     async fn create_with(

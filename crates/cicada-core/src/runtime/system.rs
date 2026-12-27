@@ -2349,6 +2349,44 @@ impl ActorSystem {
         Ok(self.inner.store.remove_type(name).await?)
     }
 
+    /// Pauses the type `name` (`POST /types/{name}/pause`, ADR 0140): no new turn of any actor of it is claimed, by a
+    /// node or by a worker, also of an actor created later. Messages still queue up and a running turn finishes. It
+    /// leaves the pause of each actor ([`Self::pause_mailbox`]) as it is, a new version of the contract keeps it, and
+    /// [`Self::remove_type`] ends it. False when the type is not registered.
+    ///
+    /// Once it returns, no turn of the type starts: it waits for the claims under way, whose turns are then in
+    /// [`Self::list_running_turns`]. When one of them hangs, it fails after 5 seconds with
+    /// [`StoreError::Unavailable`](crate::store::StoreError::Unavailable), whose cause is a
+    /// [`ClaimUnderWay`](crate::store::ClaimUnderWay): the type is paused, but that turn may still start. Pause it again
+    /// to wait again.
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem) -> Result<(), Box<dyn std::error::Error>> {
+    /// let sync = "sync".parse()?;
+    /// assert!(system.pause_type(&sync).await?, "no such type");
+    /// assert!(system.paused_types().await?.contains(&sync));
+    /// system.resume_type(&sync).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn pause_type(&self, name: &TypeName) -> Result<bool, OpError> {
+        Ok(self.inner.store.set_type_paused(name, true).await?)
+    }
+
+    /// Resumes the type `name` (`POST /types/{name}/resume`) and wakes the dispatch loop. An actor that was paused by
+    /// itself stays paused. False when the type is not registered.
+    pub async fn resume_type(&self, name: &TypeName) -> Result<bool, OpError> {
+        let found = self.inner.store.set_type_paused(name, false).await?;
+        if found {
+            self.wake_up();
+        }
+        Ok(found)
+    }
+
+    /// The names of the registered types that are paused ([`Self::pause_type`]), in order.
+    pub async fn paused_types(&self) -> Result<BTreeSet<TypeName>, OpError> {
+        Ok(self.inner.store.paused_types().await?)
+    }
+
     /// Every node in the node table (`GET /nodes`), by id, with its status from store time and its running turns.
     /// For observability, including node-down alerts. The node table grants no authority to claim, move or fence
     /// actors; leases decide who runs what.
@@ -2459,8 +2497,9 @@ impl ActorSystem {
 
     /// The earliest store time at which an instance of a type this node hosts may become claimable by this node: the
     /// delivery time of the head of its mailbox, or the end of its lease when that is later. `None` when no message is
-    /// pending. Paused instances, instances pinned to another owner than [`NodeConfig::node_id`], and instances of a
-    /// type registered with another contract than this node's (one a newer version replaced, ADR 0100) do not count.
+    /// pending. Paused instances, instances of a paused type ([`Self::pause_type`]), instances pinned to another owner
+    /// than [`NodeConfig::node_id`], and instances of a type registered with another contract than this node's (one a
+    /// newer version replaced, ADR 0100) do not count.
     pub async fn next_due_at(&self) -> Result<Option<Timestamp>, OpError> {
         let types: BTreeMap<TypeName, String> = self
             .inner

@@ -10,6 +10,7 @@
 //! | `DELETE /actors/{type}/{key}` | 204 | 404 |
 //! | `GET /actors?prefix=&cursor=&limit=` | 200 | |
 //! | `GET /actors/states?prefix=&cursor=&limit=` (each actor with its state, one store read per page) | 200 | |
+//! | `GET /actors/{type}/{key}/children?cursor=&limit=` (the addresses of the direct children) | 200 | 404 |
 //! | `GET /changes?prefix=` (change hints as Server-Sent Events) | 200 `text/event-stream` | |
 //! | `POST /actors/{type}/{key}/messages` body `{id?, type, payload, deliverAt or delay, correlationId?, headers?, retry?, retention?}` | 202, 200 duplicate id | 400 invalid retry or retention policy, 404, 409 id taken, 422 unknown type, a payload that does not match its schema or cannot be decoded |
 //! | `GET /actors/{type}/{key}/mailbox?cursor=&limit=` | 200 | 404 |
@@ -39,6 +40,11 @@
 //! | `GET /types/{name}` | 200 | 404 |
 //! | `PUT /types/{name}` body `{state, messages, version?, baseVersion?}` (register a contract without hosting the type) | 200 new, equal, or a replacement: a higher version (ADR 0100), or any other on a `dev` node that does not host the type (ADR 0114) | 400 a malformed body, another field or a bad name, 409 another hash is registered and not replaced, 422 an invalid contract |
 //! | `DELETE /types/{name}` | 204 | 404, 409 actors of the type exist |
+//! | `POST /types/{name}/pause` (every actor of the type, also one created later; ADR 0140) | 204 | 404, 503 `claim-under-way`: the type is paused, but a claim from before the pause hangs, and its turn may still start |
+//! | `POST /types/{name}/resume` | 204 | 404 |
+//! | `GET /watches?watcher=&target=&cursor=&limit=` | 200 | 400 |
+//! | `PUT /watches` body `{target, watcher}` | 201 created, 200 exists | 400, 404 no type or no such watcher, 422 a watcher that does not accept the notifications |
+//! | `DELETE /watches?target=&watcher=` | 204 | 400 one of the two is missing, 404 |
 //! | `GET /projections` (the projections this node declares, with their status, and the stored ones it does not declare; ADR 0102) | 200 `{items, undeclared}` | |
 //! | `GET /projections/{name}?filter=&order=&cursor=&limit=` (rows of the version reads serve) | 200 `{version, complete, items, next}` | 400 a field that is no declared filter, a `filter` without `=`, a field given twice, an `order` other than `asc` or `desc`, a bad cursor, 404 `no-such-projection`, 409 `projection-version-changed` |
 //! | `GET /projections/{name}/schema` | 200 `{version, schema}` | 404 `no-such-projection` |

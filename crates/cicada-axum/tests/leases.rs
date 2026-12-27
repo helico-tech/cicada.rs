@@ -105,6 +105,44 @@ fn is_pending(status: &MessageStatus) -> bool {
     matches!(status, MessageStatus::Pending(_))
 }
 
+/// A worker over HTTP gets no turn of a paused type (ADR 0140): also not of an actor created during the pause.
+/// The turn it runs goes on and commits, and the resume gives it the rest.
+#[tokio::test(start_paused = true)]
+async fn a_worker_gets_no_turn_of_a_paused_type() {
+    let store = memory_store();
+    let system = server(&store, config(Duration::from_secs(30)), &Heard::default()).await;
+    let app = actor_api(system.clone());
+    pending_add(&system, "running", 1).await;
+    let held = lease_one(&app).await;
+
+    assert_eq!(get_json(&app, "/types/counter").await["paused"], false);
+    assert_problem(&post(&app, "/types/nope/pause", "").await, 404, pt::NO_SUCH_TYPE);
+    assert_problem(&post(&app, "/types/nope/resume", "").await, 404, pt::NO_SUCH_TYPE);
+    for _ in 0..2 {
+        assert_eq!(post(&app, "/types/counter/pause", "").await.status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(get_json(&app, "/types/counter").await["paused"], true);
+    let types = get_json(&app, "/types").await;
+    let paused = types["items"].as_array().unwrap().iter().filter(|t| t["paused"] == true);
+    assert_eq!(paused.map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["counter"]);
+    let actor = get_json(&app, "/actors/counter/running").await;
+    assert_eq!(actor["paused"], false, "the flag of the actor alone");
+
+    let waiting = pending_add(&system, "created-later", 1).await;
+    let leased = async || post(&app, "/leases", &lease_body(10)).await.json()["leases"].as_array().unwrap().clone();
+    assert!(leased().await.is_empty(), "no turn of a paused type");
+    let renewed = post(&app, "/leases/renew", &identity(&held)).await.json();
+    assert_eq!((&renewed["result"], &renewed["cancelRequested"]), (&json!("renewed"), &json!(false)));
+    let report = returned(json!({"kind": "unchanged"}), json!({}));
+    let completed = post(&app, "/leases/complete", &complete_body(&held, report)).await.json();
+    assert_eq!(completed["result"], "completed", "{completed}");
+
+    assert_eq!(post(&app, "/types/counter/resume", "").await.status, StatusCode::NO_CONTENT);
+    let leases = leased().await;
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0]["message"]["id"], waiting.as_str());
+}
+
 /// Scenarios: Lease request and runnable batch; A complete execution lease; Lifecycle and access (an unstarted
 /// handler-free system leases).
 #[tokio::test(start_paused = true)]

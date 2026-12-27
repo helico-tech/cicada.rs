@@ -392,6 +392,8 @@ const calls: {
     gives: { affected: 3, more: false },
   },
   { name: "removeType", call: c => c.removeType("counter"), request: "DELETE /types/counter", reply: empty(), gives: true },
+  { name: "pauseType", call: c => c.pauseType("counter"), request: "POST /types/counter/pause", reply: empty(), gives: true },
+  { name: "resumeType", call: c => c.resumeType("counter"), request: "POST /types/counter/resume", reply: empty(), gives: true },
   { name: "projections.list", call: c => c.projections.list(), request: "GET /projections", reply: json({ items: [projection] }), gives: [projection] },
   {
     name: "projections.undeclared",
@@ -458,6 +460,8 @@ test("one thing that is not there is a value, a listing of it an error, and any 
     ["no-running-turn", false, c => c.turns.cancel(counter)],
     ["no-such-instance", null, c => c.purgeMailbox(counter)],
     ["no-such-type", false, c => c.removeType("counter")],
+    ["no-such-type", false, c => c.pauseType("counter")],
+    ["no-such-type", false, c => c.resumeType("counter")],
     ["no-such-projection", null, c => c.projections.schema("p")],
     ["no-such-projection", null, c => c.projections.remove("p")],
     ["no-such-watch", false, c => c.watches.remove(counter, "*")],
@@ -472,6 +476,12 @@ test("one thing that is not there is a value, a listing of it an error, and any 
   await assert.rejects(read(fake(problem(404, "no-such-projection")).cicada.rows("x")), NotFoundError);
   await assert.rejects(read(fake(problem(404, "no-such-message")).cicada.caused("m1")), NotFoundError);
   await assert.rejects(fake(problem(404, "no-such-instance")).cicada.send(counter, "Add"), NotFoundError);
+});
+
+test("a pause of a type that waited in vain says that the type is paused", async () => {
+  const pausing = fake(problem(503, "claim-under-way")).cicada.pauseType("counter");
+  await assert.rejects(pausing, (error: unknown) =>
+    error instanceof UnavailableError && error.problem.type === "urn:cicada:problem:claim-under-way");
 });
 
 test("a cancel says why it did nothing", async () => {

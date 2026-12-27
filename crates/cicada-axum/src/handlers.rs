@@ -22,7 +22,7 @@ use cicada::api::{
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
-use cicada::runtime::{BulkResult, RegisterContractResult, RetryResult, TurnReport, WatchResult};
+use cicada::runtime::{BulkResult, RegisterContractResult, RegisteredType, RetryResult, TurnReport, WatchResult};
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
 use cicada::{ActorAddress, ActorSystem, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
 use futures::FutureExt;
@@ -833,7 +833,9 @@ pub(crate) async fn remove_projection(State(api): Shared, Path(name): Path<Strin
 pub(crate) async fn types(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let items = api.system.types().await?.iter().map(TypeView::from).collect();
+        let types = api.system.types().await?;
+        let paused = api.system.paused_types().await?;
+        let items = types.iter().map(|t| TypeView::of(t, paused.contains(t.name()))).collect();
         Ok(json(StatusCode::OK, &TypeListView { items, replaces_contracts: api.system.replaces_contracts() }))
     })
     .await
@@ -843,15 +845,48 @@ pub(crate) async fn type_by_name(State(api): Shared, Path(name): Path<String>, r
     let instance = request::instance(&req);
     run(instance, async move {
         let found = api.system.types().await?.into_iter().find(|t| t.name().as_str() == name);
-        let found = found.ok_or_else(|| {
-            ApiProblem::new(
-                StatusCode::NOT_FOUND,
-                problem_types::NO_SUCH_TYPE,
-                "No such actor type",
-                format!("No registered actor type {name}"),
-            )
-        })?;
-        Ok(json(StatusCode::OK, &TypeView::from(&found)))
+        type_view(&api.system, &found.ok_or_else(|| type_not_registered(&name))?).await
+    })
+    .await
+}
+
+/// The `404` for a name that is not registered.
+fn type_not_registered(name: &str) -> ApiProblem {
+    ApiProblem::new(
+        StatusCode::NOT_FOUND,
+        problem_types::NO_SUCH_TYPE,
+        "No such actor type",
+        format!("No registered actor type {name}"),
+    )
+}
+
+/// The `200` with `registered` and whether it is paused now.
+async fn type_view(system: &ActorSystem, registered: &RegisteredType) -> Outcome {
+    let paused = system.paused_types().await?.contains(registered.name());
+    Ok(json(StatusCode::OK, &TypeView::of(registered, paused)))
+}
+
+pub(crate) async fn pause_type(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        // A name that is not a valid type name cannot be registered.
+        let type_name = TypeName::parse(&name).map_err(|_| type_not_registered(&name))?;
+        if !api.system.pause_type(&type_name).await? {
+            return Err(type_not_registered(&name).into());
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
+    })
+    .await
+}
+
+pub(crate) async fn resume_type(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        let type_name = TypeName::parse(&name).map_err(|_| type_not_registered(&name))?;
+        if !api.system.resume_type(&type_name).await? {
+            return Err(type_not_registered(&name).into());
+        }
+        Ok(StatusCode::NO_CONTENT.into_response())
     })
     .await
 }
@@ -885,8 +920,9 @@ pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, 
             return Err(unprocessable(problem_types::INVALID_CONTRACT, "Invalid contract", detail).into());
         }
         match api.system.register_contract(&contract).await? {
-            RegisterContractResult::Registered(stored) => Ok(json(StatusCode::OK, &TypeView::from(&stored))),
-            RegisterContractResult::Replaced { registered, .. } => Ok(json(StatusCode::OK, &TypeView::from(&registered))),
+            RegisterContractResult::Registered(registered) | RegisterContractResult::Replaced { registered, .. } => {
+                type_view(&api.system, &registered).await
+            }
             RegisterContractResult::Conflict { existing, requested_hash, reason } => Err(ApiProblem::new(
                 StatusCode::CONFLICT,
                 problem_types::CONTRACT_CONFLICT,
@@ -908,19 +944,11 @@ pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, 
 pub(crate) async fn remove_type(State(api): Shared, Path(name): Path<String>, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
-        let absent = || {
-            ApiProblem::new(
-                StatusCode::NOT_FOUND,
-                problem_types::NO_SUCH_TYPE,
-                "No such actor type",
-                format!("No registered actor type {name}"),
-            )
-        };
         // A name that is not a valid type name cannot be registered.
-        let type_name = TypeName::parse(&name).map_err(|_| absent())?;
+        let type_name = TypeName::parse(&name).map_err(|_| type_not_registered(&name))?;
         match api.system.remove_type(&type_name).await? {
             RemoveTypeResult::Removed => Ok(StatusCode::NO_CONTENT.into_response()),
-            RemoveTypeResult::Absent => Err(absent().into()),
+            RemoveTypeResult::Absent => Err(type_not_registered(&name).into()),
             RemoveTypeResult::InUse => Err(ApiProblem::new(
                 StatusCode::CONFLICT,
                 problem_types::TYPE_IN_USE,

@@ -591,6 +591,8 @@ pub async fn closed_after_close_every_operation_fails_as_unavailable<B: FixtureF
             store.register(type_def(&OTHER, "closed")),
             store.list_types(),
             store.remove_type(&OTHER),
+            store.set_type_paused(&OTHER, true),
+            store.paused_types(),
             store.create(&address("conformance/closed"), json!({}), None),
             store.get(&a),
             store.list(&"".into(), None, 10),

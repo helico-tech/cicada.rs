@@ -2589,6 +2589,8 @@ new error, and the next retry is for that one. When the deploy stopped many runs
 - **Its step failed and is tried again.** `get run` says how often it failed, and with `-o wide` when the next attempt
   is due.
 - **Its mailbox is paused.** `get run` says so; `resume` lets it go on.
+- **Its type is paused.** `get types` says so, and `get run` does not; `resume type` lets
+  [every run of it](../operations.md#pause-a-type) go on.
 - **No node or worker runs its type.** Its next turn is due and waits
   ([what waits for a node](../operations.md#what-waits-for-a-node)).
 - **The reply or the signal it waits for failed itself.** The run still waits for it. Find that message with

@@ -782,6 +782,14 @@ impl<F: Faults> Backend for Faulty<F> {
         self.inner.remove_type(name).await
     }
 
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool> {
+        self.inner.set_type_paused(name, paused).await
+    }
+
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>> {
+        self.inner.paused_types().await
+    }
+
     async fn list_types(&self) -> StoreResult<Vec<TypeDef>> {
         self.faults.list_types(&self.inner).await
     }

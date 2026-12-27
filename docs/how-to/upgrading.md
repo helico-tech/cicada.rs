@@ -372,7 +372,7 @@ logs a warning. **The first node of 0.42.0 builds the list again**, beside the o
 `complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new fields. In Rust their
 `phase` is `None`.
 
-**The database moves to schema version 27, and the first new node builds four indexes while writes wait.** They are on
+**The database moves to schema version 28, and the first new node builds four indexes while writes wait.** They are on
 the outcomes (the open failures, and the correlation id), on the pending messages (the correlation id) and on the actors
 (the paused ones). A node builds them at its start, before it takes work.
 
@@ -463,6 +463,10 @@ Over HTTP and on the command line a retry by ids, prefix or type works as before
   `FailureSelection::Matching(OutcomesQuery::new().prefix("order/").message_type("Pay"))` for `BulkSelection::Filter`.
 - `bulk_cancel` keeps its types.
 
+**Pause a type only once every node is on 0.42.0.** [The pause of a type](../operations.md#pause-a-type) holds its actors
+on the new nodes. An older node does not know it and goes on with the type, for its workers over HTTP too. Until then
+pause actor by actor, as before.
+
 **Dismiss failures only once every node is on 0.42.0.** A bulk retry through an older node sends a dismissed message
 again, and an older node refuses the new filters with `400`.
 
@@ -473,6 +477,8 @@ again, and an older node refuses the new filters with `400`.
 - `TurnSend` and `TurnSendView`: `retry_of: None`.
 - `RunningTurn` and `RunningTurnView`: `started_at: None`. A pattern on `MessageStatus::Running` without `..` names
   `started_at` too.
+- `TypeView`: `paused: false`. In place of `TypeView::from(&registered)` write `TypeView::of(&registered, paused)`, with
+  `paused` from `ActorSystem::paused_types`.
 - `WorkerInfo` and `WorkerView`: `about: None`. `LeaseTurnsRequest`: `about: None`.
 - `WorkerConfig`: end with `..WorkerConfig::default()`, for the new `label` and `app_version`.
 - `ContainerState`: `name: None`, `started_at: None` and `ended_at: None`; `ContainerState::new` has them.

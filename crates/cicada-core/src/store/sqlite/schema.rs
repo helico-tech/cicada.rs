@@ -2,7 +2,7 @@
 //! counters and the store clock's high-water mark. All instants are INTEGER microseconds since the epoch; JSON values
 //! are TEXT.
 //!
-//! The schema is versioned with `PRAGMA user_version` and is at version 27: opening a store applies every missing
+//! The schema is versioned with `PRAGMA user_version` and is at version 28: opening a store applies every missing
 //! migration in one transaction and refuses a database written by a newer version. A database without a version is set
 //! up only when it has no tables; one with tables belongs to another program and is refused (ADR 0017). Migrations are
 //! additive so that nodes of the previous version keep working during a rolling deploy, with five exceptions, after
@@ -48,7 +48,8 @@
 //! the migration's transaction, so every write waits until they are done. Migration 26 is additive: it adds the index
 //! of the paused actors (ADR 0137), which a node of version 25 never uses. Migration 27 is additive: it adds what a worker
 //! says about itself (ADR 0139); a node of version 26 that keeps running writes a worker's row without it, and leaves
-//! what another node wrote. Start the new nodes before stopping the old ones.
+//! what another node wrote. Migration 28 is additive: it adds the pause of a type (ADR 0140), which the claims of a node
+//! of version 27 that keeps running do not read. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (`SQLITE_CONSTRAINT`, such as two old addresses that become
 //! one in migration 3) fails the open with [`StoreError::Invalid`], which names the version it could not reach and
@@ -348,6 +349,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // 27: what a worker says about itself (ADR 0139), the JSON object of its lease request; existing rows and the rows of
     // nodes that do not write it have none. Additive (see the module docs).
     &["ALTER TABLE workers ADD COLUMN about TEXT"],
+    // 28: the pause of a type (ADR 0140); no existing type is paused. A claim reads it beside the registered hash.
+    // Additive (see the module docs).
+    &["ALTER TABLE actor_types ADD COLUMN paused INTEGER NOT NULL DEFAULT 0"],
 ];
 
 /// The schema version this code writes.

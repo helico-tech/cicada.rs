@@ -1,4 +1,4 @@
-//! The PostgreSQL schema and its versioned migrations; the schema is at version 27.
+//! The PostgreSQL schema and its versioned migrations; the schema is at version 28.
 //!
 //! The tables of the architecture (`actor_types`, `actors`, `messages`, `outcomes`, `nodes`, `workers`) plus two
 //! sequences: `message_seq` for the store-wide `seq` of a message, and `epoch_seq` for the epoch of a claim and the number
@@ -66,8 +66,9 @@
 //! every node is on 0.42.0, each turn that starts has its own. Migration 26 is additive: it adds the index of the
 //! paused actors (ADR 0137), which a node of version 25 never uses, and holds writes to `actors` while it builds.
 //! Migration 27 is additive: it adds what a worker says about itself (ADR 0139), and locks only `workers`, for a moment; a
-//! node of version 26 that keeps running writes a worker's row without it, and leaves what another node wrote. Start the
-//! new nodes before stopping the old ones.
+//! node of version 26 that keeps running writes a worker's row without it, and leaves what another node wrote.
+//! Migration 28 is additive: it adds the pause of a type (ADR 0140), which the claims of a node of version 27 that keeps
+//! running do not read, and locks only `actor_types`, for a moment. Start the new nodes before stopping the old ones.
 //!
 //! A statement of a migration that violates a constraint (SQLSTATE class `23`, such as two old addresses that become one
 //! in migration 3) fails with [`StoreError::Invalid`], which names the version it could not reach and holds
@@ -356,6 +357,9 @@ WHERE status IN ('failed', 'cancelled') AND message_id IN (
     // 27: what a worker says about itself (ADR 0139), the object of its lease request; existing rows and the rows of
     // nodes that do not write it have none. Additive (see the module docs).
     &["ALTER TABLE {s}.workers ADD COLUMN about jsonb"],
+    // 28: the pause of a type (ADR 0140); no existing type is paused. A claim reads it beside the registered hash.
+    // Additive (see the module docs).
+    &["ALTER TABLE {s}.actor_types ADD COLUMN paused boolean NOT NULL DEFAULT false"],
 ];
 
 /// The schema version this code writes.
@@ -531,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_at_version_27() {
-        assert_eq!(VERSION, 27);
+    fn the_schema_is_at_version_28() {
+        assert_eq!(VERSION, 28);
     }
 }

@@ -11,6 +11,7 @@ walks only `failed` outcomes without a mark. So bulk retry has two store methods
 Amended by [ADR 0134](0134-a-retry-keeps-the-sender.md): the copy of a retry has the sender of the original.
 Amended by [ADR 0135](0135-dismiss-failures-and-retry-by-the-list.md): a bulk retry takes the filters of `GET /outcomes`
 and skips dismissed failures too, and `POST /messages/bulk-dismiss` dismisses them.
+Extended by [ADR 0140](0140-pause-a-type.md): a whole type can be paused too.
 
 ## Context
 

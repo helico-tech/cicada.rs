@@ -1804,7 +1804,7 @@
     },
     "/types": {
       "get": {
-        "summary": "Every registered type with its JSON Schemas.",
+        "summary": "Every registered type with its JSON Schemas and whether it is paused.",
         "operationId": "listTypes",
         "responses": {
           "default": {
@@ -1854,7 +1854,7 @@
     },
     "/types/{name}": {
       "get": {
-        "summary": "One registered type with its JSON Schemas.",
+        "summary": "One registered type with its JSON Schemas and whether it is paused.",
         "operationId": "getType",
         "parameters": [
           {
@@ -1881,7 +1881,7 @@
             }
           },
           "200": {
-            "description": "A registered type's contract, as served by `GET /types`.",
+            "description": "A registered type's contract and its pause, as served by `GET /types`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2887,6 +2887,128 @@
           },
           "202": {
             "description": "The request is recorded."
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
+    "/types/{name}/pause": {
+      "post": {
+        "summary": "Pauses a whole type: no new turn starts on any actor of it, also not on one created later. Messages queue up and running turns finish. Idempotent. It leaves the paused flag of each actor as it is. A new version of the contract keeps the pause; removing the type ends it. Once it answers, no turn of the type starts: it waits for the claims under way, and answers 503 claim-under-way when one hangs: the type is paused, but that turn may still start; pause it again to wait again. 404 no-such-type for a type that is not registered.",
+        "operationId": "pauseType",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "description": "The type name, e.g. `sync`.",
+            "required": true,
+            "schema": {
+              "description": "The type name, e.g. `sync`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Paused."
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "operator"
+            ]
+          }
+        ]
+      }
+    },
+    "/types/{name}/resume": {
+      "post": {
+        "summary": "Resumes a paused type. Actors that were paused by themselves stay paused. Idempotent. 404 no-such-type for a type that is not registered.",
+        "operationId": "resumeType",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "description": "The type name, e.g. `sync`.",
+            "required": true,
+            "schema": {
+              "description": "The type name, e.g. `sync`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Resumed."
           },
           "401": {
             "description": "No known bearer token.",
@@ -5258,6 +5380,7 @@
               "urn:cicada:problem:not-a-watcher",
               "urn:cicada:problem:invalid-contract",
               "urn:cicada:problem:store-unavailable",
+              "urn:cicada:problem:claim-under-way",
               "urn:cicada:problem:output-store-unavailable",
               "urn:cicada:problem:container-runtime-unavailable",
               "urn:cicada:problem:unhealthy",
@@ -6001,7 +6124,7 @@
         ]
       },
       "TypeView": {
-        "description": "A registered type's contract, as served by `GET /types`.",
+        "description": "A registered type's contract and its pause, as served by `GET /types`.",
         "type": "object",
         "properties": {
           "name": {
@@ -6036,6 +6159,11 @@
           },
           "createOnSend": {
             "description": "The state in which a message to an absent instance creates it (ADR 0118); absent when instances are only created\nexplicitly."
+          },
+          "paused": {
+            "description": "True while the type is paused (ADR 0140): no new turn starts on any of its actors. Always written, and false in a\nview of a server before 0.42.0.",
+            "type": "boolean",
+            "default": false
           }
         },
         "required": [

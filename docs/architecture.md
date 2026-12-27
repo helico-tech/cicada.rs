@@ -147,7 +147,7 @@ the core (`crates/cicada-core/src/tests/conformance`).
 | S5 Fencing | `commit` and `renew` succeed only with the current epoch. `renew` never shortens a held lease: it keeps the later of its expiry and store now plus the TTL, atomically (ADR 0037). |
 | S6 Order | `claim_due` returns, per instance, only the pending message with the smallest `(deliverAt, seq)`, and only when it is due. |
 | S7 No loss, no duplicate | A message leaves pending only by commit, cancel, purge or delete; a commit can end the pending messages of another actor, by a purge or a delete (ADR 0024). Message ids are unique across pending messages and retained outcomes. |
-| S8 Liveness | An instance that is not paused, with a due head message and no valid lease, is eventually returned by `claim_due` to a claimer that keeps polling its type, holds the registered contract of the type, and is eligible for it: any owner when it is not pinned, else the owner it is pinned to (ADR 0052, ADR 0100). A paused instance is not claimed until resumed (ADR 0015). |
+| S8 Liveness | An instance that is not paused and whose type is not paused, with a due head message and no valid lease, is eventually returned by `claim_due` to a claimer that keeps polling its type, holds the registered contract of the type, and is eligible for it: any owner when it is not pinned, else the owner it is pinned to (ADR 0052, ADR 0100). A paused instance is not claimed until resumed (ADR 0015), and no instance of a paused type, also one created during the pause, until the type is resumed (ADR 0140). |
 | S9 One clock | Due-ness and lease expiry use the store clock only. |
 | S10 Retention | Outcomes are kept for a configured period, which is also the dedup window. A message's retention policy can hide its outcome earlier or keep it longer; a minimal record stays for the whole dedup window. |
 
@@ -160,8 +160,22 @@ finishes the turn it runs, claims nothing more of the type without spinning, and
 checks creates and sends of the type like a node without it, and logs that once (ADR 0121). The same holds after a node
 with `ActorSystemBuilder::replace_contracts` replaced a contract that the version rule refuses (ADR 0114).
 
+**The pause of a type** ([ADR 0140](adr/0140-pause-a-type.md)) is a flag of the registration, `actor_types.paused`. The
+claim reads it in the same row as the hash, on every backend and for a worker over HTTP too, and `next_due_at` leaves
+the actors of a paused type out. It stops claims alone: messages queue up, creates are accepted and a running turn ends.
+The flag of an actor is another one, which the pause of its type neither sets nor clears; `paused` of an actor, the
+filter `paused` and the counts mean that flag alone. A new contract keeps the pause, and removing the type ends it.
+`POST /types/{name}/pause` and `/resume` set and clear it, `404 no-such-type` for a type that is not registered, and
+each view of a type has `paused`. Once a pause has answered, no turn of the type starts. For that every claim on
+PostgreSQL holds a shared advisory lock of the schema, taken in the statement that reads its clock, and the pause takes
+it exclusive once, in a transaction of its own after the one that set the flag: it waits for the claims that may not have
+seen the flag. It gives up after 5 seconds, with the flag set: `503 claim-under-way`. A create, a send that creates and a
+commit that creates lock the registration with `FOR KEY SHARE`, which holds off a removal and a replace and not a pause. The
+resume wakes the loop of its node, and on PostgreSQL notifies the others with the
+name of the type.
+
 The SQL schema (tables `actor_types`, `actors`, `messages`, `outcomes`, `watches`, `nodes`, `workers`, plus sequences)
-is versioned and migrated when a store opens a database; it is at version 27. `actors.state` is required in both stores,
+is versioned and migrated when a store opens a database; it is at version 28. `actors.state` is required in both stores,
 so a store refuses an instance without a state. Migration 2 gave every instance without a state the state `{}` and
 removed the registrations without a state schema (types that were stateless before ADR 0018). Migration 3 removed every
 registration, because key fields left every contract, and rewrote `%3A` to `:` in `actors.address`,
@@ -251,6 +265,8 @@ has no start, or the start of an earlier turn of that actor; from the moment tha
 that starts has its own.
 Migration 27 adds the nullable column `workers.about` ([ADR 0139](adr/0139-what-a-worker-is.md)), what a worker says
 about itself as JSON (`TEXT` on SQLite, `jsonb` on PostgreSQL). It is additive: a running schema-26 node writes none.
+Migration 28 adds `actor_types.paused` ([ADR 0140](adr/0140-pause-a-type.md)), false by default. It is additive, but the
+claim of a running schema-27 node does not read it, so the pause of a type holds only once every node is on schema 28.
 The SQLite store sets up only a new or empty database: one without a schema version that already holds tables belongs to
 another program, and opening it fails and leaves it as it was (ADR 0017).
 
@@ -262,9 +278,9 @@ get their turn.
 
 ## Turn semantics
 
-1. **Claim.** An eligible owner atomically takes the lease of an unpaused instance with a due head message and no
-   valid lease. Epoch and `attempt` each increase by 1. When the instance still holds a lease that ran out and that
-   nothing cleared, the claim counts it lost: the message of that lease, still pending, gets `lostClaims` + 1. A message with as many lost
+1. **Claim.** An eligible owner atomically takes the lease of an unpaused instance of an unpaused type, with a due head
+   message and no valid lease. Epoch and `attempt` each increase by 1. When the instance still holds a lease that ran
+   out and that nothing cleared, the claim counts it lost: the message of that lease, still pending, gets `lostClaims` + 1. A message with as many lost
    claims as the node's claim limit is not loaded or run: the node commits it `failed` (see the table). Then the node
    tells its observers that the turn starts.
 2. **Load.** State, the own ref and the message are decoded. If the message cannot be decoded (a type name the family
@@ -1502,8 +1518,8 @@ An outcome shows the marks `retriedBy` and `dismissedAt`, and the `node` and `st
 one without), `correlationId`, `messageType`, `errorContains` (the text as it is) and `node`
 ([ADR 0130](adr/0130-find-open-failures-and-what-ran-where.md)). `GET /messages` lists the pending messages in the order
 of address, delivery time and sequence, and takes `messageType`, `correlationId` and `overdue`. With `overdue=true` it
-lists the first message of each actor that is due while no turn runs and the actor is not paused, in the order of that
-time; its cursors are its own, and one of the other order is `400`. A page with a filter that has no index looks at no
+lists the first message of each actor that is due while no turn runs and the actor itself is not paused, in the order
+of that time; its cursors are its own, and one of the other order is `400`. A page with a filter that has no index looks at no
 more than 10,000 rows: `messageType`, `errorContains`, `node`, `handled` other than `status=failed&handled=false`, and
 `overdue` with `correlationId`. When it reaches them before it is full, it ends there with a `next` after the last row
 it looked at, so it may be short or empty while `next` is set. The open failures and a correlation id are read through

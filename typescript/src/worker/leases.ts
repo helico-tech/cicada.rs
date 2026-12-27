@@ -382,8 +382,13 @@ const outcome = checked(
   "deliverAt or delay, not both",
 );
 
-/** A type as it is registered, with its hash; `createOnSend` only when it has a first state. */
-export type RegisteredType = Required<Omit<wire.TypeView, "createOnSend">> & Pick<wire.TypeView, "createOnSend">;
+/**
+ * A type as it is registered, with its hash; `createOnSend` only when it has a first state. Without its pause, which a
+ * worker need not know: the node leases no turn of a paused type.
+ */
+export type RegisteredType =
+  & Required<Omit<wire.TypeView, "createOnSend" | "paused">>
+  & Pick<wire.TypeView, "createOnSend">;
 
 const typeView = object<RegisteredType>(
   {

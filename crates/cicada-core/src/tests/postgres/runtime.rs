@@ -334,6 +334,32 @@ async fn listen_notify_wakes_a_node_long_before_its_poll_interval() {
     cluster.cleanup().await;
 }
 
+/// The resume of a type on one node wakes the nodes that host it (ADR 0140), also for an actor created meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_resume_of_a_type_wakes_another_node_long_before_its_poll_interval() {
+    let cluster = Cluster::new(test_db!("rt"));
+    let host_store = cluster.store().await;
+    let host = cluster.node_on("host", Duration::from_secs(10), true, host_store.clone());
+    let operator = cluster.node("operator", POLL, false).await;
+    host.start().await.unwrap();
+    operator.start().await.unwrap();
+    eventually(Duration::from_secs(10), "the host listens", || async { host_store.is_listening() }).await;
+
+    let name = player("late").address().unwrap().type_name().clone();
+    assert!(operator.pause_type(&name).await.unwrap());
+    operator.create(&player("late"), &PlayerState::new("late")).await.unwrap();
+    let waiting = accepted(operator.send(&player("late"), PlayerMsg::Ping).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(500)).await; // the send woke the host, which sleeps for 10 s again
+    assert!(outcome_record(&*host_store, &waiting.id).await.is_none(), "its type is paused");
+
+    assert!(operator.resume_type(&name).await.unwrap());
+    eventually(Duration::from_secs(2), "the ping is handled", || async {
+        outcome_record(&*host_store, &waiting.id).await.is_some()
+    })
+    .await;
+    cluster.cleanup().await;
+}
+
 /// A create racing the removal of its type either lands first (the removal is refused) or finds the type gone: an
 /// actor never stays behind without its type.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

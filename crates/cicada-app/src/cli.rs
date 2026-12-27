@@ -10,6 +10,7 @@ use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
 use cicada::time::{Timestamp, parse_duration, parse_instant};
 use cicada::{ActorAddress, WatchTarget};
+use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::output::Format;
@@ -107,18 +108,10 @@ pub enum Command {
         #[arg(value_parser = message_id)]
         id: MessageId,
     },
-    /// Pause an actor's mailbox: messages queue up, no turn starts.
-    Pause {
-        /// The actor, `type/key`.
-        #[arg(value_parser = address)]
-        actor: ActorAddress,
-    },
-    /// Resume a paused actor.
-    Resume {
-        /// The actor, `type/key`.
-        #[arg(value_parser = address)]
-        actor: ActorAddress,
-    },
+    /// Pause an actor's mailbox, or a whole type: messages queue up, no turn starts.
+    Pause(Paused),
+    /// Resume a paused actor, or a paused type.
+    Resume(Paused),
     /// Give outcome `purged` to every pending message of an actor.
     Purge {
         /// The actor, `type/key`.
@@ -774,6 +767,51 @@ pub enum Dismiss {
     Messages(Failures),
 }
 
+/// `pause` and `resume` targets: an actor, or `type NAME`. An address holds a `/`, so the two cannot be mixed up.
+#[derive(Debug, Args)]
+#[command(subcommand_negates_reqs = true)]
+pub struct Paused {
+    /// The actor, `type/key`.
+    #[arg(value_parser = address, required = true)]
+    actor: Option<ActorAddress>,
+    /// The whole type.
+    #[command(subcommand)]
+    whole: Option<Whole>,
+}
+
+/// A type in place of one actor.
+#[derive(Debug, Subcommand)]
+enum Whole {
+    /// A whole type: every actor of it, also one that is created later.
+    ///
+    /// `get types` shows which types are paused. An actor that was paused by itself stays paused until it is resumed by
+    /// itself.
+    Type {
+        /// The type name.
+        #[arg(value_parser = type_name)]
+        name: TypeName,
+    },
+}
+
+/// What a `pause` or a `resume` is about.
+pub enum PauseTarget {
+    /// One actor.
+    Actor(ActorAddress),
+    /// Every actor of a type.
+    Type(TypeName),
+}
+
+impl Paused {
+    /// The target of the command line.
+    pub fn target(self) -> PauseTarget {
+        match (self.whole, self.actor) {
+            (Some(Whole::Type { name }), _) => PauseTarget::Type(name),
+            (None, Some(actor)) => PauseTarget::Actor(actor),
+            (None, None) => unreachable!("clap requires one of the two"),
+        }
+    }
+}
+
 /// `cancel` targets.
 #[derive(Debug, Subcommand)]
 pub enum Cancel {
@@ -918,11 +956,19 @@ fn labels(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>, String
     Ok(labels)
 }
 
+/// Why a `pause` with an actor and a type is refused.
+const ONE_TARGET: &str = "give an actor or `type NAME`, not both";
+
 impl Cli {
-    /// Checks what clap cannot see one value at a time: the `--label`s of one command together, at most
-    /// 16 and each name once. Its error is a usage error, as one of clap is, with the usage of the subcommand in
-    /// `command`, the command line that parsed `self`, so that it names the binary as it was called.
+    /// Checks what clap cannot see one value at a time: the `--label`s of one command together, at most 16 and each
+    /// name once, and that a pause has one target. Its error is a usage error, as one of clap is, with the usage of the
+    /// subcommand in `command`, the command line that parsed `self`, so that it names the binary as it was called.
     pub(crate) fn check(&self, command: &clap::Command) -> Result<(), clap::Error> {
+        let refused = |path: &[&str], kind, message: String| {
+            let sub = path.iter().try_fold(command, |c, name| c.find_subcommand(name));
+            let mut sub = sub.cloned().unwrap_or_else(|| command.clone());
+            sub.error(kind, message)
+        };
         let (pairs, path): (_, &[&str]) = match &self.command {
             Command::Create(Create::Actor { labels, .. }) => (labels, &["create", "actor"]),
             Command::Run { labels, .. } => (labels, &["run"]),
@@ -931,13 +977,16 @@ impl Cli {
             Command::Get(Get::Containers { labels, .. }) => (labels, &["get", "containers"]),
             Command::Cancel(Cancel::Runs(runs)) => (&runs.labels, &["cancel", "runs"]),
             Command::Retry(Retry::Runs(runs)) => (&runs.labels, &["retry", "runs"]),
+            // Not `args_conflicts_with_subcommands`, which also refuses a global flag before `type`.
+            Command::Pause(Paused { actor: Some(_), whole: Some(_) }) => {
+                return Err(refused(&["pause"], ErrorKind::ArgumentConflict, ONE_TARGET.to_owned()));
+            }
+            Command::Resume(Paused { actor: Some(_), whole: Some(_) }) => {
+                return Err(refused(&["resume"], ErrorKind::ArgumentConflict, ONE_TARGET.to_owned()));
+            }
             _ => return Ok(()),
         };
-        labels(pairs).map(drop).map_err(|e| {
-            let sub = path.iter().try_fold(command, |c, name| c.find_subcommand(name));
-            let mut sub = sub.cloned().unwrap_or_else(|| command.clone());
-            sub.error(clap::error::ErrorKind::ValueValidation, format!("--label: {e}"))
-        })
+        labels(pairs).map(drop).map_err(|e| refused(path, ErrorKind::ValueValidation, format!("--label: {e}")))
     }
 
     /// The labels of `pairs`, which [`Self::check`] accepted, as a map.

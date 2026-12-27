@@ -6,7 +6,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use cicada::OpError;
 use cicada::api::{Problem, problem_types};
-use cicada::store::StoreError;
+use cicada::store::{ClaimUnderWay, StoreError};
 use serde::Serialize;
 
 use crate::PROBLEM_JSON;
@@ -102,8 +102,18 @@ impl ApiError {
             ApiError::Op(OpError::Invalid(detail)) | ApiError::Op(OpError::Store(StoreError::Invalid(detail))) => {
                 ApiProblem::bad_request(detail)
             }
-            ApiError::Op(OpError::Store(e @ StoreError::Unavailable(_))) => {
+            ApiError::Op(OpError::Store(StoreError::Unavailable(e))) => {
                 tracing::warn!("Actor API {instance} failed: store unavailable: {e}");
+                // The one text of the store that a caller must see: what was asked is done, and is not safe yet.
+                if let Some(claim) = e.downcast_ref::<ClaimUnderWay>() {
+                    return ApiProblem::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        problem_types::CLAIM_UNDER_WAY,
+                        "Paused, but a claim is still under way",
+                        claim.to_string(),
+                    )
+                    .render(instance);
+                }
                 ApiProblem::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     problem_types::STORE_UNAVAILABLE,
@@ -158,6 +168,11 @@ pub(crate) mod tests {
         let cases = [
             (StoreError::Invalid("out of range".into()), 400, problem_types::BAD_REQUEST),
             (StoreError::unavailable("closed"), 503, problem_types::STORE_UNAVAILABLE),
+            (
+                StoreError::Unavailable(Box::new(ClaimUnderWay { name: "sync".parse().unwrap() })),
+                503,
+                problem_types::CLAIM_UNDER_WAY,
+            ),
             (StoreError::Corrupt("stored state is corrupt".into()), 500, problem_types::INTERNAL_ERROR),
         ];
         for (error, status, problem_type) in cases {

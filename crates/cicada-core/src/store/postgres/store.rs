@@ -18,9 +18,9 @@ use crate::store::projection::{
 };
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
-    ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
-    NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
+    ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, ClaimUnderWay, CommitRequest, CommitResult,
+    CreateResult, DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId,
+    MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
     OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, RetryUnless,
     RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, TypeStats,
     WorkerRecord,
@@ -130,7 +130,8 @@ macro_rules! transaction {
 /// absent, the row it inserts to hold the lock is the create. An enqueue that creates its target (ADR 0118) inserts the
 /// row, or waits for the insert of another, before it reads the clock, as the creates of a commit do. `claim_due` locks
 /// candidates with `FOR UPDATE SKIP LOCKED`, so concurrent claims from many nodes never wait for each other and never
-/// share an instance (S4). Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8
+/// share an instance (S4). They hold a shared advisory lock, for which the pause of a type waits ([`claims_lock`]).
+/// Transactions PostgreSQL aborts for a deadlock or serialization failure are re-run, up to 8
 /// times.
 ///
 /// **Plans.** The statements of a turn stay prepared on their connection and get one plan for all values. A listing or a
@@ -613,6 +614,23 @@ impl Tx {
         Ok(now)
     }
 
+    /// [`Self::now`] of a claim, and in the same round trip the shared side of [`claims_lock`]. A statement of its own
+    /// before the one that reads the pauses of the types: that one has a snapshot from after the lock. The clock is read
+    /// with the lock held.
+    async fn now_of_claim(&mut self) -> Result<Timestamp, TxError> {
+        let (high, low) = claims_lock(self.lock_seed);
+        let now: Timestamp = sqlx::query_scalar(
+            "WITH held AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1, $2)) SELECT clock_timestamp() FROM held",
+        )
+        .bind(high)
+        .bind(low)
+        .fetch_one(&mut *self.c)
+        .await?;
+        let now = time::truncate(now);
+        self.now = Some(now);
+        Ok(now)
+    }
+
     /// Takes the transaction's advisory lock on the projection `name` (ADR 0102): shared or exclusive.
     async fn lock_name(&mut self, name: &str, shared: bool) -> Result<(), TxError> {
         let sql = if shared { "SELECT pg_advisory_xact_lock_shared($1)" } else { "SELECT pg_advisory_xact_lock($1)" };
@@ -730,6 +748,20 @@ fn projection_lock(seed: u64, kind: LockKind, value: &str) -> i64 {
     };
     let hash = fnv64(fnv64(fnv64(seed, tag), &[0]), value.as_bytes());
     ((hash & !1) | bit) as i64
+}
+
+/// How long the pause of a type waits for the claims under way. New claims wait behind it for as long, so a claim that
+/// hangs, of a node that froze in it, holds up the others no longer than this.
+const CLAIMS_UNDER_WAY: Duration = Duration::from_secs(5);
+
+/// The key of the advisory lock that every claim holds shared until it ends, and that the pause of a type takes
+/// exclusive once to wait for the claims that may not have seen it (ADR 0140): one per schema. It has two parts, a key
+/// space of its own in PostgreSQL, so it is never that of a projection or of the migrations. A claim takes it before any
+/// other lock, and a pause holds no other lock with it. It must not change, so that nodes of different versions lock
+/// alike.
+fn claims_lock(seed: u64) -> (i32, i32) {
+    let hash = fnv64(seed, b"claims");
+    ((hash >> 32) as i32, hash as i32)
 }
 
 /// Whether a version of projection `name` above `version` is complete.
@@ -1228,7 +1260,7 @@ async fn lock_actor(tx: &mut Tx, addr: &str) -> Result<Option<String>, TxError> 
 /// The state in which a message creates an instance of the type `name`, when it has one (ADR 0118). Holds the type's
 /// registration in place until this transaction ends, as [`create_in`] does.
 async fn first_state(tx: &mut Tx, name: &str) -> Result<Option<Value>, TxError> {
-    let contract: Option<Value> = sqlx::query_scalar("SELECT contract FROM actor_types WHERE name = $1 FOR SHARE")
+    let contract: Option<Value> = sqlx::query_scalar("SELECT contract FROM actor_types WHERE name = $1 FOR KEY SHARE")
         .bind(name)
         .fetch_optional(&mut *tx.c)
         .await?;
@@ -1256,8 +1288,9 @@ async fn create_in(
     labels: &BTreeMap<String, String>,
 ) -> Result<CreateResult, TxError> {
     // Holds the type's registration in place until this transaction ends, so that `remove_type` either sees the new
-    // instance or runs before this create (then the registration is gone and this create is refused).
-    let registered: Option<i32> = sqlx::query_scalar("SELECT 1 FROM actor_types WHERE name = $1 FOR SHARE")
+    // instance or runs before this create (then the registration is gone and this create is refused). `FOR KEY SHARE`
+    // holds off the `FOR UPDATE` of a removal and of a registration, and not the pause of the type (ADR 0140).
+    let registered: Option<i32> = sqlx::query_scalar("SELECT 1 FROM actor_types WHERE name = $1 FOR KEY SHARE")
         .bind(address.type_name().as_str())
         .fetch_optional(&mut *tx.c)
         .await?;
@@ -1908,7 +1941,7 @@ impl Backend for PostgresStore {
     async fn remove_type(&self, name: &TypeName) -> StoreResult<RemoveTypeResult> {
         let prefix = format!("{name}/");
         transaction!(self, Access::Write, |tx| -> RemoveTypeResult {
-            // The row lock makes this exclusive with `create`, which takes a share lock on it: a create that started
+            // The row lock makes this exclusive with `create`, which takes a key share lock on it: a create that started
             // first is visible to the check below (a new statement, so a new snapshot), one that starts later waits and
             // then finds the type gone.
             let registered: Option<i32> = sqlx::query_scalar("SELECT 1 FROM actor_types WHERE name = $1 FOR UPDATE")
@@ -1930,6 +1963,49 @@ impl Backend for PostgresStore {
             }
             sqlx::query("DELETE FROM actor_types WHERE name = $1").bind(name.as_str()).execute(&mut *tx.c).await?;
             commit(RemoveTypeResult::Removed)
+        })
+    }
+
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool> {
+        let found = transaction!(self, Access::Write, |tx| -> bool {
+            let updated = sqlx::query("UPDATE actor_types SET paused = $1 WHERE name = $2")
+                .bind(paused)
+                .bind(name.as_str())
+                .execute(&mut *tx.c)
+                .await?;
+            let found = updated.rows_affected() == 1;
+            if found && !paused {
+                tx.notify(name.as_str().to_owned());
+            }
+            commit(found)
+        })?;
+        if found && paused {
+            // Every claim that starts from here on sees the pause. One that read the types before it still commits, so
+            // wait for those. After the commit of the pause and not in its transaction: a claim that hangs does not
+            // undo it, and no claim waits for the row of the type.
+            transaction!(self, Access::Write, |tx| -> () {
+                let (high, low) = claims_lock(tx.lock_seed);
+                let limit = format!("SET LOCAL lock_timeout = {}", CLAIMS_UNDER_WAY.as_millis());
+                sqlx::raw_sql(AssertSqlSafe(limit)).execute(&mut *tx.c).await?;
+                let locked =
+                    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)").bind(high).bind(low).execute(&mut *tx.c).await;
+                match locked {
+                    Ok(_) => commit(()),
+                    Err(e) if sql_state(&e).as_deref() == Some("55P03") => {
+                        Err(TxError::Store(StoreError::Unavailable(Box::new(ClaimUnderWay { name: name.clone() }))))
+                    }
+                    Err(e) => Err(e.into()),
+                }
+            })?;
+        }
+        Ok(found)
+    }
+
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>> {
+        transaction!(self, Access::Lookup, |tx| -> BTreeSet<TypeName> {
+            let names: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM actor_types WHERE paused").fetch_all(&mut *tx.c).await?;
+            commit(names.into_iter().map(type_name).collect::<Result<_, _>>()?)
         })
     }
 
@@ -2198,13 +2274,13 @@ impl Backend for PostgresStore {
         let (names, hashes) = names_and_hashes(types);
         transaction!(self, Access::Write, |tx| -> Vec<Claim> {
             // SKIP LOCKED never waits, so reading the clock first is safe here.
-            let now = tx.now().await?;
+            let now = tx.now_of_claim().await?;
             let candidates = sqlx::query(
                 "SELECT address, type, state, version, CASE WHEN lease_owner IS NOT NULL THEN lease_message END AS lost
                  FROM actors
                  WHERE next_due_at <= $1 AND NOT paused AND type = ANY (ARRAY(
                        SELECT t.name FROM actor_types t, unnest($2::text[], $5::text[]) AS c (name, hash)
-                       WHERE t.name = c.name AND t.contract_hash = c.hash))
+                       WHERE t.name = c.name AND t.contract_hash = c.hash AND NOT t.paused))
                    AND (pinned_to IS NULL OR pinned_to = $4)
                    AND (lease_owner IS NULL OR lease_until <= $1)
                  ORDER BY next_due_at
@@ -2333,7 +2409,7 @@ impl Backend for PostgresStore {
                                  ELSE next_due_at END)
                  FROM actors WHERE next_due_at IS NOT NULL AND NOT paused AND type = ANY (ARRAY(
                        SELECT t.name FROM actor_types t, unnest($2::text[], $4::text[]) AS c (name, hash)
-                       WHERE t.name = c.name AND t.contract_hash = c.hash))
+                       WHERE t.name = c.name AND t.contract_hash = c.hash AND NOT t.paused))
                    AND (pinned_to IS NULL OR pinned_to = $3)",
             )
             .bind(now)
@@ -3212,11 +3288,12 @@ impl Backend for PostgresStore {
             created_types.sort_unstable();
             created_types.dedup();
             if !created_types.is_empty() {
-                let registered: Vec<String> =
-                    sqlx::query_scalar("SELECT name FROM actor_types WHERE name = ANY ($1) ORDER BY name FOR SHARE")
-                        .bind(&created_types)
-                        .fetch_all(&mut *tx.c)
-                        .await?;
+                let registered: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM actor_types WHERE name = ANY ($1) ORDER BY name FOR KEY SHARE",
+                )
+                .bind(&created_types)
+                .fetch_all(&mut *tx.c)
+                .await?;
                 if registered.len() < created_types.len() {
                     let missing = r
                         .creates
@@ -3714,6 +3791,13 @@ mod tests {
             assert_eq!(projection_lock(seed, LockKind::Source, value) & 1, 1, "a source's key is odd");
         }
         assert_ne!(projection_lock(lock_seed("other"), LockKind::Name, "orders.list"), -3_680_585_522_247_069_426);
+    }
+
+    #[test]
+    fn the_key_of_the_lock_of_claims_is_stable_and_one_per_schema() {
+        // Fixed values: with other ones a pause would not wait for the claims of a node of another version.
+        assert_eq!(claims_lock(lock_seed("public")), (-924_519_818, -1_229_201_763));
+        assert_ne!(claims_lock(lock_seed("other")), claims_lock(lock_seed("public")));
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub enum Method {
     Register,
     ListTypes,
     RemoveType,
+    SetTypePaused,
+    PausedTypes,
     Create,
     Get,
     List,
@@ -81,11 +83,13 @@ pub enum Method {
 
 impl Method {
     /// Every method.
-    pub const ALL: [Method; 40] = [
+    pub const ALL: [Method; 42] = [
         Method::Now,
         Method::Register,
         Method::ListTypes,
         Method::RemoveType,
+        Method::SetTypePaused,
+        Method::PausedTypes,
         Method::Create,
         Method::Get,
         Method::List,
@@ -681,6 +685,14 @@ impl Backend for FaultStore {
 
     async fn remove_type(&self, name: &TypeName) -> StoreResult<RemoveTypeResult> {
         self.gate(Method::RemoveType, || self.inner.remove_type(name)).await
+    }
+
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool> {
+        self.gate(Method::SetTypePaused, || self.inner.set_type_paused(name, paused)).await
+    }
+
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>> {
+        self.gate(Method::PausedTypes, || self.inner.paused_types()).await
     }
 
     async fn create_with(

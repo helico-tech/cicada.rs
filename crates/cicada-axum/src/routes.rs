@@ -414,7 +414,7 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .response::<200, Json<MessageStatusView>>()
     });
     let mut type_by_name = get_with(handlers::type_by_name, |op| {
-        described(op, &[Read, Worker], "getType", "One registered type with its JSON Schemas.")
+        described(op, &[Read, Worker], "getType", "One registered type with its JSON Schemas and whether it is paused.")
             .input::<Path<TypePath>>()
             .response::<200, Json<TypeView>>()
     });
@@ -718,8 +718,13 @@ fn routes(access: Access) -> ApiRouter<Arc<Api>> {
         .api_route(
             "/types",
             get_with(handlers::types, |op| {
-                described(op, &[Read, Worker], "listTypes", "Every registered type with its JSON Schemas.")
-                    .response::<200, Json<TypeListView>>()
+                described(
+                    op,
+                    &[Read, Worker],
+                    "listTypes",
+                    "Every registered type with its JSON Schemas and whether it is paused.",
+                )
+                .response::<200, Json<TypeListView>>()
             }),
         )
         .api_route("/types/{name}", type_by_name)
@@ -828,6 +833,42 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
                 )
                 .input::<Path<ActorPath>>()
                 .response_with::<202, (), _>(|r| r.description("The request is recorded."))
+            }),
+        )
+        .api_route(
+            "/types/{name}/pause",
+            post_with(handlers::pause_type, |op| {
+                no_content(
+                    described(
+                        op,
+                        &[Operator],
+                        "pauseType",
+                        "Pauses a whole type: no new turn starts on any actor of it, also not on one created later. \
+                         Messages queue up and running turns finish. Idempotent. It leaves the paused flag of each \
+                         actor as it is. A new version of the contract keeps the pause; removing the type ends it. \
+                         Once it answers, no turn of the type starts: it waits for the claims under way, and answers 503 \
+                         claim-under-way when one hangs: the type is paused, but that turn may still start; pause it \
+                         again to wait again. 404 no-such-type for a type that is not registered.",
+                    )
+                    .input::<Path<TypePath>>(),
+                    "Paused.",
+                )
+            }),
+        )
+        .api_route(
+            "/types/{name}/resume",
+            post_with(handlers::resume_type, |op| {
+                no_content(
+                    described(
+                        op,
+                        &[Operator],
+                        "resumeType",
+                        "Resumes a paused type. Actors that were paused by themselves stay paused. Idempotent. 404 \
+                         no-such-type for a type that is not registered.",
+                    )
+                    .input::<Path<TypePath>>(),
+                    "Resumed.",
+                )
             }),
         )
         .api_route(

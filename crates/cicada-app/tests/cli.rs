@@ -568,6 +568,39 @@ async fn pending_messages_can_be_listed_moved_cancelled_and_purged() {
     assert_eq!(cicada(&s, &["delete", "actor", "account/acme:1"]).await, "actor account/acme:1 deleted\n");
 }
 
+/// `pause type` holds every actor of a type, also one created later, beside the pause of one actor (ADR 0140).
+#[tokio::test]
+async fn a_type_is_paused_and_resumed_beside_its_actors() {
+    let s = server().await;
+    assert_eq!(cicada(&s, &["pause", "type", "account"]).await, "type account paused\n");
+    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  1        true    5"]);
+    let deposit = ["--type", "Deposit", "--payload", r#"{"amount":1}"#];
+    for id in ["1", "2"] {
+        let actor = format!("account/acme:{id}");
+        cicada(&s, &["create", "actor", &actor, "--state", "{}"]).await;
+        cicada(&s, &[&["send", &actor, "--id", id][..], &deposit].concat()).await;
+    }
+    cicada(&s, &["pause", "account/acme:2"]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(json(&s, &["get", "message", "1"]).await["status"], "pending", "created during the pause");
+
+    assert_eq!(cicada(&s, &["resume", "type", "account"]).await, "type account resumed\n");
+    eventually_status(&s, "1", "done").await;
+    assert_eq!(json(&s, &["get", "message", "2"]).await["status"], "pending", "this actor is paused by itself");
+    cicada(&s, &["resume", "account/acme:2"]).await;
+    eventually_status(&s, "2", "done").await;
+
+    // A flag of the program may stand before the target.
+    assert_eq!(cicada(&s, &["pause", "-o", "json", "type", "account"]).await, "type account paused\n");
+    for command in ["pause", "resume"] {
+        assert_eq!(cicada_fails(&s, &[command, "type", "ghost"]).await, "type ghost not found");
+        assert!(usage_error(&[command]).await.contains("ACTOR"), "{command} needs a target");
+        assert!(usage_error(&[command, "account"]).await.contains("account"), "a type without the word `type`");
+        usage_error(&[command, "account/acme:1", "type", "account"]).await;
+        usage_error(&[command, "type"]).await;
+    }
+}
+
 /// `--address` is one actor, and `--prefix` also takes the longer addresses.
 #[tokio::test]
 async fn the_outcomes_of_one_actor_are_listed_by_its_address() {
@@ -771,10 +804,10 @@ async fn nodes_types_and_health() {
     assert!(rows(&cicada(&s, &["get", "turns"]).await).is_empty());
     assert!(cicada_fails(&s, &["get", "turn", "account/acme:1"]).await.contains("not found"));
 
-    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  1        5"]);
+    assert_eq!(rows(&cicada(&s, &["get", "types"]).await), ["account  1        false   5"]);
     assert!(
         rows(&cicada(&s, &["get", "type", "account", "-o", "wide"]).await)[0]
-            .starts_with("account  1        Deepen,Deposit,")
+            .starts_with("account  1        false   Deepen,Deposit,")
     );
     let account = json(&s, &["get", "type", "account"]).await;
     assert_eq!((account["name"].as_str(), account["messages"]["Hold"].is_object()), (Some("account"), true));

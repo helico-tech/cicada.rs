@@ -328,7 +328,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every registered type with its JSON Schemas. */
+        /** Every registered type with its JSON Schemas and whether it is paused. */
         get: operations["listTypes"];
         put?: never;
         post?: never;
@@ -345,7 +345,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One registered type with its JSON Schemas. */
+        /** One registered type with its JSON Schemas and whether it is paused. */
         get: operations["getType"];
         /** Registers a contract without hosting its type, so that creates and sends are accepted before a worker runs it. The server computes the hash. An equal hash answers the stored type with its first descriptions. A different one replaces the registration when its version or base version is higher and none is lower, or, for a type that the node does not host, on a node that runs as `dev`; else it is a 409. Schemas are checked for shape (422), not compiled. */
         put: operations["registerType"];
@@ -510,6 +510,40 @@ export interface paths {
         put?: never;
         /** Asks the owning node to cancel the running turn, within one heartbeat. */
         post: operations["cancelTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/types/{name}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pauses a whole type: no new turn starts on any actor of it, also not on one created later. Messages queue up and running turns finish. Idempotent. It leaves the paused flag of each actor as it is. A new version of the contract keeps the pause; removing the type ends it. Once it answers, no turn of the type starts: it waits for the claims under way, and answers 503 claim-under-way when one hangs: the type is paused, but that turn may still start; pause it again to wait again. 404 no-such-type for a type that is not registered. */
+        post: operations["pauseType"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/types/{name}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resumes a paused type. Actors that were paused by themselves stay paused. Idempotent. 404 no-such-type for a type that is not registered. */
+        post: operations["resumeType"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1022,6 +1056,7 @@ export interface components {
              * @example urn:cicada:problem:not-a-watcher
              * @example urn:cicada:problem:invalid-contract
              * @example urn:cicada:problem:store-unavailable
+             * @example urn:cicada:problem:claim-under-way
              * @example urn:cicada:problem:output-store-unavailable
              * @example urn:cicada:problem:container-runtime-unavailable
              * @example urn:cicada:problem:unhealthy
@@ -1382,7 +1417,7 @@ export interface components {
              */
             notification?: boolean;
         };
-        /** @description A registered type's contract, as served by `GET /types`. */
+        /** @description A registered type's contract and its pause, as served by `GET /types`. */
         TypeView: {
             /** @description The type's name, e.g. `sync`. */
             name: string;
@@ -1412,6 +1447,12 @@ export interface components {
              *     explicitly.
              */
             createOnSend?: unknown;
+            /**
+             * @description True while the type is paused (ADR 0140): no new turn starts on any of its actors. Always written, and false in a
+             *     view of a server before 0.42.0.
+             * @default false
+             */
+            paused?: boolean;
         };
         /**
          * @description One page of a listing (`GET /actors`, `GET /actors/{type}/{key}/children`, `GET /actors/{type}/{key}/mailbox`,
@@ -4657,7 +4698,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A registered type's contract, as served by `GET /types`. */
+            /** @description A registered type's contract and its pause, as served by `GET /types`. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5401,6 +5442,102 @@ export interface operations {
         responses: {
             /** @description The request is recorded. */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pauseType: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The type name, e.g. `sync`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paused. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resumeType: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The type name, e.g. `sync`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Resumed. */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };

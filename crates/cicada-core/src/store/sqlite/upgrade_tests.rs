@@ -1483,6 +1483,24 @@ async fn a_database_of_schema_version_26_keeps_its_workers_which_say_nothing_abo
     );
 }
 
+/// Migration 28 adds the pause of a type (ADR 0140): a type of schema version 27 is not paused, and a contract that a
+/// node of that version replaces keeps the pause.
+#[tokio::test]
+async fn a_database_of_schema_version_27_has_no_paused_type_and_an_older_node_keeps_a_pause() {
+    let db = Db::at_version(27).await;
+    db.exec(REGISTER, &["notes", "{}", "h1"]).await.unwrap();
+    let store = db.open().await;
+    assert_eq!(Db::texts(&db.file, "PRAGMA user_version").await, [schema::VERSION.to_string()]);
+    assert!(store.paused_types().await.unwrap().is_empty());
+    let notes = crate::address::TypeName::parse("notes").unwrap();
+    assert!(store.set_type_paused(&notes, true).await.unwrap());
+    db.exec("UPDATE actor_types SET contract = '{}', contract_hash = 'h2', version = 2 WHERE name = ?", &["notes"])
+        .await
+        .unwrap();
+    assert_eq!(store.paused_types().await.unwrap(), [notes].into());
+    store.close().await;
+}
+
 /// Nodes of 0.41.0 claim turns beside new ones, with the statement of that version.
 #[tokio::test]
 async fn a_turn_that_a_node_of_schema_version_19_claims_has_no_start_of_an_earlier_one() {

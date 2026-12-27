@@ -200,7 +200,7 @@ a time, so it is a snapshot over many reads: an actor created during the walk ma
 | Symptom | Check | Action |
 | --- | --- | --- |
 | Every node unready, HTTP 503 | Store connectivity/pool | Restore the store; nodes retry automatically. One broken new connection to PostgreSQL is no outage: the call tries again by itself |
-| Mailbox grows | [What waits](#what-waits-for-a-node), hosted types, paused flag, pin, turn duration, concurrency | `get actors --paused` lists the paused ones. Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
+| Mailbox grows | [What waits](#what-waits-for-a-node), hosted types, paused flag, pin, turn duration, concurrency | `get actors --paused` lists the paused ones and `get types` [the paused types](#pause-a-type). Resume or add eligible capacity; [check the pinned owner](#pinned-actors-that-wait) |
 | Process run shows `NeedsReconciliation` | Old host process, restart or another live host sharing the node id | [Check and clean up the outside process](#process-runs-needing-reconciliation), then explicitly replace the run if needed |
 | Every message fails as state | Stored shape versus decoder | Restore compatibility/defaults or migrate data |
 | `claim limit: N lost claims` | Node crashes, pauses, blocked handlers, uncertain commits | Fix cause, then retry selected messages |
@@ -270,7 +270,8 @@ cicada get messages --overdue --limit 10
 ```
 
 A message that is seconds late waits for its turn. A list that stays full, or messages that are minutes late, mean too
-few nodes, too low a concurrency, or a type that no node hosts. Paused actors are not in it. An actor that is
+few nodes, too low a concurrency, a type that no node hosts, or [a paused type](#pause-a-type): `get types` shows which.
+Actors that are paused by themselves are not in it. An actor that is
 [pinned](#pinned-actors-that-wait) to a node that is away is.
 
 ### Timers without outcomes
@@ -475,11 +476,55 @@ only after it restarts. A scan of such a node that ran across the removal may st
 then get `complete: true` with rows missing until that node's next scan writes them. So remove only after every node
 runs without the projection.
 
+### Pause a type
+
+When a remote service is down, or a handler does damage, hold every actor of its type at once:
+
+```sh
+cicada pause type mailer
+```
+
+Once the command has answered, no node and no worker starts a turn of a `mailer`, **also not of one that is created
+later**. Messages are accepted and wait, and turns that run end as always: wait until `get turns --prefix mailer/` is
+empty before you repair something under them. `get types` shows the pause:
+
+```text
+$ cicada get types
+NAME    VERSION  PAUSED  MESSAGES
+mailer  2        true    3
+order   1        false   5
+```
+
+Repair the cause, and let them go on. The nodes start at once with what waited:
+
+```sh
+cicada resume type mailer
+```
+
+- **An actor that you paused by itself** with `pause mailer/acme` stays paused until you resume it by itself. `PAUSED`
+  in `stats`, `get actors --paused` and the `paused` of an actor tell of that pause alone, not of the pause of its type.
+- **What waits still counts as due.** `DUE` and `OLDEST-DUE` in `stats` grow, and `get messages --overdue` lists it, so
+  an alarm on them goes off in a long pause.
+- **What a ready-made type does for others stops too.** While `cicada.permits` or `cicada.placement` is paused, the flows
+  of every type that ask it for a permit or a place wait. While `cicada.container` is paused, its containers run on,
+  also past their `timeout`, and nobody collects their end until the resume.
+- **A pause can fail with "is paused, but a claim from before the pause has not ended".** The type is paused, but a node
+  hangs in a claim, and that turn may still start. Pause again: when it answers without the error, none will. In a
+  program, test the type of the problem for `urn:cicada:problem:claim-under-way`, with the status `503`.
+- **With hundreds of thousands of due actors of a paused type on PostgreSQL, claims of the other types get slower**,
+  as each walks past them: up to about 65 ms a claim with 950,000, in place of 0.1. The nodes still work.
+  An actor that is paused by itself does not count here, so when it hurts, pause those actors too, each with
+  `pause mailer/KEY`, and resume them by themselves later.
+- **A deploy keeps the pause**, also one with a new version of the type. Removing the type ends it.
+- **To stop a turn that runs**, use `cancel turn mailer/acme`.
+- **Every node must run 0.42.0 or later.** An older one goes on with the type.
+- Over HTTP it is `POST /types/mailer/pause` and `/resume`, with an `operator` token.
+
 ### Destructive controls
 
 | Operation | Effect |
 | --- | --- |
-| Pause | Stop new claims; keep running turn and pending messages |
+| Pause | Stop new claims of one actor, or of [a whole type](#pause-a-type); keep running turns and pending messages |
 | Purge | End pending messages except the running one as purged |
 | Cancel running turn | Request cancellation at heartbeat; only wins before the handler ends |
 | Delete | Remove actor and descendants; purge all their pending/running messages |

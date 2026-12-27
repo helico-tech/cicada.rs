@@ -23,15 +23,15 @@ Operations, as `openapi.json` of the design has them (`operationId`): `pauseType
 
 ## Done when
 
-- [ ] Conformance: a claimer of two types, with the first by name paused, gets only turns of the second, on every
+- [x] Conformance: a claimer of two types, with the first by name paused, gets only turns of the second, on every
       store.
-- [ ] Tests: an actor created during the pause waits; a turn that was running ends; the resume wakes the nodes at
+- [x] Tests: an actor created during the pause waits; a turn that was running ends; the resume wakes the nodes at
       once.
-- [ ] A test over HTTP: a worker gets no turn of a paused type.
-- [ ] The upgrade guide says that the pause holds only once every node is new.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] A test over HTTP: a worker gets no turn of a paused type.
+- [x] The upgrade guide says that the pause holds only once every node is new.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/operations.md` says it, with an example.
+- [x] `docs/operations.md` says it, with an example.
 
 ## Check
 

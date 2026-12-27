@@ -370,7 +370,9 @@ Adding the two variants changes your contract. [Supervision](../../examples/src/
 | `purge(&actor)` | Purge pending messages except the running one |
 | `delete(&actor)` | Remove the actor, descendants and mailboxes; fence running turns |
 
-The `_at` variants take raw addresses. Missing targets are ignored. A turn stops itself with `stop()`, and cannot
+The `_at` variants take raw addresses. Missing targets are ignored. To hold every actor of a type, also one
+created later, an operator [pauses the type](../operations.md#pause-a-type); in host code call
+`ActorSystem::pause_type` and `resume_type`. No turn can do it. A turn stops itself with `stop()`, and cannot
 delete an ancestor. To restart a child, call `delete` then `create_child`; creating before deleting is invalid.
 A send to an actor that the turn deletes and does not create again fails the turn, unless its type has
 [`create_on_send`](#create-an-actor): then it starts a new life.
@@ -703,8 +705,8 @@ label, or more than 16, is `OpError::Invalid`.
 
 - **SQLite has no index for labels.** A filtered listing scans its prefix range, and a filter without a prefix scans
   the whole table on every page: give a prefix where one fits. PostgreSQL uses the GIN index of migration 12.
-- **Paused actors.** `ActorFilter::new().paused(true)` lists the paused actors alone, and `.paused(false)` the others,
-  with a prefix and labels or without. The paused ones have an index of their own on both stores.
+- **Paused actors.** `ActorFilter::new().paused(true)` lists only the actors that are paused by themselves, and
+  `.paused(false)` the others, with a prefix and labels or without. The paused ones have an index of their own on both stores.
 - **Equality only.** There is no not-equal, set of values or label-present filter. The children listing, `stats`, the
   change feed, messages and outcomes do not filter by labels.
 

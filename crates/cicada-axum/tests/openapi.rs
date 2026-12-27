@@ -331,6 +331,8 @@ async fn the_read_router_has_no_route_that_changes_anything() {
         call(&app, Method::POST, &format!("{actor}/mailbox/resume"), "").await,
         call(&app, Method::POST, &format!("{actor}/mailbox/purge"), "").await,
         call(&app, Method::POST, &format!("{actor}/turn/cancel"), "").await,
+        call(&app, Method::POST, "/types/counter/pause", "").await,
+        call(&app, Method::POST, "/types/counter/resume", "").await,
         call(&app, Method::POST, "/messages/x/cancel", "").await,
         call(&app, Method::POST, "/messages/x/retry", "").await,
         call(&app, Method::POST, "/messages/x/deliver-now", "").await,
@@ -353,7 +355,7 @@ async fn one_type_is_served_by_name() {
     assert_eq!(found["name"], "counter");
     // Scenario: The view of a type.
     let keys: Vec<&str> = found.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion"]);
+    assert_eq!(keys, ["name", "hash", "state", "messages", "version", "baseVersion", "paused"]);
     assert_problem(&get(&app, "/types/nope").await, 404, cicada::api::problem_types::NO_SUCH_TYPE);
 }
 

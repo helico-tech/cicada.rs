@@ -3,10 +3,11 @@
 
 use std::collections::BTreeSet;
 
+use crate::address::TypeName;
 use crate::runtime::{NodeSettings, WorkerAbout};
 use crate::store::{
     ActorCreate, CommitRequest, CommitResult, CreateResult, DeliverNowResult, Delivery, MessageId, MessageStatus,
-    NodeDetails, OutcomeStatus, OutgoingMessage, RemoveTypeResult, RenewResult, TurnOutcome,
+    NodeDetails, OutcomeStatus, OutgoingMessage, RegisterResult, RemoveTypeResult, RenewResult, TurnOutcome,
 };
 use serde_json::json;
 
@@ -14,7 +15,7 @@ use crate::tests::conformance::env::*;
 use crate::tests::conformance::fixture::{FixtureFactory, StoreFixture};
 
 /// The types of a single-claim fixture.
-fn typeset() -> std::collections::BTreeMap<crate::address::TypeName, String> {
+fn typeset() -> std::collections::BTreeMap<TypeName, String> {
     claim_types(&[&TYPE, &OTHER])
 }
 
@@ -539,6 +540,108 @@ pub async fn pause_and_purge_of_an_unknown_instance_report_it<B: FixtureFactory>
         let absent = address("nosuch/x");
         assert!(!store.set_paused(&absent, true).await.unwrap());
         assert_eq!(store.purge(&absent).await.unwrap(), None);
+    })
+    .await
+}
+
+/// pause of a type - no actor of it is claimed, also one created during the pause; a claimer of two types, with either
+/// one paused, gets the turns of the other alone, and the next due time counts no actor of the paused one
+pub async fn pause_of_a_type_holds_every_actor_of_it_also_one_created_later_and_no_other_type<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        // `conformance` comes before `other` by name, so each is once the first and once the last of the claim's types.
+        let both: [&TypeName; 2] = [&TYPE, &OTHER];
+        for (paused, free) in [(&*TYPE, &*OTHER), (&*OTHER, &*TYPE)] {
+            let before = t.new_actor(paused, json!({})).await;
+            t.send(&before).await;
+            t.register_type(free).await;
+            assert!(store.set_type_paused(paused, true).await.unwrap());
+            assert_eq!(store.paused_types().await.unwrap(), type_set(&[paused]));
+            let created_later = t.new_actor(paused, json!({})).await;
+            t.send(&created_later).await;
+            assert!(!store.get(&created_later).await.unwrap().expect("exists").paused, "the flag of the actor alone");
+            let due = store.next_due_at(&claim_types(&both), &crate::tests::owner()).await.unwrap();
+            assert_eq!(due, None, "{paused} is paused: nothing to wake for");
+            assert!(t.claim_types(&both).await.is_empty(), "{paused} is paused");
+
+            let other = t.new_actor(free, json!({})).await;
+            let sent = t.send(&other).await;
+            let due = store.next_due_at(&claim_types(&both), &crate::tests::owner()).await.unwrap();
+            assert_eq!(due, Some(sent.deliver_at));
+            let claim = t.claim_one_types(&both).await;
+            assert_eq!(claim.actor, other, "{paused} is paused");
+            t.commit_ok(done(&claim)).await;
+            assert_eq!(t.pending(&before).await.len(), 1, "messages still queue up");
+
+            assert!(store.set_type_paused(paused, false).await.unwrap());
+            assert!(store.paused_types().await.unwrap().is_empty());
+            let claims = t.claim_types(&both).await;
+            assert_eq!(claims.iter().map(|c| &c.actor).collect::<BTreeSet<_>>(), [&before, &created_later].into());
+            for claim in &claims {
+                t.commit_ok(done(claim)).await;
+            }
+        }
+    })
+    .await
+}
+
+/// pause of a type - a running turn keeps its lease and finishes, and a resume of the type leaves an actor that was
+/// paused by itself paused; both calls can be repeated
+pub async fn pause_of_a_type_lets_a_running_turn_finish_and_leaves_the_flag_of_each_actor<B: FixtureFactory>(
+    backend: &B,
+) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        let a = t.new_actor(&TYPE, json!({})).await;
+        let held = t.new_actor(&TYPE, json!({})).await;
+        assert!(store.set_paused(&held, true).await.unwrap());
+        let running = t.send(&a).await;
+        let c = t.claim_one_long().await;
+        for _ in 0..2 {
+            assert!(store.set_type_paused(&TYPE, true).await.unwrap());
+        }
+        assert_matches!(store.renew(&a, c.epoch, t.ttl()).await.unwrap(), RenewResult::Renewed(_));
+        t.send(&a).await;
+        t.send(&held).await;
+        t.commit_ok(done(&c)).await;
+        assert_eq!(status_of(&*store, &running.id).await, Some(OutcomeStatus::Done));
+        assert!(t.claim().await.is_empty(), "no new turn");
+        for _ in 0..2 {
+            assert!(store.set_type_paused(&TYPE, false).await.unwrap());
+        }
+        assert_eq!(t.claim_one().await.actor, a, "the other one is paused by itself");
+        assert!(store.get(&held).await.unwrap().expect("exists").paused);
+    })
+    .await
+}
+
+/// pause of a type - a new version of the contract keeps it, the removal of the type ends it, and a type that is not
+/// registered cannot be paused
+pub async fn pause_of_a_type_outlives_a_new_contract_and_ends_with_the_type<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let store = t.store();
+        assert!(!store.set_type_paused(&TYPE, true).await.unwrap(), "not registered");
+        assert!(store.paused_types().await.unwrap().is_empty());
+        store.register(versioned_def(&TYPE, "h1", 1, 0)).await.unwrap();
+        assert!(store.paused_types().await.unwrap().is_empty(), "a new type is not paused");
+        assert!(store.set_type_paused(&TYPE, true).await.unwrap());
+        let replaced = store.register(versioned_def(&TYPE, "h2", 2, 0)).await.unwrap();
+        assert_matches!(replaced, RegisterResult::Replaced { .. });
+        assert_eq!(store.paused_types().await.unwrap(), type_set(&[&TYPE]));
+        let replaced = store.register_over(versioned_def(&TYPE, "fixture", 1, 0)).await.unwrap();
+        assert_matches!(replaced, RegisterResult::Replaced { .. });
+        let a = t.new_actor(&TYPE, json!({})).await;
+        t.send(&a).await;
+        assert!(t.claim().await.is_empty(), "still paused");
+
+        store.delete(&a, &MessageId::random()).await.unwrap();
+        assert_eq!(store.remove_type(&TYPE).await.unwrap(), RemoveTypeResult::Removed);
+        assert!(store.paused_types().await.unwrap().is_empty());
+        assert!(!store.set_type_paused(&TYPE, false).await.unwrap(), "gone");
+        t.send(&t.new_actor(&TYPE, json!({})).await).await;
+        assert_eq!(t.claim().await.len(), 1, "a type registered again is not paused");
     })
     .await
 }

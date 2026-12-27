@@ -203,6 +203,14 @@ impl Backend for Store {
         self.backend.remove_type(name).await
     }
 
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool> {
+        self.backend.set_type_paused(name, paused).await
+    }
+
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>> {
+        self.backend.paused_types().await
+    }
+
     async fn create_with(
         &self,
         address: &ActorAddress,

@@ -825,7 +825,7 @@ pub struct TypeStatsView {
     pub open_failed: u64,
 }
 
-/// A registered type's contract, as served by `GET /types`.
+/// A registered type's contract and its pause, as served by `GET /types`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TypeView {
     /// The type's name, e.g. `sync`.
@@ -848,6 +848,10 @@ pub struct TypeView {
     /// explicitly.
     #[serde(rename = "createOnSend", default, skip_serializing_if = "Option::is_none")]
     pub create_on_send: Option<Value>,
+    /// True while the type is paused (ADR 0140): no new turn starts on any of its actors. Always written, and false in a
+    /// view of a server before 0.42.0.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 /// Body of `PUT /types/{name}`: the schemas of a contract to register without hosting its type. `state` and `messages`
@@ -1150,6 +1154,9 @@ pub mod problem_types {
         INVALID_CONTRACT = "urn:cicada:problem:invalid-contract";
         /// 503: the store is unreachable or failed.
         STORE_UNAVAILABLE = "urn:cicada:problem:store-unavailable";
+        /// 503: the type is paused, but a claim from before the pause hangs, so a turn of it may still start. Pause it
+        /// again to wait for that claim (ADR 0140).
+        CLAIM_UNDER_WAY = "urn:cicada:problem:claim-under-way";
         /// 503: the store of container outputs does not answer or failed (ADR 0138).
         OUTPUT_STORE_UNAVAILABLE = "urn:cicada:problem:output-store-unavailable";
         /// 503: the container runtime that has the container stopped answering (ADR 0138).

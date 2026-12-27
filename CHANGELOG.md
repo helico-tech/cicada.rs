@@ -78,6 +78,12 @@ moves: a correction is a new version.
   `cicada get actors --paused`, `:paused` in the terminal UI, `GET /actors?paused=true`,
   `ActorFilter::new().paused(true)` in Rust and `cicada.list({ paused: true })` in TypeScript
   ([list the paused actors](docs/guide/http.md#list-the-paused-actors)).
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Pause a whole type in an incident:
+  `cicada pause type mailer` holds every actor of it, also one that is created later, on nodes and on workers over HTTP,
+  until `cicada resume type mailer`. Over HTTP it is `POST /types/{name}/pause` and `/resume`, in Rust `pause_type` and
+  `resume_type`, in TypeScript `cicada.pauseType` and `.resumeType`. `GET /types` and `get types` show it as `paused`.
+  It holds only once every node runs 0.42.0 ([pause a type](docs/operations.md#pause-a-type),
+  [ADR 0140](docs/adr/0140-pause-a-type.md)).
 - `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — See which projections are stored though
   the node no longer declares them: `cicada get projections --undeclared`, `undeclared` in `GET /projections`,
   `undeclared_projections` in Rust and `cicada.projections.undeclared()` in TypeScript
@@ -154,6 +160,9 @@ moves: a correction is a new version.
 
 ### Changed
 
+- **BREAKING** `cicada` — `TypeView` has the field `paused`: if you build one yourself, add `paused: false`. In place of
+  `TypeView::from(&registered)` write `TypeView::of(&registered, paused)`.
+- `cicada-app` — The table of `cicada get types` has the column `PAUSED`, before `MESSAGES`.
 - **BREAKING** `cicada` — `StartFlowRunRequest` has the field `labels`. If you build one yourself, add
   `labels: Default::default()`. `ActorClient::start_run(&run, input)` is as before.
 - `cicada` — A bulk retry of messages with a filter stops after 5 seconds, with `more: true` when one more message
@@ -200,7 +209,7 @@ moves: a correction is a new version.
   against an older node `stats` and `projections` of `ActorClient` fail, with those commands, and `cicada.stats` of the
   TypeScript client throws a `ResponseError`
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
-- `cicada` — The database moves to schema version 27 with additive migrations. **The first new node builds four indexes
+- `cicada` — The database moves to schema version 28 with additive migrations. **The first new node builds four indexes
   on the outcomes, the pending messages and the actors while writes wait**: with millions of rows, upgrade at a quiet
   time. Nodes of 0.41.0 keep running, but one cannot start again on the migrated database
   ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).

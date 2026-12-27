@@ -134,6 +134,19 @@ test("types, health and what the node refuses", live, async t => {
   if (token) await assert.rejects(new Cicada(server ?? "").types(), UnauthorizedError);
 });
 
+test("a paused type holds its actors, also one created later, until it is resumed", live, async t => {
+  const { cicada } = await setUp(t);
+  t.after(() => cicada.resumeType("e2e.counter"));
+  assert.equal(await cicada.pauseType("e2e.counter"), true);
+  assert.equal((await cicada.type("e2e.counter"))?.paused, true);
+  const { counter } = await setUp(t);
+  const { id } = await cicada.send(counter, "Step", { seq: 1 });
+  await assert.rejects(cicada.waitOutcome(id, { timeoutMs: 300 }), WaitTimeoutError);
+  assert.equal(await cicada.resumeType("e2e.counter"), true);
+  assert.equal((await cicada.waitOutcome(id, { timeoutMs: 10_000 }))?.status, "done");
+  assert.equal(await cicada.pauseType("no.such.type"), false);
+});
+
 test("the change stream says what to read again", live, async t => {
   const { cicada, counter, address } = await setUp(t);
   const stop = new AbortController();

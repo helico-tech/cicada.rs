@@ -8,8 +8,9 @@ use crate::address::{ActorAddress, TypeName};
 use crate::retention::{Keep, Retention};
 use crate::store::postgres::{PostgresOptions, PostgresStore, schema};
 use crate::store::{
-    Backend, CommitRequest, CommitResult, Delivery, EnqueueResult, MessageFilter, NodeId, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, RetryUnless, StoreError, TurnOutcome,
+    ActorCreate, Backend, ClaimUnderWay, CommitRequest, CommitResult, CreateResult, Delivery, EnqueueResult,
+    MessageFilter, NodeId, OutcomeStatus, OutcomesQuery, OutgoingMessage, RegisterResult, RemoveTypeResult,
+    RetryUnless, StoreError, TurnOutcome,
 };
 use crate::time;
 use futures::StreamExt;
@@ -811,5 +812,212 @@ async fn a_completion_that_waited_on_a_removal_completes_without_the_removed_row
     assert_eq!(versions, [ProjectionVersion { version: 1, complete: true }]);
     let read = store.read_rows("pg.list", 1, &Default::default(), false, None, 10).await.unwrap();
     assert!(matches!(&read, ReadRows::Rows(page) if page.items.is_empty()), "{read:?}");
+    db.cleanup().await;
+}
+
+/// Polls until `pid` blocks `count` backends, for at most 30 seconds, and returns them.
+async fn wait_until_blocked(probe: &mut sqlx::PgConnection, pid: i32, count: usize) -> Vec<i32> {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let waiting = blocked_by(probe, pid).await;
+            if waiting.len() >= count {
+                return waiting;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{count} backends wait on {pid}"))
+}
+
+/// Creates of a type under way, by a call, by a send and by a commit, hold off a registration and a removal of the
+/// type, and not its pause (ADR 0140).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_of_a_type_does_not_wait_for_the_creates_of_its_actors() {
+    let db = test_db!("pause_create");
+    let (store, operator) = (db.open().await, db.open().await);
+    let def = |name: &TypeName, hash: &str| crate::tests::conformance::type_def(name, hash);
+    store.register(def(&type_name(), "test")).await.unwrap();
+    let mut with_first_state = def(&other(), "test");
+    with_first_state.contract["createOnSend"] = json!({});
+    store.register(with_first_state).await.unwrap();
+    let parent = addr("pg/parent");
+    store.create(&parent, json!({}), None).await.unwrap();
+    store.enqueue(OutgoingMessage::new(parent.clone(), "T", json!(1))).await.unwrap();
+    let node = NodeId::new("n").unwrap();
+    let claim = store.claim_due(&types(type_name()), &node, Duration::from_secs(60), 1).await.unwrap().remove(0);
+
+    // The probe is about to create the same actors, so each create waits on it, with its lock on the type.
+    let mut probe = db.connect().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; INSERT INTO \"{}\".actors (address, type, state, created_at) VALUES
+             ('pg/called', 'pg', '{{}}', now()), ('pg/committed', 'pg', '{{}}', now()), ('pg-other/sent', 'pg-other', '{{}}', now())",
+        db.schema
+    )))
+    .execute(&mut probe)
+    .await
+    .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+    let called = tokio::spawn({
+        let store = store.clone();
+        async move { store.create(&addr("pg/called"), json!({}), None).await }
+    });
+    let sent = tokio::spawn({
+        let store = store.clone();
+        async move { store.enqueue(OutgoingMessage::new(addr("pg-other/sent"), "T", json!(1))).await }
+    });
+    let mut commit = CommitRequest::new(parent, claim.epoch, claim.message.id, TurnOutcome::Done);
+    commit.creates.push(ActorCreate {
+        address: addr("pg/committed"),
+        state: json!({}),
+        child: false,
+        pinned_to: None,
+        labels: BTreeMap::new(),
+    });
+    let committed = tokio::spawn({
+        let store = store.clone();
+        async move { store.commit(commit).await }
+    });
+    let creating = wait_until_blocked(&mut probe, pid, 3).await;
+
+    for name in [type_name(), other()] {
+        let paused = timeout(Duration::from_secs(5), operator.set_type_paused(&name, true)).await;
+        assert!(paused.expect("the pause does not wait").unwrap());
+    }
+    assert_eq!(operator.paused_types().await.unwrap(), BTreeSet::from([type_name(), other()]));
+
+    let registered = tokio::spawn({
+        let (operator, newer) = (operator.clone(), def(&type_name(), "newer"));
+        async move { operator.register_over(newer).await }
+    });
+    let removed = tokio::spawn({
+        let operator = operator.clone();
+        async move { operator.remove_type(&other()).await }
+    });
+    timeout(Duration::from_secs(30), async {
+        let mut waiting = BTreeSet::new();
+        while waiting.len() < 2 {
+            for pid in &creating {
+                waiting.extend(blocked_by(&mut probe, *pid).await);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the registration and the removal wait for the creates");
+    assert!(!registered.is_finished() && !removed.is_finished());
+
+    sqlx::raw_sql("ROLLBACK").execute(&mut probe).await.unwrap();
+    assert!(matches!(called.await.unwrap(), Ok(CreateResult::Created)));
+    assert!(matches!(sent.await.unwrap(), Ok(EnqueueResult::Enqueued(_))));
+    assert!(matches!(committed.await.unwrap(), Ok(CommitResult::Committed { .. })));
+    assert!(matches!(registered.await.unwrap(), Ok(RegisterResult::Replaced { .. })));
+    assert_eq!(removed.await.unwrap().unwrap(), RemoveTypeResult::InUse);
+    assert_eq!(operator.paused_types().await.unwrap(), BTreeSet::from([type_name(), other()]), "still paused");
+    db.cleanup().await;
+}
+
+/// The pause of a type answers after the claims that did not see it: their turns are in the list of running turns by
+/// then. A claim that hangs ends the wait with an error, holds the other claims up no longer, and leaves the pause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_of_a_type_waits_for_a_claim_under_way_and_not_forever() {
+    let db = test_db!("pause_claim");
+    let (store, operator) = (db.open().await, db.open().await);
+    for name in [type_name(), other()] {
+        store.register(crate::tests::conformance::type_def(&name, "test")).await.unwrap();
+    }
+    let node = NodeId::new("n").unwrap();
+    let ttl = Duration::from_secs(60);
+    for (actor, hangs) in [("pg/a", false), ("pg/b", true)] {
+        store.create(&addr(actor), json!({}), None).await.unwrap();
+        let message = OutgoingMessage::new(addr(actor), "T", json!(1));
+        let id = message.id.clone();
+        store.enqueue(message).await.unwrap();
+        // The probe holds the row of the message, on which the claim waits after it read which types are paused.
+        let mut probe = db.connect().await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "BEGIN; SELECT 1 FROM \"{}\".messages WHERE id = '{}' FOR UPDATE",
+            db.schema,
+            id.as_str()
+        )))
+        .execute(&mut probe)
+        .await
+        .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut probe).await.unwrap();
+        let claiming = tokio::spawn({
+            let (store, node) = (store.clone(), node.clone());
+            async move { store.claim_due(&types(type_name()), &node, ttl, 8).await }
+        });
+        let claim = wait_until_blocked(&mut probe, pid, 1).await[0];
+        let mut pausing = tokio::spawn({
+            let operator = operator.clone();
+            async move { operator.set_type_paused(&type_name(), true).await }
+        });
+        assert_eq!(wait_until_blocked(&mut probe, claim, 1).await.len(), 1);
+        assert_eq!(operator.paused_types().await.unwrap(), BTreeSet::from([type_name()]), "set before the wait");
+        assert!(!pausing.is_finished());
+        if hangs {
+            let error = timeout(Duration::from_secs(20), &mut pausing).await.expect("it gives up").unwrap();
+            let error = error.expect_err("a claim is still under way");
+            assert!(error.to_string().contains("pg is paused, but a claim"), "{error}");
+            let StoreError::Unavailable(cause) = error else { panic!("{error:?}") };
+            assert_eq!(cause.downcast_ref(), Some(&ClaimUnderWay { name: type_name() }));
+            assert_eq!(operator.paused_types().await.unwrap(), BTreeSet::from([type_name()]), "and stays set");
+            let both = crate::tests::hashed([type_name(), other()], "test");
+            let others = timeout(Duration::from_secs(5), store.claim_due(&both, &node, ttl, 8)).await;
+            assert!(others.expect("claims go on").unwrap().is_empty());
+        }
+        sqlx::raw_sql("COMMIT").execute(&mut probe).await.unwrap();
+        if !hangs {
+            assert!(pausing.await.unwrap().unwrap());
+            let running = store.running_turns(None, "pg/", None, 10).await.unwrap().items;
+            assert_eq!(running.iter().map(|turn| turn.actor.clone()).collect::<Vec<_>>(), [addr(actor)]);
+        }
+        assert_eq!(claiming.await.unwrap().unwrap().len(), 1, "the claim is not lost");
+        assert!(operator.set_type_paused(&type_name(), false).await.unwrap());
+    }
+    db.cleanup().await;
+}
+
+/// Nodes that claim as fast as they can, and a pause in between: no turn starts after the pause answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_turn_of_a_type_starts_after_its_pause_has_answered() {
+    let db = test_db!("pause_race");
+    let (operator, nodes) = (db.open().await, [db.open().await, db.open().await]);
+    for round in 0..20 {
+        let name = TypeName::parse(&format!("race{round}")).unwrap();
+        operator.register(crate::tests::conformance::type_def(&name, "test")).await.unwrap();
+        db.sql(&format!(
+            "INSERT INTO \"{0}\".actors (address, type, state, created_at, next_due_at)
+                 SELECT '{name}/' || g, '{name}', '{{}}', now(), now() FROM generate_series(1, 200) AS g;
+             INSERT INTO \"{0}\".messages (id, actor_address, seq, type, payload, headers, deliver_at)
+                 SELECT '{name}-' || g, '{name}/' || g, g, 'T', '1', '{{}}', now() FROM generate_series(1, 200) AS g",
+            db.schema
+        ))
+        .await;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let claimers: Vec<_> = (0..6)
+            .map(|n| {
+                let (store, name, stop) = (nodes[n % 2].clone(), name.clone(), stop.clone());
+                let node = NodeId::new(format!("n{n}")).unwrap();
+                tokio::spawn(async move {
+                    let mut claimed = 0;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let claims = store.claim_due(&types(name.clone()), &node, Duration::from_secs(60), 1).await;
+                        claimed += claims.unwrap().len();
+                    }
+                    claimed
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(operator.set_type_paused(&name, true).await.unwrap());
+        let prefix = format!("{name}/");
+        let at_the_answer = operator.running_turns(None, &prefix, None, 1000).await.unwrap().items.len();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let claimed: usize = join_all(claimers).await.into_iter().map(|claimed| claimed.unwrap()).sum();
+        assert_eq!(claimed, at_the_answer, "round {round}: turns that started after the answer");
+    }
     db.cleanup().await;
 }

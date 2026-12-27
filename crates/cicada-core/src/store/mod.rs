@@ -80,6 +80,19 @@ impl StoreError {
     }
 }
 
+/// The cause of the [`StoreError::Unavailable`] of a pause that waited in vain (ADR 0140): the type is paused, but a
+/// claim from before the pause hangs, so a turn of the type may still start. Pause it again to wait again. Downcast the
+/// boxed error to tell it from a store that failed; the HTTP API answers `503` with a problem type of its own.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "The type {name} is paused, but a claim from before the pause has not ended, so a turn of it may still start; \
+     pause it again to wait for that claim"
+)]
+pub struct ClaimUnderWay {
+    /// The type that is paused.
+    pub name: TypeName,
+}
+
 /// Result of a store operation.
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -114,7 +127,7 @@ impl Clock for SystemClock {
 /// | S5 Fencing | `commit` and `renew` succeed only with the current epoch; `renew` never shortens a held lease. |
 /// | S6 Order | `claim_due` returns, per instance, only the pending message with the smallest `(deliver_at, seq)`, when due. |
 /// | S7 No loss, no duplicate | A message leaves pending only by commit, cancel or delete; ids are unique. |
-/// | S8 Liveness | An instance that is not paused, with a due head message and no valid lease, is eventually returned by `claim_due` to a claimer that keeps polling its type and is eligible for it: any owner when it is not pinned, else the owner it is pinned to (ADR 0052). |
+/// | S8 Liveness | An instance that is not paused and whose type is not paused (ADR 0140), with a due head message and no valid lease, is eventually returned by `claim_due` to a claimer that keeps polling its type and is eligible for it: any owner when it is not pinned, else the owner it is pinned to (ADR 0052). |
 /// | S9 One clock | Due-ness and lease expiry use the store clock only. |
 /// | S10 Retention | Outcomes are kept for the retention period, which is also the dedup window. |
 ///
@@ -155,6 +168,16 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// and removing are one atomic step, and a concurrent [`Self::create`] (or a commit's create) either lands first
     /// (then this is `InUse`) or finds the type gone and refuses.
     async fn remove_type(&self, name: &TypeName) -> StoreResult<RemoveTypeResult>;
+
+    /// Pauses or resumes the type `name` (ADR 0140): paused, messages still queue up, but no new turn of any instance of
+    /// it is claimed, also of one created later; a running turn finishes. It leaves the flag of each instance
+    /// ([`Self::set_paused`]) as it is. A replaced contract keeps the pause, and [`Self::remove_type`] ends it. False
+    /// when the type is not registered. A pause returns after every claim that did not see it has ended, so no turn of
+    /// the type starts after it; when a claim hangs it is unavailable with the cause [`ClaimUnderWay`], and the pause is set. It never waits for a create.
+    async fn set_type_paused(&self, name: &TypeName, paused: bool) -> StoreResult<bool>;
+
+    /// The names of the registered types that are paused.
+    async fn paused_types(&self) -> StoreResult<BTreeSet<TypeName>>;
 
     // ---- state store ----
 
@@ -285,8 +308,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// type a newer version replaced. Per
     /// claimed instance, atomically: a new, greater epoch; the lease set to `store now + ttl`; the head message's
     /// `attempt` increased by 1. Paused instances are not claimed, nor are instances pinned to another owner than `node`
-    /// (ADR 0052): they are left out before the limit, so they never take the place of an eligible instance, and a
-    /// claim changes nothing of theirs.
+    /// (ADR 0052), nor are instances of a paused type ([`Self::set_type_paused`]): they are left out before the limit, so
+    /// they never take the place of an eligible instance, and a claim changes nothing of theirs.
     ///
     /// A claim of an instance that still holds a lease that ran out, which no commit, release, cancel or purge cleared,
     /// replaces a lost claim (ADR 0025): it adds 1 to the [`Message::lost_claims`] of the message of that lease, when
@@ -313,8 +336,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
 
     /// The earliest store time at which an instance of `types` may become claimable by `owner`: the minimum of their
     /// head's `deliver_at`, or of their lease expiry when that is later. `None` when nothing is pending. Paused
-    /// instances, instances pinned to another owner, and instances of a type registered with another hash than the one
-    /// `types` gives it do not count.
+    /// instances, instances of a paused type, instances pinned to another owner, and instances of a type registered with
+    /// another hash than the one `types` gives it do not count.
     async fn next_due_at(&self, types: &BTreeMap<TypeName, String>, owner: &NodeId) -> StoreResult<Option<Timestamp>>;
 
     /// The pending messages of `address` in delivery order `(deliver_at, seq)`, including one being handled. Paging is
