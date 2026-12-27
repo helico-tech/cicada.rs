@@ -240,6 +240,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-27, N04. The `end` of a transcript says `{"cut": true}` when the reader knows that events are missing. That a stop
   during the pull of an image still starts the container is only told there; N07 changes it. The memory and the time of many
   readers of one transcript are N08.
+- 2026-12-27, N07. The start of a container gets a turn of its own only when what came before it took a second or more, as
+  with a pull. An extra turn for every job made starts wait behind the pulls of others on a full node.
 
 ## For the owner
 
