@@ -326,7 +326,19 @@ another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-n
 
 ## Upgrade to 0.42.0
 
-**Check the version of your PostgreSQL server first: 0.42.0 needs 12 or later.** Ask it in `psql`:
+Do these steps in this order. Nodes of 0.41.0 can keep running while you upgrade, but **you cannot go back**: once the
+first new node has started, a node of 0.41.0 no longer opens the database.
+
+1. If your node is a Rust program of your own, build it with 0.42.0 first: [change your code](#change-your-code-for-0420).
+2. [Check the database and the settings](#before-the-first-node-of-0420).
+3. [Start the new nodes, then the workers, then the clients](#start-the-nodes-workers-and-clients-of-0420).
+4. [Use what is new, and repair what waits](#after-the-last-node-of-0420), once no older node runs.
+
+Actors, waiting messages, flow runs, failures and running containers all go on.
+
+### Before the first node of 0.42.0
+
+**Check the version of your PostgreSQL server: 0.42.0 needs 12 or later.** Ask it in `psql`:
 
 ```sql
 SHOW server_version;
@@ -336,45 +348,11 @@ If it is 11 or older, move the database to 12 or later before you start the firs
 server at its start, names both versions and changes nothing in the database, so the nodes of 0.41.0 go on. SQLite is
 not concerned.
 
-**Replace a token of the stock server that has a comma or a colon in it**, before you start the new version.
-`CICADA_OPERATOR_TOKEN` and `CICADA_WORKER_TOKEN` now take several tokens with commas, each with an optional name before
-a colon. An old token with one of these characters is cut in two there, and its clients get a `401`. The server tells
-you at the start when it can see it: a part is under 32 characters, or the text before the colon cannot be a name. **It
-cannot see every one**, and what it takes for a name shows in the log. So look at your tokens yourself. Those of
-`openssl rand`, hex or base64, have neither character:
+**Make a backup.** It is the only way back.
 
-```sh
-export CICADA_WORKER_TOKEN=$(openssl rand -hex 32)
-```
-
-**Use names, several tokens and `read` only when every node runs 0.42.0.** An older node takes the whole text of a
-variable as one token, so with `vm1:<new>,vm1:<old>` it answers every client with a `401`, and it does not know
-`CICADA_READ_TOKEN`. In a host of your own an older node does not start on a line of `App::tokens` with a name, two
-scopes or `read`. So change the nodes first, with the tokens they have, and the tokens after that.
-
-The lines of `App::tokens` stay valid as they are. Tokens gain [the scope `read`](../guide/app.md#authentication) and
-names ([ADR 0126](../adr/0126-a-read-scope-and-names-on-tokens.md)); who only looks at a node no longer needs an
-operator token.
-
-**`FlowRuns` finds the flows itself.** If your host lists its flow runs, write one line in place of the names:
-
-```diff
--    .project(FlowRuns::of::<Onboarding>().flow::<Offboarding>().flow_named("flows.billing"))
-+    .project(FlowRuns)
-```
-
-`of`, `flow`, `named` and `flow_named` are gone. Remove `CICADA_FLOWS` from the settings of `cicada-server` too: it is no
-longer read. The list then has the runs of every registered flow, also of those that you did not name. If your code reads
-the list for some flows only, add `.filter("type", …)`.
-
-If your host has `flow_routes` and no list, add that line as well: without it `GET /flows` answers a `404`, and the node
-logs a warning. **The first node of 0.42.0 builds the list again**, beside the one it has. Until that is done `GET /flows` says
-`complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new fields. In Rust their
-`phase` is `None`.
-
-**The database moves to schema version 28, and the first new node builds four indexes while writes wait.** They are on
-the outcomes (the open failures, and the correlation id), on the pending messages (the correlation id) and on the actors
-(the paused ones). A node builds them at its start, before it takes work.
+**Choose the moment: the first new node builds four indexes while writes wait.** The database moves to schema version
+28. The indexes are on the outcomes (the open failures, and the correlation id), on the pending messages (the correlation
+id) and on the actors (the paused ones). A node builds them at its start, before it takes work.
 
 On PostgreSQL, sends, claims and commits wait while an index is built on their table; reads go on. Each index takes one
 read of its table: with a million outcomes less than a second in our measurement, and longer on a slow disk. A send, a
@@ -390,77 +368,34 @@ The nodes go on by themselves once the index is there. On SQLite every write wai
 - Give a start probe enough time, so that nothing stops the node while it builds. A migration that was stopped is rolled
   back, and the next start goes on from there.
 
-The migrations are additive: nodes of 0.41.0 keep running during a rolling deploy. [The node
-table](../operations.md#node-table) shows no settings for them. The outcomes they write have no `node` and no
-`startedAt`. While nodes older than 0.42.0 still run, a turn that such a node claimed has no `startedAt`, or that of an
-earlier turn of that actor; from the moment that every node is on 0.42.0, each turn that starts has its own. A node of
-0.41.0 cannot open the database after the upgrade, so it cannot restart and you cannot go back.
+**If you set the size of the PostgreSQL pool yourself, check that it is large enough.** A node needs its concurrency,
+plus 4, plus one connection for each projection. The stock server now always keeps two projections, the flow runs and
+the container jobs, so with the default concurrency of 16 it needs 22. The default pool of `App` and of the stock server
+counts them. A `CICADA_STORE_POOL_SIZE`, a `--store-pool-size` or, in a node without `App`, a
+`PostgresOptions::max_pool_size` that is too small logs a warning at the start, with the number that the node needs.
+Look too whether `max_connections` of the database has room for the pools of all nodes.
 
-**Read a listing until `next` is null**, in a client of your own that uses the new filters of `GET /outcomes` and
-`GET /messages`: with `messageType`, `errorContains` or `node`, or with `overdue` and `correlationId`, a page can be
-empty while there are more ([list outcomes](../guide/http.md#list-outcomes)). Listings without the new filters answer as
-before. Upgrade the nodes before the clients: an older node ignores these filters. `ActorClient` and the TypeScript
-client fail when an answer shows that it did.
+**Replace a token of the stock server that has a comma or a colon in it.** `CICADA_OPERATOR_TOKEN` and
+`CICADA_WORKER_TOKEN` now take several tokens with commas, each with an optional name before a colon. An old token with
+one of these characters is cut in two there, and its clients get a `401`. The server tells you at the start when it can
+see it: a part is under 32 characters, or the text before the colon cannot be a name. **It cannot see every one**, and
+what it takes for a name shows in the log. So look at your tokens yourself. Those of `openssl rand`, hex or base64, have
+neither character:
 
-**`GET /stats` always has every count, and has them per type** ([ADR
-0137](../adr/0137-counts-per-type-and-the-paused-actors.md)). Upgrade the nodes before the clients and before the
-`cicada` command line: against an older node `stats` and `get projections` fail, and the header of the terminal UI
-shows the nodes and says `no counts`. In TypeScript `cicada.stats` and `cicada.projections.undeclared` throw a
-`ResponseError`. In your code:
+```sh
+export CICADA_WORKER_TOKEN=$(openssl rand -hex 32)
+```
 
-- `StatsView::failed` in Rust is a `u64`. Write `stats.failed` in place of `stats.failed.unwrap_or(0)`.
-- `StoreStats` is no longer `Copy`: borrow it, or write `.clone()`. If you build one in a test, start from
-  `StoreStats::default()`.
-- `ProjectionListView` has the field `undeclared`. If you build one, add `undeclared: vec![]`.
-- A script that reads the table of `cicada stats` finds a row per type now, and the total in the last one, under `*`.
-  `cicada stats -o json` has the total at the top level as before.
+**Remove `CICADA_FLOWS`** from the settings of the stock server. It is no longer read: the server lists the runs of every
+flow.
 
-**The permit pool, the placement pool and the dead letters have a new contract**: `cicada.permits` and
-`cicada.placement` version 3, `cicada.dead-letters` version 2
-([ADR 0129](../adr/0129-since-when-a-request-waits.md)). The first new node that hosts them replaces the registration,
-and older nodes then run no more turns of these actors. So if only some nodes host them, upgrade those first and
-together. Everything they hold stays: a request from before the upgrade has no `since`. A `match` on `DeadLettersMsg`
-without a wildcard needs an arm for `DiscardAll`.
-
-**Every container job has a new contract**, base version 2, as its state now holds the container's name, its start and
-its end ([ADR 0132](../adr/0132-container-jobs-over-http.md)). It is Cicada's part, so leave the `VERSION` of your
-`ContainerJob` alone. The first new node or worker that hosts a type replaces its registration, and older ones then run
-no more turns of these jobs. A worker that alone reaches the Docker of its containers must not be left behind: upgrade
-every node and worker that hosts a type together. Running containers go on, and a job that was started before the
-upgrade has no times. If you [list the jobs](../guide/containers.md#see-container-jobs-over-http), add
-`.project(ContainerJobs)` and the routes in the same release or later.
-
-**Upgrade the nodes before the workers over HTTP.** A worker of 0.42.0, in Rust or in TypeScript, says
-[what it is](../guide/http.md#say-what-the-worker-is) in each request for work. A node of 0.41.0 does not know that field
-and refuses the request with `400`, and the worker stops. Workers of 0.41.0 keep running on nodes of 0.42.0.
-
-If you wrap a `TurnSource`, forward `lease_turns_about` as you do `lease_turns`; in TypeScript, pass the fifth parameter
-of `lease` on. Without that the turns still run, and the list of workers shows less.
-
-**`CICADA_NODE_LABEL` reaches a worker over HTTP too.** The list of workers shows it, and a blank one is a usage error
-there now, as it is for a node.
-
-**The routes of container jobs give their logs** ([ADR 0138](../adr/0138-the-log-of-a-container.md)). If your app has a
-command of its own named `logs`, rename it, as [`cicada logs`](../guide/containers.md#read-the-log-of-a-job) has that
-name now. If you wrote an output store that drops lines, implement
-[`OutputStore::keeps`](../guide/containers.md#keep-outputs). If you wrap a container runtime,
-[forward `logs_tail`](../guide/containers.md#write-or-wrap-a-runtime). While you update node by node, a node that is
-still on 0.41.0 has no routes for logs: a `cicada logs -f` or a `followLog` that connects again to such a node ends with
-its `404`.
-
-**The routes of container jobs give the stored files too** ([ADR
-0141](../adr/0141-the-stored-files-of-a-container-job.md)). If your app has a command of its own named `download`,
-rename it, as [`cicada download`](../guide/containers.md#download-the-files-of-a-job) has that name now. Whoever has a
-`read` token can read these files. If you wrap an output store, forward
-[`open_file`](../guide/containers.md#keep-outputs): without that a download holds the whole file in memory.
-
-**The image of the stock server keeps the logs and files of containers now** ([ADR
-0142](../adr/0142-an-output-store-in-the-stock-server.md)). They go to `/data/outputs`, in the volume that had only the
-SQLite store before:
+**Look at the room on the volume of the stock server's image.** The image now keeps the logs and files of containers
+([ADR 0142](../adr/0142-an-output-store-in-the-stock-server.md)). They go to `/data/outputs`, in the volume that had only
+the SQLite store before:
 
 - **How much:** the whole log of every container, at most 64 MiB each, and the files that a request asks for, at most 64
-  MiB each, for 30 days. So a hundred jobs a day with 1 MiB of log take about 3 GB. Look at the room of the volume
-  first: when it is full, the SQLite store on it cannot write either.
+  MiB each, for 30 days. So a hundred jobs a day with 1 MiB of log take about 3 GB. When the volume is full, the SQLite
+  store on it cannot write either.
 - **To keep less**, set `CICADA_OUTPUTS_KEEP_DAYS=7`. **To turn it off**, set `CICADA_OUTPUTS=none`. That ends the
   removal too, so delete `/data/outputs` by hand if you kept something there before. To keep it elsewhere, give
   `CICADA_OUTPUTS` [an S3 bucket](../guide/server.md#keep-logs-and-files).
@@ -472,15 +407,151 @@ SQLite store before:
 
 The binary outside the image keeps nothing, as before.
 
-**`cicada.container` has version 2**, as a request can name `outputs`. The first new node or worker that hosts it
-replaces its registration, so upgrade all that host it together, as for every container job above. Upgrade them before
-the flows that use `outputs`: an older node drops it and keeps no file.
+### Start the nodes, workers and clients of 0.42.0
 
-**A retry keeps the sender of a message now** ([ADR 0134](../adr/0134-a-retry-keeps-the-sender.md)). If a flow still
-waits for a `Reply` that failed and was retried before the upgrade, retry the failed `Reply` once more by its id. If a
-worker over HTTP hosts the dead letters, upgrade the nodes first: an older node refuses the redrive of a new worker.
-**Retry no messages of `cicada.supervisor` until every node and worker that hosts it is upgraded**, not in a bulk retry
-either. A retried old `Escalate` can restart a healthy supervisor when a host of 0.41.0 handles it.
+**1. The nodes.** Start new ones, then stop the old ones. Do not restart a node of 0.41.0: it is refused.
+
+**Upgrade all nodes and workers that host one of these types together.** Their contract has a higher version, and the
+first new node or worker that hosts one replaces its registration. An older node then runs no more turns of that type
+and goes on with its others. **An older worker over HTTP stops as a whole** at its next request for work, with its types
+that did not change too:
+
+| Type | What changed |
+| --- | --- |
+| Every container job, those of agent runs too | Base version 2: the state holds the container's name, its start and its end ([ADR 0132](../adr/0132-container-jobs-over-http.md)). It is Cicada's part, so leave the `VERSION` of your `ContainerJob` alone |
+| `cicada.container` | Also version 2 of its own: a request can name `outputs` |
+| `cicada.permits`, `cicada.placement` | Version 3: since when a request waits or holds ([ADR 0129](../adr/0129-since-when-a-request-waits.md)) |
+| `cicada.dead-letters` | Version 2: the message `DiscardAll` |
+
+What is stored stays. A request to a pool from before the upgrade has no `since`, and a container job from before it
+has no start. If only some nodes host a type, upgrade those first. **Do not leave a worker behind that alone reaches the
+Docker of its containers.**
+
+**2. The workers over HTTP**, once the nodes they talk to are on 0.42.0, and those that host a type of the table first.
+A worker of 0.42.0, in Rust or in TypeScript, says [what it is](../guide/http.md#say-what-the-worker-is) in each request
+for work. A node of 0.41.0 does not know that field and refuses the request with `400`, and the worker stops. A worker
+of 0.41.0 keeps running with nodes of 0.42.0 only when it hosts none of the types in the table. A worker that hosts the
+dead letters has a second reason to come after the nodes: an older node refuses its redrive. `CICADA_NODE_LABEL` reaches
+a worker over HTTP too, and a blank one is a usage error there now, as it is for a node.
+
+**3. The clients, the `cicada` command line and your scripts.** Older ones go on with new nodes. New ones do not with old
+nodes:
+
+- `stats` and `get projections` fail, and the header of the terminal UI shows the nodes and says `no counts`. In
+  TypeScript `cicada.stats` and `cicada.projections.undeclared` throw a `ResponseError`.
+- An older node ignores the new filters of `GET /outcomes` and `GET /messages`, and `paused=true` of `GET /actors`: it
+  lists the others too. `ActorClient` and the TypeScript client fail when an answer shows that it did; a script of your
+  own does not notice.
+- `cicada replace state` gets a `404`. A `cicada logs -f` or a `followLog` that connects again to an older node ends with
+  its `404`.
+
+**While both versions run**, [the node table](../operations.md#node-table) shows no settings for the older nodes. The
+outcomes they write have no `node` and no `startedAt`. A turn that such a node claimed has no `startedAt`, or that of an
+earlier turn of that actor. The first new node builds the list of flow runs again, beside the one it has. Until that is
+done `GET /flows` says `complete: false`, and `GET /projections/cicada.flow-runs` gives the old rows, without the new
+fields. In Rust their `phase` is `None`.
+
+### After the last node of 0.42.0
+
+Wait with each of these until no older node runs:
+
+- **Names on tokens, several tokens in a variable, and `read`.** An older node takes the whole text of a variable as one
+  token, so with `vm1:<new>,vm1:<old>` it answers every client with a `401`, and it does not know `CICADA_READ_TOKEN`. In
+  a host of your own an older node does not start on a line of `App::tokens` with a name, two scopes or `read`. The lines
+  you have stay valid. Who only looks at a node [needs no operator token](../guide/app.md#authentication) any more
+  ([ADR 0126](../adr/0126-a-read-scope-and-names-on-tokens.md)).
+- **[Pause a type](../operations.md#pause-a-type).** An older node does not know the pause and goes on with the type, for
+  its workers over HTTP too. Until then pause actor by actor.
+- **[Dismiss failures](../operations.md#dismiss-a-failure).** A bulk retry through an older node sends a dismissed
+  message again, and an older node refuses the new filters with `400`.
+- **Retry messages of `cicada.supervisor`**, in a bulk retry too. Wait here for every worker that hosts it as well. A
+  retried old `Escalate` can restart a healthy supervisor when a host of 0.41.0 handles it.
+- **Flows that use `outputs`** of `cicada.container`. An older host of it drops the field and keeps no file.
+
+Then look for flows that still wait for a `Reply` that failed and was retried before the upgrade: retry the failed
+`Reply` once more by its id. A retry [keeps the sender of a message](../adr/0134-a-retry-keeps-the-sender.md) now, so the
+flow takes it.
+
+### Change your code for 0.42.0
+
+Build, and change what the compiler names. **It does not name these five:**
+
+- **A command of your own named `dismiss`, `download`, `logs` or `replace`**, or with such an alias, fails every start,
+  as Cicada has commands with these names now: [dismiss a failure](../operations.md#dismiss-a-failure), [the
+  files](../guide/containers.md#download-the-files-of-a-job) and [the log](../guide/containers.md#read-the-log-of-a-job)
+  of a container job, and [the repair of a state](../operations.md#repair-the-state-of-an-actor). Rename yours.
+- **What your host stores under a container's name before the container starts is removed.** With an output store the
+  actor now [empties that place](../guide/containers.md#a-new-container-starts-with-an-empty-store) before it makes a
+  container. If your host puts something there, add `const CLEAR_STORE: bool = false;` to its `impl ContainerJob`.
+- **Flow routes in a router of your own** need an `operator` token, where a `worker` token was enough: see
+  [below](#routes-and-tokens-in-0420).
+- **A host that has `flow_routes` and no list of runs** answers `GET /flows` with a `404`, and logs a warning. Add
+  `.project(FlowRuns)`.
+- **An actor that compares `turn.message().from`** takes a retried message as one from its first sender.
+
+#### The list of flow runs in 0.42.0
+
+`FlowRuns` finds the flows itself, also those that workers in other languages host. Write one line in place of the names:
+
+```diff
+-    .project(FlowRuns::of::<Onboarding>().flow::<Offboarding>().flow_named("flows.billing"))
++    .project(FlowRuns)
+```
+
+`of`, `flow`, `named` and `flow_named` are gone. The list then has the runs of every registered flow, also of those that
+you did not name. If your code reads the list for some flows only, add `.filter("type", …)`.
+
+#### Routes and tokens in 0.42.0
+
+`App::routes` takes routes with their description, and `flow_routes` returns such an `ApiRoutes`. `App::routes(flow_routes)`
+needs no edit. If you merge or nest the flow routes into a router of your own there, give them a call of their own, as a
+plain `Router` drops their description, and with it their scope:
+
+```rust
+use axum::{Router, routing::get};
+use cicada::actors::{FlowRuns, flow_routes};
+use cicada::app::App;
+
+let app = App::new()
+    .project(FlowRuns)
+    .routes(|_system| Router::new().route("/reports/latest", get(|| async { "all good" })))
+    .routes(flow_routes);
+# let _ = app;
+```
+
+- For a prefix write `.routes(|system| flow_routes(system).nest("/v1"))`. The command line and the clients do not find
+  the routes there.
+- Without `App`, `router.merge(flow_routes(system))` works as before. For a layer on the flow routes write
+  `Router::from(flow_routes(system)).layer(…)`.
+- `flow_openapi_document()` is gone: use `flow_routes(system).document()`. `docs/openapi-flows.json` is gone too, as
+  `docs/openapi.json` has these routes.
+- Two routes of `App::routes` whose documents give one schema name to different schemas fail the start, with the name in
+  the error. A closure without a type, such as `|_| todo!()`, needs one.
+- `WORKER_ROUTES`, `OPEN_ROUTES`, `FLOW_ROUTES` and `route_scope` are gone. If you check tokens yourself, take `scopes()`
+  of an `ApiRoutes`, such as the one of [`actor_api_documenting`](../guide/http.md#add-your-own-routes-to-the-document),
+  and ask it `needed(method, matched_path)`: it gives the scopes that are enough, or `None` for an open route. `Scope` has
+  the variant `Read` now, for which a `match` needs an arm.
+- If you generate a client from the OpenAPI document: its title is `Cicada HTTP API`, and 15 schemas that nothing
+  referred to are gone, such as `PageQuery` and `ActorPath`. `GET /openapi.json` takes a `read` or a `worker` token.
+
+#### Containers in 0.42.0
+
+- **To [list the jobs](../guide/containers.md#see-container-jobs-over-http)**, with their logs and files, add
+  `.project(ContainerJobs)` and `ContainerRoutes`, in this release or later. Whoever has a `read` token can read these
+  files.
+- **An `OutputStore` of your own that drops lines** in `append_logs` must implement
+  [`keeps`](../guide/containers.md#keep-outputs), or a reader can miss lines. If you wrap a store, pass `keeps` and
+  `open_file` on: without `open_file` a download holds the whole file in memory.
+- **Code that reads a container on from the store** passes `end.read_from()` to `logs_since` and `follow_logs`, in place
+  of `end.cursor`: a stored log [starts with a cursor](../guide/containers.md#one-write-for-lines-and-cursor) before it
+  has lines.
+- **A `ContainerRuntime` of your own** sets `id` of each `ContainerSummary` in its `list`, or the [log
+  archiver](../guide/containers.md#archive-the-logs) can miss a container that was made again under its name. If you wrap
+  a runtime, [forward `logs_tail`](../guide/containers.md#write-or-wrap-a-runtime).
+- **A test that compares `FakeRuntime::list`** with `ContainerSummary::new(…)` compares the `name` and the `status`, as
+  the `id` differs.
+
+#### Messages, failures and counts in 0.42.0
 
 **A bulk retry in Rust takes the filters of the list** ([ADR 0135](../adr/0135-dismiss-failures-and-retry-by-the-list.md)).
 Over HTTP and on the command line a retry by ids, prefix or type works as before.
@@ -490,33 +561,43 @@ Over HTTP and on the command line a retry by ids, prefix or type works as before
 - `ActorSystem::bulk_retry` takes a `FailureSelection`: write `FailureSelection::Ids(…)` for `BulkSelection::Ids(…)`, and
   `FailureSelection::Matching(OutcomesQuery::new().prefix("order/").message_type("Pay"))` for `BulkSelection::Filter`.
 - `bulk_cancel` keeps its types.
+- A bulk retry with a filter [stops after 5 seconds](#scripts-and-clients-over-http-in-0420).
 
-**Pause a type only once every node is on 0.42.0.** [The pause of a type](../operations.md#pause-a-type) holds its actors
-on the new nodes. An older node does not know it and goes on with the type, for its workers over HTTP too. Until then
-pause actor by actor, as before.
+`ActorSystem::list_pending` takes a filter or a prefix, but no `&&str` and no `&Arc<str>`: write `prefix` for `&prefix`,
+or `&*prefix`.
 
-**`replace` is a built-in command now**, for [the repair of a state](../operations.md#repair-the-state-of-an-actor)
-([ADR 0143](../adr/0143-an-operator-replaces-a-state.md)). If your app has a command of its own named `replace`, rename
-it. The repair needs a node of 0.42.0: an older one answers it with a `404`.
+`GET /stats` always has every count, and has them per type ([ADR
+0137](../adr/0137-counts-per-type-and-the-paused-actors.md)):
 
-**Dismiss failures only once every node is on 0.42.0.** A bulk retry through an older node sends a dismissed message
-again, and an older node refuses the new filters with `400`.
+- `StatsView::failed` in Rust is a `u64`. Write `stats.failed` in place of `stats.failed.unwrap_or(0)`.
+- `StoreStats` is no longer `Copy`: borrow it, or write `.clone()`. If you build one in a test, start from
+  `StoreStats::default()`.
 
-**Add the new fields where you build one of these structs yourself**, most often in a test:
+Two enums have a new variant, for a `match` without a wildcard: `OpError::DeleteStopped`, a [bulk
+delete](../operations.md#pause-resume-or-delete-many-actors) that failed half way, and `DeadLettersMsg::DiscardAll`.
 
-- `OutcomeRecord`, `OutcomeView` and `MessageStatusView`: `retried_by: None`, `dismissed_at: None`, `node: None` and
-  `started_at: None`. A `MessageStatusView` has `node` already.
-- `TurnSend` and `TurnSendView`: `retry_of: None`.
-- `RunningTurn` and `RunningTurnView`: `started_at: None`. A pattern on `MessageStatus::Running` without `..` names
-  `started_at` too.
-- `TypeView`: `paused: false`. In place of `TypeView::from(&registered)` write `TypeView::of(&registered, paused)`, with
-  `paused` from `ActorSystem::paused_types`.
-- `WorkerInfo` and `WorkerView`: `about: None`. `LeaseTurnsRequest`: `about: None`.
-- `WorkerConfig`: end with `..WorkerConfig::default()`, for the new `label` and `app_version`.
-- `ContainerState`: `name: None`, `started_at: None` and `ended_at: None`; `ContainerState::new` has them.
+If you wrap a `TurnSource`, forward `lease_turns_about` as you do `lease_turns`; in TypeScript, pass the fifth parameter
+of `lease` on. Without that the turns still run, and the list of workers shows less.
 
-`StartFlowRunRequest` gets `labels: Default::default()`. `NodeInfo` and `NodeView` get `settings: None`. `PermitHolder`,
-`WaitingRequest`, `PlacementHolder` and `PlacementAsk` get `since: None`. For `ApiConfig` end with the defaults:
+#### Structs with new fields in 0.42.0
+
+Add the new fields where you build one of these yourself, most often in a test:
+
+| Struct | Add |
+| --- | --- |
+| `OutcomeRecord`, `OutcomeView` | `retried_by: None`, `dismissed_at: None`, `node: None`, `started_at: None` |
+| `MessageStatusView` | `retried_by: None`, `dismissed_at: None`, `started_at: None` |
+| `RunningTurn`, `RunningTurnView` | `started_at: None`. A pattern on `MessageStatus::Running` without `..` names it too |
+| `TurnSend`, `TurnSendView` | `retry_of: None` |
+| `TypeView` | `paused: false`. For `TypeView::from(&registered)` write `TypeView::of(&registered, paused)`, with `paused` from `ActorSystem::paused_types` |
+| `WorkerInfo`, `WorkerView`, `LeaseTurnsRequest` | `about: None` |
+| `WorkerConfig` | `..WorkerConfig::default()` at the end, for `label` and `app_version` |
+| `NodeInfo`, `NodeView` | `settings: None` |
+| `ProjectionListView` | `undeclared: vec![]` |
+| `StartFlowRunRequest` | `labels: Default::default()` |
+| `ContainerState` | `name: None`, `started_at: None`, `ended_at: None`; `ContainerState::new` has them |
+| `PermitHolder`, `WaitingRequest`, `PlacementHolder`, `PlacementAsk` | `since: None` |
+| `ApiConfig` | `..ApiConfig::default()` at the end, for `app_version` |
 
 ```rust
 use cicada::axum::ApiConfig;
@@ -524,6 +605,30 @@ use cicada::axum::ApiConfig;
 let config = ApiConfig { max_request_body_bytes: 1 << 16, ..ApiConfig::default() };
 # assert_eq!(config.app_version, None);
 ```
+
+#### Tests of contracts in 0.42.0
+
+If you keep [snapshots of contracts](../guide/core.md#contract-snapshots), those of the types in [the table
+above](#start-the-nodes-workers-and-clients-of-0420) differ, with your own container jobs among them. Run your tests once
+with `CICADA_UPDATE_CONTRACTS=true`, and look at the diff: no other type has a new version. The description of a message of
+`cicada.supervisor` changed too, which only a test of the full text sees.
+
+A test that expects a node to refuse the dead letters or a pool that an older Cicada registered fails now: the higher
+version replaces the registration. Take that check out.
+
+#### Scripts and clients over HTTP in 0.42.0
+
+- **Read a listing until `next` is null** when you use the new filters of `GET /outcomes` and `GET /messages`: with
+  `messageType`, `errorContains` or `node`, or with `overdue` and `correlationId`, a page can be empty while there are
+  more ([list outcomes](../guide/http.md#list-outcomes)). Listings without the new filters answer as before.
+- **Repeat a bulk retry with a filter while `more` is true.** It now stops after 5 seconds, also with fewer than 1000
+  messages sent. This holds for `POST /messages/bulk-retry`, and for `cicada retry messages`, which says that more
+  remain.
+- **A script that reads the tables of the command line** finds new columns: `PAUSED` in `get types`, `STUCK` in
+  `get run` and `get runs`, and `STARTED` in `get turns`. `get run` prints the steps below its table. `stats` has a row
+  per type, and the total in the last one, under `*`. Read `-o json` in a script: there the total of `stats` is at the top
+  level as before.
+- **In TypeScript** the types of query parameters, such as `wire.PageQuery`, no longer allow `null`.
 
 ## Upgrade to 0.41.0
 

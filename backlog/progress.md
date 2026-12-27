@@ -891,3 +891,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   container with a `read` token. All 71 operations of the design that are not held are served. Two review rounds.
 - 2026-12-27, gate on `66f5f1e5` (T17, M16, M22, M17 and M23): red. One test in `crates/cicada-app/tests/flow_routes.rs` hangs on
   500 ms; under load it fails on `a0bde003`, before the batch, too. T19 mends the test; the E2E checks did not run.
+- 2026-12-27, T18. The upgrade to 0.42.0 was followed on the examples of 0.41.0 and on databases that a 0.41.0
+  server wrote, on SQLite and PostgreSQL; its section is complete and in the order in which a reader acts. One
+  review round; the last fixes were text, read by the loop.

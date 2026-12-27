@@ -256,11 +256,13 @@ place that you have read already, and you would never see it. Read with an overl
 
 1. List `status=failed&handled=false` without `since`, up to a `next` of `null`. Keep the largest `finishedAt` that you
    have seen, and the ids of the failures.
-2. Every few seconds, list the same with `since` 30 seconds before that time, again up to a `next` of `null`.
+2. Every few seconds, list the same with `since` 60 seconds before that time, again up to a `next` of `null`.
 3. Skip the ids that you have. Forget those that are older than the overlap.
 
-The overlap of 30 seconds is the longest that a transaction may take by default. A host that sets a longer
-[`socket_timeout`](../reference/stores.md) needs an overlap as long as that.
+The overlap is 60 seconds because on PostgreSQL a transaction may take nearly that long by default: the store gives its
+work 30 seconds, and its commit 30 more. Both are the [`socket_timeout`](../reference/stores.md), so a host that sets a
+longer one needs an overlap of twice that. With a `socket_timeout` of zero there is no limit, and no overlap is sure to be
+long enough.
 
 With `handled=false` you do not see a failure that somebody retried or dismissed between two polls. Leave it out when
 you must report each one.

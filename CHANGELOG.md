@@ -141,8 +141,9 @@ moves: a correction is a new version.
 - `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — What waits for a free node.
   `GET /messages?overdue=true`, or `cicada get messages --overdue`, lists the next message of each actor that is due while
   nobody runs it, the longest overdue first. `messageType` and `correlationId` filter pending messages too. In Rust
-  `list_pending` takes a `MessageFilter`, and a prefix as before, but not a `&&str` or an `&Arc<str>`: write `prefix`
-  for `&prefix`, or `&*prefix` ([what waits for a node](docs/operations.md#what-waits-for-a-node)).
+  `list_pending` takes a `MessageFilter`, and a prefix as before. **BREAKING** if you give it a `&&str` or an
+  `&Arc<str>`: write `prefix` for `&prefix`, or `&*prefix`
+  ([what waits for a node](docs/operations.md#what-waits-for-a-node)).
 
 - `cicada-containers`, `cicada-agents`, `cicada-client`, `cicada-app`, `cicada-server`, `@helico-tech/cicada` —
   Container jobs over HTTP. `GET /containers` lists the jobs of every type with one word for how each went, its exit
@@ -207,6 +208,10 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-server` — The image writes the logs of containers to `/data/outputs` in its volume, at most 64
   MiB for each container and for 30 days. Set `CICADA_OUTPUTS=none` to turn it off
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada-server` — The server always keeps two lists, the flow runs and the container jobs, and each takes a connection
+  of its pool on PostgreSQL: 22 with the default concurrency. If you set `CICADA_STORE_POOL_SIZE`, check that it is
+  large enough; the start warns when it is not ([before the first
+  node](docs/how-to/upgrading.md#before-the-first-node-of-0420)).
 - **BREAKING** `cicada-containers` — `cicada.container` has version 2, for the new `outputs`. Upgrade every node and
   worker that hosts it together, and before the flows that use `outputs`.
 - **BREAKING** `cicada` — `TypeView` has the field `paused`: if you build one yourself, add `paused: false`. In place of
@@ -225,8 +230,9 @@ moves: a correction is a new version.
 - **BREAKING** `cicada` — The store needs PostgreSQL 12 or later. A node refuses to start on an older server, with both
   versions in the error, and leaves the database as it is. Check `SHOW server_version`, and move to 12 or later before
   the first new node starts ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
-- **BREAKING** `cicada-app` — `logs` and `replace` are commands now. A host command with one of these names fails the
-  start: rename it.
+- **BREAKING** `cicada-app` — `dismiss`, `download`, `logs` and `replace` are commands now. A host command with one of
+  these names, or such an alias, fails every start: rename it ([change your
+  code](docs/how-to/upgrading.md#change-your-code-for-0420)).
 - **BREAKING** `cicada-containers` — An `OutputStore` of your own that drops lines in `append_logs` must say which, with
   the new method `keeps`, which gives a closure (`LineRule`); without it a reader can miss lines when it goes from the
   container to the store. A store that keeps every line needs no change, and one that wraps another passes the call on.
@@ -310,7 +316,7 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-axum` — `WORKER_ROUTES`, `OPEN_ROUTES`, `FLOW_ROUTES` and `route_scope` are gone, as each route
   states its scope in its description. A host with a token check of its own takes `scopes()` of an `ApiRoutes`, such as
   the one of `actor_api_documenting`, and asks it `needed(method, matched_path)`, which gives the scopes that
-  are enough, or `None` for an open route.
+  are enough, or `None` for an open route. `Scope` has the variant `Read`, for which a `match` needs an arm.
 - **BREAKING** `cicada-axum` — The OpenAPI document has the title `Cicada HTTP API` and no longer the 15 schemas that
   nothing referred to, such as `PageQuery` and `ActorPath`. The parameters are in each operation, as before.
 - **BREAKING** `cicada-app` — Two routes of `App::routes` whose documents give one schema name to different schemas fail

@@ -112,7 +112,7 @@ neither.
 **To replace a token** without a break, give both for a while:
 
 1. Start the server again with `CICADA_WORKER_TOKEN=vm1:<new>,vm1:<old>`. With several nodes restart them one by
-   one; [every node must run 0.42.0 for it](../how-to/upgrading.md#upgrade-to-0420).
+   one; [every node must run 0.42.0 for it](../how-to/upgrading.md#after-the-last-node-of-0420).
 2. Give the clients the new token.
 3. Start the server again with the new one alone.
 

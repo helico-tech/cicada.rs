@@ -20,12 +20,12 @@ adds that stores something under a container's name before the start; `LogEnd::r
 
 ## Done when
 
-- [ ] Every breaking entry of the changelog has its line in the section; the report lists the pairs.
-- [ ] `examples/` and `sample-service/` of `v0.41.0` compile and pass their tests against this version after only the
+- [x] Every breaking entry of the changelog has its line in the section; the report lists the pairs.
+- [x] `examples/` and `sample-service/` of `v0.41.0` compile and pass their tests against this version after only the
       changes that the section names; the report has the diff.
-- [ ] An SQLite and a PostgreSQL database of a 0.41.0 server, with a flow, a container job and a failed message in them,
+- [x] An SQLite and a PostgreSQL database of a 0.41.0 server, with a flow, a container job and a failed message in them,
       open in this version, and their actors go on.
-- [ ] The checks of the docs pass.
+- [x] The checks of the docs pass.
 
 ## Check
 
