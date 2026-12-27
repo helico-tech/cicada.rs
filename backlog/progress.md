@@ -220,6 +220,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-27, T17 beside M21. T17 changes the locks in the core's PostgreSQL store, M21 adds wire types and routes of
   container files: no file in common.
 - 2026-12-27, M16 beside M22: they share only the TypeScript package (the owner's word of 2026-12-26).
+- 2026-12-27, M17 beside M22: they share only the TypeScript package too. ADR numbers: M22 0142, M17 0144.
 
 ## For the owner
 
