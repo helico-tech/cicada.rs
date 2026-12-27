@@ -432,7 +432,7 @@ pub async fn serve_all(
         for key in ledger.cut_calls() {
             eprintln!("cicada-sandbox door: POST /mcp tools/call {key} cut at the stop, counted as an error");
         }
-        ledger.usage.clone()
+        DoorUsage { complete: true, ..ledger.usage.clone() }
     };
     // The writer ends after the write under way, if one is: the last write is this one.
     let _ = end_writes.send(());

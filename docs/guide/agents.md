@@ -46,8 +46,9 @@ An agent run takes one fixed spec. An author writes it as plain camelCase JSON, 
  "outputSchema": {"type": "object", "required": ["summary"]}}
 ```
 
-- `harness` is `{"kind": "claudeCode", "model"?, "maxTurns"?, "budget"?, "serverTools"?, "effort"?}` or
-  `{"kind": "command", "argv"}`. `budget` is what a Claude Code run may spend on the LLM, in USD with at
+- `harness` is `{"kind": "claudeCode", "model"?, "models"?, "maxTurns"?, "budget"?, "serverTools"?, "effort"?}` or
+  `{"kind": "command", "argv"}`. `models` lists the [other models](#the-models-of-a-run) that the run may use, as for
+  its subagents. `budget` is what a Claude Code run may spend on the LLM, in USD with at
   most 6 decimal places (`2.5`); without it the run gets the catalog's default. `serverTools` names the API's
   [server tools](#server-tools) of the catalog's LLM section that the run may use, such as `web_search`. `effort` is
   Claude Code's `--effort`: `low`, `medium`, `high`, `xhigh` or `max`; another level fails to parse,
@@ -214,7 +215,7 @@ A Claude Code run also needs the catalog's `llm` section. Without it, a `claudeC
   sends as `x-api-key`. Or `oauthToken`: a Claude subscription's OAuth token, such as `claude setup-token` gives, which
   the door sends as `Authorization: Bearer` with the beta `oauth-2025-04-20`
   ([ADR 0107](../adr/0107-a-subscription-token-at-the-door.md)). Another value fails the catalog, naming both.
-- `models`: the price of each model a run may use, by its full model ID: `input`, `output`, `cacheWrite5m`,
+- `models`: the price of each model that a spec may name, by its full model ID: `input`, `output`, `cacheWrite5m`,
   `cacheWrite1h` and `cacheRead` in USD per million tokens, `serverToolRequest` in USD per request, `contextTokens`
   and an optional `above`: a prompt size `tokens` and the five token prices past it (`input`, `output`,
   `cacheWrite5m`, `cacheWrite1h`, `cacheRead`). `tokens` is above 0 and below `contextTokens`, and no price of the step
@@ -224,21 +225,23 @@ A Claude Code run also needs the catalog's `llm` section. Without it, a `claudeC
 - `budget`: `default`, what a run gets when its spec asks none, above 0, and an optional `max`, the most a spec may
   ask; without `max` a spec may ask at most `default`.
 - `serverTools`: the API's [server tools](#server-tools) a spec may ask for.
+- `keepThoughts`: `false` keeps [no thoughts](#keep-no-thoughts) of the model; `true` when it is left out.
 
 Amounts are USD numbers of at most 6 decimal places; more fail the catalog. In Rust they are whole micro-dollars
 (`ModelPrices.input` is 4,000,000 for $4), and a step is a `PriceStep`, set by `ModelPrices::above`. `Catalog::new`
 checks the section as the door checks its `door.json`, so a catalog that loads gives doors that start. A `max` under
 `default` fails the catalog (`llm.budget`).
 
-A `claudeCode` spec gets `Resolved.llm`, a `ResolvedLlm` with every model's prices (a subagent may ask for another
-model than the main one) and `model`, the spec's or the `defaultModel`; its run file names that model. The catalog
-refuses a model it does not price with `llm.model`, and a spec's budget of 0, over `max`, or over `default` without
-`max`, with `llm.budget`. A `command` spec with an egress profile gets a `Resolved.llm` too, for its door's settings;
-its door has no LLM and reads no key. One without a profile gets none.
+A `claudeCode` spec gets `Resolved.llm`, a `ResolvedLlm` with `model`, the spec's or the `defaultModel`, and the prices
+of that model and of those in the spec's `models`; its run file names them. The catalog refuses a model it does not
+price with `llm.model`, and a spec's budget of 0, over `max`, or over `default` without `max`, with `llm.budget`.
+A `command` spec with an egress profile gets a `Resolved.llm` too, for its door's settings; its door has no LLM and
+reads no key. One without a profile gets none.
 
 A host's own policy builds it with `ResolvedLlm::new(&door_config, &llm_config, model, budget)`, which applies the same
-rules, or with `ResolvedLlm::door_only(&door_config)` for a `command` spec when it has no LLM. The run checks it again
-in its saved `check` step (`llm.invalid`), and drops that of a `command` spec without a profile.
+rules, and adds the spec's `models` with `.models(&llm_config, models)`; without that call the run has its own model
+alone. Or it builds it with `ResolvedLlm::door_only(&door_config)` for a `command` spec when it has no LLM. The run
+checks it again in its saved `check` step (`llm.invalid`), and drops that of a `command` spec without a profile.
 
 The two sections, from the rustdoc example of `LlmConfig`:
 
@@ -278,9 +281,8 @@ above = { tokens = 100000, input = 0.5, output = 2.5, cacheWrite5m = 0.625, cach
 [llm.serverTools.web_search]   # Claude Code's WebSearch; marks untrusted and exit by default
 ```
 
-- The betas are the ten the pinned Claude Code sends, and the models those it picks: the spec's or the default, and
-  `claude-haiku-5-5` for a subagent. The prices are from Anthropic's price page on 2026-12-13; check them against the
-  current price list before you use them.
+- The betas are the ten the pinned Claude Code sends. A spec here may name one of the two models, or both. The prices
+  are from Anthropic's price page on 2026-12-13; check them against the current price list before you use them.
 - Give each model its prices, and a step (`above`) where its price rises past a prompt size, as Claude Haiku 5.5's
   five times past 100,000 tokens; without a step, its highest tier, long context included, so the door's count is not
   lower than the bill. The door counts each answer by its own prompt: its input, cache-write and cache-read tokens
@@ -308,6 +310,65 @@ keySecret = "claude-subscription"   # holds the token that `claude setup-token` 
 keyKind = "oauthToken"
 # … upstream, models and the rest as above
 ```
+
+### The models of a run
+
+A run uses the models that its spec names, and no other: `model`, or the catalog's `defaultModel`, and those in
+`models`. Each must be in the catalog. This run works with Claude Opus and may give parts of its work to Claude Haiku:
+
+```json
+{"harness": {"kind": "claudeCode", "model": "claude-opus-5-5", "models": ["claude-haiku-5-5"]},
+ "image": "node-agent", "prompt": "Review the change"}
+```
+
+Claude Code asks for a subagent's model by a short name. The runner points each name at a model of the run: the first
+one whose ID has that name, and else the run's `model`.
+
+| What Claude Code asks for | The run above | The same run without `models` |
+| --- | --- | --- |
+| Its own model, and that of a subagent without a name | `claude-opus-5-5` | `claude-opus-5-5` |
+| `opus` | `claude-opus-5-5` | `claude-opus-5-5` |
+| `haiku` | `claude-haiku-5-5` | `claude-opus-5-5` |
+| `sonnet`, `fable` | `claude-opus-5-5` | `claude-opus-5-5` |
+
+- **Name a cheaper model when subagents should use one.** Without `models`, each subagent costs what the run's model
+  costs.
+- **An agent file that names a model by its full ID** asks for that ID. The door refuses it with a `403` when the run
+  does not name it, and `llm.refusals.model` in the end counts it.
+- **Claude Opus 4.6 needs one beta more**: add `context-1m-2025-08-07` to the `betas` of the catalog. Claude Code sends
+  it when a short name points at `claude-opus-4-6`, or at an Opus ID whose version it does not know, such as
+  `claude-opus-5-6` or `gateway/claude-opus`. Without the beta the door refuses these subagents, and `llm.refusals.beta`
+  counts them. The beta allows prompts of up to a million tokens, so give the model a `contextTokens` of 1000000, and a
+  step (`above`) if long prompts cost more. The other models of Claude 4.5 to 5.5 do not need it.
+- **This needs an [agent image](#build-an-agent-image) of this version.** An older one does not point the names, so the
+  door refuses a subagent of another model. A run with `models` ends `failed` with `badInput` there.
+
+### Keep no thoughts
+
+Claude Code writes down what the model thinks. When your team may not store that, turn it off for every run of the
+catalog:
+
+```toml
+[llm]
+keepThoughts = false
+```
+
+The runner then drops the thoughts before it writes anything. There are none in the log, the transcript or
+`transcript.jsonl`, and none in the copy of the session; the numbers of the events have no gap.
+
+- **The model thinks as before**, and the run costs the same.
+- **What a tool returns is kept as it is.** When the agent reads a file with thoughts in it, they are in the log and in
+  the session. Such a file is Claude Code's own record of a subagent or of its session, or an older session that you
+  gave the run as an input.
+- **What the agent writes is kept too**: its files, and a message in which it tells what it thought.
+- **A line of Claude Code that the runner cannot read is left out**, as it can hold a part of a thought. So a call of a
+  tool can be missing from the log. This is rare: it takes a line that was cut off.
+- **Claude Code can go on from such a session, but the model starts without its earlier reasoning.** It has the prompts,
+  the calls, their results and the answers, and works out again what else it needs. That can cost tokens, and it can
+  come to another choice. The API allows this when all thoughts are left out, as here, and not only some
+  ([thinking with tool use](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/tool-use)).
+- **Runs that were checked before you turned it off keep their thoughts.** So do the files of earlier runs.
+- **An older agent image refuses the run** with `badInput`, so no thought is kept by mistake.
 
 ### The secret store
 
@@ -396,6 +457,8 @@ tool through only when the run asked for it, by its type prefix (`web_search` le
   unless the host marks the mount `[]` or the tool `marks = ["exit"]`.
 - No cap of its own: the door counts each request at the model's `serverToolRequest` price against the run's budget,
   an estimate that can be lower than the bill.
+- A server tool that asks a model of its own, as the `advisor` does, may name only [a model of the
+  run](#the-models-of-a-run). The door refuses another one, and counts it under `model`.
 - Claude Code's WebFetch is no server tool: it fetches through the run's egress profile and the door's proxy. Give a
   run the hosts it should fetch with a profile.
 - A host's own policy gives them with `ResolvedLlm::new(...)?.server_tools(&config, names)?` and adds their marks to
@@ -696,7 +759,7 @@ Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`. A `comm
 
 The three types' version is the host's `Runs::VERSION` (1 by default) plus `AGENTS_VERSION`, Cicada's part. The door's
 type is `Runs::DOOR_TYPE`, by default the run's `TYPE` followed by `.door` (`factory.agent-run.door`), joined at compile
-time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 7. Cicada raises it when the
+time; past 128 bytes it fails to compile, and the host sets its own. `AGENTS_VERSION` is 8. Cicada raises it when the
 spec, `RunEnd` or a container's request change, as it raises `FLOW_VERSION` for flows. A host
 raises its `VERSION` only for reasons of its own ([the contract of a type](core.md#the-contract-of-a-type)). The flow's
 base version is `FLOW_VERSION`, and the containers' `CONTAINER_VERSION`, as for every flow and container job.
@@ -767,6 +830,13 @@ ended, also on `noEnd`:
 
 When the door's file is missing (as when the door did not end within 2 minutes of its stop), too large, or not a door's
 usage, the end has none of the three, and the node logs a warning.
+
+**`countsIncomplete: true` says that these counts may be too low.** The end has it when the door's file is not there or
+cannot be read, and when it is not the last that the door wrote, as after a door that was killed. Else the field is left
+out. Look at it before you add up what your runs cost: `llm.costNanoUsd` is then the least that the run cost, and
+without `llm` you know nothing of it. A run that ended `notStarted` never has it, as its agent did not run. It says
+nothing about the run itself, whose outcome and result are as always. A run on a [door image](#build-an-agent-image) of
+an earlier version always has it.
 
 **The node checks the result again**, as the agent can write `/out` itself: at most 64 KiB (`MAX_RESULT_BYTES`), no
 NUL in a string or key, at most 32 levels deep, and valid against the schema. The run reads `end.json` and
@@ -873,17 +943,17 @@ characters, so a request cannot write lines into the log.
   followed, and no proxy of the environment is used.
 - The body: at most 32 MiB (`413`), a JSON object (else `400`). Then `403` `permission_error`, naming the rule, for a
   top-level field outside the ones Claude Code sends (so `mcp_servers` and `container` are refused), a top-level
-  `output_config` that is not an object or holds anything but a string `effort` (Claude Code sends the
-  spec's effort there, and `format` or `task_budget` is refused under the rule `field`, naming `output_config`), a model
-  without a price, a `/v1/messages` request without a positive integer `max_tokens`, a compaction edit of
-  `context_management`, a tool whose `type` is neither absent, `custom`, nor starts with a prefix of `serverTools`, a
-  message key other than `role` and `content` (a `system` message may also hold `output_config` with only a string
-  `effort`, as Claude Code sends to change the effort mid-conversation; any other `output_config` on a message is
-  refused naming it) or a role other than `user`, `assistant` and `system`, and a content block, at any depth, whose
-  type or keys the door does not allow. So every server tool's own block, a `url` or `file` source and a `file_id` are
-  refused. A tool's schema and a `tool_use`'s `input` may hold any field. The effort's level is not checked against a
-  list, as the API checks it: effort changes how many tokens a turn uses, which the door counts and `max_tokens` caps,
-  not a token's price.
+  `output_config` that is not an object or holds anything but a string `effort` (Claude Code sends the spec's effort
+  there, and `format` or `task_budget` is refused under the rule `field`, naming `output_config`), a model without a
+  price, a `/v1/messages` request without a positive integer `max_tokens`, a compaction edit of `context_management`, a
+  tool whose `type` is neither absent, `custom`, nor starts with a prefix of `serverTools`, a server tool whose own
+  `model` is without a price, a message key other than `role` and `content` (a `system` message may also hold
+  `output_config` with only a string `effort`, as Claude Code sends to change the effort mid-conversation; any other
+  `output_config` on a message is refused naming it) or a role other than `user`, `assistant` and `system`, and a
+  content block, at any depth, whose type or keys the door does not allow. So every server tool's own block, a `url` or
+  `file` source and a `file_id` are refused. A tool's schema and a `tool_use`'s `input` may hold any field. The effort's
+  level is not checked against a list, as the API checks it: effort changes how many tokens a turn uses, which the door
+  counts and `max_tokens` caps, not a token's price.
 - The body sent on is the one checked, encoded again: a key given twice reaches the upstream once, with the value
   checked.
 - The answer: status and body as the upstream sent them, streamed as they come, with only `content-type`,
@@ -932,14 +1002,15 @@ rounded up to whole nano-dollars.
   only count high.
 
 The door writes `/out/usage.json`, its `DoorUsage` (format 1), empty before `GET /ready` answers, after each message
-request that starts, each counted answer and each refusal, and at its end, each time whole through a temporary file
-and a rename; the run reads it into its end's `llm`, `egress` and `mcp` ([how a run ends](#how-a-run-ends)). It holds
+request that starts, each counted answer and each refusal, and at its end, each time whole through a temporary file and
+a rename; the run reads it into its end's `llm`, `egress` and `mcp` ([how a run ends](#how-a-run-ends)). It holds
 `requests` per endpoint, `refusals` per rule, `models` with each model's counters and `costNanoUsd`, the total
-`costNanoUsd`, `budgetExceeded`, and the `egress` and `mcp` counts. On SIGTERM no request starts any more: the door
-closes its idle connections, a request that waits for a place, or whose body ends only then, answers `503` "the door
-is stopping", and the door waits up to 5 seconds for the answers under way, counts each still under way as a cut,
-writes the usage and exits 0. It exits 2 before it is ready (an `/out` it cannot write included), 1 when the last
-`usage.json` cannot be written, and 6 otherwise.
+`costNanoUsd`, `budgetExceeded`, and the `egress` and `mcp` counts. The last one that it writes also says
+`complete`; without that, the run's end says [`countsIncomplete`](#how-a-run-ends). On SIGTERM no request starts any
+more: the door closes its idle connections, a request that waits for a place, or whose body ends only then, answers
+`503` "the door is stopping", and the door waits up to 5 seconds for the answers under way, counts each still under way
+as a cut, writes the usage and exits 0. It exits 2 before it is ready (an `/out` it cannot write included), 1 when the
+last `usage.json` cannot be written, and 6 otherwise.
 
 ### Egress through the door
 
@@ -1540,7 +1611,8 @@ result.
 
 - `/in`, which the runner only reads: `run.json` (`{"format": 1, "harness": …, "prompt": …}`, with an optional
   `"checkout": {"from", "commit"}`, `"outputSchema"` and `"changes": {"maxBytes": N}`, only with a
-  checkout, and `"door": {"url", "token"}`, the run's door on its network, `http://door:8080`, and the
+  checkout, `"keepThoughts": false` for a run that [keeps no thoughts](#keep-no-thoughts), and
+  `"door": {"url", "token"}`, the run's door on its network, `http://door:8080`, and the
   run token, which the node writes for a run that has a door), `instructions/*.md` (joined in name order),
   `skills/<name>/` and the inputs, stored ones included. Another `format` or an unknown field is refused, and so is
   `changes` without a checkout or a door URL that is not `http://<host>:<port>`: the runner ends `badInput`.
@@ -1556,12 +1628,12 @@ result.
   `session`, `model`, `usage`, `lastSeq`, `message` and, for a run that asks, `changes`
   (`{"base", "patch": "written" | "none" | "tooLarge", "error"?}`).
 
-**The session copy holds what Claude Code sent.** With the pinned Claude Code, `/out/session/<session>.jsonl` holds
-each request as it went to the door (`api-request-blob` records: its messages, the `system` ones included;
-`api-request` records: its parameters) and a `cost-state` record, whose `modelUsage` counts every request, side requests
-and searches included. So a run's outputs hold everything the agent sent the LLM: guard them as you guard its
-transcript. The `cost-state` totals check the door's count without a sum of tokens: in the recorded real runs they
-equalled it.
+**The session copy holds what Claude Code sent.** With the pinned Claude Code, `/out/session/<session>.jsonl` holds each
+request as it went to the door (`api-request-blob` records: its messages, the `system` ones included; `api-request`
+records: its parameters) and a `cost-state` record, whose `modelUsage` counts every request, side requests and searches
+included. So a run's outputs hold everything the agent sent the LLM: guard them as you guard its transcript. With
+`keepThoughts = false` the copy has no thinking blocks. The `cost-state` totals check the door's count without a sum of
+tokens: in the recorded real runs they equalled it.
 
 Each event is also one JSON line on stdout, at most 15 KiB (`runner::LINE_CAP`), as Docker splits a longer log line. A
 longer event is cut, marked `"cut": true` and kept whole, with the same `seq`, in the transcript. These lines are the

@@ -239,17 +239,26 @@ impl<R: Runs> ContainerJob for AgentContainer<R> {
     fn inputs(&self, _name: &str, request: &ContainerRequest) -> Result<Inputs, String> {
         let spec = &request.spec;
         let harness = match &spec.harness {
-            HarnessSpec::ClaudeCode { model, max_turns, effort, .. } => {
+            HarnessSpec::ClaudeCode { model, max_turns, effort, models, .. } => {
                 // The model the door prices; the spec's only for a request checked before the LLM section.
                 let model = match &request.resolved.llm {
                     Some(llm) => Some(llm.model.clone()),
                     None => model.clone(),
                 };
-                SandboxHarness::ClaudeCode { model, max_turns: *max_turns, effort: effort.map(runner_effort) }
+                // Only those that the door lets through, whatever a host's own policy left out.
+                let resolved = request.resolved.llm.as_ref().map(|llm| &llm.models);
+                let models = models.iter().filter(|name| resolved.is_some_and(|known| known.contains_key(*name)));
+                let (effort, models) = (effort.map(runner_effort), models.cloned().collect());
+                SandboxHarness::ClaudeCode { model, max_turns: *max_turns, effort, models }
             }
             HarnessSpec::Command { argv } => SandboxHarness::Command { argv: argv.clone() },
         };
+        let claude_code = matches!(harness, SandboxHarness::ClaudeCode { .. });
         let mut run_file = RunFile::new(harness, &spec.prompt);
+        // Only when none are kept, so an agent image that cannot leave them out refuses the run.
+        if claude_code && request.resolved.llm.as_ref().is_some_and(|llm| !llm.keep_thoughts) {
+            run_file = run_file.without_thoughts();
+        }
         if let Some(checkout) = &request.resolved.checkout {
             run_file = run_file.checkout(&checkout.target, &checkout.commit);
         }

@@ -119,6 +119,12 @@ pub enum HarnessSpec {
         /// or later.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
+        /// The models the run may ask for besides `model`, by their full IDs in the policy's LLM section, such as
+        /// `claude-haiku-5-5` for its subagents: the run's door refuses any other. Claude Code's names `opus`,
+        /// `sonnet`, `haiku` and `fable` stand for the model of that name among these and `model`, else for `model`.
+        /// None by default. It needs an agent image of 0.43.0 or later.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<String>,
     },
     /// A plain command.
     Command {

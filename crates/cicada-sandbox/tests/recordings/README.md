@@ -1,6 +1,7 @@
 # Recorded Claude Code streams
 
-The `stream-json` output of two real runs, played by the `ClaudeCode` harness tests in place of `claude`.
+The `stream-json` output of two real runs and of one with a made-up LLM, played in place of `claude` by the tests of
+the `ClaudeCode` harness and of the runner.
 
 - Claude Code 2.1.346, model `claude-haiku-5-5` (`--model haiku`), recorded on 2026-12-12.
 - Each run in an empty folder holding one file, `notes.txt`: `The deploy window is Tuesday at 14:00.`
@@ -28,3 +29,22 @@ The `stream-json` output of two real runs, played by the `ClaudeCode` harness te
 - Each `request_id` became a made-up one, `req_` and a counter (`req_000000000000000000000001`), so no id of a real
   API request is kept; the parser does not read it.
 - Each line was written again as compact JSON with its keys in their order.
+
+## Thoughts
+
+`thoughts.jsonl` is the stream of a run with thoughts, and `thoughts-session.jsonl` the session that Claude Code wrote
+of it. No real LLM was asked: Claude Code 2.1.346, in the `claude-code` image of `images/agent/Dockerfile` without a
+network, talked to a small server in its container, on 2026-12-27.
+
+- The same prompt and file, with `--model claude-opus-5-5`, `--permission-mode bypassPermissions` and
+  `--setting-sources user`.
+- The server answered twice: a thinking block, a redacted one and a call of `Read`; then the same two blocks and the
+  answer. Their text, `made-up-signature` and `made-up-redacted-data` are made up.
+- The `system`/`init` line is cut as above. The session keeps its `user`, `assistant`, `queue-operation` and
+  `last-prompt` lines. The others hold Claude Code's own prompts and tools, and the lines after them name the line
+  before them as their parent.
+
+`compacted-session.jsonl` is a session that Claude Code compacted by itself, made and cut in the same way. The server
+asked five times for a command that prints a line, and said at the third that 600,000 tokens were used. Claude Code then
+asked for a summary, and preserved the third call. The session keeps its `system` line too, the compaction's
+`compact_boundary`.

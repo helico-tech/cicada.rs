@@ -65,7 +65,8 @@ fn the_designs_spec_reads_back_and_passes_its_check() {
             max_turns: Some(20),
             budget: None,
             server_tools: Vec::new(),
-            effort: None
+            effort: None,
+            models: Vec::new()
         }
     );
 }

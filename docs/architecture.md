@@ -1364,8 +1364,13 @@ nothing the agent's repository configures, and kills every other process again a
 - waits for its `GET /ready` (at most 5 minutes, else `runnerFailed`);
 - starts Claude Code with the door as `ANTHROPIC_BASE_URL` and the run token as `ANTHROPIC_API_KEY`, no other key
   variable (a `command` program gets none of the LLM's variables);
+- points Claude Code's names `opus`, `sonnet`, `haiku` and `fable` at the first of the run's models whose ID has the
+  name, else at its `model` (ADR 0150);
 - sets the proxy variables to the door with the door and loopback in `NO_PROXY`;
 - adds the door's `/mcp` to Claude Code's MCP config as the server `door`.
+
+With `keepThoughts: false` in `run.json` the runner drops Claude Code's thoughts before it numbers the events, and from
+the copy of the session, whose lines it links again (ADR 0150).
 
 #### The local MCP server
 
@@ -1392,7 +1397,7 @@ It counts each answer's usage and cost by the config's prices and keeps the run 
 - At most 8 requests are under way at once, a request taking its place before its body is read.
 - A message request is refused once the cost reaches the budget.
 - The usage is written to `/out/usage.json` (`DoorUsage`) before it is ready, after each message request that starts,
-  counted answer and refusal, and at its end.
+  counted answer and refusal, and at its end. The last one alone has `complete: true` (ADR 0150).
 - A started message request counts an estimate of its input from its body's size until its answer reports its own, so a
   door that is killed leaves the requests under way in the count.
 - Each request's exchange with the upstream runs in a task of its own that holds the request's place until its answer is
@@ -1428,7 +1433,7 @@ The door also serves MCP over streamable HTTP at `/mcp` behind the run token for
 ### `cicada-agents`
 
 It uses `cicada-sandbox` without `cli`. The version of its types `AgentRun`, `AgentContainer` and `DoorContainer` is the
-host's `Runs::VERSION` plus `AGENTS_VERSION`, 7.
+host's `Runs::VERSION` plus `AGENTS_VERSION`, 8.
 
 #### Spec and policy
 
@@ -1447,14 +1452,16 @@ fixed rule, or is `Unavailable`.
 - Limits per group of authors.
 - The door section: the door's image, egress network and limits.
 - The LLM section, which needs the door section: upstream, key secret and its kind, priced models, default model, betas,
-  budget and server tools.
+  budget, server tools and whether thoughts are kept.
 - Egress profiles.
 - MCP servers and the app's own tools, each tool with the marks the host gives it.
 - The trifecta rule, which refuses a run whose parts bring private data, untrusted content and a way out together.
 
 The door and LLM sections are both checked by the door's own rules when the catalog is made. They are carried to a
 `claudeCode` run, and to a `command` run with an egress profile for its door's settings, as `ResolvedLlm`, where a
-catalog without an LLM section gives a `command` run the door's settings alone.
+catalog without an LLM section gives a `command` run the door's settings alone. Of the priced models it has those that
+the spec names, its `model` or the default and its `models`, and the door lets through only these. With `keepThoughts =
+false` the runner keeps no thoughts ([ADR 0150](adr/0150-models-counts-and-thoughts-of-an-agent-run.md)).
 
 `SecretStore` gives secrets by name, `FolderSecrets` from a folder such as `/run/secrets`.
 
@@ -1479,6 +1486,8 @@ catalog without an LLM section gives a `command` run the door's settings alone.
 7. It reads `/out/end.json` and `/out/result.json` from the output store only when its listing shows them at most 64
    KiB, and checks the result again.
 8. It stops the door and reads what it counted (`RunEnd`'s `llm`, `egress` and `mcp`, and the outcome `budgetExceeded`).
+   `RunEnd::counts_incomplete` is set when `usage.json` is missing, cannot be read or lacks `complete`, but for a run
+   that ended `notStarted` (ADR 0150).
 9. It removes the container and the door, gives the pools back and answers once with a flat `RunEnd`.
 
 It never retries. A cancel stops the container and the door, waits for their ends and removes them before the pools are

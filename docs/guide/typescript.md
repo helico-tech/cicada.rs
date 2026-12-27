@@ -1543,6 +1543,13 @@ for (let next = await events.next(); ; next = await events.next()) {
 - **`stop` repeats a `409` for 30 seconds.** A run that has not asked for its container, as while it waits for a runner,
   has nothing to stop. The error after `timeoutMs` names `cancel()`, which ends such a run `cancelled`, without a
   `RunEnd`. A run that has ended is left alone.
+- **A run uses the models that it names.** `harness: { kind: "claudeCode", model: "claude-opus-5-5", models:
+  ["claude-haiku-5-5"] }` lets its subagents use Claude Haiku. Without `models` they use the run's own model. The
+  catalog of the runner [must have each of them](agents.md#the-models-of-a-run).
+- **Look at `countsIncomplete` before you add up costs.** `output.llm?.costNanoUsd` is what the run cost at the LLM, in
+  billionths of a dollar. With `countsIncomplete: true` it cost at least that, and perhaps more
+  ([how a run ends](agents.md#how-a-run-ends)).
+- **A transcript can have no `thought` events**: a catalog may [keep none](agents.md#keep-no-thoughts).
 - **A stop does not undo what the agent did** before it. Read the end of the run with `result` for its files and costs.
 - **The files come from the agent.** Do not put one into a page as it is.
 

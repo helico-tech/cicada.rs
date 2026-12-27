@@ -1450,3 +1450,190 @@ fn a_bad_door_url_is_bad_input() {
         assert!(!run.work().join("started").exists());
     }
 }
+
+// The models Claude Code asks for (ADR 0150).
+
+/// The lines of `env.txt` that point a model name of Claude Code somewhere.
+fn models_seen(run: &Run) -> Vec<String> {
+    let env = fs::read_to_string(run.work().join("env.txt")).unwrap();
+    env.lines().filter(|line| line.starts_with("ANTHROPIC_DEFAULT_")).map(str::to_owned).collect()
+}
+
+/// Runs Claude Code with `harness` behind a door that is ready, in an image that points `haiku` elsewhere: where each
+/// model name points.
+fn model_names_with(harness: Value) -> Vec<String> {
+    let run = Run::new();
+    let (url, _) = fake_door(&run, |_| 204);
+    run.claude(&prints_env(&run))
+        .file(json!({"format": 1, "harness": harness, "prompt": "", "door": {"url": url, "token": "run-token"}}));
+    let image = |command: &mut std::process::Command| {
+        command.env("ANTHROPIC_DEFAULT_HAIKU_MODEL", "image-model");
+    };
+    let ended = run.wait(run.start_with(image), Duration::from_secs(30));
+    assert_eq!(ended.end["exitCode"], 0, "{:?} {}", ended.end, run.stderr());
+    models_seen(&run)
+}
+
+/// Scenario: A run that names one model. Each model name of Claude Code points at it, whatever the image says.
+#[test]
+fn claude_codes_model_names_point_at_the_runs_model() {
+    let names = model_names_with(json!({"kind": "claudeCode", "model": "claude-opus-5-5"}));
+    assert_eq!(
+        names,
+        [
+            "ANTHROPIC_DEFAULT_FABLE_MODEL=claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-opus-5-5",
+        ]
+    );
+}
+
+/// Scenario: A run that names more models. The name of a family points at the run's own model when it is of that
+/// family, else at the first named model of it.
+#[test]
+fn a_model_name_points_at_the_named_model_of_its_family() {
+    let names = model_names_with(json!({"kind": "claudeCode", "model": "claude-opus-5-5",
+        "models": ["claude-opus-4-8", "claude-haiku-5-5", "claude-haiku-4-5"]}));
+    assert_eq!(
+        names,
+        [
+            "ANTHROPIC_DEFAULT_FABLE_MODEL=claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-haiku-5-5",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL=claude-opus-5-5",
+        ]
+    );
+}
+
+/// Scenario: A run that names no model. The names stay as the image has them.
+#[test]
+fn without_a_model_the_names_stay_as_they_are() {
+    assert_eq!(model_names_with(json!({"kind": "claudeCode"})), ["ANTHROPIC_DEFAULT_HAIKU_MODEL=image-model"]);
+}
+
+// Thoughts (ADR 0150).
+
+/// The thoughts of the recording `thoughts.jsonl`, with the signature and the data that stand for them.
+const THOUGHTS: [&str; 4] =
+    ["The answer must be in the file", "The window is on Tuesday, so", "made-up-signature", "made-up-redacted-data"];
+
+const THOUGHTS_SESSION: &str = include_str!("recordings/thoughts-session.jsonl");
+
+/// Plays the recorded run with thoughts, whose session Claude Code left in its config folder, with the fields `more`
+/// in its run file; `after` is printed after the recording.
+fn plays_thoughts(run: &Run, more: Value, after: &str) -> Ended {
+    plays_thoughts_of(run, THOUGHTS_SESSION, more, after)
+}
+
+/// The same with the session `session` in Claude Code's config folder.
+fn plays_thoughts_of(run: &Run, session: &str, more: Value, after: &str) -> Ended {
+    let mut file = json!({"format": 1, "harness": {"kind": "claudeCode"}, "prompt": ""});
+    file.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let input = |name: &str| run.input().join(name).display().to_string();
+    run.input_file("lines.jsonl", &format!("{}{after}", include_str!("recordings/thoughts.jsonl")))
+        .input_file("session.jsonl", &format!("{session}{after}"))
+        .claude(&format!(
+            "cat > /dev/null; mkdir -p \"$CLAUDE_CONFIG_DIR/projects/-work\"
+             cp '{}' \"$CLAUDE_CONFIG_DIR/projects/-work/s-1.jsonl\"; cat '{}'",
+            input("session.jsonl"),
+            input("lines.jsonl")
+        ))
+        .file(file);
+    let ended = run.run();
+    assert_eq!(ended.outcome(), "completed", "{}", run.stderr());
+    ended
+}
+
+/// Every file of the run's `/out`, and its log, as one text.
+fn everything_kept(run: &Run) -> String {
+    fn add(folder: &Path, text: &mut String) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                add(&path, text);
+            } else {
+                text.push_str(&fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let mut text = fs::read_to_string(run.root.path().join("stdout.txt")).unwrap() + &run.stderr();
+    add(&run.out(), &mut text);
+    text
+}
+
+/// Scenario: Thoughts are kept, the default. The recording's thoughts are events, and the session is copied as it is.
+#[test]
+fn thoughts_are_kept_by_default() {
+    let run = Run::new();
+    let ended = plays_thoughts(&run, json!({}), "");
+    let thoughts = |events: &[Value]| kinds(events).iter().filter(|kind| **kind == "thought").count();
+    assert_eq!((thoughts(&ended.stdout), thoughts(&ended.transcript)), (2, 2));
+    assert_eq!(fs::read_to_string(run.out().join("session/s-1.jsonl")).unwrap(), THOUGHTS_SESSION);
+}
+
+/// Scenario: `keepThoughts: false`. No thought of the recording is in the log, the transcript, the session or another
+/// file of `/out`, not even of a line that was cut, and the events are numbered without a gap.
+#[test]
+fn without_thoughts_a_run_keeps_none_anywhere() {
+    let run = Run::new();
+    let cut =
+        r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"The window is on Tuesday, so"#;
+    let ended = plays_thoughts(&run, json!({"keepThoughts": false}), cut);
+    let kept = everything_kept(&run);
+    for thought in THOUGHTS {
+        assert!(!kept.contains(thought), "{thought:?} in {kept}");
+    }
+    assert_eq!(kinds(&ended.transcript), ["started", "toolCall", "toolResult", "message", "usage", "ended"]);
+    let seqs: Vec<u64> = ended.stdout.iter().map(|event| event["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>(), "numbered after the thoughts are gone");
+}
+
+/// Scenario: The session without thoughts is one chain. Each line follows the line before it that is still there, from
+/// the prompt to the answer, so Claude Code can go on from it.
+#[test]
+fn a_session_without_thoughts_is_one_chain() {
+    let run = Run::new();
+    plays_thoughts(&run, json!({"keepThoughts": false}), "");
+    let session = lines_of(&fs::read_to_string(run.out().join("session/s-1.jsonl")).unwrap());
+    let chain: Vec<&Value> = session.iter().filter(|line| line.get("uuid").is_some()).collect();
+    assert_eq!(
+        chain.iter().map(|line| line["type"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["user", "assistant", "user", "assistant"]
+    );
+    assert_eq!(chain[0]["parentUuid"], Value::Null);
+    for pair in chain.windows(2) {
+        assert_eq!(pair[1]["parentUuid"], pair[0]["uuid"]);
+    }
+    assert_eq!(chain[1]["message"]["content"][0]["type"], "tool_use");
+    assert_eq!(chain[2]["sourceToolAssistantUUID"], chain[1]["uuid"]);
+    assert_eq!(chain[3]["message"]["content"][0]["text"], "The deploy window is Tuesday at 14:00.");
+    assert_eq!(session.last().unwrap()["leafUuid"], chain[3]["uuid"]);
+}
+
+/// Scenario: A session that Claude Code compacted by itself. The turn that it preserved began with a thought. In the
+/// copy without thoughts each line that the compaction names is there, the preserved turn begins at its first line that
+/// is left, and it ends at the result of its call, as before.
+#[test]
+fn a_compacted_session_without_thoughts_keeps_its_preserved_turn() {
+    let run = Run::new();
+    let recorded = include_str!("recordings/compacted-session.jsonl");
+    plays_thoughts_of(&run, recorded, json!({"keepThoughts": false}), "");
+    let session = lines_of(&fs::read_to_string(run.out().join("session/s-1.jsonl")).unwrap());
+    let boundary = |lines: &[Value]| {
+        let line = lines.iter().find(|line| line["subtype"] == "compact_boundary").expect("the compaction");
+        line["compactMetadata"].clone()
+    };
+    let (was, now) = (boundary(&lines_of(recorded)), boundary(&session));
+    let line = |id: &Value| session.iter().find(|line| line["uuid"] == *id).unwrap_or_else(|| panic!("no line {id}"));
+
+    let preserved = now["preservedMessages"]["uuids"].as_array().unwrap();
+    let kinds: Vec<&Value> = preserved.iter().map(|id| &line(id)["message"]["content"][0]["type"]).collect();
+    assert_eq!(kinds, ["tool_use", "tool_result"]);
+    assert_eq!(now["preservedMessages"]["allUuids"], now["preservedMessages"]["uuids"]);
+    assert_eq!(now["preservedSegment"]["headUuid"], preserved[0]);
+    for end in ["anchorUuid", "tailUuid"] {
+        assert_eq!(now["preservedSegment"][end], was["preservedSegment"][end], "{end}");
+        line(&now["preservedSegment"][end]);
+    }
+}

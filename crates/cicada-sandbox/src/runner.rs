@@ -7,21 +7,23 @@
 //! run's own, with `mcp.json`, which registers this binary's `mcp` as the server `cicada` ([`crate::mcp`]:
 //! `submit_result`, `report_progress`, `add_artifact`), and with a door also the server `door`, the door's `/mcp` over
 //! HTTP with the run token as bearer, and sets `ANTHROPIC_BASE_URL` to the door and `ANTHROPIC_API_KEY` to the run
-//! token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key of the image's is used; with a
-//! door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and their lowercase names at the door's
-//! proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the image's own entries of both, the
-//! loopback names and the door's host, and waits for its `GET /ready` to answer `204`, asking every 500 ms with each
-//! try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the harness with each event as
-//! one JSON line of at most 15 KiB on stdout and every stored event whole in `<out>/transcript.jsonl`; kills what the
-//! program left; when the file asks for changes and the program ended by itself, gives them back as one patch in
-//! `<out>/changes/` (ADR 0105) and kills what that step left; removes a partial result that `submit_result` did not
-//! finish; keeps Claude Code's session in `<out>/session/`; checks `<out>/result.json` against the schema; and writes
-//! `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the program and ends as `stopped`.
+//! token and removes `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, so no key of the image's is used, and points
+//! each model name of Claude Code (`ANTHROPIC_DEFAULT_<name>_MODEL`) at a model of the run file, as the door lets only
+//! those through; with a door, whatever the harness, points the program's `HTTPS_PROXY`, `HTTP_PROXY` and their
+//! lowercase names at the door's proxy with the run token and sets `NO_PROXY` and `no_proxy` to one list, the image's
+//! own entries of both, the loopback names and the door's host, and waits for its `GET /ready` to answer `204`, asking
+//! every 500 ms with each try at most 2 seconds, and ends `runnerFailed` when it has not within 5 minutes; runs the
+//! harness with each event as one JSON line of at most 15 KiB on stdout and every stored event whole in
+//! `<out>/transcript.jsonl`; kills what the program left; when the file asks for changes and the program ended by
+//! itself, gives them back as one patch in `<out>/changes/` (ADR 0105) and kills what that step left; removes a partial
+//! result that `submit_result` did not finish; keeps Claude Code's session in `<out>/session/`; without
+//! `keepThoughts` leaves the thoughts out of the events and the session; checks `<out>/result.json` against the
+//! schema; and writes `<out>/end.json` ([`RunnerEnd`]) last. On SIGTERM it stops the program and ends as `stopped`.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::Duration;
@@ -33,8 +35,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::changes::{self, Git, cut};
 use crate::ready::READY_LIMIT;
 use crate::{
-    AgentEvent, ChangesEnd, ClaudeCode, Command, DoorAccess, Draft, EventBody, EventSink, Harness, HarnessError,
-    HarnessSpec, Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
+    AgentEvent, ChangesEnd, ClaudeCode, Command, DeltaOf, DoorAccess, Draft, EventBody, EventSink, Harness,
+    HarnessError, HarnessSpec, Outcome, RunContext, RunFile, RunnerEnd, Sequence, Stream,
 };
 
 /// The most bytes of one stdout line, its line end included: Docker splits a log line at 16 KiB.
@@ -83,6 +85,12 @@ pub struct Folders {
 /// `{"type": "http", "url": "<door>/mcp", "headers": {"Authorization": "Bearer <token>"}}`, the door's MCP endpoint,
 /// which lists the run's tools of remote MCP servers, none when it has none; Claude Code names them
 /// `mcp__door__<server>__<tool>`.
+///
+/// **Thoughts** (ADR 0150). With `keepThoughts: false` a thought of Claude Code, whole or a delta, is dropped before
+/// the events are numbered, so nothing in them says that it was there. So is a line of its output that starts as an
+/// object and is not JSON, as one that was cut off can hold a thought. The copy of the session loses its thinking
+/// blocks, redacted ones too, and each line that held nothing else; a line that named such a line names the one before
+/// it, so Claude Code can go on from the copy.
 pub async fn run(folders: Folders) -> RunnerEnd {
     let output = folders.output.clone();
     let end = match tokio::spawn(execute(folders)).await {
@@ -124,6 +132,8 @@ struct Setup {
     schema: Option<Validator>,
     /// Claude Code's config folder, removed when the run ends.
     config: Option<tempfile::TempDir>,
+    /// Whether the session keeps its thoughts.
+    keep_thoughts: bool,
     /// The changes the run file asks for.
     changes: Option<Asked>,
 }
@@ -238,7 +248,7 @@ async fn execute(folders: Folders) -> RunnerEnd {
         failure = Some((Outcome::RunnerFailed, format!("cannot remove a partial result: {error}")));
     }
     if let Some(config) = &setup.config {
-        match copy_sessions(config.path(), &folders.output) {
+        match copy_sessions(config.path(), &folders.output, setup.keep_thoughts) {
             Ok(sessions) => {
                 if let ([session], None) = (sessions.as_slice(), &end.session) {
                     end.session = Some(session.clone());
@@ -332,6 +342,7 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
         let base = check_out(&checkout.from, &checkout.commit, &folders.work, sink).await?;
         changes = file.changes.map(|asked| Asked { mirror: checkout.from.clone(), base, max_bytes: asked.max_bytes });
     }
+    let keep_thoughts = file.keep_thoughts;
     let mut ctx = RunContext::new(&folders.work, file.prompt.as_str());
     if let Some((authority, door)) = &door {
         for (name, value) in proxy_env(authority, &door.token, |name| std::env::var(name).ok()) {
@@ -340,9 +351,11 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
     }
     let setup = match &file.harness {
         HarnessSpec::Command { argv } => {
-            Setup { harness: Box::new(Command::new(argv.iter().cloned())), ctx, schema, config: None, changes }
+            let harness = Box::new(Command::new(argv.iter().cloned()));
+            Setup { harness, ctx, schema, config: None, keep_thoughts, changes }
         }
-        HarnessSpec::ClaudeCode { model, max_turns, effort } => {
+        HarnessSpec::ClaudeCode { model, max_turns, effort, models } => {
+            sink.keep_thoughts = keep_thoughts;
             let config = claude_config(&instructions, folders, schema.is_some(), door.as_ref().map(|(_, door)| *door))
                 .map_err(|error| Failure::Runner(format!("cannot write Claude Code's config: {error}")))?;
             let mcp_config = config.path().join("mcp.json");
@@ -365,8 +378,13 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
                     .env("ANTHROPIC_API_KEY", &door.token)
                     .env_remove("ANTHROPIC_AUTH_TOKEN")
                     .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+                if let Some(model) = model {
+                    for (name, model) in model_names(model, models) {
+                        ctx = ctx.env(name, model);
+                    }
+                }
             }
-            Setup { harness: Box::new(harness), ctx, schema, config: Some(config), changes }
+            Setup { harness: Box::new(harness), ctx, schema, config: Some(config), keep_thoughts, changes }
         }
     };
     if let Some((authority, _)) = door
@@ -375,6 +393,22 @@ async fn prepare(folders: &Folders, sink: &mut RunnerSink, ready_limit: Duration
         return Err(door_not_ready(ready_limit, &mut io::stderr()));
     }
     Ok(setup)
+}
+
+/// Where each model name of Claude Code points in a run of `model` whose door lets `models` through too: at the first
+/// of them whose ID has the name, else at `model`. Claude Code's own choice is the newest model of each name, which the
+/// run did not name.
+fn model_names<'a>(model: &'a str, models: &'a [String]) -> [(&'static str, &'a str); 4] {
+    [
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL", "opus"),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", "sonnet"),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "haiku"),
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL", "fable"),
+    ]
+    .map(|(variable, name)| {
+        let mut named = std::iter::once(model).chain(models.iter().map(String::as_str));
+        (variable, named.find(|id| id.contains(name)).unwrap_or(model))
+    })
 }
 
 /// The proxy variables of the agent's program in a run whose door is at `authority` (`<host>:<port>`) with the run
@@ -548,9 +582,10 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Copies Claude Code's session files, `<config>/projects/*/*.jsonl`, to `<out>/session/`, and returns their ids. The
-/// config folder is the run's own, so every session in it is the run's.
-fn copy_sessions(config: &Path, output: &Path) -> io::Result<Vec<String>> {
+/// Copies Claude Code's session files, `<config>/projects/*/*.jsonl`, to `<out>/session/`, without their thoughts
+/// unless `keep_thoughts`, and returns their ids. The config folder is the run's own, so every session in it is the
+/// run's.
+fn copy_sessions(config: &Path, output: &Path, keep_thoughts: bool) -> io::Result<Vec<String>> {
     let projects = config.join("projects");
     if !projects.is_dir() {
         return Ok(Vec::new());
@@ -572,13 +607,86 @@ fn copy_sessions(config: &Path, output: &Path) -> io::Result<Vec<String>> {
             let Some(session) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
             if file.file_type()?.is_file() && path.extension().is_some_and(|extension| extension == "jsonl") {
                 fs::create_dir_all(&target)?;
-                fs::copy(&path, target.join(file.file_name()))?;
+                let copy = target.join(file.file_name());
+                if keep_thoughts {
+                    fs::copy(&path, copy)?;
+                } else {
+                    let mut to = BufWriter::new(File::create(copy)?);
+                    session_without_thoughts(BufReader::new(File::open(&path)?), &mut to)?;
+                    to.flush()?;
+                }
                 sessions.push(session.to_owned());
             }
         }
     }
     sessions.sort();
     Ok(sessions)
+}
+
+/// Writes the lines of the session `from` to `to` without their thinking blocks. A line of a message that held nothing
+/// else is left out, and each later line that names it, as its parent or otherwise, names its parent instead; what a
+/// compaction preserved names only lines that are left ([`relink_compaction`]). A line that is not JSON is left out
+/// too: a line that was cut off can hold a thought.
+fn session_without_thoughts(from: impl BufRead, to: &mut impl Write) -> io::Result<()> {
+    // The parent of each line that is left out, by its id.
+    let mut parents: HashMap<String, Value> = HashMap::new();
+    for line in from.split(b'\n') {
+        let Ok(Value::Object(mut line)) = serde_json::from_slice(&line?) else { continue };
+        for (name, value) in &mut line {
+            if name != "uuid"
+                && let Some(parent) = value.as_str().and_then(|id| parents.get(id))
+            {
+                *value = parent.clone();
+            }
+        }
+        if let Some(compaction) = line.get_mut("compactMetadata") {
+            relink_compaction(compaction, |id| id.as_str().is_some_and(|id| parents.contains_key(id)));
+        }
+        let empty = |line: &serde_json::Map<String, Value>| {
+            line.get("message").and_then(|message| message.get("content")).is_some_and(|content| *content == json!([]))
+        };
+        let was_empty = empty(&line);
+        line.values_mut().for_each(drop_thoughts);
+        if !was_empty && empty(&line) {
+            if let Some(id) = line.get("uuid").and_then(Value::as_str) {
+                parents.insert(id.to_owned(), line.get("parentUuid").cloned().unwrap_or(Value::Null));
+            }
+            continue;
+        }
+        serde_json::to_writer(&mut *to, &line)?;
+        to.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+/// Takes the lines that are `gone` out of what a compaction preserved, a part of the session that Claude Code goes on
+/// with after its summary: out of its lists, and as its first or last line, which the first or last line that is left
+/// becomes.
+fn relink_compaction(compaction: &mut Value, gone: impl Fn(&Value) -> bool) {
+    for list in ["uuids", "allUuids"] {
+        if let Some(ids) = compaction.pointer_mut(&format!("/preservedMessages/{list}")).and_then(Value::as_array_mut) {
+            ids.retain(|id| !gone(id));
+        }
+    }
+    let left = compaction.pointer("/preservedMessages/uuids").and_then(Value::as_array);
+    let ends = left.and_then(|ids| Some([("headUuid", ids.first()?.clone()), ("tailUuid", ids.last()?.clone())]));
+    for (end, id) in ends.into_iter().flatten() {
+        if let Some(line) = compaction.pointer_mut(&format!("/preservedSegment/{end}")).filter(|line| gone(line)) {
+            *line = id;
+        }
+    }
+}
+
+/// Removes every thinking block, redacted or not, from the lists in `value`.
+fn drop_thoughts(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            items.retain(|item| !matches!(item["type"].as_str(), Some("thinking" | "redacted_thinking")));
+            items.iter_mut().for_each(drop_thoughts);
+        }
+        Value::Object(fields) => fields.values_mut().for_each(drop_thoughts),
+        _ => {}
+    }
 }
 
 /// Checks `<out>/result.json` against the schema; `Err` with why it is missing, not JSON, or the first place that
@@ -642,12 +750,18 @@ struct RunnerSink {
     last_stored: Option<u64>,
     /// The message of each call of `report_progress` without its result yet, by tool use id.
     progress: HashMap<String, String>,
+    /// Whether the program's thoughts are events.
+    keep_thoughts: bool,
 }
 
 impl EventSink for RunnerSink {
     /// Writes the event; after a result without an error of a call of `report_progress`, a `progress` of `out` with
-    /// the call's message, its item and the result's parent.
+    /// the call's message, its item and the result's parent. Without `keep_thoughts` it leaves out what is or can hold
+    /// a thought, before the event gets its number.
     fn emit(&mut self, draft: Draft) -> Result<(), HarnessError> {
+        if !self.keep_thoughts && can_hold_a_thought(&draft.body) {
+            return Ok(());
+        }
         let progress = self.progress_after(&draft);
         self.write(draft)?;
         match progress {
@@ -657,9 +771,20 @@ impl EventSink for RunnerSink {
     }
 }
 
+/// Whether an event of Claude Code is a thought or can hold one: a thought, a delta of one, or a line of its output
+/// that starts as an object and is not JSON, as one that was cut off.
+fn can_hold_a_thought(body: &EventBody) -> bool {
+    match body {
+        EventBody::Thought { .. } | EventBody::Delta { of: DeltaOf::Thought, .. } => true,
+        EventBody::Progress { text, stream: Stream::Out } => text.trim_start().starts_with('{'),
+        _ => false,
+    }
+}
+
 impl RunnerSink {
     fn new(transcript: File) -> Self {
-        RunnerSink { sequence: Sequence::new(), transcript, last_stored: None, progress: HashMap::new() }
+        let progress = HashMap::new();
+        RunnerSink { sequence: Sequence::new(), transcript, last_stored: None, progress, keep_thoughts: true }
     }
 
     /// The `progress` that follows `draft`: the message of a call of `report_progress` once its result came without
@@ -738,7 +863,7 @@ fn long_field(body: &mut EventBody) -> Option<&mut String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeltaOf, Role};
+    use crate::Role;
 
     /// The value both no-proxy names get with the image's `NO_PROXY` and `no_proxy`.
     fn direct(upper: Option<&str>, lower: Option<&str>) -> String {

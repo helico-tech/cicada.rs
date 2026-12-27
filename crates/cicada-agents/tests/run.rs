@@ -399,7 +399,12 @@ async fn the_container_is_a_hardened_child_with_the_runs_inputs() {
     );
     let run_file = RunFile::parse(std::str::from_utf8(&files[0].contents).unwrap()).unwrap();
     let expected = RunFile::new(
-        HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: Some(40), effort: None },
+        HarnessSpec::ClaudeCode {
+            model: Some("claude-sonnet-5-5".into()),
+            max_turns: Some(40),
+            effort: None,
+            models: Vec::new(),
+        },
         "Run the tests",
     )
     .checkout("/mnt/mirror", "4f2a9c1")
@@ -771,10 +776,15 @@ async fn a_spec_without_a_model_runs_the_default_model() {
     let checked = checked(&test, "r1").await;
     assert_eq!(checked["resolved"]["llm"]["model"], "claude-opus-5-5");
     let models: Vec<&String> = checked["resolved"]["llm"]["models"].as_object().unwrap().keys().collect();
-    assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"], "every model's prices");
+    assert_eq!(models, ["claude-opus-5-5"], "the model it runs, and no other of the catalog");
     let job: ContainerState<ContainerRequest> = test.state(&container(&test, "r1").await).await;
     assert_eq!(job.request.resolved.llm.unwrap().model, "claude-opus-5-5");
-    let expected = HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: None };
+    let expected = HarnessSpec::ClaudeCode {
+        model: Some("claude-opus-5-5".into()),
+        max_turns: None,
+        effort: None,
+        models: Vec::new(),
+    };
     assert_eq!(run_file(&fake).harness, expected);
 }
 
@@ -785,8 +795,12 @@ async fn the_run_file_names_the_specs_effort_and_none_without_it() {
     let test = Host::new(&store).build(&fake).await;
     start(&test, "r1", claude_code(json!({"harness": {"kind": "claudeCode", "effort": "high"}}))).await;
     container(&test, "r1").await;
-    let expected =
-        HarnessSpec::ClaudeCode { model: Some("claude-opus-5-5".into()), max_turns: None, effort: Some(Effort::High) };
+    let expected = HarnessSpec::ClaudeCode {
+        model: Some("claude-opus-5-5".into()),
+        max_turns: None,
+        effort: Some(Effort::High),
+        models: Vec::new(),
+    };
     assert_eq!(run_file(&fake).harness, expected);
     start(&test, "r2", claude_code(json!({}))).await;
     container(&test, "r2").await;
@@ -929,7 +943,12 @@ async fn a_run_checked_before_the_upgrade_keeps_its_check() {
     test.send(&run("r1"), FlowMsg::Continue).await;
     test.run_until_idle().await;
     assert_eq!(state(&test, "r1").await.status, FlowStatus::Running, "not refused");
-    let expected = HarnessSpec::ClaudeCode { model: Some("claude-sonnet-5-5".into()), max_turns: None, effort: None };
+    let expected = HarnessSpec::ClaudeCode {
+        model: Some("claude-sonnet-5-5".into()),
+        max_turns: None,
+        effort: None,
+        models: Vec::new(),
+    };
     assert_eq!(run_file(&fake).harness, expected);
     let result = ("/out/result.json", json!({"summary": "done"}));
     finish(&test, &fake, &format!("{PREFIX}{container}"), 0, &[end_file("completed", 0), result]).await;
@@ -1440,7 +1459,8 @@ fn summary() -> (&'static str, Value) {
 async fn a_claude_code_run_starts_its_door_before_its_agent() {
     let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
     let test = Host { pooled: true, ..Host::new(&store) }.build(&fake).await;
-    start(&test, "r1", claude_code(json!({"limits": {"time": "PT1H"}}))).await;
+    let harness = json!({"kind": "claudeCode", "models": ["claude-sonnet-5-5"]});
+    start(&test, "r1", claude_code(json!({"harness": harness, "limits": {"time": "PT1H"}}))).await;
     let ids = journal(&test, "r1").await;
     let at = |id: &str| ids.iter().position(|entry| entry == id).unwrap_or_else(|| panic!("{id} in {ids:?}"));
     assert!(at("check") < at("secret") && at("secret") < at("permit"), "the secret before the pools: {ids:?}");
@@ -1773,6 +1793,65 @@ async fn the_door_gets_the_runs_server_tools() {
 
     start(&test, "r2", claude_code(json!({}))).await;
     assert_eq!(door_json(&test, &fake, "r2").await.get("serverTools"), None);
+}
+
+/// Scenario: The models of the spec. The door gets the prices of the run's model and of those the spec names, and the
+/// run file names the latter; a run that names none has its own model at the door, though the catalog prices more.
+#[tokio::test(start_paused = true)]
+async fn the_door_and_the_run_file_get_the_models_the_spec_names() {
+    let prices = |door_json: Value| door_json["prices"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    for (named, priced) in
+        [(vec![], vec!["claude-opus-5-5"]), (vec!["claude-sonnet-5-5"], vec!["claude-opus-5-5", "claude-sonnet-5-5"])]
+    {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host::new(&store).build(&fake).await;
+        start(&test, "r1", claude_code(json!({"harness": {"kind": "claudeCode", "models": named}}))).await;
+        container(&test, "r1").await;
+        assert_eq!(prices(door_json(&test, &fake, "r1").await), priced);
+        let HarnessSpec::ClaudeCode { model, models, .. } = run_file(&fake).harness else { panic!() };
+        assert_eq!(
+            (model.as_deref(), models),
+            (Some("claude-opus-5-5"), named.into_iter().map(String::from).collect())
+        );
+    }
+}
+
+/// Scenario: A host's policy that gives the run fewer models than its spec names. The run file has only those that the
+/// door lets through, so no name of Claude Code points at another.
+#[tokio::test(start_paused = true)]
+async fn the_run_file_has_only_the_models_that_the_policy_gave() {
+    let mut llm = resolved_llm("claude-opus-5-5", 500);
+    llm["models"].as_object_mut().unwrap().retain(|name, _| name == "claude-opus-5-5");
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host { policy: Arc::new(WithLlm(Some(llm))), ..Host::new(&store) }.build(&fake).await;
+    let harness = json!({"kind": "claudeCode", "models": ["claude-sonnet-5-5"]});
+    start(&test, "r1", claude_code(json!({"harness": harness}))).await;
+    container(&test, "r1").await;
+    let HarnessSpec::ClaudeCode { models, .. } = run_file(&fake).harness else { panic!() };
+    assert_eq!(models, [""; 0]);
+}
+
+/// Scenario: A catalog that keeps no thoughts. The run file of its Claude Code run says so; that of its command run,
+/// which has no thoughts, does not, and neither does one under another catalog.
+#[tokio::test(start_paused = true)]
+async fn the_run_file_says_when_no_thoughts_are_kept() {
+    let mut config = catalog_config();
+    config["door"] = door_section();
+    config["llm"] = llm_section();
+    config["llm"]["keepThoughts"] = json!(false);
+    let policy = Arc::new(Catalog::new(serde_json::from_value(config).unwrap()).unwrap());
+    let command = spec(json!({"egress": "web"}));
+    for (policy, spec, kept) in [
+        (policy.clone(), claude_code(json!({})), false),
+        (policy, command, true),
+        (catalog(), claude_code(json!({})), true),
+    ] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host { policy, ..Host::new(&store) }.build(&fake).await;
+        start(&test, "r1", spec).await;
+        container(&test, "r1").await;
+        assert_eq!(run_file(&fake).keep_thoughts, kept);
+    }
 }
 
 /// Scenarios: A subscription's token, and No kind. A Claude Code run of a section with `keyKind` `oauthToken` gives its
@@ -2457,6 +2536,7 @@ async fn a_run_without_its_agents_end_stops_and_removes_its_door() {
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason), (RunOutcome::Failed, Some(EndReason::NoEnd)), "its own reason");
     assert_eq!(end.door_outputs.as_deref(), Some(door_name.as_str()), "No end in time: the door's key");
+    assert!(end.counts_incomplete, "the door left no counts");
     let ids = journal(&test, "r1").await;
     assert_eq!(&ids[ids.len() - 6..], ["end", "doorStop", "doorEnd", "doorRead", "remove", "doorRemove"]);
     assert!(pending_types(&test, "r1").await.contains(&"Remove".to_owned()));
@@ -2574,18 +2654,20 @@ async fn an_orphan_watch_of_the_agents_does_not_report_a_door() {
     assert_eq!(listed.len(), 1, "the agent alone: {listed:?}");
 }
 
-/// The door's `usage.json`: two requests sent, a refused path and a wrong token, one model; past its budget or not.
+/// The door's last `usage.json`: two requests sent, a refused path and a wrong token, one model; past its budget or
+/// not.
 fn usage_file(budget_exceeded: bool) -> Value {
     json!({"format": 1, "requests": {"/v1/messages": 2}, "refusals": {"path": 1, "token": 1},
         "models": {"claude-opus-5-5": {"inputTokens": 10, "outputTokens": 20, "cacheWrite5mTokens": 1,
             "cacheWrite1hTokens": 2, "cacheReadTokens": 3, "serverToolRequests": 0, "costNanoUsd": 360_000}},
-        "costNanoUsd": 360_000, "budgetExceeded": budget_exceeded})
+        "costNanoUsd": 360_000, "budgetExceeded": budget_exceeded, "complete": true})
 }
 
-/// The end's `llm` of `usage_file(budget_exceeded)`: the file without its format.
+/// The end's `llm` of `usage_file(budget_exceeded)`: the file without its format and its `complete`.
 fn llm_of(budget_exceeded: bool) -> Value {
     let mut llm = usage_file(budget_exceeded);
     llm.as_object_mut().unwrap().remove("format");
+    llm.as_object_mut().unwrap().remove("complete");
     llm
 }
 
@@ -2620,6 +2702,54 @@ async fn the_ends_llm_is_what_the_door_counted() {
     assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)), "A run with a door: both keys");
 }
 
+/// Whether the saved end of the run `key` has `countsIncomplete`, and with what.
+async fn counts_incomplete(test: &TestActors, key: &str) -> Option<Value> {
+    serde_json::to_value(output(test, key).await).unwrap().get("countsIncomplete").cloned()
+}
+
+/// Scenarios: An ordinary end, and A run without a door. The door wrote its last counts, or there was none to count:
+/// the end does not have the field.
+#[tokio::test(start_paused = true)]
+async fn an_ordinary_end_does_not_say_that_its_counts_are_incomplete() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    door_writes(&test, &fake, "r1", usage_file(false).to_string()).await;
+    let claude = name(&test, "r1").await;
+    finish(&test, &fake, &claude, 0, &[end_file("completed", 0), summary()]).await;
+    assert_eq!(counts_incomplete(&test, "r1").await, None);
+
+    start(&test, "r2", spec(json!({}))).await;
+    let command = name(&test, "r2").await;
+    finish(&test, &fake, &command, 0, &[end_file("completed", 0), summary()]).await;
+    assert_eq!(counts_incomplete(&test, "r2").await, None);
+}
+
+/// Scenario: A door that is killed. It left what it had counted before, which is not its last: the end has these counts
+/// and says that they are incomplete, for an agent that completed and for one that failed without its door.
+#[tokio::test(start_paused = true)]
+async fn a_killed_doors_counts_are_marked_incomplete() {
+    let mut before = usage_file(false);
+    before.as_object_mut().unwrap().remove("complete");
+    for code in [0, 3] {
+        let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+        let test = Host::new(&store).build(&fake).await;
+        start(&test, "r1", claude_code(json!({}))).await;
+        door_writes(&test, &fake, "r1", before.to_string()).await;
+        fake.exit_with(&door_name(&test, "r1").await, ContainerStatus::Exited { code: 137 });
+        let name = name(&test, "r1").await;
+        let files =
+            if code == 0 { vec![end_file("completed", 0), summary()] } else { vec![end_file("programFailed", 3)] };
+        finish(&test, &fake, &name, code, &files).await;
+        let end = output(&test, "r1").await;
+        let expected =
+            if code == 0 { (RunOutcome::Completed, None) } else { (RunOutcome::Failed, Some(EndReason::Door)) };
+        assert_eq!((end.outcome, end.reason), expected);
+        assert_eq!(serde_json::to_value(end.llm.unwrap()).unwrap(), llm_of(false), "what it had counted");
+        assert_eq!(counts_incomplete(&test, "r1").await, Some(json!(true)));
+    }
+}
+
 /// Scenario: Not started before the door. A Claude Code run whose permit pool refuses ends before it asks for its
 /// door, so its end names no door's outputs.
 #[tokio::test(start_paused = true)]
@@ -2646,6 +2776,7 @@ async fn a_run_whose_container_was_not_made_names_its_doors_outputs() {
     assert_eq!((end.outcome, end.reason), (RunOutcome::NotStarted, Some(EndReason::Container)), "{end:?}");
     let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
     assert_eq!((end.outputs, end.door_outputs), (Some(name), Some(door_name)));
+    assert!(!end.counts_incomplete, "the agent never ran, so there is nothing to count");
     assert!(journal(&test, "r1").await.contains(&"door".to_owned()));
 }
 
@@ -2785,6 +2916,7 @@ async fn no_readable_usage_file_leaves_the_end_without_llm() {
         finish(&test, &fake, &name, 3, &[end_file("programFailed", 3)]).await;
         let end = output(&test, "r1").await;
         assert_eq!((end.outcome, end.reason, end.llm), (RunOutcome::Failed, Some(EndReason::ProgramFailed), None));
+        assert!(end.counts_incomplete, "{why}");
         let read = door_read(&test, "r1").await;
         assert_eq!(read["kind"], "unread");
         assert!(read["why"].as_str().unwrap().starts_with(why), "{read} has {why}");
@@ -2806,6 +2938,7 @@ async fn a_store_error_in_the_usage_read_is_retried() {
         finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
         let end = output(&test, "r1").await;
         assert_eq!((end.outcome, end.llm.is_some()), (RunOutcome::Completed, read), "{failures} failures");
+        assert_eq!(end.counts_incomplete, !read, "{failures} failures");
         let reads = watched.read().iter().filter(|path| *path == "/out/usage.json").count();
         assert_eq!(reads, 3, "{failures} failures");
         if !read {
@@ -2832,6 +2965,7 @@ async fn a_run_set_up_before_the_usage_does_not_read_it() {
     finish(&test, &fake, &format!("{PREFIX}{container}"), 3, &[end_file("programFailed", 3)]).await;
     let end = output(&test, "r1").await;
     assert_eq!((end.outcome, end.reason, end.llm), (RunOutcome::Failed, Some(EndReason::ProgramFailed), None));
+    assert!(end.counts_incomplete);
     assert!(!journal(&test, "r1").await.contains(&"doorRead".to_owned()));
 }
 
@@ -2931,12 +3065,12 @@ fn the_run_and_its_container_have_their_contracts() {
     let flow = contract_of::<FlowActor<Run>>().unwrap();
     let job = contract_of::<ContainerActor<Job>>().unwrap();
     let door = contract_of::<ContainerActor<Door>>().unwrap();
-    assert_eq!(AGENTS_VERSION, 7);
-    assert_eq!((flow.version(), job.version(), door.version()), (8, 8, 8));
+    assert_eq!(AGENTS_VERSION, 8);
+    assert_eq!((flow.version(), job.version(), door.version()), (9, 9, 9));
     let raised = contract_of::<FlowActor<AgentRun<RaisedRuns>>>().unwrap();
     let raised_job = contract_of::<ContainerActor<AgentContainer<RaisedRuns>>>().unwrap();
     let raised_door = contract_of::<ContainerActor<DoorContainer<RaisedRuns>>>().unwrap();
-    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (9, 9, 9));
+    assert_eq!((raised.version(), raised_job.version(), raised_door.version()), (10, 10, 10));
     let contracts = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts");
     cicada_test::assert_contracts_match(contracts, &[flow, job, door]);
 }

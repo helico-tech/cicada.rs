@@ -434,6 +434,10 @@ the run: [run an agent from TypeScript](typescript.md#run-an-agent).
 
 - **The catalog holds for every app with such a token.** The app writes the `author` of a run itself, so allow in the
   catalog only what each of these apps may ask for.
+- **A run uses the models that it names**, and each must be in the catalog: [the models of a
+  run](agents.md#the-models-of-a-run). `countsIncomplete` in its end says that its costs may be higher than counted.
+- **The thoughts of the model are in the log and the files.** To keep none, set `keepThoughts = false` in the `[llm]`
+  section: [keep no thoughts](agents.md#keep-no-thoughts).
 - **The log of a run is stored while it goes on**, some 2 seconds late. Its containers are in `cicada-server get
   containers`, and `cicada-server logs` prints the log of one. An operator or a read token opens these, and that of the
   app does not.

@@ -93,11 +93,12 @@ impl DoorConfig {
 /// request at the model's `serverToolRequest` price against the run's budget, an estimate that can be lower than the
 /// bill.
 ///
-/// The pinned Claude Code runs the model a spec names, else `defaultModel`; its subagents may ask for
-/// `claude-haiku-5-5`, so price that one too. It sends the ten betas below, and every request asks `max_tokens`
-/// 128,000: an answer cut short costs up to that output and the model's whole context as input, at the 1-hour cache
-/// write's price, so one cut on `claude-opus-5-5` below counts up to about $10.56, which the budget must leave room
-/// for; one on `claude-haiku-5-5`, whose context is above its step, counts at the step's prices, about $1.32.
+/// The pinned Claude Code runs the model a spec names, else `defaultModel`, and so do its subagents, unless the spec
+/// names more models for them ([`models`](crate::HarnessSpec::ClaudeCode::models)). It sends the ten betas below, and
+/// every request asks `max_tokens` 128,000: an answer cut short costs up to that output and the model's whole context
+/// as input, at the 1-hour cache write's price, so one cut on `claude-opus-5-5` below counts up to about $10.56, which
+/// the budget must leave room for; one on `claude-haiku-5-5`, whose context is above its step, counts at the step's
+/// prices, about $1.32.
 ///
 /// The prices below are Anthropic's of 2026-12-13: Claude Haiku 5.5 costs five times as much past 100,000 tokens of
 /// prompt, its step.
@@ -167,7 +168,8 @@ pub struct LlmConfig {
     /// the door sends as `Authorization: Bearer`; opt-in, for a developer's own runs on their own machine.
     #[serde(default, skip_serializing_if = "KeyKind::is_api_key")]
     pub key_kind: KeyKind,
-    /// The price of each model a run may use, by its full model ID; the door lets through only these.
+    /// The price of each model a spec may name, by its full model ID. A run's door lets through only those of these
+    /// that the run named: its `model`, else `default_model`, and its `models`.
     #[serde(default)]
     pub models: BTreeMap<String, ModelPrices>,
     /// The model a spec that names none runs; one of `models`.
@@ -185,6 +187,19 @@ pub struct LlmConfig {
     /// profile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub server_tools: BTreeMap<String, ServerToolConfig>,
+    /// Whether the thoughts of Claude Code are kept, as they are by default. With `false` its runs keep none: not in
+    /// the log, the transcript or the copy of the session (ADR 0150). It says nothing about files that the agent writes
+    /// itself. An agent image older than 0.43.0 refuses such a run, which then ends `badInput`.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub keep_thoughts: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Reads the catalog's `llm`, and says of a key that moved to the door section where it went. It finds one by the text
@@ -222,6 +237,7 @@ impl LlmConfig {
             betas: Vec::new(),
             budget,
             server_tools: BTreeMap::new(),
+            keep_thoughts: true,
         }
     }
 }
@@ -512,10 +528,10 @@ impl Default for DoorLimits {
 }
 
 /// What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret
-/// and its kind, the egress network, the prices of every model of the section (the door lets through only priced models,
-/// and a subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the
-/// model the agent runs, and the server tools the door lets through. Carried in
-/// [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run keeps the sections it started with.
+/// and its kind, the egress network, the prices of the models that the run named (the door lets through only these),
+/// the betas, the budget, the door's limits, `model`, the model the agent runs, the server tools the door lets through,
+/// and whether the run keeps thoughts. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's
+/// journal, so a run keeps the sections it started with.
 ///
 /// Built checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which
 /// leaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's
@@ -535,7 +551,9 @@ pub struct ResolvedLlm {
     pub key_kind: KeyKind,
     /// The Docker network with a route out that the door joins.
     pub egress_network: String,
-    /// The price of each model the run may use.
+    /// The price of each model the run may use: `model` and those the spec's
+    /// [`models`](crate::HarnessSpec::ClaudeCode::models) name. In a run checked before 0.43.0, every model of the
+    /// section.
     pub models: BTreeMap<String, ModelPrices>,
     /// The `anthropic-beta` names the run may send.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -552,15 +570,19 @@ pub struct ResolvedLlm {
     /// [`server_tools`](LlmConfig::server_tools); none by default, and in a run saved before 0.37.0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub server_tools: Vec<String>,
+    /// Whether the run keeps the thoughts of Claude Code; true in a run checked before 0.43.0.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub keep_thoughts: bool,
 }
 
 impl ResolvedLlm {
-    /// What a run of `model` gets of `door` and `config`: the door's settings, its budget and every model's prices,
-    /// checked as [`check`](Self::check) does. Its budget is `budget`, the spec's own in micro-dollars, or the section's
-    /// `default` without one; a `budget` of 0, over the section's `max`, or over its `default` when it has no `max`, is
-    /// refused, as the catalog refuses it (`llm.budget`). A host's own [`RunPolicy`](crate::RunPolicy) builds one with
-    /// it for a `claudeCode` spec, as the catalog does, from the spec's
-    /// [`budget`](crate::HarnessSpec::ClaudeCode::budget).
+    /// What a run of `model` gets of `door` and `config`: the door's settings, its budget and the prices of `model`,
+    /// the section checked as [`check`](Self::check) does. Its budget is `budget`, the spec's own in micro-dollars, or
+    /// the section's `default` without one; a `budget` of 0, over the section's `max`, or over its `default` when it
+    /// has no `max`, is refused, as the catalog refuses it (`llm.budget`). A host's own [`RunPolicy`](crate::RunPolicy)
+    /// builds one with it for a `claudeCode` spec, as the catalog does, from the spec's
+    /// [`budget`](crate::HarnessSpec::ClaudeCode::budget), and adds the spec's other models with
+    /// [`models`](Self::models).
     pub fn new(
         door: &DoorConfig,
         config: &LlmConfig,
@@ -568,7 +590,7 @@ impl ResolvedLlm {
         budget: Option<u64>,
     ) -> Result<ResolvedLlm, LlmError> {
         let budget = config.budget.of(budget).map_err(LlmError::new)?;
-        let llm = ResolvedLlm {
+        let mut llm = ResolvedLlm {
             upstream: config.upstream.clone(),
             key_secret: config.key_secret.clone(),
             key_kind: config.key_kind,
@@ -576,9 +598,12 @@ impl ResolvedLlm {
             betas: config.betas.clone(),
             budget,
             model: model.to_owned(),
+            keep_thoughts: config.keep_thoughts,
             ..ResolvedLlm::door_only(door)?
         };
+        // The whole section is checked, so a bad price is found before a run names its model.
         llm.check()?;
+        llm.models.retain(|name, _| name == model);
         Ok(llm)
     }
 
@@ -599,9 +624,31 @@ impl ResolvedLlm {
             door_limits: door.limits,
             model: String::new(),
             server_tools: Vec::new(),
+            keep_thoughts: true,
         };
         settings.check_door()?;
         Ok(settings)
+    }
+
+    /// The same with the models `names` of `config` too, as a spec's
+    /// [`models`](crate::HarnessSpec::ClaudeCode::models) asks them: the run's door lets them through, for its
+    /// subagents. It refuses a name that `config` does not price, as the catalog refuses it (`llm.model`). A host's own
+    /// [`RunPolicy`](crate::RunPolicy) gives a spec's models with it, as the catalog does: without it the run has its
+    /// own model only.
+    pub fn models<S: AsRef<str>>(
+        mut self,
+        config: &LlmConfig,
+        names: impl IntoIterator<Item = S>,
+    ) -> Result<ResolvedLlm, LlmError> {
+        for name in names {
+            let name = name.as_ref();
+            let Some(prices) = config.models.get(name) else {
+                return Err(LlmError::new(format!("model {}: not one of the priced models", quoted(name))));
+            };
+            self.models.insert(name.to_owned(), *prices);
+        }
+        self.check()?;
+        Ok(self)
     }
 
     /// The same with the server tools `names` of `config`, as a spec's

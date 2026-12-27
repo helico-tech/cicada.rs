@@ -20,12 +20,12 @@ The design is in [the brief of N03](N03-agent-runs-in-the-stock-server.md#design
 
 ## Done when
 
-- [ ] A door that is killed gives a `RunEnd` with `countsIncomplete`, and an ordinary end does not have the field.
-- [ ] A request for a model that the run did not name is refused, also when the catalog has it. A test on the pinned
+- [x] A door that is killed gives a `RunEnd` with `countsIncomplete`, and an ordinary end does not have the field.
+- [x] A request for a model that the run did not name is refused, also when the catalog has it. A test on the pinned
       Claude Code shows which model names it asks for.
-- [ ] With `keepThoughts = false` a recorded stream with thoughts leaves none in the log, the transcript, the outputs or
+- [x] With `keepThoughts = false` a recorded stream with thoughts leaves none in the log, the transcript, the outputs or
       the session, and a session without them can go on.
-- [ ] ADR 0150, `docs/guide/agents.md`, the upgrade guide with the new build of both images, and the contracts.
+- [x] ADR 0150, `docs/guide/agents.md`, the upgrade guide with the new build of both images, and the contracts.
 
 ## Check
 

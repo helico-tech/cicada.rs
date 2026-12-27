@@ -358,6 +358,44 @@ it](../guide/agents.md#a-run-over-http). The path of the transcript is the same.
 run that is not there has the problem type `no-such-instance`, and a key that is not valid is a `400`. The data of `end`
 is no longer always `{}`: it is `{"cut": true}` when events are missing.
 
+### Agent runs in 0.43.0
+
+Do these four steps if you host agent runs (`cicada-agents`).
+
+**1. Build both images again**, the agent's and the door's, from the sources of 0.43.0, and name them in your catalog
+([build an agent image](../guide/agents.md#build-an-agent-image)). With older images:
+
+- on the old door image, every run with a door ends with `countsIncomplete: true`;
+- on the old agent image, a subagent that asks for a model by a name, such as `haiku`, is refused at the door, and a run
+  that uses `models` or `keepThoughts = false` ends `failed` with `badInput`.
+
+**2. Name the other models of a run in its spec.** A run could use every model of the catalog. Now it uses its `model`
+and those in the new list `models`:
+
+```json
+{"kind": "claudeCode", "model": "claude-opus-5-5", "models": ["claude-haiku-5-5"]}
+```
+
+Without `models`, a subagent that asks for `haiku` works with the run's own model, which can cost more. An agent file
+that names another model by its full ID is refused, and so is a server tool that asks for one.
+
+If your catalog has `claude-opus-4-6`, add `context-1m-2025-08-07` to its `betas`: Claude Code sends that beta for a
+subagent on this model ([the models of a run](../guide/agents.md#the-models-of-a-run)).
+
+**3. Change your own code**, if you build specs or policies in Rust:
+
+```rust,ignore
+// A spec: the variant has a new field.
+HarnessSpec::ClaudeCode { model, models: vec!["claude-haiku-5-5".into()], /* the rest as before */ }
+// Your own RunPolicy: add the models of the spec.
+let llm = ResolvedLlm::new(&door_config, &llm_config, model, budget)?.models(&llm_config, models)?;
+```
+
+**4. Record your contract snapshots again.** `AGENTS_VERSION` goes from 7 to 8, so the three types of your runs register
+a new version. Run your snapshot tests with `CICADA_UPDATE_CONTRACTS=true` once and commit what they write. You need not
+raise your own `Runs::VERSION`. Runs that wait or go on need nothing: they finish on the new nodes with the models that
+they started with.
+
 ## Upgrade to 0.42.0
 
 Do these steps in this order. Nodes of 0.41.0 can keep running while you upgrade, but **you cannot go back**: once the

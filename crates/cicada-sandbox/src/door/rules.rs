@@ -139,7 +139,7 @@ pub(super) fn check_body(body: &Map<String, Value>, file: &DoorFile) -> Result<(
     if let Some(tools) = body.get("tools") {
         let tools = tools.as_array().ok_or_else(|| refused("tool", "tools is not a list"))?;
         for tool in tools {
-            check_tool(tool, file).map_err(|message| refused("tool", message))?;
+            check_tool(tool, file)?;
         }
     }
     if let Some(system) = body.get("system") {
@@ -178,15 +178,26 @@ fn check_context_management(management: &Value) -> Result<(), String> {
 }
 
 /// A tool is the client's own (no `type`, or `custom`), or a server tool whose type starts with a prefix the config
-/// lists; the API runs such a tool and answers its results in the same response.
-fn check_tool(tool: &Value, file: &DoorFile) -> Result<(), String> {
-    let tool = tool.as_object().ok_or("a tool is not an object")?;
-    match tool.get("type") {
+/// lists; the API runs such a tool and answers its results in the same response. One that asks a model of its own, as
+/// the `advisor` does, names one of the run's.
+fn check_tool(tool: &Value, file: &DoorFile) -> Result<(), Refused> {
+    let tool = tool.as_object().ok_or_else(|| refused("tool", "a tool is not an object"))?;
+    let kind = match tool.get("type") {
+        None => return Ok(()),
+        Some(Value::String(kind)) if kind == "custom" => return Ok(()),
+        Some(Value::String(kind)) => kind,
+        Some(_) => return Err(refused("tool", "a tool's type is not a string")),
+    };
+    if !file.server_tools.iter().any(|prefix| kind.starts_with(prefix.as_str())) {
+        return Err(refused("tool", format!("the tool type {kind:?} is not allowed")));
+    }
+    match tool.get("model") {
         None => Ok(()),
-        Some(Value::String(kind)) if kind == "custom" => Ok(()),
-        Some(Value::String(kind)) if file.server_tools.iter().any(|prefix| kind.starts_with(prefix.as_str())) => Ok(()),
-        Some(Value::String(kind)) => Err(format!("the tool type {kind:?} is not allowed")),
-        Some(_) => Err("a tool's type is not a string".to_owned()),
+        Some(Value::String(model)) if file.has_model(model) => Ok(()),
+        Some(Value::String(model)) => {
+            Err(refused("model", format!("the model {model:?} of the tool {kind:?} is not allowed")))
+        }
+        Some(_) => Err(refused("model", format!("the model of the tool {kind:?} is not a string"))),
     }
 }
 

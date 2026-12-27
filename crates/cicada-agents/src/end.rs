@@ -55,7 +55,9 @@ const PATCH_FILE: &str = "/out/changes/changes.patch";
 ///   `changes`, from the runner's `end.json` once it matched the container's exit;
 /// - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
 /// - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its
-///   proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.
+///   proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some;
+/// - every run with a door whose counts are missing, could not be read or are not its last, but for one that ended
+///   `notStarted`: `countsIncomplete`.
 ///
 /// A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -129,6 +131,13 @@ pub struct RunEnd {
     /// without a door, whose door's usage could not be read, or whose door was given no MCP server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<RunMcp>,
+    /// Whether `llm`, `egress` and `mcp` can say less than what the run did: true when the run asked for a door, and
+    /// the door's `/out/usage.json` is missing, could not be read, or is not its last one, as when the door was killed.
+    /// Never for a run that ended `notStarted`, as its agent's program did not run. A door image older than 0.43.0
+    /// never says which one is its last, so its runs are all marked. The usage then holds what the door had counted
+    /// when it wrote it, if anything; what is missing is not estimated. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counts_incomplete: bool,
 }
 
 /// The changes a run gave back (ADR 0105): one patch of `/work` against `base`, in the outputs as
@@ -273,6 +282,7 @@ impl RunEnd {
             llm: None,
             egress: None,
             mcp: None,
+            counts_incomplete: false,
         }
     }
 
@@ -336,11 +346,15 @@ impl RunEnd {
         if spent { RunEnd { outcome: RunOutcome::BudgetExceeded, reason: None, ..end } } else { end }
     }
 
-    /// This end with what the run read of its door's usage, when it read it: the usage as by
-    /// [`with_usage`](Self::with_usage), what its proxy did, and its MCP calls.
-    pub(crate) fn with_door_counts(self, counts: Option<DoorCounts>) -> Self {
-        let Some(DoorCounts { usage, egress, mcp }) = counts else { return self };
-        RunEnd { egress, mcp, ..self.with_usage(Some(usage)) }
+    /// This end of a run that asked for a `door` or not, with what it read of its door's usage, when it read it: the
+    /// usage as by [`with_usage`](Self::with_usage), what its proxy did, its MCP calls, and whether they can be too
+    /// low, which they cannot when the agent's program never ran.
+    pub(crate) fn with_door_counts(self, door: bool, counts: Option<DoorCounts>) -> Self {
+        let ran = self.outcome != RunOutcome::NotStarted;
+        let Some(DoorCounts { usage, egress, mcp, complete }) = counts else {
+            return RunEnd { counts_incomplete: door && ran, ..self };
+        };
+        RunEnd { egress, mcp, counts_incomplete: !complete && ran, ..self.with_usage(Some(usage)) }
     }
 
     /// This end with the fields of a started run: `outputs`, and those of the runner's end when there is one.

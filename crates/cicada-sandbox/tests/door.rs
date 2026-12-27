@@ -256,6 +256,7 @@ impl Served {
         let _ = self.stop.send(());
         let usage = self.served.await.unwrap().unwrap();
         assert_eq!(usage_when(self.out.path(), |_| true).await, usage);
+        assert!(usage.complete, "the last write says so");
         usage
     }
 }
@@ -720,6 +721,32 @@ async fn a_server_tool_is_refused_unless_listed() {
     body["tools"] = json!([{"type": "web_search_20250305", "name": "web_search"}, {"type": "custom", "name": "A",
         "input_schema": {"type": "object"}}]);
     assert_eq!(post(&door, "/v1/messages", &body).await.status, StatusCode::OK);
+}
+
+/// Scenario: A server tool that asks a model of its own, as the `advisor` does. The door lets it through with a model
+/// of the run, and refuses another as it refuses one of a request, by the rule `model`; the kind must be listed too.
+#[tokio::test]
+async fn a_server_tools_own_model_is_one_of_the_runs() {
+    let advisor = |model: Value| {
+        let mut body = request();
+        body["tools"] = json!([{"type": "advisor_20260301", "name": "advisor", "model": model}]);
+        body
+    };
+    let listed = |upstream: &str| {
+        let mut config = config(upstream);
+        config["serverTools"] = json!(["advisor"]);
+        config
+    };
+    refused(&advisor(json!(OPUS)), "advisor_20260301").await;
+    refused_with(listed, &advisor(json!("claude-fable-5")), "claude-fable-5").await;
+    refused_with(listed, &advisor(json!(["claude-haiku-5-5"])), "not a string").await;
+
+    let upstream = Upstream::json().await;
+    let door = serve(listed(&upstream.url)).await;
+    for (model, status) in [("claude-haiku-5-5", StatusCode::OK), ("claude-fable-5", StatusCode::FORBIDDEN)] {
+        assert_eq!(post(&door, "/v1/messages", &advisor(json!(model))).await.status, status, "{model}");
+    }
+    assert_eq!(door.end().await.refusals, [("model".to_owned(), 1)].into());
 }
 
 #[tokio::test]
@@ -1351,6 +1378,7 @@ async fn a_door_that_is_killed_leaves_the_start_value_of_a_request_under_way() {
     let usage = usage_when(input.path(), |_| true).await;
     assert_eq!(opus_counts(&usage), (start_tokens(&request()), 0, 0, start_cost()));
     assert_eq!((usage.cost_nano_usd, usage.requests["/v1/messages"]), (start_cost(), 1));
+    assert!(!usage.complete, "not the door's last write");
 }
 
 #[tokio::test]
@@ -2231,6 +2259,7 @@ async fn sigterm_with_an_answer_that_does_not_end_counts_it_cut_and_exits_0() {
     let _ = client.await;
     let usage = usage_when(input.path(), |_| true).await;
     assert_eq!(opus_counts(&usage), (0, 1024, 200_000, 200_000 * 10_000 + 1024 * 25_000));
+    assert!(usage.complete, "a cut answer is counted, so nothing is missing");
     assert_eq!(stderr.matches(" cut at the stop").count(), 1, "{stderr}");
 }
 

@@ -419,6 +419,13 @@
                   "null"
                 ]
               },
+              "models": {
+                "description": "The models the run may ask for besides `model`, by their full IDs in the policy's LLM section, such as\n`claude-haiku-5-5` for its subagents: the run's door refuses any other. Claude Code's names `opus`,\n`sonnet`, `haiku` and `fable` stand for the model of that name among these and `model`, else for `model`.\nNone by default. It needs an agent image of 0.43.0 or later.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "serverTools": {
                 "description": "The API's server tools the run may use, by their names in the policy's LLM section, such as\n`web_search`; a name given twice is used once. None by default.",
                 "items": {
@@ -1005,7 +1012,7 @@
         "type": "object"
       },
       "ResolvedLlm": {
-        "description": "What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret\nand its kind, the egress network, the prices of every model of the section (the door lets through only priced models,\nand a subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the\nmodel the agent runs, and the server tools the door lets through. Carried in\n[`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run keeps the sections it started with.\n\nBuilt checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which\nleaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's\npolicy may read one from elsewhere.",
+        "description": "What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret\nand its kind, the egress network, the prices of the models that the run named (the door lets through only these),\nthe betas, the budget, the door's limits, `model`, the model the agent runs, the server tools the door lets through,\nand whether the run keeps thoughts. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's\njournal, so a run keeps the sections it started with.\n\nBuilt checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which\nleaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's\npolicy may read one from elsewhere.",
         "properties": {
           "betas": {
             "description": "The `anthropic-beta` names the run may send.",
@@ -1031,6 +1038,10 @@
             "$ref": "#/$defs/ResolvedImage",
             "description": "The door's image."
           },
+          "keepThoughts": {
+            "description": "Whether the run keeps the thoughts of Claude Code; true in a run checked before 0.43.0.",
+            "type": "boolean"
+          },
           "keyKind": {
             "$ref": "#/$defs/KeyKind",
             "description": "What that secret holds: an API key, the default, also in a run saved before 0.39.0."
@@ -1047,7 +1058,7 @@
             "additionalProperties": {
               "$ref": "#/$defs/ModelPrices"
             },
-            "description": "The price of each model the run may use.",
+            "description": "The price of each model the run may use: `model` and those the spec's\n[`models`](crate::HarnessSpec::ClaudeCode::models) name. In a run checked before 0.43.0, every model of the\nsection.",
             "type": "object"
           },
           "serverTools": {
@@ -1501,5 +1512,5 @@
     "type": "object"
   },
   "type": "cicada.agent-container",
-  "version": 8
+  "version": 9
 }

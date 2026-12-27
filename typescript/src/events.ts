@@ -97,7 +97,8 @@ declare enum OtherKind {
  * }
  * ```
  *
- * A kind that this version does not know, as a newer agent writes it, is an {@link UnknownEvent}.
+ * A kind that this version does not know, as a newer agent writes it, is an {@link UnknownEvent}. A run whose catalog
+ * has `keepThoughts = false` has no `thought` events.
  */
 export type TranscriptEvent =
   | (EventBase & { kind: "started"; program: string })

@@ -92,6 +92,15 @@ async function agentRuns(cicada: Cicada, events: AsyncIterable<TranscriptEvent>)
   await run.start({ author: { id: "app" }, spec: { ...spec, harnes: 1 } });
   // @ts-expect-error: a spec needs its image
   await run.start({ author: { id: "app" }, spec: { prompt: "", harness: spec.harness } });
+  const harness = { kind: "claudeCode", model: "claude-opus-5-5", models: ["claude-haiku-5-5"] } as const;
+  await run.start({ author: { id: "app" }, spec: { ...spec, harness } });
+  // @ts-expect-error: a list of models
+  await run.start({ author: { id: "app" }, spec: { ...spec, harness: { ...harness, models: "claude-haiku-5-5" } } });
+  const finished = await run.result();
+  if (finished.status === "done") {
+    const incomplete: boolean | undefined = finished.output.countsIncomplete;
+    void incomplete;
+  }
   for await (const event of events) {
     const seq: number = event.seq;
     seq.toFixed();

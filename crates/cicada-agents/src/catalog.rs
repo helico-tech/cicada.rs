@@ -472,11 +472,13 @@ impl Catalog {
         resolved_image.runtime.clone_from(&image.runtime);
         // A catalog with an LLM section has a door section.
         let llm = match (&spec.harness, &self.config.door, &self.config.llm) {
-            (HarnessSpec::ClaudeCode { model, budget, server_tools, .. }, Some(door), Some(config)) => {
+            (HarnessSpec::ClaudeCode { model, budget, server_tools, models, .. }, Some(door), Some(config)) => {
                 let model = model.as_deref().unwrap_or(&config.default_model);
-                if !config.models.contains_key(model) {
-                    let message = format!("model {}: not one of the catalog's models", quoted(model));
-                    return Err(Refusal::new("llm.model", message));
+                for model in std::iter::once(model).chain(models.iter().map(String::as_str)) {
+                    if !config.models.contains_key(model) {
+                        let message = format!("model {}: not one of the catalog's models", quoted(model));
+                        return Err(Refusal::new("llm.model", message));
+                    }
                 }
                 for name in server_tools {
                     let Some(tool) = config.server_tools.get(name) else {
@@ -489,6 +491,7 @@ impl Catalog {
                 }
                 config.budget.of(*budget).map_err(|why| Refusal::new("llm.budget", why))?;
                 let llm = ResolvedLlm::new(door, config, model, *budget)
+                    .and_then(|llm| llm.models(config, models))
                     .and_then(|llm| llm.server_tools(config, server_tools));
                 Some(llm.map_err(|error| Refusal::new("llm.invalid", error.message))?)
             }

@@ -58,8 +58,11 @@ use crate::usage::{DoorCounts, DoorRead, read_usage};
 /// model's step past a prompt size, [`ModelPrices::above`](crate::ModelPrices::above), to the resolved run's prices: a
 /// node whose code refuses a resolved run with it, as its `ModelPrices` refuses a field it does not know, stops
 /// claiming the three types, so that such a run's claim does not fail on it; 7 since 0.41.0, which raises the default
-/// memory of [`DoorLimits`](crate::DoorLimits), a default the contracts name, to 512 MiB.
-pub const AGENTS_VERSION: u32 = 7;
+/// memory of [`DoorLimits`](crate::DoorLimits), a default the contracts name, to 512 MiB; 8 since 0.43.0, which adds
+/// [`RunEnd::counts_incomplete`], a Claude Code spec's [`models`](HarnessSpec::ClaudeCode::models) and the resolved
+/// run's [`keep_thoughts`](crate::ResolvedLlm::keep_thoughts): a node whose code cannot read a spec with `models`, and
+/// would read a resolved run without thoughts and keep them, stops claiming the three types.
+pub const AGENTS_VERSION: u32 = 8;
 
 /// The time a run waits for its container's end past the run's time limit: 90 minutes, room for two create turns of
 /// 35 minutes (a slow pull), the stop's grace and the copy of `/out`.
@@ -848,7 +851,7 @@ impl<R: Runs> AgentRun<R> {
             .run(DOOR_READ, |_key| async move { Ok::<_, HandlerError>(read_usage(&*store, &outputs).await) })
             .await?;
         match read {
-            DoorRead::Read { usage, egress, mcp } => Ok(Some(DoorCounts { usage, egress, mcp })),
+            DoorRead::Read { usage, egress, mcp, complete } => Ok(Some(DoorCounts { usage, egress, mcp, complete })),
             DoorRead::Unread { why } => {
                 if !step.replaying() {
                     tracing::warn!(run = %step.address(), %why, "the door's usage could not be read");
@@ -1042,7 +1045,7 @@ impl<R: Runs> Flow for AgentRun<R> {
                     door_outputs: named_door,
                     ..RunEnd::failed(EndReason::NoEnd, why)
                 };
-                return Ok(end.with_door_counts(counts));
+                return Ok(end.with_door_counts(door.is_some(), counts));
             }
         };
         let door_end = Self::stop_door(step, &setup, door.as_ref()).await?;
@@ -1057,7 +1060,8 @@ impl<R: Runs> Flow for AgentRun<R> {
             .await?;
         Self::remove(step, &setup, door.is_some()).await?;
         Self::give_back(step, &setup).await?;
-        Ok(RunEnd { door_outputs: named_door, ..run_end.with_door(door_end.as_ref()).with_door_counts(counts) })
+        let run_end = run_end.with_door(door_end.as_ref()).with_door_counts(door.is_some(), counts);
+        Ok(RunEnd { door_outputs: named_door, ..run_end })
     }
 
     async fn on_cancel(&self, cleanup: &mut Cleanup, _request: RunRequest) -> HandlerResult {

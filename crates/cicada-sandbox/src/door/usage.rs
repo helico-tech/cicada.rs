@@ -23,7 +23,7 @@ pub const BUDGET_PLACES: u32 = 9;
 /// A message request counts from its start: one input token per 4 bytes of its body without inline base64 data, at
 /// most the model's `contextTokens`, at the input price; then the input its answer reports. When the answer ends, what
 /// follows replaces it. A door that is killed leaves the requests under way counted so, below their bill, as their
-/// output is not in it.
+/// output is not in it, and without [`complete`](DoorUsage::complete), which only the last write has.
 ///
 /// An answer is counted to its end, whether its client stays or not, by its last `usage` (each counter's last value
 /// in `message_start` and the `message_delta`s of a stream, or a JSON body's), with `usage.iterations` summed. A cache
@@ -61,6 +61,10 @@ pub struct DoorUsage {
     /// [`refusals`](DoorUsage::refusals), as `mcpTool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<BTreeMap<String, McpToolUsage>>,
+    /// Whether this is the door's last write, with everything it counted: written only when true, so a file without it
+    /// is one of a door that did not come to its end, or of a door that does not write it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub complete: bool,
 }
 
 /// The calls of one tool of a remote MCP server through the door.
@@ -141,6 +145,7 @@ impl DoorUsage {
             budget_exceeded: false,
             egress: None,
             mcp: None,
+            complete: false,
         }
     }
 

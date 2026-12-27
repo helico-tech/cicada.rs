@@ -982,3 +982,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, gate with E2E on `04a39827` (N04, N05, N07): the full checks green, E2E red at the build of the server's
   image. Not the landed code: the build cache that all working copies share gave it a crate of the branch `task/N06`.
   N09 mends that, and the gate runs again after it.
+- 2026-12-27, N06. `RunEnd.countsIncomplete` when the counts of a run can be too low; only the models that a run
+  names pass its door; a catalog can keep no thoughts (ADR 0150). BREAKING: other models go in `harness.models`;
+  build the agent and door images again.

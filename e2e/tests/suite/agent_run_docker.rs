@@ -56,6 +56,8 @@ pub fn class() -> Class {
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
                 step!(a_command_runs_egress_goes_through_its_door),
+                step!(a_killed_doors_counts_are_marked_incomplete),
+                step!(the_pinned_claude_code_asks_for_the_models_of_its_run),
                 step!(a_node_killed_before_its_door_has_its_files_loses_no_run),
                 step!(a_runs_tools_go_through_its_doors_mcp),
                 step!(the_apps_tools_go_through_its_doors_mcp),
@@ -641,6 +643,7 @@ async fn a_claude_code_runs_door_answers_on_its_run_network_only() {
     assert_eq!(refused, [("path", 1), ("token", 1)], "{llm:?}");
     assert!(llm.requests.is_empty() && llm.models.is_empty(), "{llm:?}");
     assert_eq!((llm.cost_nano_usd, llm.budget_exceeded), (0, false));
+    assert!(!end.counts_incomplete, "the door came to its end: {door_read:?}");
     // Scenario: A run with a door: its end names the door's outputs, which hold its `usage.json`.
     let door_outputs = end.door_outputs.as_deref().unwrap_or_else(|| panic!("the door's outputs: {end:?}"));
     assert_eq!(door_outputs, door, "the door's container's name");
@@ -864,6 +867,87 @@ impl ContainerRuntime for KilledAtTheDoor {
     async fn info(&self) -> Result<RuntimeInfo, ContainerError> {
         self.docker.info().await
     }
+}
+
+/// Scenario: A door that is killed, on Docker. The program of a command run with a profile has started, and `docker
+/// kill` ends its door: the run completes, and its end says that what the door counted may not be all.
+async fn a_killed_doors_counts_are_marked_incomplete() {
+    create_egress_network();
+    let more = json!({"egress": {"e2e": {"marks": ["exit"], "hosts": [{"host": PRIVATE_OK}]}}});
+    let node = Node::with_config(json!({}), None, more).await;
+    let argv = ["sh", "-c", "echo started; sleep 5"];
+    let run = node.run_with("door-killed", "command", &argv, None, json!({"egress": "e2e"})).await;
+    let mut transcript = node.transcript("door-killed", 1).await;
+    let started = async {
+        while let Some(item) = transcript.next().await {
+            let line = item.unwrap_or_else(|e| panic!("the transcript failed: {e}"));
+            if serde_json::from_str::<Value>(&line.line).unwrap()["text"] == "started" {
+                return;
+            }
+        }
+        panic!("the transcript ended before the program started");
+    };
+    tokio::time::timeout(secs(90), started).await.expect("the program starts");
+    let (door, _) = container_of(&format!("{AGENT_PREFIX}door-")).expect("the door");
+    let killed = docker_blocking(&["kill", &door]);
+    assert!(killed.ok(), "{}", killed.text);
+
+    let end = node.end(&run).await;
+    let door_state = node.door_state(&run).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{door_state}; {end:?}");
+    assert!(end.llm.is_some() && end.counts_incomplete, "{door_state}; {end:?}");
+    no_container_left().await;
+    let removed = docker_blocking(&["network", "rm", EGRESS]);
+    assert!(removed.ok(), "{}", removed.text);
+    node.stop().await;
+}
+
+/// Scenarios: The models that the pinned Claude Code asks for, and Thoughts that are not kept. In the `claude-code`
+/// image, without a network, `claude_code.mjs` puts a made-up LLM behind the image's own runner and door, whose first
+/// answer calls a subagent by each model name and each built-in type.
+///
+/// - By itself Claude Code asks for a model of its own for `sonnet`, `haiku` and `fable`. A door that lets only opus
+///   through refuses these three.
+/// - The runner points the names at the run's model, so all of the subagents ask for that one, and at a model of the
+///   name that the run names too.
+/// - For Claude Opus 4.6 it sends the beta `context-1m-2025-08-07` with a subagent of another name, and for the others
+///   no beta that the guide's catalog lacks. A door without that beta refuses these three.
+/// - With `keepThoughts: false` no thought of the LLM is in the log or `/out`, and Claude Code goes on from the
+///   session, with its calls and its answer and without any thinking block, redacted ones included.
+/// - It goes on so too after it compacted the session by itself: with the summary, and with the call that it preserved.
+async fn the_pinned_claude_code_asks_for_the_models_of_its_run() {
+    let node = Node::start().await;
+    let inputs = json!({"inputs": {"claude_code.mjs": include_str!("claude_code.mjs")}});
+    let run = node.run_with("models", "claude-code", &["node", "/in/claude_code.mjs"], None, inputs).await;
+    let end = node.end(&run).await;
+    let outputs = end.outputs.as_deref().unwrap();
+    let read = async |path: &str| {
+        let file = node.outputs.read_file(outputs, path).await.unwrap();
+        file.map(|file| String::from_utf8(file.contents).unwrap()).unwrap_or_default()
+    };
+    assert_eq!(end.outcome, RunOutcome::Completed, "{end:?}\n{}", read("/out/transcript.jsonl").await);
+    let report: Value = serde_json::from_str(&read("/out/report.json").await).unwrap();
+    let (opus, haiku, older) = ("claude-opus-5-5", "claude-haiku-5-5", "claude-opus-4-6");
+    let expected = json!({
+        "byItself": {"code": 0, "main": [opus], "betas": [], "thinks": true,
+            "subagents": ["claude-fable-5-2", haiku, opus, "claude-sonnet-5-5"]},
+        "refused": {"main": [opus], "subagents": [opus], "betas": [], "refusals": {"model": 3}, "complete": true},
+        "oneModel": {"outcome": "completed", "main": [opus], "subagents": [opus], "betas": [], "refusals": {},
+            "complete": true},
+        "twoModels": {"outcome": "completed", "main": [opus], "subagents": [haiku, opus], "betas": [], "refusals": {},
+            "complete": true},
+        "withoutBeta": {"outcome": "completed", "main": [older], "subagents": [older], "betas": [],
+            "refusals": {"beta": 3}, "complete": true},
+        "withBeta": {"outcome": "completed", "main": [older], "subagents": [older],
+            "betas": ["context-1m-2025-08-07"], "refusals": {}, "complete": true},
+        "kept": {"log": false, "out": false},
+        "goesOn": {"code": 0, "thinks": false, "calls": 7, "results": 7, "answered": true},
+        "compacted": {"outcome": "completed", "summaries": 1, "kept": false, "code": 0, "thinks": false, "calls": 1,
+            "results": 1, "answered": true, "summary": true, "parts": [3]}
+    });
+    assert_eq!(report, expected);
+    no_container_left().await;
+    node.stop().await;
 }
 
 /// The id of the container whose name starts with `prefix`, running or not, and its state; `None` when there is none.

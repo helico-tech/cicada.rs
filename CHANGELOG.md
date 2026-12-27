@@ -37,6 +37,13 @@ moves: a correction is a new version.
   follows what the agent does and connects again by itself, `files`, `download` and `stop`, which waits while the run has
   no container yet. `RunRequest`, `RunSpec`, `RunEnd` and `TranscriptEvent` are its types; an event of a kind that the
   package does not know reaches the program as it came ([run an agent](docs/guide/typescript.md#run-an-agent)).
+- `cicada-agents` — `RunEnd.countsIncomplete` is `true` when what the door counted may not be all, as after a door that
+  was killed. Look at it before you add up what runs cost. It needs a new door image
+  ([how a run ends](docs/guide/agents.md#how-a-run-ends),
+  [ADR 0150](docs/adr/0150-models-counts-and-thoughts-of-an-agent-run.md)).
+- `cicada-agents` — `keepThoughts = false` in the `[llm]` section of a catalog keeps no thoughts of the model: not in
+  the log, the transcript, the files or the copy of the session. It needs a new agent image ([keep no
+  thoughts](docs/guide/agents.md#keep-no-thoughts)).
 - `cicada-containers` — `expire_except` of `FolderOutputStore` and `ObjectOutputStore` leaves the outputs that you name,
   such as those of the jobs that still run, and `stored_name` gives the name to compare with
   ([retention](docs/guide/containers.md#retention)).
@@ -66,6 +73,15 @@ moves: a correction is a new version.
   login of your own, merge `Router::from(runs.routes(system.clone()))` under it in `App::http`. A run that is not there
   is `no-such-instance` and no longer `not-found`, and a key that is not valid is a `400`
   ([upgrade](docs/how-to/upgrading.md#upgrade-to-0430)).
+- **BREAKING** `cicada-agents` — A Claude Code run uses the models that its spec names, and no longer every model of the
+  catalog. Name those of its subagents in the new list `harness.models`, such as `"models": ["claude-haiku-5-5"]`.
+  Without it, a subagent that asks for `haiku`, `sonnet`, `opus` or `fable` works with the run's own model. For Claude
+  Opus 4.6, add `context-1m-2025-08-07` to the `betas` of the catalog. In Rust, `HarnessSpec::ClaudeCode` has the field
+  `models`, and a `RunPolicy` of your own calls `.models(&llm_config, models)?` after `ResolvedLlm::new` ([the models of
+  a run](docs/guide/agents.md#the-models-of-a-run)).
+- **BREAKING** `cicada-agents` — Build the agent image and the door image again. `AGENTS_VERSION` is 8, so record the
+  contract snapshots of your runs again with `CICADA_UPDATE_CONTRACTS=true`
+  ([upgrade](docs/how-to/upgrading.md#agent-runs-in-0430)).
 - `cicada-server` — The removal of old logs and files leaves those of a job that has not ended, and those of an agent run
   that goes on, however old they are.
 - `cicada-containers` — `DockerRuntime` gives a container with secret files an init process only when its spec asks for

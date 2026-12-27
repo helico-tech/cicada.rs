@@ -104,7 +104,13 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   writing `git rev-parse HEAD` as its result: each completes with the commit as its result and as its changes' base.
   That step needs the host's git 2.45 or later to make the mirror (`git init --ref-format=reftable`); with an older
   git it fails with a message that names that need; and a command run whose `/out/result.json` a second run names as its stored input `prev.json`, which its program reads at
-  `/in/prev.json`, mode 644, and copies into its own result. Each checks that no container and no run network is
+  `/in/prev.json`, mode 644, and copies into its own result. A run whose door the test kills with `docker kill`
+  completes with `countsIncomplete`. A last step runs the pinned Claude Code itself, without a network and without a
+  key: `e2e/tests/suite/claude_code.mjs`, a command run's program on the `claude-code` image, puts a made-up LLM behind
+  the image's own runner and door. It checks which models the subagents ask for and with which betas, that a door
+  refuses those that the run did not name, and that `keepThoughts: false` leaves no thought and a session that goes on,
+  also after Claude Code compacted it. When a new version of Claude Code asks for other models or betas, this step fails
+  and shows them. Each checks that no container and no run network is
   left. Agent containers and doors carry no label, so everything is named
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and
   networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack

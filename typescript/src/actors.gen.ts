@@ -305,6 +305,13 @@ export namespace cicadaAgentContainer {
         /** The model, or Claude Code's own default. */
         model?: string | null;
         /**
+         * The models the run may ask for besides `model`, by their full IDs in the policy's LLM section, such as
+         * `claude-haiku-5-5` for its subagents: the run's door refuses any other. Claude Code's names `opus`,
+         * `sonnet`, `haiku` and `fable` stand for the model of that name among these and `model`, else for `model`.
+         * None by default. It needs an agent image of 0.43.0 or later.
+         */
+        models?: string[];
+        /**
          * The API's server tools the run may use, by their names in the policy's LLM section, such as
          * `web_search`; a name given twice is used once. None by default.
          */
@@ -595,10 +602,10 @@ export namespace cicadaAgentContainer {
 
   /**
    * What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret
-   * and its kind, the egress network, the prices of every model of the section (the door lets through only priced models,
-   * and a subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the
-   * model the agent runs, and the server tools the door lets through. Carried in
-   * [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run keeps the sections it started with.
+   * and its kind, the egress network, the prices of the models that the run named (the door lets through only these),
+   * the betas, the budget, the door's limits, `model`, the model the agent runs, the server tools the door lets through,
+   * and whether the run keeps thoughts. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's
+   * journal, so a run keeps the sections it started with.
    *
    * Built checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which
    * leaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's
@@ -615,13 +622,19 @@ export namespace cicadaAgentContainer {
     egressNetwork: string;
     /** The door's image. */
     image: ResolvedImage;
+    /** Whether the run keeps the thoughts of Claude Code; true in a run checked before 0.43.0. */
+    keepThoughts?: boolean;
     /** What that secret holds: an API key, the default, also in a run saved before 0.39.0. */
     keyKind?: KeyKind;
     /** The name of the secret that holds the real key. */
     keySecret: string;
     /** The model the agent runs, one of `models`: the spec's, or the section's default. */
     model: string;
-    /** The price of each model the run may use. */
+    /**
+     * The price of each model the run may use: `model` and those the spec's
+     * [`models`](crate::HarnessSpec::ClaudeCode::models) name. In a run checked before 0.43.0, every model of the
+     * section.
+     */
     models: { [key: string]: ModelPrices };
     /**
      * The type prefixes of the server tools the door lets through, each one of the section's
@@ -1130,6 +1143,13 @@ export namespace cicadaAgentRun {
         /** The model, or Claude Code's own default. */
         model?: string | null;
         /**
+         * The models the run may ask for besides `model`, by their full IDs in the policy's LLM section, such as
+         * `claude-haiku-5-5` for its subagents: the run's door refuses any other. Claude Code's names `opus`,
+         * `sonnet`, `haiku` and `fable` stand for the model of that name among these and `model`, else for `model`.
+         * None by default. It needs an agent image of 0.43.0 or later.
+         */
+        models?: string[];
+        /**
          * The API's server tools the run may use, by their names in the policy's LLM section, such as
          * `web_search`; a name given twice is used once. None by default.
          */
@@ -1368,7 +1388,7 @@ export namespace cicadaAgentRun {
    * | `limits.memory` | `memoryBytes` over the author's maximum, or under 6 MiB |
    * | `limits.output` | `outputBytes` over the author's maximum, or zero |
    * | `limits.input` | `inputBytes` over the author's maximum |
-   * | `llm.model` | a `claudeCode` spec's model that the catalog's LLM section does not price |
+   * | `llm.model` | a `claudeCode` spec's model, or one of its `models`, that the catalog's LLM section does not price |
    * | `llm.serverTool` | a `claudeCode` spec's server tool that the catalog's LLM section does not name |
    * | `llm.budget` | a `claudeCode` spec's budget of 0, over the LLM budget's `max`, or over its `default` without a `max` |
    * | `trifecta` | a spec whose mounts, egress profile, tools and server tools bring private data, untrusted content and a way out together, for every author and harness, once every part is looked up ([`Marks::check`](crate::Marks::check)) |
@@ -1464,7 +1484,9 @@ export namespace cicadaAgentRun {
    *   `changes`, from the runner's `end.json` once it matched the container's exit;
    * - `budgetExceeded`: every field of the `failed` (`programFailed`) or `invalidOutput` end it replaces but `reason`;
    * - every run with a door whose `/out/usage.json` could be read: `llm`, what the door counted, `egress`, what its
-   *   proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some.
+   *   proxy did, when it wrote that, and `mcp`, the calls of the run's tools of remote MCP servers, when it has some;
+   * - every run with a door whose counts are missing, could not be read or are not its last, but for one that ended
+   *   `notStarted`: `countsIncomplete`.
    *
    * A text taken from `end.json` loses its NUL characters and is cut at 1 KiB.
    */
@@ -1473,6 +1495,14 @@ export namespace cicadaAgentRun {
     changes?: RunChanges | null;
     /** The container's exit code, when it has one. */
     code?: number | bigint | null;
+    /**
+     * Whether `llm`, `egress` and `mcp` can say less than what the run did: true when the run asked for a door, and
+     * the door's `/out/usage.json` is missing, could not be read, or is not its last one, as when the door was killed.
+     * Never for a run that ended `notStarted`, as its agent's program did not run. A door image older than 0.43.0
+     * never says which one is its last, so its runs are all marked. The usage then holds what the door had counted
+     * when it wrote it, if anything; what is missing is not estimated. Left out when false.
+     */
+    countsIncomplete?: boolean;
     /**
      * The output store's key of the run's door's `/out`, `<prefix>door-<id>` beside `outputs`: its `usage.json` and
      * what its container actor keeps of it, as its log; for a host that deletes a run's outputs by its end. Set on
@@ -2142,10 +2172,10 @@ export namespace cicadaAgentRunDoor {
 
   /**
    * What a run with a door gets of the catalog's door and LLM sections: the door's image, the upstream, the key's secret
-   * and its kind, the egress network, the prices of every model of the section (the door lets through only priced models,
-   * and a subagent may ask for another model than the main one), the betas, the budget, the door's limits, `model`, the
-   * model the agent runs, and the server tools the door lets through. Carried in
-   * [`Resolved::llm`](crate::Resolved::llm) and saved in the run's journal, so a run keeps the sections it started with.
+   * and its kind, the egress network, the prices of the models that the run named (the door lets through only these),
+   * the betas, the budget, the door's limits, `model`, the model the agent runs, the server tools the door lets through,
+   * and whether the run keeps thoughts. Carried in [`Resolved::llm`](crate::Resolved::llm) and saved in the run's
+   * journal, so a run keeps the sections it started with.
    *
    * Built checked by [`ResolvedLlm::new`], or by [`ResolvedLlm::door_only`] for a `command` run without an LLM, which
    * leaves every field of the LLM empty; a run checks it again ([`ResolvedLlm::check`]) whatever the policy, as a host's
@@ -2162,13 +2192,19 @@ export namespace cicadaAgentRunDoor {
     egressNetwork: string;
     /** The door's image. */
     image: ResolvedImage;
+    /** Whether the run keeps the thoughts of Claude Code; true in a run checked before 0.43.0. */
+    keepThoughts?: boolean;
     /** What that secret holds: an API key, the default, also in a run saved before 0.39.0. */
     keyKind?: KeyKind;
     /** The name of the secret that holds the real key. */
     keySecret: string;
     /** The model the agent runs, one of `models`: the spec's, or the section's default. */
     model: string;
-    /** The price of each model the run may use. */
+    /**
+     * The price of each model the run may use: `model` and those the spec's
+     * [`models`](crate::HarnessSpec::ClaudeCode::models) name. In a run checked before 0.43.0, every model of the
+     * section.
+     */
     models: { [key: string]: ModelPrices };
     /**
      * The type prefixes of the server tools the door lets through, each one of the section's

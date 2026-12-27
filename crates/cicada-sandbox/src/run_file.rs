@@ -51,6 +51,18 @@ pub struct RunFile {
     /// talks to the LLM through it with the run token as its key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub door: Option<DoorAccess>,
+    /// Whether the thoughts of Claude Code are kept, the default. Written only when false: the runner then leaves them
+    /// out of its events and of the copy of the session. A runner older than 0.43.0 refuses a run file that names it.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub keep_thoughts: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl RunFile {
@@ -67,6 +79,7 @@ impl RunFile {
             output_schema: None,
             changes: None,
             door: None,
+            keep_thoughts: true,
         }
     }
 
@@ -91,6 +104,12 @@ impl RunFile {
     /// Names the run's door at `url`, `http://<host>:<port>`, with the run token `token`.
     pub fn door(mut self, url: impl Into<String>, token: impl Into<String>) -> Self {
         self.door = Some(DoorAccess::new(url, token));
+        self
+    }
+
+    /// Keeps no thoughts of Claude Code.
+    pub fn without_thoughts(mut self) -> Self {
+        self.keep_thoughts = false;
         self
     }
 
@@ -126,6 +145,11 @@ pub enum HarnessSpec {
         /// refuses a run file that names it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
+        /// The models besides `model` that the run's door lets through, for its subagents. The runner points each
+        /// model name of Claude Code (`opus`, `sonnet`, `haiku`, `fable`) at the first of `model` and these whose ID
+        /// has that name, else at `model`. A runner older than 0.43.0 refuses a run file that names any.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<String>,
     },
     /// Any program ([`crate::Command`]).
     Command {
@@ -367,6 +391,30 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn claude_code(max_turns: Option<u32>, effort: Option<Effort>, models: &[&str]) -> HarnessSpec {
+        HarnessSpec::ClaudeCode {
+            model: None,
+            max_turns,
+            effort,
+            models: models.iter().copied().map(str::to_owned).collect(),
+        }
+    }
+
+    /// Scenario: What a run does not use is not named, so an older runner still reads its file; what it uses is, so
+    /// such a runner refuses it.
+    #[test]
+    fn the_models_and_the_choice_to_keep_no_thoughts_are_named_only_when_used() {
+        let plain = RunFile::new(claude_code(None, None, &[]), "go");
+        assert!(plain.keep_thoughts);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("models") && !json.contains("keepThoughts"), "{json}");
+        let file = RunFile::new(claude_code(None, None, &["claude-haiku-5-5"]), "go").without_thoughts();
+        let json = serde_json::to_value(&file).unwrap();
+        assert_eq!(json["harness"], json!({"kind": "claudeCode", "models": ["claude-haiku-5-5"]}));
+        assert_eq!(json["keepThoughts"], false);
+        assert_eq!(RunFile::parse(&json.to_string()).unwrap(), file);
+    }
+
     #[test]
     fn a_run_file_round_trips_and_leaves_unset_fields_out() {
         let file = RunFile::new(HarnessSpec::Command { argv: vec!["true".into()] }, "go");
@@ -374,7 +422,7 @@ mod tests {
             serde_json::to_value(&file).unwrap(),
             json!({"format": 1, "harness": {"kind": "command", "argv": ["true"]}, "prompt": "go"})
         );
-        let file = RunFile::new(HarnessSpec::ClaudeCode { model: None, max_turns: Some(3), effort: None }, "go")
+        let file = RunFile::new(claude_code(Some(3), None, &[]), "go")
             .checkout("/mnt/repo", "4f2a")
             .output_schema(json!({"type": "object"}))
             .changes(1024)
@@ -399,7 +447,7 @@ mod tests {
             (Effort::Xhigh, "xhigh"),
             (Effort::Max, "max"),
         ] {
-            let harness = HarnessSpec::ClaudeCode { model: None, max_turns: None, effort: Some(effort) };
+            let harness = claude_code(None, Some(effort), &[]);
             assert_eq!(serde_json::to_value(&harness).unwrap(), json!({"kind": "claudeCode", "effort": name}));
             assert_eq!(effort.as_str(), name);
         }

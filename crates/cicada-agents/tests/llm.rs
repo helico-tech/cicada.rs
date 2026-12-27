@@ -84,7 +84,8 @@ fn a_section_loads_into_what_a_claude_code_run_gets() {
     assert_eq!(llm.egress_network, "agents-egress");
     let opus = ModelPrices::new(5_000_000, 25_000_000, 6_250_000, 10_000_000, 500_000, 10_000, 1_000_000);
     assert_eq!(llm.models.get("claude-opus-5-5"), Some(&opus));
-    assert_eq!(llm.models.keys().collect::<Vec<_>>(), ["claude-haiku-5-5", "claude-opus-5-5"], "every model");
+    assert_eq!(llm.models.keys().collect::<Vec<_>>(), ["claude-opus-5-5"], "the run's model, and no other");
+    assert!(llm.keep_thoughts, "the default");
     assert_eq!(llm.betas, ["claude-code-20250219", "interleaved-thinking-2025-05-14"]);
     assert_eq!(llm.budget, 20_000_000, "micro-dollars");
     assert_eq!(llm.door_limits, DoorLimits::new(500, 512 * MIB), "the default limits");
@@ -93,10 +94,48 @@ fn a_section_loads_into_what_a_claude_code_run_gets() {
     let haiku = spec(json!({"kind": "claudeCode", "model": "claude-haiku-5-5"}));
     let resolved = catalog.resolve(&haiku, &author()).unwrap();
     assert_eq!(resolved.llm.as_ref().map(|llm| llm.model.as_str()), Some("claude-haiku-5-5"));
-    assert_eq!(resolved.llm.unwrap().models.len(), 2, "the subagent's model priced too");
+    assert_eq!(resolved.llm.unwrap().models.into_keys().collect::<Vec<_>>(), ["claude-haiku-5-5"]);
 
     let command = catalog.resolve(&spec(json!({"kind": "command", "argv": ["true"]})), &author()).unwrap();
     assert_eq!(command.llm, None, "a command spec gets no LLM");
+}
+
+/// Scenario: A spec that names more models. The run gets their prices beside its own model's, each once; one that the
+/// catalog does not price is refused, and so for a host that builds the section itself.
+#[test]
+fn a_run_gets_the_models_its_spec_names() {
+    let catalog = catalog(section()).unwrap();
+    let both = json!({"kind": "claudeCode", "models": ["claude-haiku-5-5", "claude-opus-5-5", "claude-haiku-5-5"]});
+    let llm = catalog.resolve(&spec(both), &author()).unwrap().llm.unwrap();
+    assert_eq!(llm.model, "claude-opus-5-5");
+    assert_eq!(llm.models.keys().collect::<Vec<_>>(), ["claude-haiku-5-5", "claude-opus-5-5"]);
+
+    let other = spec(json!({"kind": "claudeCode", "models": ["claude-haiku-5-5", "haiku"]}));
+    let refusal = catalog.resolve(&other, &author()).unwrap_err();
+    assert_eq!(
+        (refusal.rule.as_str(), refusal.message.as_str()),
+        ("llm.model", "model \"haiku\": not one of the catalog's models")
+    );
+
+    let (door, config) = (catalog.config().door.as_ref().unwrap(), catalog.config().llm.as_ref().unwrap());
+    let own = || ResolvedLlm::new(door, config, "claude-opus-5-5", None).unwrap();
+    assert_eq!(own().models(config, ["claude-haiku-5-5"]).unwrap(), llm);
+    let error = own().models(config, ["haiku"]).unwrap_err();
+    assert!(error.message.contains("\"haiku\": not one of the priced models"), "{error}");
+}
+
+/// Scenario: A catalog that keeps no thoughts. Its runs keep none; the choice is saved only when it is not the default.
+#[test]
+fn a_catalog_can_keep_no_thoughts() {
+    let claude_code = spec(json!({"kind": "claudeCode"}));
+    let kept = catalog(section()).unwrap().resolve(&claude_code, &author()).unwrap().llm.unwrap();
+    assert_eq!(serde_json::to_value(&kept).unwrap().get("keepThoughts"), None);
+    let none = catalog(with("keepThoughts", json!(false))).unwrap();
+    let llm = none.resolve(&claude_code, &author()).unwrap().llm.unwrap();
+    assert!(!llm.keep_thoughts);
+    let saved = serde_json::to_value(&llm).unwrap();
+    assert_eq!(saved["keepThoughts"], false);
+    assert_eq!(serde_json::from_value::<ResolvedLlm>(saved).unwrap(), llm);
 }
 
 /// Scenario: A command spec. With an egress profile it gets the section for its door, resolved as a `claudeCode` spec
@@ -283,7 +322,7 @@ fn a_models_step_reaches_the_run() {
     );
     section["models"]["claude-haiku-5-5"]["above"] = haiku_step();
     let catalog = catalog(section).unwrap();
-    let haiku = spec(json!({"kind": "claudeCode", "model": "claude-haiku-5-5"}));
+    let haiku = spec(json!({"kind": "claudeCode", "model": "claude-haiku-5-5", "models": ["claude-opus-5-5"]}));
     let resolved = catalog.resolve(&haiku, &author()).unwrap();
     let llm = resolved.llm.as_ref().unwrap();
     let step = PriceStep::new(100_000, 500_000, 2_500_000, 625_000, 1_000_000, 50_000);

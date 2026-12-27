@@ -145,6 +145,8 @@ pub(crate) struct DoorCounts {
     pub(crate) usage: LlmUsage,
     pub(crate) egress: Option<RunEgress>,
     pub(crate) mcp: Option<RunMcp>,
+    /// Whether they are the door's last, with everything it counted.
+    pub(crate) complete: bool,
 }
 
 /// The saved result of the `doorRead` step: the door's usage, or why it could not be read.
@@ -152,13 +154,16 @@ pub(crate) struct DoorCounts {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum DoorRead {
     /// The usage, as the file holds it, what its proxy did and its MCP calls; `egress` none when the door wrote none,
-    /// or the step was saved before 0.37.0, and `mcp` so too.
+    /// or the step was saved before 0.37.0, and `mcp` so too. `complete` is false when the door did not say that they
+    /// are its last, as it does not in a step saved before 0.43.0.
     Read {
         usage: LlmUsage,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         egress: Option<RunEgress>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mcp: Option<RunMcp>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        complete: bool,
     },
     /// Why there is none: no file, one too large, not a door's usage, or the store's last error.
     Unread { why: String },
@@ -195,7 +200,7 @@ fn decide(stored: Stored) -> DoorRead {
             Ok(usage) => {
                 let egress = usage.egress.as_ref().map(RunEgress::from);
                 let mcp = usage.mcp.as_ref().map(RunMcp::from);
-                return DoorRead::Read { usage: LlmUsage::from(&usage), egress, mcp };
+                return DoorRead::Read { usage: LlmUsage::from(&usage), egress, mcp, complete: usage.complete };
             }
             Err(why) => why,
         },
@@ -296,6 +301,24 @@ mod tests {
             "budgetExceeded": false}, "egress": {"tunnels": 0, "refusedHosts": {}}});
         let DoorRead::Read { mcp, .. } = serde_json::from_value(saved).unwrap() else { panic!() };
         assert_eq!(mcp, None);
+    }
+
+    /// Scenario: Counts that are not the last. Only a usage that says `complete` is; one of an older door, and a
+    /// `doorRead` saved before the field, are not.
+    #[test]
+    fn only_a_usage_that_says_so_is_complete() {
+        let complete = |usage: Value| match decide(Stored::Read(usage.to_string().into_bytes())) {
+            DoorRead::Read { complete, .. } => complete,
+            DoorRead::Unread { why } => panic!("{why}"),
+        };
+        assert!(!complete(usage()));
+        let mut last = usage();
+        last["complete"] = json!(true);
+        assert!(complete(last));
+        let saved = json!({"kind": "read", "usage": {"requests": {}, "refusals": {}, "models": {}, "costNanoUsd": 0,
+            "budgetExceeded": false}});
+        let DoorRead::Read { complete, .. } = serde_json::from_value(saved).unwrap() else { panic!() };
+        assert!(!complete);
     }
 
     #[test]
