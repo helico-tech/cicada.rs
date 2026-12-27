@@ -566,6 +566,10 @@ Problems seen outside the task at hand that did not become a task.
   (`crates/cicada-containers/src/container_jobs.rs:55`), so the removal of old files does not spare it. Not real today: for
   whoever raises `CONTAINER_VERSION`.
 - N04: `crates/cicada-core/src/runtime/system.rs:1323` has a rustdoc link that does not resolve, `TurnSend::retry_of`.
+- N05, small things of the TypeScript package: the guide does not say that the fields of an unknown event need `event as
+  UnknownEvent`; `event.kind === "other"` compiles; `DownloadOptions.signal` lacks `| undefined`, which matters under
+  `exactOptionalPropertyTypes`.
+- N07: `crates/cicada/tests/scopes.rs` fails once with `CICADA_UPDATE_OPENAPI=true`, as it embeds the old document.
 
 ## Log
 
