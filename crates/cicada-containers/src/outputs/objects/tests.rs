@@ -72,7 +72,7 @@ async fn texts(store: &ObjectOutputStore, container: &str, from: u64, limit: u32
 
 /// The root key of `container` under [`PREFIX`].
 fn root(container: &str) -> String {
-    format!("{PREFIX}/containers/{}", safe_name(container))
+    format!("{PREFIX}/containers/{}", stored_name(container))
 }
 
 /// A request to the object store, as [`Wrapped`] records it.
@@ -403,7 +403,7 @@ async fn a_failing_file_system_names_no_host_path() {
     // A file where the container's folder goes: every call under it fails.
     let containers = root.path().join(PREFIX).join("containers");
     std::fs::create_dir_all(&containers).unwrap();
-    std::fs::write(containers.join(safe_name("Job")), "not a folder").unwrap();
+    std::fs::write(containers.join(stored_name("Job")), "not a folder").unwrap();
     let error = store.put_file("Job", &CopyFile::new("/out/a", "x")).await.unwrap_err();
     let shown = root.path().to_string_lossy();
     assert!(!error.message.contains(shown.as_ref()), "{error}");
@@ -783,7 +783,7 @@ async fn the_cleanup_keeps_a_generation_started_after_the_switch() {
 async fn an_empty_block_folder_and_a_staged_file_on_disk_are_skipped() {
     let (root, inner) = local();
     ObjectOutputStore::new(Arc::clone(&inner), PREFIX).append_logs("Job", None, &page(&["a"], "1:1")).await.unwrap();
-    let container = root.path().join(PREFIX).join("containers").join(safe_name("Job"));
+    let container = root.path().join(PREFIX).join("containers").join(stored_name("Job"));
     let id = std::fs::read_to_string(container.join("gen")).unwrap();
     let log = container.join(&id).join("log");
     // A crashed write of page 1 left its staged file; an empty folder sorts after the block.
@@ -1120,7 +1120,7 @@ fn age(path: &std::path::Path, days: u64) {
 
 /// The folder of `container` on disk under [`TENANT`].
 fn folder(root: &TempDir, container: &str) -> std::path::PathBuf {
-    root.path().join(TENANT).join("containers").join(safe_name(container))
+    root.path().join(TENANT).join("containers").join(stored_name(container))
 }
 
 /// A store with a retention of 30 days under [`TENANT`] on a wrapped `LocalFileSystem`, and one without a retention.
@@ -1140,7 +1140,7 @@ async fn fill(store: &ObjectOutputStore, container: &str) {
 
 /// The keys of the object store under the root of `container`.
 async fn keys_of(store: &Arc<dyn ObjectStore>, container: &str) -> Vec<String> {
-    let safe = safe_name(container);
+    let safe = stored_name(container);
     keys(store).await.into_iter().filter(|key| key.contains(&format!("/{safe}/"))).collect()
 }
 
@@ -1156,13 +1156,17 @@ async fn expire_removes_containers_past_the_retention() {
     wrapped.take();
     assert_eq!(plain.expire().await.unwrap(), 0, "no retention removes nothing");
     assert_eq!(wrapped.count(), 0, "and makes no request");
-    assert!(store.ends().entries.keys().any(|root| root.contains(&safe_name("Old"))), "the store remembers Old");
+    assert!(store.ends().entries.keys().any(|root| root.contains(&stored_name("Old"))), "the store remembers Old");
+    let spared = stored_name("Old");
+    assert_eq!(store.expire_except(|name| name == spared).await.unwrap(), 0, "a container that is spared stays");
+    assert_eq!(ops(&wrapped), [Op::List]);
 
+    wrapped.take();
     assert_eq!(store.expire().await.unwrap(), 1);
     let one_list_then_a_remove = [Op::List, Op::List, Op::Delete, Op::List, Op::Get, Op::Delete, Op::Delete];
     assert_eq!(ops(&wrapped), one_list_then_a_remove, "the containers, Old again, its remove and its 2 objects");
     assert_eq!(keys_of(&wrapped.inner, "Old").await, Vec::<String>::new());
-    assert!(!store.ends().entries.keys().any(|root| root.contains(&safe_name("Old"))), "its end is forgotten");
+    assert!(!store.ends().entries.keys().any(|root| root.contains(&stored_name("Old"))), "its end is forgotten");
     assert_eq!(keys_of(&wrapped.inner, "Fresh").await.len(), 3, "gen, a page and a file");
     assert_eq!(store.log_end("Fresh").await.unwrap(), LogEnd::new(Some(cursor("1:1")), 1, 1));
     assert_eq!(store.log_end("Old").await.unwrap(), LogEnd::default());
@@ -1184,13 +1188,13 @@ async fn expire_keeps_a_long_live_log() {
 async fn expire_removes_a_container_of_dead_objects_and_leaves_what_is_not_a_container() {
     let (root, wrapped, store, _) = expiring();
     let inner = Arc::clone(&wrapped.inner);
-    let dead = format!("{TENANT}/containers/{}/{}", safe_name("Dead"), new_id());
+    let dead = format!("{TENANT}/containers/{}/{}", stored_name("Dead"), new_id());
     let others = [
         format!("{TENANT}/containers/notes/kept"),
         format!("{TENANT}/containers/stray-0123456789abcdef"),
         format!("{TENANT}/probes/{}", new_id()),
         "elsewhere/kept".to_owned(),
-        format!("{TENANT}-other/containers/{}/gen", safe_name("Job")),
+        format!("{TENANT}-other/containers/{}/gen", stored_name("Job")),
     ];
     let page_key = format!("{dead}/log/{}/{}", part(0, 0), part(0, 0));
     for key in others.iter().chain([&page_key, &format!("{dead}/files/{}", hex(b"/out/a"))]) {
@@ -1201,7 +1205,7 @@ async fn expire_removes_a_container_of_dead_objects_and_leaves_what_is_not_a_con
     assert_eq!(keys_of(&inner, "Dead").await, Vec::<String>::new());
     let kept = [
         "elsewhere/kept".to_owned(),
-        format!("{TENANT}-other/containers/{}/gen", safe_name("Job")),
+        format!("{TENANT}-other/containers/{}/gen", stored_name("Job")),
         format!("{TENANT}/containers/notes/kept"),
         format!("{TENANT}/containers/stray-0123456789abcdef"),
         format!("{TENANT}/probes/<gen>"), // `keys` writes every id so
@@ -1215,8 +1219,8 @@ async fn expire_keeps_a_container_written_before_its_second_look_and_skips_one_r
     fill(&store, "Written").await;
     fill(&store, "Removed").await;
     age(root.path(), 31);
-    let written: &'static str = safe_name("Written").leak();
-    let removed: &'static str = safe_name("Removed").leak();
+    let written: &'static str = stored_name("Written").leak();
+    let removed: &'static str = stored_name("Removed").leak();
     let hooks = [
         once(Op::List, written, |_, inner| {
             Box::pin(async move {
@@ -1247,7 +1251,7 @@ async fn a_failed_removal_lets_expire_remove_the_rest_and_names_no_key() {
     fill(&store, "Denied").await;
     fill(&store, "Gone").await;
     age(root.path(), 31);
-    let denied: &'static str = safe_name("Denied").leak();
+    let denied: &'static str = stored_name("Denied").leak();
     let host = root.path().to_string_lossy().into_owned();
     wrapped.before.set(Arc::new(move |op, key, _| {
         let refuse = op == Op::Delete && key.contains(denied);

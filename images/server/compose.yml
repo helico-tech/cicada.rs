@@ -31,6 +31,9 @@ services:
       # the AWS_ variables here too: docs/guide/server.md.
       CICADA_OUTPUTS: ${CICADA_OUTPUTS:-}
       CICADA_OUTPUTS_KEEP_DAYS: ${CICADA_OUTPUTS_KEEP_DAYS:-}
+      # Agent runs: the catalog and the folder of its secrets, as paths in the container. Mount both under `volumes`.
+      CICADA_AGENTS: ${CICADA_AGENTS:-}
+      CICADA_AGENTS_SECRETS: ${CICADA_AGENTS_SECRETS:-}
     volumes:
       - data:/data
     restart: unless-stopped

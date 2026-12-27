@@ -21,7 +21,8 @@
 #   finds the system's certificates, is allowed).
 # - cicada-server, the stock server, is a binary and no library, so it may build cicada-containers: alone, without the
 #   features that the rest of the workspace turns on, it builds both store drivers, the Docker client and the terminal
-#   library, and neither the agents' crates nor those of tests and examples.
+#   library, and no crate of tests and examples. It builds cicada-agents for its agent runs (ADR 0148), and with it
+#   cicada-sandbox without the runner's command line and the door.
 set -euo pipefail
 trees=$(mktemp -d)
 trap 'rm -rf "$trees"' EXIT
@@ -67,8 +68,13 @@ cargo tree -p cicada-server -e normal --prefix none > "$trees/server.txt"
 for part in sqlx-sqlite sqlx-postgres bollard ratatui; do
     grep -q "^$part v" "$trees/server.txt" || { echo "cicada-server does not build $part"; exit 1; }
 done
-if grep -E '^cicada-(sandbox|agents|test|conformance|examples|sample-service) v' "$trees/server.txt"; then
+if grep -E '^cicada-(test|conformance|examples|sample-service) v' "$trees/server.txt"; then
     echo "cicada-server builds a crate that is not for it"; exit 1
+fi
+grep -q '^cicada-agents v' "$trees/server.txt" || { echo "cicada-server does not build cicada-agents"; exit 1; }
+cargo tree -p cicada-server -e normal --prefix none -f '{p} [{f}]' > "$trees/server-features.txt"
+if grep '^cicada-sandbox v' "$trees/server-features.txt" | grep -vE '\[\]( \(\*\))?$'; then
+    echo "cicada-server builds cicada-sandbox with a feature"; exit 1
 fi
 
 cargo tree -p cicada-sandbox -e normal --target all > "$trees/sandbox.txt"

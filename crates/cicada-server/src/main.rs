@@ -1,8 +1,10 @@
 //! `cicada-server`, the stock server (ADR 0108): a node for teams that write no Rust. It hosts the ready-made actors
-//! that need no type of a host's and the container job `cicada.container`, keeps the lists of flow runs and of
-//! container jobs, and serves the actor API with the routes of both. Everything else runs in workers over HTTP, which
-//! register their own types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its generated help.
+//! that need no type of a host's, the container job `cicada.container` and, with a catalog, the agent runs. It keeps the
+//! lists of flow runs and of container jobs, and serves the actor API with the routes of both. Everything else runs in
+//! workers over HTTP, which register their own types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its
+//! generated help.
 
+mod agents;
 mod guard;
 mod outputs;
 #[cfg(test)]
@@ -18,11 +20,13 @@ use cicada_actors::{
     BatcherActor, DeadLettersActor, DebouncerActor, EventActor, FlowRuns, HeartbeatWatchActor, JobGraphActor,
     PermitsActor, PlacementActor, RateLimiterActor, SchedulerActor, SupervisorActor, TopicActor, flow_routes,
 };
-use cicada_app::{App, Env, node_command, node_store};
+use cicada_app::{App, Env, node_command, node_store, node_types};
 use cicada_containers::{
-    Container, ContainerActor, ContainerJobs, ContainerRoutes, ContainerRuntime, DockerRuntime, GenericJob,
+    ArchiveSettings, Container, ContainerActor, ContainerJobs, ContainerRoutes, ContainerRuntime, DockerRuntime,
+    GenericJob, LogArchiver,
 };
 
+use crate::agents::Agents;
 use crate::outputs::{Kept, Outputs, archive, probe};
 use crate::settings::{AUTH_HELP, NODE_HELP, Settings, tokens};
 
@@ -43,8 +47,13 @@ fn main() -> ExitCode {
 /// The server for the arguments `args` of the process and its variables `env`, which only a node command reads. An
 /// error names a variable that cannot be used.
 fn app(args: &[OsString], env: &Env) -> Result<App, String> {
-    let (settings, outputs) = if node_command(args) {
-        (Settings::from_env(env), Outputs::from_env(env, node_store(args, env))?)
+    let (settings, agents, outputs) = if node_command(args) {
+        let agents = Agents::from_env(env)?;
+        if let (None, Some(types)) = (&agents, node_types(args, env)) {
+            agents::need_catalog(&types)?;
+        }
+        let outputs = Outputs::from_env(env, node_store(args, env), agents.is_some())?;
+        (Settings::from_env(env), agents, outputs)
     } else {
         Default::default()
     };
@@ -55,11 +64,19 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
         containers = containers.images(images).map_err(|e| format!("CICADA_CONTAINER_IMAGES: {e}"))?;
     }
     // Last, as it can remove files.
-    let outputs = outputs.prepare(probe)?;
+    let outputs = outputs.prepare(&agents::prefix(&prefix), probe)?;
+    let agents = agents.map(|agents| agents.runs(Arc::clone(&docker), &prefix, outputs.kept.as_ref())).transpose()?;
     if let Some(kept) = &outputs.kept {
         containers = containers.with_store(kept.store());
     }
-    let container_routes = ContainerRoutes::new(Arc::clone(&docker)).actor(&containers);
+    let mut container_routes = ContainerRoutes::new(Arc::clone(&docker)).actor(&containers);
+    if let Some(kept) = &outputs.kept {
+        // Also for the types that only a worker over HTTP hosts, such as the agent runs of a runner.
+        container_routes = container_routes.outputs(kept.store());
+    }
+    if let Some(agents) = &agents {
+        container_routes = agents.add_containers(container_routes);
+    }
     let (kept, expiring) = (outputs.kept.clone(), outputs.expiring.clone());
     let mut app = App::new()
         .version(concat!("cicada-server ", env!("CARGO_PKG_VERSION")))
@@ -83,16 +100,14 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
         .project(ContainerJobs)
         .routes(move |system| container_routes.build(system))
         .on_start(move |api| async move {
-            if let Some(warning) = outputs.warning {
+            if let Some(warning) = &outputs.warning {
                 tracing::warn!("{warning}");
             }
             if let Some(expiring) = &outputs.expiring {
                 expiring.log_removed(outputs.removed);
             }
-            if let Some(kept) = &outputs.kept {
-                kept.check().await?;
-            }
-            if hosts_containers(&*api) {
+            outputs.check().await?;
+            if hosts(&*api, Container::<GenericJob>::TYPE) {
                 if every_image {
                     tracing::info!(
                         "Containers of every image may run here; CICADA_CONTAINER_IMAGES names the ones that may"
@@ -106,16 +121,22 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
             Ok(())
         });
     if let Some(expiring) = expiring {
-        app = app.task("expire-container-outputs", |_, stopping| async move {
+        let prefix = prefix.clone();
+        app = app.task("expire-container-outputs", |api, stopping| async move {
+            // A worker over HTTP removes nothing: `Outputs::from_env`.
+            let Some(node) = api.store_node() else { return Ok(()) };
             tokio::select! {
                 () = stopping.wait() => {}
-                () = expiring.expire() => {}
+                () = expiring.expire(node, prefix) => {}
             }
             Ok(())
         });
     }
     if let Some(kept) = kept {
-        app = archive_logs(app, &kept, docker, prefix);
+        app = archive_logs(app, &kept, Arc::clone(&docker), prefix)?;
+    }
+    if let Some(agents) = agents {
+        app = agents.host(app, docker);
     }
     // Only when a token is set: without one the operator may run `serve --no-auth`, which `App` refuses with tokens.
     if settings::has_tokens(env) {
@@ -125,20 +146,21 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
     Ok(app)
 }
 
-/// Whether this node or worker runs the container job.
-fn hosts_containers(api: &dyn ActorApi) -> bool {
-    api.hosted_types().iter().any(|t| t.as_str() == Container::<GenericJob>::TYPE)
+/// Whether this node or worker runs the actors of the type `name`.
+fn hosts(api: &dyn ActorApi, name: &str) -> bool {
+    api.hosted_types().iter().any(|t| t.as_str() == name)
 }
 
 /// Adds the task that copies the logs of the running containers with the name `prefix` into `kept`.
-fn archive_logs(app: App, kept: &Kept, docker: Arc<dyn ContainerRuntime>, prefix: String) -> App {
-    let store = kept.store();
-    app.task("archive-container-logs", move |api, stopping| async move {
+fn archive_logs(app: App, kept: &Kept, docker: Arc<dyn ContainerRuntime>, prefix: String) -> Result<App, String> {
+    let archiver = LogArchiver::new(Arc::clone(&docker), kept.store(), &*prefix, ArchiveSettings::new())
+        .map_err(|e| format!("CICADA_CONTAINER_PREFIX: {e}"))?;
+    Ok(app.task("archive-container-logs", move |api, stopping| async move {
         // The containers of a node that does not run the job are on the Docker of another one, which copies them.
-        if !hosts_containers(&*api) {
+        if !hosts(&*api, Container::<GenericJob>::TYPE) {
             stopping.wait().await;
             return Ok(());
         }
-        archive(docker, store, &prefix, stopping.wait()).await
-    })
+        archive(docker, archiver, &prefix, stopping.wait()).await
+    }))
 }

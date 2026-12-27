@@ -88,7 +88,7 @@ fn folder_names_are_safe() {
         assert!(is_safe_name(safe), "{safe}");
     }
     let long = format!("A{}", "b".repeat(199));
-    let safe = safe_name(&long);
+    let safe = stored_name(&long);
     assert_eq!(safe.len(), 64 + 1 + 16);
     assert!(safe.starts_with(&format!("a{}-", "b".repeat(63))), "{safe}");
     assert!(is_safe_name(&safe));
@@ -324,6 +324,8 @@ async fn expire_removes_folders_past_the_retention() {
         age(&folder.join("files.json"), days);
     }
     assert_eq!(plain.expire().await.unwrap(), 0, "no retention removes nothing");
+    let spared = stored_name("old");
+    assert_eq!(store.expire_except(move |name| name == spared).await.unwrap(), 0, "a container that is spared stays");
     assert!(store.folder("old").unwrap().exists());
 
     assert_eq!(store.expire().await.unwrap(), 1);

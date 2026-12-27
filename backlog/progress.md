@@ -958,3 +958,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, gate with E2E on `22b673fd` (P05, N01, N02): green, 35 minutes.
 - 2026-12-27, P06. The documents say that the repository is public: Cargo, the TypeScript package, the skills and
   the plugin install without an account. npm 12 needs `allow-remote=root` for a package by URL.
+- 2026-12-27, N03. The stock server hosts agent runs from a catalog file in `CICADA_AGENTS`; a runner with Docker
+  shares its folder of outputs with a node that has none (ADR 0148). A container whose start was cut off is started
+  again. BREAKING: `worker --server` uses `CICADA_OUTPUTS`, and only a node removes old outputs.

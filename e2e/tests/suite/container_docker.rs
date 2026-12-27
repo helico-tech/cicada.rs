@@ -85,6 +85,7 @@ pub fn class() -> Class {
                 step!(a_tmpfs_the_user_cannot_write_exits_1_before_the_command),
                 step!(a_broken_stream_exits_1_before_the_command),
                 step!(a_container_without_its_secret_files_is_made_again),
+                step!(a_start_that_is_cut_off_is_started_again),
                 step!(a_silent_command_beside_a_lost_start_is_not_run_again),
                 step!(a_start_that_comes_too_late_runs_no_command),
                 step!(a_command_that_says_its_files_did_not_arrive_is_not_made_again),
@@ -1353,6 +1354,41 @@ async fn a_container_without_its_secret_files_is_made_again() {
     assert_eq!(ended(&plain.name).await, ContainerStatus::Exited { code: 0 });
     assert_eq!(runtime().logs(&plain.name, 100).await.unwrap().trim(), "plain");
     runtime().remove(&plain.name).await.unwrap();
+}
+
+/// Scenario: The caller goes away while Docker starts the container, as a node that is killed. Docker gives the start
+/// up and keeps its error, and the next start runs the command, once, with its secret files.
+async fn a_start_that_is_cut_off_is_started_again() {
+    for secret in [false, true] {
+        let mut hit = false;
+        // Docker sees the caller go for a few milliseconds of a start only, and when differs by machine.
+        for attempt in 0..200 {
+            let mut spec = secret_spec("cut-off", 1000, "echo ran; cat /run/secrets/key 2>/dev/null || true");
+            spec.init = false;
+            spec.secret_files = secret;
+            let files = [secret_file("/run/secrets/key", "s3cret-key", 0o400)];
+            let files = if secret { &files[..] } else { &[] };
+            runtime().create(&spec).await.unwrap();
+            let start = runtime().start_with_files(&spec.name, files);
+            let cut_off = tokio::time::timeout(Duration::from_millis(attempt % 50), start).await.is_err();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let error = docker(&["inspect", "-f", "{{.State.Error}}", &spec.name], secs(60), true).await.unwrap().text;
+            hit = cut_off && error.contains("context canceled");
+            if hit {
+                assert_eq!(status(&spec.name).await, ContainerStatus::Created, "{error}");
+                runtime().start_with_files(&spec.name, files).await.unwrap();
+                assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+                let logs = runtime().logs(&spec.name, 100).await.unwrap();
+                assert_eq!(logs.matches("ran").count(), 1, "{logs}");
+                assert_eq!(logs.contains("s3cret-key"), secret, "{logs}");
+            }
+            runtime().remove(&spec.name).await.unwrap();
+            if hit {
+                break;
+            }
+        }
+        assert!(hit, "no start was cut off while Docker made it");
+    }
 }
 
 /// Runs a container with secret files by hand, as a node of the store would that reads its state too late or dies:

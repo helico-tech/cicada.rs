@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     LogEnd, OpenFile, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name,
-    clean_output_path, hex, is_safe_name, safe_name,
+    clean_output_path, hex, is_safe_name, stored_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
@@ -171,6 +171,12 @@ impl ObjectOutputStore {
     /// Every node that runs it lists the prefix, so run it on one node, or at a longer period; several at once are
     /// safe, and their counts may then include a container another removed.
     pub async fn expire(&self) -> Result<u64, OutputError> {
+        self.expire_except(|_| false).await
+    }
+
+    /// As [`expire`](Self::expire), but leaves each container for which `spared` is true, whatever its age, as
+    /// [`FolderOutputStore::expire_except`](crate::FolderOutputStore::expire_except) does.
+    pub async fn expire_except(&self, spared: impl Fn(&str) -> bool + Send) -> Result<u64, OutputError> {
         let Some(days) = self.retention else { return Ok(0) };
         let max_age = Duration::from_secs(u64::from(days.get()) * 24 * 60 * 60);
         let containers = self.prefix.clone().join(CONTAINERS);
@@ -191,7 +197,7 @@ impl ObjectOutputStore {
         let mut removed = 0;
         let mut first_error = None;
         for (name, last) in newest {
-            if !is_old(last, max_age) {
+            if spared(&name) || !is_old(last, max_age) {
                 continue;
             }
             let c = Keys { name: &name, root: containers.clone().join(name.as_str()) };
@@ -282,7 +288,7 @@ impl ObjectOutputStore {
     /// The keys of `container`, or `Invalid` for a name outside [`check_container_name`].
     fn container<'a>(&self, container: &'a str) -> Result<Keys<'a>, OutputError> {
         check_container_name(container)?;
-        let root = self.prefix.clone().join(CONTAINERS).join(safe_name(container));
+        let root = self.prefix.clone().join(CONTAINERS).join(stored_name(container));
         Ok(Keys { name: container, root })
     }
 

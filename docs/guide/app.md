@@ -117,7 +117,7 @@ a text after the help of `dev`, `serve` and `worker`, such as where the host's o
 call wins). Use `run_async` from an async main;
 `run_with` supplies arguments, environment, output and stop handling for tests. Avoid expensive setup for operator
 commands by checking `cicada::app::node_command` before building dependencies. `cicada::app::node_store` says whether
-the command runs on SQLite, on PostgreSQL or over HTTP.
+the command runs on SQLite, on PostgreSQL or over HTTP, and `cicada::app::node_types` gives the types that it names.
 
 **Background tasks.** Work that runs next to the node, such as a loop that takes jobs from outside, belongs in
 `App::task` ([ADR 0064](../adr/0064-background-tasks-of-an-app.md)), not in a task spawned from
@@ -477,6 +477,8 @@ more types than its line names:
 | `cicada.event` | Starts a run of any flow |
 | `cicada.permits`, `cicada.placement` | Sends its answer to any actor, as a message of a type that you name |
 | `cicada.container` | The same with the end of a container, and starts containers with [every image that the host allows](server.md#who-can-run-what) |
+| `cicada.agent-run` | Runs agents with everything that [the catalog](server.md#run-agents) allows, and sends the end of a run to the actor that its caller names |
+| `cicada.agent-container`, `cicada.agent-run.door` | The two parts of an agent run, for the runner alone. An app starts `cicada.agent-run`. |
 
 **A flow that it calls sends its end to the actor that the caller names**, as `FlowDone`, `FlowFailed` or
 `FlowCancelled`, or as the `Reply` to a flow.

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     LogEnd, OpenFile, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name,
-    clean_output_path, hex, is_safe_name, safe_name,
+    clean_output_path, hex, is_safe_name, stored_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
@@ -59,11 +59,13 @@ static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 /// container's folder goes. The folder is the store's: [`remove`](OutputStore::remove) and [`expire`](Self::expire)
 /// delete it whole.
 ///
-/// **One process writes a root.** The store guards its writes with locks that every value in the process shares, not
-/// with locks between processes. So one process writes a root: one node, or every writer of the root pinned to the node
-/// that has it (the container actors of the job types that use it, and the log archiver). A root on a mount shared by
-/// several nodes is not supported: there the promise of [`OutputStore`] that the guard of `append_logs` holds also on
-/// other nodes does not apply. Other processes may read a root, as every write is whole when seen.
+/// **One process writes the outputs of a container.** The store guards its writes with locks that every value in the
+/// process shares, not with locks between processes. So one process writes for a container: the one that hosts its
+/// actor, with the log archiver. Two processes of one machine may share a root when each has container job types of its
+/// own. Of these, one calls [`expire`](Self::expire), and spares the containers that run. A root on a mount shared by
+/// several nodes that host one type is not supported: there the promise of [`OutputStore`] that the guard of
+/// `append_logs` holds also on other nodes does not apply. Other processes may read a root, as every write is whole
+/// when seen.
 ///
 /// The values of one process guard each other's writes only when their roots are the same path once made absolute:
 /// [`std::path::absolute`] resolves no link, and on Unix no `..`. A `..`, a link, or another letter case on a
@@ -116,7 +118,7 @@ impl FolderOutputStore {
     /// The folder of `container`, `<root>/containers/<safe name>`, whether it exists or not;
     /// [`OutputErrorKind::Invalid`] for a name outside [`check_container_name`].
     pub fn folder(&self, container: &str) -> Result<PathBuf, OutputError> {
-        Ok(self.root.join(CONTAINERS).join(safe_name(check_container_name(container)?)))
+        Ok(self.root.join(CONTAINERS).join(stored_name(check_container_name(container)?)))
     }
 
     /// Removes the container folders whose last write, the newest change of their `logs.ndjson` or `files.json`, or
@@ -127,18 +129,41 @@ impl FolderOutputStore {
     /// It is for outputs the container actor's `output_retention` never removes: those of an actor that was deleted
     /// or is gone. Call it from an `App::task` in the process that writes the root, such as hourly. A running
     /// container whose log and files stay quiet for the retention's days loses its stored outputs, so choose days
-    /// longer than the longest quiet run.
+    /// longer than the longest quiet run, or spare it with [`expire_except`](Self::expire_except).
     ///
     /// Drop the future to stop it, such as when the node stops: the container folder it is at goes whole, and the rest
     /// stays for the next call.
     pub async fn expire(&self) -> Result<u64, OutputError> {
+        self.expire_except(|_| false).await
+    }
+
+    /// As [`expire`](Self::expire), but leaves each container for which `spared` is true, whatever its age: those that
+    /// still run, for one. `spared` gets the name that the store keeps the container under, [`stored_name`] of its
+    /// name.
+    ///
+    /// ```
+    /// use std::collections::BTreeSet;
+    /// use std::num::NonZeroU32;
+    ///
+    /// use cicada_containers::{FolderOutputStore, stored_name};
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let root = tempfile::tempdir()?;
+    /// let store = FolderOutputStore::new(root.path()).with_retention_days(NonZeroU32::new(30).unwrap());
+    /// let running = BTreeSet::from(["job-42"].map(stored_name));
+    /// store.expire_except(move |name| running.contains(name)).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn expire_except(&self, spared: impl Fn(&str) -> bool + Send + 'static) -> Result<u64, OutputError> {
         let Some(days) = self.retention else { return Ok(0) };
         let containers = self.root.join(CONTAINERS);
         let max_age = Duration::from_secs(u64::from(days.get()) * 24 * 60 * 60);
         // A dropped future does not end its blocking thread, for which a runtime waits at its end.
         let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
         let stopped = Arc::clone(&stop.0);
-        joined(tokio::task::spawn_blocking(move || expire_in(&containers, max_age, &stopped)).await, "expire")
+        joined(tokio::task::spawn_blocking(move || expire_in(&containers, max_age, &spared, &stopped)).await, "expire")
     }
 
     /// Runs `call` with the container's folder and name on a blocking thread, holding the folder's lock.
@@ -535,8 +560,14 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Removes the old container folders in `containers`, until `stopped` is set: see [`FolderOutputStore::expire`].
-fn expire_in(containers: &Path, max_age: Duration, stopped: &AtomicBool) -> Result<u64, OutputError> {
+/// Removes the old container folders in `containers` but the `spared` ones, until `stopped` is set: see
+/// [`FolderOutputStore::expire_except`].
+fn expire_in(
+    containers: &Path,
+    max_age: Duration,
+    spared: &dyn Fn(&str) -> bool,
+    stopped: &AtomicBool,
+) -> Result<u64, OutputError> {
     let failed = |what: String, error: io::Error| {
         OutputError::new(OutputErrorKind::Unavailable, format!("expire: {what}: {error}"))
     };
@@ -554,7 +585,9 @@ fn expire_in(containers: &Path, max_age: Duration, stopped: &AtomicBool) -> Resu
         let expired = (|| {
             let entry = entry.map_err(|e| failed("listing the container folders".to_owned(), e))?;
             let file_name = entry.file_name();
-            let Some(name) = file_name.to_str().filter(|name| is_safe_name(name)) else { return Ok(false) };
+            let Some(name) = file_name.to_str().filter(|name| is_safe_name(name) && !spared(name)) else {
+                return Ok(false);
+            };
             let what = || format!("the container folder {name}");
             // `file_type` does not follow a link.
             if !entry.file_type().map_err(|e| failed(what(), e))?.is_dir() {

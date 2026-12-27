@@ -1779,6 +1779,52 @@ wrapper!(Dying {
     }
 });
 
+/// The fake on a node that dies in the first start, before the container has started: Docker gives that start up, and
+/// the container stays created.
+struct CutOff {
+    fake: FakeRuntime,
+}
+
+wrapper!(CutOff {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        self.fake.create(spec).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.fake.inspect(name).await
+    }
+    async fn start_with_files(&self, _: &str, _: &[CopyFile]) -> Result<(), ContainerError> {
+        std::future::pending().await
+    }
+});
+
+/// Scenario: A node lost while the runtime starts the container. The next node starts the same container, with its
+/// secret files, and the job goes on.
+#[tokio::test(start_paused = true)]
+async fn a_node_lost_in_the_start_costs_no_container() {
+    let fake = FakeRuntime::new();
+    let test = TestActors::builder().register::<ContainerActor<TestJob>>().build().await.unwrap();
+    let node = async |runtime: Arc<dyn ContainerRuntime>| {
+        let actor = ContainerActor::new(with(Ok(secret_at("/run/secrets/key"))), runtime, settings());
+        let node = cicada::runtime::ActorSystem::builder(test.store().clone()).host(actor).build();
+        node.start().await.unwrap();
+        node
+    };
+    let first = node(Arc::new(CutOff { fake: fake.clone() })).await;
+    let job = container(&test, "j1", SECRETS_IMAGE).await;
+    test.send(&job, start()).await;
+    tokio::time::sleep(SECOND).await;
+    first.stop_with_grace(Duration::ZERO).await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created);
+
+    let second = node(Arc::new(fake.clone())).await;
+    tokio::time::sleep(10 * SECOND).await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+    assert_eq!(fake.secret_files("app-j1"), secret_at("/run/secrets/key").secret_files);
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.errors, state.end), (Phase::Started, 0, None));
+    second.stop().await;
+}
+
 /// The methods of the calls that make, start and remove containers.
 fn made(fake: &FakeRuntime) -> Vec<&'static str> {
     methods(fake)

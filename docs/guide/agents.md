@@ -24,6 +24,9 @@ door's count equalled Claude Code's own cost and the published prices to the nan
 catalog's [door section](#the-door-section) and its [LLM section](#the-llm-section); without the last it is refused
 (`llm.missing`).
 
+**Without Rust, use [the stock server](server.md#run-agents).** It hosts these runs from a catalog file, as
+`cicada.agent-run`. This guide has the catalog and what a run does, and for a host of your own the Rust API.
+
 Turn on the features `agents` and `docker` of `cicada` ([install](../how-to/install.md#choose-the-features)), and `test`
 in dev-dependencies for `FakeRuntime`. They bring `cicada::actors`, to start runs, and `cicada::containers`, for the
 container runtime and the output store. Generate the rustdoc with `cargo doc -p cicada-agents --no-deps`;
@@ -310,12 +313,12 @@ keyKind = "oauthToken"
 
 The real key never comes from the spec, the catalog or the agent: the catalog names the secret (`keySecret`), and a
 `SecretStore` of the host gives it, through `AgentRuns::with_secrets` ([running a run](#running-a-run)).
-`FolderSecrets::new("/run/secrets")` reads the file `<folder>/<name>`, which fits Docker's secrets (`/run/secrets`) and
-a Kubernetes secret's volume. A missing file is none; a name outside `A-Za-z0-9._-`, or `.` or `..`, is an error and
-reads nothing. A `Secret` prints as `Secret(..)`. `get` is synchronous, as a container job reads it when it writes a
-container's inputs: a host's own store must not block for long (a file read, or a value it keeps fresh by itself and
-answers from memory). The same store holds the [MCP servers'](#mcp-servers-and-the-apps-tools) credentials and the
-[app's tool route's](#the-apps-own-tools) secret.
+`FolderSecrets::new("/run/secrets")`, which the stock server uses for `CICADA_AGENTS_SECRETS`, reads the file
+`<folder>/<name>`, which fits Docker's secrets (`/run/secrets`) and a Kubernetes secret's volume. A missing file is
+none; a name outside `A-Za-z0-9._-`, or `.` or `..`, is an error and reads nothing. A `Secret` prints as `Secret(..)`.
+`get` is synchronous, as a container job reads it when it writes a container's inputs: a host's own store must not block
+for long (a file read, or a value it keeps fresh by itself and answers from memory). The same store holds the [MCP
+servers'](#mcp-servers-and-the-apps-tools) credentials and the [app's tool route's](#the-apps-own-tools) secret.
 
 ### Egress profiles and marks
 

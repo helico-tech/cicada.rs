@@ -1,6 +1,7 @@
 //! Where the server keeps the logs and the files of containers, from `CICADA_OUTPUTS` and `CICADA_OUTPUTS_KEEP_DAYS`
 //! (ADR 0142): the store, its check at the start, the removal of what is old, and the copy of running logs.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::io::{self, ErrorKind, Write as _};
@@ -10,25 +11,30 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use cicada::ActorSystem;
+use cicada::api::containers::ContainerJobStatus;
+use cicada::projection::{ProjectedRow, Projection, RowsError, RowsQuery};
 use cicada::store::MessageId;
+use cicada_actors::FlowRuns;
+use cicada_agents::Runs as _;
 use cicada_app::{Env, NodeStore};
 use cicada_containers::object_store::ClientConfigKey;
 use cicada_containers::object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
 use cicada_containers::object_store::path::Path;
 use cicada_containers::{
-    ArchiveSettings, ContainerRuntime, FolderOutputStore, Label, LogArchiver, ObjectOutputStore, OutputError,
-    OutputErrorKind, OutputStore, PREFIX_LABEL,
+    ContainerJob as _, ContainerJobs, ContainerRuntime, FolderOutputStore, GenericJob, Label, LogArchiver,
+    ObjectOutputStore, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, stored_name,
 };
 use url::Url;
 
+use crate::agents::{self, AGENT_TYPES, StockRuns};
 use crate::guard::{Guarded, caught, guarded};
 use crate::settings::value;
 
 const OUTPUTS: &str = "CICADA_OUTPUTS";
 const KEEP_DAYS: &str = "CICADA_OUTPUTS_KEEP_DAYS";
 /// The folder of `images/server/Dockerfile`, which counts when `CICADA_OUTPUTS` is unset. A variable of its own, as a
-/// worker over HTTP warns about a folder of the user and not about this one, and so that Compose can pass a blank
-/// `CICADA_OUTPUTS`.
+/// worker over HTTP uses a folder of the user and not this one, and so that Compose can pass a blank `CICADA_OUTPUTS`.
 const IMAGE_OUTPUTS: &str = "CICADA_IMAGE_OUTPUTS";
 
 /// How many days are kept unless `CICADA_OUTPUTS_KEEP_DAYS` says otherwise.
@@ -42,6 +48,11 @@ const FIRST_EXPIRE: Duration = Duration::from_secs(5);
 const CHECK_LIMIT: Duration = Duration::from_secs(30);
 /// How long to wait before Docker is asked again, until it answered once.
 const DOCKER_RETRY: Duration = Duration::from_secs(10);
+/// How long to wait for the lists of the jobs and the runs to be made, and to be readable again after an error.
+const LIST_RETRY: Duration = Duration::from_secs(1);
+const DOWN_RETRY: Duration = Duration::from_secs(60);
+/// How many characters of a container's name its [`stored_name`] keeps.
+const MAX_STORED_PREFIX: usize = 64;
 
 /// What `CICADA_OUTPUTS` comes to for one command.
 #[derive(Debug, Default)]
@@ -54,11 +65,16 @@ pub(crate) struct Outputs {
     pub warning: Option<String>,
     /// How many containers' outputs [`prepare`](Self::prepare) removed, for the log, which is not set up by then.
     pub removed: u64,
+    /// Whether something here cannot do without a place.
+    needed: bool,
 }
 
 impl Outputs {
     /// Reads the variables for a node command that runs `on` this store. An error names a variable.
-    pub(crate) fn from_env(env: &Env, on: Option<NodeStore>) -> Result<Self, String> {
+    ///
+    /// **Only a node removes what is old.** A worker over HTTP writes to the same place, and does not know which jobs
+    /// still run. With `agents`, agent runs, there must be a place.
+    pub(crate) fn from_env(env: &Env, on: Option<NodeStore>, agents: bool) -> Result<Self, String> {
         let days = value(env, KEEP_DAYS).map(str::parse).transpose();
         let days = days.map_err(|_| format!("{KEEP_DAYS}: not a number of days, 1 or more"))?.unwrap_or(DEFAULT_DAYS);
         let set = value(env, OUTPUTS);
@@ -66,14 +82,11 @@ impl Outputs {
         let Some(at) = at else { return Ok(Self::default()) };
         let kept = Kept { by_image: set.is_none(), ..Kept::new(at, days, env)? };
         let warning = match (&kept.store, on) {
-            (Store::Folder(_), Some(NodeStore::Server)) => {
-                let warning = set.map(|_| {
-                    format!(
-                        "{OUTPUTS} is a folder, which a worker over HTTP does not use, as no server can read it: no \
-                         logs and files of containers are kept. Give the worker and the server one s3:// address"
-                    )
-                });
-                return Ok(Self { warning, ..Self::default() });
+            // The folder of the image is of one container, so no server could read it.
+            (Store::Folder(_), Some(NodeStore::Server)) if set.is_none() => return Ok(Self::default()),
+            (_, Some(NodeStore::Server)) => {
+                let kept = Some(Kept { shared: true, ..kept });
+                return Ok(Self { kept, needed: agents, ..Self::default() });
             }
             (Store::Folder(_), Some(NodeStore::Postgres)) => Some(format!(
                 "The logs and files of containers are in a folder of this node ({kept}). If other nodes share the \
@@ -81,38 +94,58 @@ impl Outputs {
             )),
             _ => None,
         };
-        Ok(Self { expiring: Some(kept.clone()), kept: Some(kept), warning, removed: 0 })
+        Ok(Self { expiring: Some(kept.clone()), kept: Some(kept), warning, removed: 0, needed: agents })
     }
 
     /// Tries with `probe` whether this node can write to a folder. When it cannot, what is old is removed, for
     /// [`FIRST_EXPIRE`] at most, and it is tried again, as only that frees a full volume. Else the task removes it, once
-    /// the server has started: a start that is refused for another setting should remove nothing.
+    /// the server has started: a start that is refused for another setting should remove nothing. No store is open yet to
+    /// say which jobs still run, so what the agent runs left stays: the containers whose names start with `runs`.
     ///
     /// A folder of the user that takes nothing is an error. That of the image is a warning, and nothing is kept: the user
-    /// did not choose it, so it must not stop a server that may run no containers at all.
-    pub(crate) fn prepare(mut self, probe: impl Fn(&FolderOutputStore) -> io::Result<()>) -> Result<Self, String> {
-        let Some(Kept { at, days, by_image, store: Store::Folder(store) }) = &self.kept else { return Ok(self) };
+    /// did not choose it, so it must not stop a server that may run no containers at all. With agent runs, which need a
+    /// place, it is an error too.
+    pub(crate) fn prepare(
+        mut self,
+        runs: &str,
+        probe: impl Fn(&FolderOutputStore) -> io::Result<()>,
+    ) -> Result<Self, String> {
+        let Some(Kept { at, days, by_image, shared, store: Store::Folder(store) }) = &self.kept else {
+            return Ok(self);
+        };
         if probe(store).is_ok() {
             return Ok(self);
         }
-        // An error comes back in the task, which logs it.
-        self.removed = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .map_err(|e| e.to_string())?
-            .block_on(async { tokio::time::timeout(FIRST_EXPIRE, store.expire()).await })
-            .map_or(0, Result::unwrap_or_default);
+        if self.expiring.is_some() {
+            let runs = stored_prefix(runs);
+            let expire = store.expire_except(move |name| name.starts_with(&runs));
+            // An error comes back in the task, which logs it.
+            self.removed = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .map_err(|e| e.to_string())?
+                .block_on(async { tokio::time::timeout(FIRST_EXPIRE, expire).await })
+                .map_or(0, Result::unwrap_or_default);
+        }
         let Err(why) = probe(store) else { return Ok(self) };
+        let (who, none) = (if *shared { "worker" } else { "server" }, or_none(self.needed));
         let help = match why.kind() {
-            ErrorKind::PermissionDenied => "Make the folder writable for the user of this server",
-            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "Free some room there",
-            _ => "Look at the folder",
+            ErrorKind::PermissionDenied => format!("Make the folder writable for the user of this {who}"),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "Free some room there".to_owned(),
+            _ => "Look at the folder".to_owned(),
         };
-        let help = format!(
-            "{help}, or set {OUTPUTS} to another place or to none. What is older than {days} days is removed by itself"
-        );
-        if !by_image {
-            return Err(format!("{OUTPUTS}: this server cannot write to {at}: {why}. {help}"));
+        let removal = match (shared, self.needed) {
+            (true, _) => "The node removes what is old there".to_owned(),
+            (false, false) => format!("What is older than {days} days is removed by itself"),
+            // No list says yet which runs still go on.
+            (false, true) => format!(
+                "What is older than {days} days is removed by itself, but not that of agent runs before the server has \
+                 started"
+            ),
+        };
+        let help = format!("{help}, or set {OUTPUTS} to another place{none}. {removal}");
+        if !by_image || self.needed {
+            return Err(format!("{OUTPUTS}: this {who} cannot write to {at}: {why}. {help}"));
         }
         self.warning = Some(format!(
             "No logs and files of containers are kept: this server cannot write to {at}: {why}. {help}. The \
@@ -121,6 +154,19 @@ impl Outputs {
         self.kept = None;
         Ok(self)
     }
+
+    /// [`Kept::check`] of the place, if there is one.
+    pub(crate) async fn check(&self) -> anyhow::Result<()> {
+        match &self.kept {
+            Some(kept) => kept.check(self.needed).await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// The end of a sentence that says to set `CICADA_OUTPUTS` to another place: none is no way out when one is `needed`.
+fn or_none(needed: bool) -> &'static str {
+    if needed { "" } else { " or to none" }
 }
 
 /// Writes to `store` as a container's outputs are written, and removes that again.
@@ -145,6 +191,8 @@ pub(crate) struct Kept {
     days: NonZeroU32,
     /// Whether this is the folder of the image, which the user did not name.
     by_image: bool,
+    /// Whether a worker over HTTP writes here for its node, which reads it and removes what is old.
+    shared: bool,
     store: Store,
 }
 
@@ -156,7 +204,10 @@ enum Store {
 
 impl fmt::Display for Kept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}, for {} days", self.at, self.days)
+        match self.shared {
+            true => write!(f, "{}, which must be the same place in {OUTPUTS} of the node", self.at),
+            false => write!(f, "{}, for {} days", self.at, self.days),
+        }
     }
 }
 
@@ -175,7 +226,7 @@ impl Kept {
                 (folder.display().to_string(), Store::Folder(FolderOutputStore::new(folder).with_retention_days(days)))
             }
         };
-        Ok(Self { at, days, by_image: false, store })
+        Ok(Self { at, days, by_image: false, shared: false, store })
     }
 
     /// The store for the container job, its routes and the archiver.
@@ -187,26 +238,46 @@ impl Kept {
     }
 
     /// Checks that a bucket can be used: it takes an object and does not overwrite it, on which the stored logs rest.
-    /// [`Outputs::prepare`] has tried a folder.
-    pub(crate) async fn check(&self) -> anyhow::Result<()> {
+    /// [`Outputs::prepare`] has tried a folder. The error does not offer to keep nothing when a place is `needed`.
+    async fn check(&self, needed: bool) -> anyhow::Result<()> {
         let Store::Objects(store) = &self.store else { return Ok(()) };
         tokio::time::timeout(CHECK_LIMIT, guarded(store.check_create_only()))
             .await
             .unwrap_or_else(|_| Err(OutputError::new(OutputErrorKind::Unavailable, "no answer")))
             .with_context(|| {
                 format!(
-                    "{OUTPUTS}: {} cannot be used; check the bucket and the AWS_ variables, or set {OUTPUTS}=none",
-                    self.at
+                    "{OUTPUTS}: {} cannot be used; check the bucket and the AWS_ variables, or set {OUTPUTS} to \
+                     another place{}",
+                    self.at,
+                    or_none(needed)
                 )
             })
     }
 
     /// Removes what is older than the days to keep, now and then each hour. It never ends.
-    pub(crate) async fn expire(self) {
+    ///
+    /// It leaves what the jobs and the agent runs of `node` that still go on have stored, however long ago; `prefix` is
+    /// the start of the names of the server's containers. When it cannot read which these are, it removes nothing and
+    /// looks again a minute later.
+    pub(crate) async fn expire(self, node: ActorSystem, prefix: String) {
         loop {
+            let running = match Running::read(&node, &prefix).await {
+                Ok(Some(running)) => running,
+                // The list is still being made, as at the first start.
+                Ok(None) => {
+                    tokio::time::sleep(LIST_RETRY).await;
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!("No old logs and files of containers are removed until this can be read: {e}");
+                    tokio::time::sleep(DOWN_RETRY).await;
+                    continue;
+                }
+            };
+            let spared = move |name: &str| running.has(name);
             let removed = match &self.store {
-                Store::Folder(store) => store.expire().await,
-                Store::Objects(store) => guarded(store.expire()).await,
+                Store::Folder(store) => store.expire_except(spared).await,
+                Store::Objects(store) => guarded(store.expire_except(spared)).await,
             };
             match removed {
                 Ok(removed) => self.log_removed(removed),
@@ -221,6 +292,69 @@ impl Kept {
         if removed > 0 {
             tracing::info!(removed, days = self.days, "Removed old logs and files of containers");
         }
+    }
+}
+
+/// The containers whose outputs somebody still writes or reads: of each job that has not ended, and of each agent run
+/// that has not.
+#[derive(Debug)]
+struct Running {
+    /// Their stored names.
+    names: BTreeSet<String>,
+    /// The start of the stored names of the agent runs' containers, when one of a run that goes on is not known: a run
+    /// stores its record before it asks for its container, and a job has no name until its first step is done.
+    runs: Option<String>,
+}
+
+impl Running {
+    /// Those in the lists of `node`; `None` while a list is not whole.
+    async fn read(node: &ActorSystem, prefix: &str) -> Result<Option<Self>, RowsError> {
+        let statuses = ContainerJobStatus::ALL.into_iter().filter(|status| !status.is_ended());
+        let jobs = node.rows::<ContainerJobs>().filter_any("status", statuses.map(ContainerJobStatus::name));
+        let runs = node.rows::<FlowRuns>().filter("type", StockRuns::TYPE).filter("phase", "active");
+        let (Some(mut jobs), Some(runs)) = (all(jobs).await?, all(runs).await?) else { return Ok(None) };
+        let mut unknown = false;
+        for run in runs {
+            let Some(of_the_run) = all(node.rows::<ContainerJobs>().parent(&run.source)).await? else {
+                return Ok(None);
+            };
+            unknown |= !of_the_run.iter().any(|job| job.source.type_name().as_str() == StockRuns::CONTAINER_TYPE);
+            jobs.extend(of_the_run);
+        }
+        let mut names = BTreeSet::new();
+        for job in jobs {
+            match (&job.row.name, job.source.type_name().as_str()) {
+                (Some(name), _) => _ = names.insert(stored_name(name)),
+                (None, GenericJob::TYPE) => _ = names.insert(stored_name(&format!("{prefix}{}", job.source.key()))),
+                (None, name) => unknown |= AGENT_TYPES.contains(&name),
+            }
+        }
+        Ok(Some(Self { names, runs: unknown.then(|| stored_prefix(&agents::prefix(prefix))) }))
+    }
+
+    /// Whether the container with the stored name `name` is one of them, or may be.
+    fn has(&self, name: &str) -> bool {
+        self.names.contains(name) || self.runs.as_ref().is_some_and(|runs| name.starts_with(runs))
+    }
+}
+
+/// How the [`stored_name`] of every container starts whose name starts with `prefix`.
+fn stored_prefix(prefix: &str) -> String {
+    prefix.to_ascii_lowercase().chars().take(MAX_STORED_PREFIX).collect()
+}
+
+/// Every row of `query`; `None` while the list is not whole.
+async fn all<P: Projection>(query: RowsQuery<P>) -> Result<Option<Vec<ProjectedRow<P::Row>>>, RowsError> {
+    let mut query = query.limit(1_000);
+    let mut rows = Vec::new();
+    loop {
+        let page = query.page().await?;
+        if !page.complete {
+            return Ok(None);
+        }
+        rows.extend(page.items);
+        let Some(next) = page.next else { return Ok(Some(rows)) };
+        query = query.after(next);
     }
 }
 
@@ -330,15 +464,14 @@ fn web(set: &str) -> Result<String, &'static str> {
     Ok(url.into())
 }
 
-/// Copies the logs of the running containers with the name `prefix` into `store` until `stop`. A server without Docker
-/// is not wrong, so until Docker answered once this says so one time and no more.
+/// Runs `archiver`, which copies the logs of the running containers with the name `prefix`, until `stop`. A server
+/// without Docker is not wrong, so until Docker answered once this says so one time and no more.
 pub(crate) async fn archive(
     docker: Arc<dyn ContainerRuntime>,
-    store: Arc<dyn OutputStore>,
+    archiver: LogArchiver,
     prefix: &str,
     stop: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
-    let archiver = LogArchiver::new(Arc::clone(&docker), store, prefix, ArchiveSettings::new())?;
     let label = Label::new(PREFIX_LABEL, prefix);
     let mut stop = pin!(stop);
     let mut said = false;
@@ -360,7 +493,15 @@ pub(crate) async fn archive(
 
 #[cfg(test)]
 mod tests {
-    use cicada_containers::{ContainerSpec, FakeRuntime, MemoryOutputStore, Method};
+    use cicada::prelude::*;
+    use cicada_actors::{Flow, FlowActor, FlowRun, Step, Target};
+    use cicada_agents::{AgentContainer, AgentRun, AgentRuns, Author, Catalog, RunRequest};
+    use cicada_containers::{
+        ArchiveSettings, Container, ContainerActor, ContainerMsg, ContainerSettings, ContainerSpec, ContainerState,
+        ContainerStatus, FakeRuntime, MemoryOutputStore, Method, Run,
+    };
+    use cicada_test::TestActors;
+    use serde_json::json;
 
     use super::*;
 
@@ -370,12 +511,12 @@ mod tests {
 
     /// Where the outputs are kept with `pairs` on `on`, and the warning.
     fn read(pairs: &[(&str, &str)], on: NodeStore) -> (Option<String>, Option<String>) {
-        let outputs = Outputs::from_env(&env(pairs), Some(on)).unwrap();
+        let outputs = Outputs::from_env(&env(pairs), Some(on), false).unwrap();
         (outputs.kept.map(|kept| kept.to_string()), outputs.warning)
     }
 
     fn refused(pairs: &[(&str, &str)]) -> String {
-        Outputs::from_env(&env(pairs), Some(NodeStore::Sqlite)).unwrap_err()
+        Outputs::from_env(&env(pairs), Some(NodeStore::Sqlite), false).unwrap_err()
     }
 
     const IMAGE: (&str, &str) = (IMAGE_OUTPUTS, "/data/outputs");
@@ -414,7 +555,7 @@ mod tests {
             ("AWS_PROFILE", "acme"),
             ("AWS_BUCKET", "another"),
         ];
-        let Store::Objects(store) = Outputs::from_env(&env(&aws), None).unwrap().kept.unwrap().store else {
+        let Store::Objects(store) = Outputs::from_env(&env(&aws), None, false).unwrap().kept.unwrap().store else {
             panic!("an object store")
         };
         let store = format!("{store:?}");
@@ -505,11 +646,10 @@ mod tests {
         ] {
             let old = root.path().join("containers/old-0123456789abcdef");
             std::fs::create_dir_all(&old).unwrap();
-            let long_ago = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
-            std::fs::File::open(&old).unwrap().set_modified(long_ago).unwrap();
-            let outputs = Outputs::from_env(&env(&[(variable, at)]), Some(NodeStore::Sqlite)).unwrap();
+            age(&old, 31);
+            let outputs = Outputs::from_env(&env(&[(variable, at)]), Some(NodeStore::Sqlite), false).unwrap();
             let tried = std::cell::Cell::new(0);
-            let prepared = outputs.prepare(|_| {
+            let prepared = outputs.prepare("cicada-agent-", |_| {
                 tried.set(tried.get() + 1);
                 assert_eq!(old.exists(), tried.get() == 1, "removed before the second try");
                 Err(kind.into())
@@ -527,9 +667,9 @@ mod tests {
         }
         let old = root.path().join("containers/old-0123456789abcdef");
         std::fs::create_dir_all(&old).unwrap();
-        let long_ago = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
-        std::fs::File::open(&old).unwrap().set_modified(long_ago).unwrap();
-        let prepared = Outputs::from_env(&env(&[(OUTPUTS, at)]), None).unwrap().prepare(probe).unwrap();
+        age(&old, 31);
+        let prepared =
+            Outputs::from_env(&env(&[(OUTPUTS, at)]), None, false).unwrap().prepare("cicada-agent-", probe).unwrap();
         assert!(prepared.kept.is_some() && prepared.removed == 0 && old.exists());
         assert_eq!(std::fs::read_dir(root.path().join("containers")).unwrap().count(), 1, "the probe left nothing");
     }
@@ -554,14 +694,181 @@ mod tests {
         }
     }
 
-    /// No server reads a folder of a worker, so it is not used; only who set it is told.
+    /// The folder of the image is of one container, so no node reads it there. In every other place the node, which
+    /// knows what still runs, removes what is old, with and without agent runs on the worker.
     #[test]
-    fn a_worker_over_http_uses_no_folder_and_warns_about_one_that_the_user_set() {
+    fn a_worker_over_http_uses_the_place_of_the_user_and_removes_nothing_there() {
         assert_eq!(read(&[IMAGE], NodeStore::Server), (None, None));
-        let (at, warning) = read(&[(OUTPUTS, "/data/outputs"), IMAGE], NodeStore::Server);
-        assert!(at.is_none() && warning.unwrap().contains("a worker over HTTP does not use"));
-        let shared = read(&[(OUTPUTS, "s3://logs"), IMAGE], NodeStore::Server);
-        assert_eq!(shared, (Some("s3://logs, for 30 days".to_owned()), None));
+        for (at, agents) in [("/kept", false), ("/kept", true), ("s3://logs", false), ("s3://logs", true)] {
+            let outputs = Outputs::from_env(&env(&[(OUTPUTS, at), IMAGE]), Some(NodeStore::Server), agents).unwrap();
+            assert!(outputs.warning.is_none() && outputs.expiring.is_none(), "{at}");
+            let same = format!("{at}, which must be the same place in CICADA_OUTPUTS of the node");
+            assert_eq!(outputs.kept.unwrap().to_string(), same);
+        }
+    }
+
+    /// A worker looks for no old folder to remove, also when it cannot write. With a catalog, none is no way out.
+    #[test]
+    fn a_worker_that_cannot_write_to_the_folder_removes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("containers/old-0123456789abcdef");
+        std::fs::create_dir_all(&old).unwrap();
+        age(&old, 31);
+        let at = env(&[(OUTPUTS, root.path().to_str().unwrap())]);
+        for agents in [false, true] {
+            let outputs = || Outputs::from_env(&at, Some(NodeStore::Server), agents).unwrap();
+            let error = outputs().prepare("cicada-agent-", |_| Err(ErrorKind::PermissionDenied.into())).unwrap_err();
+            assert!(error.contains("writable for the user of this worker,") && !error.contains("server"), "{error}");
+            let outputs = outputs();
+            let error = outputs.prepare("cicada-agent-", |_| Err(ErrorKind::StorageFull.into())).unwrap_err();
+            assert!(error.starts_with("CICADA_OUTPUTS: this worker cannot write to "), "{error}");
+            assert!(error.ends_with("The node removes what is old there"), "{error}");
+            assert_eq!(error.contains("to another place or to none"), !agents, "{error}");
+            assert!(old.exists());
+        }
+        // Agent runs need the folder of the image too, when it is the one there is.
+        let image = env(&[(IMAGE_OUTPUTS, root.path().to_str().unwrap())]);
+        let outputs = Outputs::from_env(&image, Some(NodeStore::Sqlite), true).unwrap();
+        let error = outputs.prepare("cicada-agent-", |_| Err(ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert!(error.contains("this server cannot write") && error.contains("to another place. What"), "{error}");
+        assert!(error.contains("for the user of this server,") && error.contains("not that of agent runs"), "{error}");
+    }
+
+    /// A full volume frees itself before the store is open, so without the list of what still runs.
+    #[test]
+    fn what_agent_runs_left_stays_until_the_store_says_which_still_run() {
+        let root = tempfile::tempdir().unwrap();
+        let long = "p".repeat(70);
+        let (agent, own) = (format!("{long}-agent-1"), "ci-1".to_owned());
+        for (runs, name, stays) in
+            [("CI-Agent-", "CI-agent-1", true), (&*format!("{long}-agent-"), &agent, true), ("ci-agent-", &own, false)]
+        {
+            let store = FolderOutputStore::new(root.path());
+            let folder = store.folder(name).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            age(&folder, 31);
+            let outputs =
+                Outputs::from_env(&env(&[(IMAGE_OUTPUTS, root.path().to_str().unwrap())]), None, false).unwrap();
+            outputs.prepare(runs, |_| Err(ErrorKind::StorageFull.into())).unwrap();
+            assert_eq!(folder.exists(), stays, "{name}");
+        }
+    }
+
+    /// What `dev` hosts and lists on `runtime`, with its outputs in `store` and names that start with `ci-`. Without
+    /// `jobs` it hosts no container jobs: their first step is then never done, as with a runner that is off.
+    async fn server(runtime: &FakeRuntime, store: &FolderOutputStore, jobs: bool) -> TestActors {
+        let limits = json!({"time": "PT1H", "cpuMillis": 1000, "memoryBytes": 1u64 << 30, "outputBytes": 1u64 << 20});
+        let images = json!({"scanner": {"reference": "scanner:1"}});
+        let config = json!({"images": images, "limits": {"default": limits, "max": limits}});
+        let catalog = Catalog::new(serde_json::from_value(config).unwrap()).unwrap();
+        let (docker, outputs) = (Arc::new(runtime.clone()), Arc::new(store.clone()));
+        let settings = |prefix| ContainerSettings::new(prefix).unwrap();
+        let runs = AgentRuns::<StockRuns>::new(Arc::new(catalog), docker, settings("ci-agent-"), outputs);
+        let generic = ContainerActor::generic(runtime.clone(), settings("ci-"));
+        let builder = TestActors::builder();
+        let builder = match jobs {
+            true => builder.with(move |node| node.host(generic).host(runs.containers()).host(runs.flow())),
+            false => builder
+                .register::<ContainerActor<GenericJob>>()
+                .register::<ContainerActor<AgentContainer<StockRuns>>>()
+                .with(move |node| node.host(runs.flow())),
+        };
+        builder.with(|node| node.project(ContainerJobs).project(FlowRuns)).build().await.unwrap()
+    }
+
+    /// The names under which `store` keeps something.
+    fn stored(store: &FolderOutputStore) -> Vec<String> {
+        let folder = store.folder("x").unwrap();
+        let Ok(entries) = std::fs::read_dir(folder.parent().unwrap()) else { return Vec::new() };
+        entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    /// What is old may be of a job that waits for a machine that is off, or of a run that is stuck after its container.
+    /// The last two cases are the time before the first step of a job is done, in which an image is pulled: the run has
+    /// stored its record, and the job has no name.
+    #[tokio::test(start_paused = true)]
+    async fn what_still_runs_is_never_removed() {
+        for jobs in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (fake, store) = (FakeRuntime::new(), FolderOutputStore::new(root.path()));
+            let test = server(&fake, &store, jobs).await;
+            let node = test.system();
+            for job in ["runs", "done"] {
+                let job = Container::<GenericJob>::named(job);
+                test.create(&job, &ContainerState::new(Run::image("alpine:3"))).await;
+                test.send(&job, ContainerMsg::start(&job, "Check").unwrap()).await;
+            }
+            let spec = json!({"harness": {"kind": "command", "argv": ["scan"]}, "image": "scanner", "prompt": ""});
+            let request = || RunRequest::new(serde_json::from_value(spec.clone()).unwrap(), Author::new("a", ["b"]));
+            let run = FlowRun::<AgentRun<StockRuns>>::named("a").start(node, request()).await.unwrap();
+            test.run_until_idle().await;
+            let [record] = &stored(&store)[..] else { panic!("the record of the run: {:?}", stored(&store)) };
+
+            let running = Running::read(node, "ci-").await.unwrap().unwrap();
+            assert!(running.has(record) && running.has(&stored_name("ci-runs")), "{running:?}");
+            assert!(!running.has(&stored_name("ci-other")), "{running:?}");
+            assert_eq!(running.has(&stored_name("ci-agent-of-an-earlier-run")), !jobs, "{running:?}");
+            if jobs {
+                fake.exit_with("ci-done", ContainerStatus::Exited { code: 0 });
+                test.advance_time_by(Duration::from_secs(60)).await;
+                let running = Running::read(node, "ci-").await.unwrap().unwrap();
+                assert!(running.has(&stored_name("ci-runs")) && !running.has(&stored_name("ci-done")), "{running:?}");
+            }
+
+            run.cancel().await.unwrap();
+            test.run_until_idle().await;
+            if jobs {
+                test.advance_time_by(Duration::from_secs(60)).await;
+                let running = Running::read(node, "ci-").await.unwrap().unwrap();
+                assert!(!running.has(record) && running.runs.is_none(), "{running:?}");
+            }
+        }
+    }
+
+    /// An agent run that goes on for a hundred days, with the container job `1` in the state of its input, if any.
+    struct Held;
+
+    impl Flow for Held {
+        const TYPE: &'static str = StockRuns::TYPE;
+        type Input = Option<serde_json::Value>;
+        type Output = ();
+
+        async fn run(&self, step: &mut Step, state: Self::Input) -> HandlerResult {
+            if let Some(state) = state {
+                let job = Container::<AgentContainer<StockRuns>>::named("1");
+                step.send("job", Target::child(&job, &state), ContainerMsg::Stop).await?;
+            }
+            step.sleep("held", Duration::from_secs(100 * 24 * 60 * 60)).await
+        }
+    }
+
+    /// A run that has asked for no container yet, and one that goes on after its container has ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_goes_on_keeps_the_files_of_its_container() {
+        let end = json!({"outcome": "exited", "code": 0, "reason": "exited with code 0", "logs": ""});
+        let ended = json!({"request": {}, "goal": "remove", "phase": "removed", "name": "ci-agent-1", "end": end});
+        for (job, others) in [(None, true), (Some(ended), false)] {
+            let builder = TestActors::builder().register::<ContainerActor<AgentContainer<StockRuns>>>();
+            let host = |node: cicada::runtime::ActorSystemBuilder| {
+                node.host(FlowActor::new(Held)).project(ContainerJobs).project(FlowRuns)
+            };
+            let test = builder.with(host).build().await.unwrap();
+            let run = FlowRun::<Held>::named("a").start(test.system(), job).await.unwrap();
+            test.run_until_idle().await;
+            let running = Running::read(test.system(), "ci-").await.unwrap().unwrap();
+            assert!(running.has(&stored_name("ci-agent-1")) && !running.has(&stored_name("ci-1")), "{running:?}");
+            assert_eq!(running.has(&stored_name("ci-agent-2")), others, "{running:?}");
+            run.cancel().await.unwrap();
+            test.run_until_idle().await;
+            let running = Running::read(test.system(), "ci-").await.unwrap().unwrap();
+            assert!(!running.has(&stored_name("ci-agent-1")), "{running:?}");
+        }
+    }
+
+    /// Gives the folder `at` a last change `days` ago.
+    fn age(at: &std::path::Path, days: u64) {
+        let time = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        std::fs::File::open(at).unwrap().set_modified(time).unwrap();
     }
 
     #[test]
@@ -586,7 +893,10 @@ mod tests {
         fake.fail_always(Method::List, cicada_containers::ErrorKind::DaemonUnavailable);
         let kept = async |seconds| {
             let stop = tokio::time::sleep(Duration::from_secs(seconds));
-            archive(Arc::new(fake.clone()), Arc::new(store.clone()), "ci-", stop).await.unwrap();
+            let docker: Arc<dyn ContainerRuntime> = Arc::new(fake.clone());
+            let settings = ArchiveSettings::new();
+            let archiver = LogArchiver::new(docker.clone(), Arc::new(store.clone()), "ci-", settings).unwrap();
+            archive(docker, archiver, "ci-", stop).await.unwrap();
             store.read_logs("ci-1", 0, 10).await.unwrap().len()
         };
         assert_eq!(kept(60).await, 0);

@@ -37,6 +37,9 @@ Variables of this server, which have no flag:
   CICADA_OUTPUTS           Where the logs and files of containers are kept: a folder, s3://bucket/prefix, or none
                            [default: none; in the image /data/outputs]
   CICADA_OUTPUTS_KEEP_DAYS How many days they are kept after their last change [default: 30]
+  CICADA_AGENTS            The catalog of what agent runs may use, a TOML file; with it this server hosts them
+                           [default: none, and no agent runs]
+  CICADA_AGENTS_SECRETS    The folder with the secrets that the catalog names, one file for each
   CICADA_OPERATOR_TOKEN    The bearer tokens for every route
   CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
   CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
@@ -53,10 +56,12 @@ An s3:// address takes its settings from AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECR
 role of the machine or the container works too. For another store than that of AWS set AWS_ENDPOINT_URL, and
 AWS_ALLOW_HTTP=true when it has no TLS.
 
-A folder is for one node: give the nodes on one store, and each worker --server of them, one s3:// address. Never give
-that address to another server, as the two would remove each other's logs and files: give it a prefix of its own.
+A folder is for one node, and for each worker --server on the same machine that names the same folder: the node shows
+what the worker keeps there. For several nodes on one store, or a worker on another machine, give them all one s3://
+address. Only a node removes what is old, so name the place on the node too. Never give that place to another server, as
+the two would remove each other's logs and files: give it a prefix of its own.
 
-Docker is found as the docker command finds it. dev reads the first four and none of the other CICADA_ variables.";
+Docker is found as the docker command finds it. dev reads the first six and none of the other CICADA_ variables.";
 
 /// What a node of this server runs with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

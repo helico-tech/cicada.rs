@@ -1155,12 +1155,12 @@ The `ContainerRuntime` trait has only calls that are safe to repeat:
 `OutputStore` is a store the host provides for a container's log lines, log cursor and files, written in one guarded
 write per page, with its input rules. Per log it gives the lines, the bytes and whether the log is cut.
 
-- `FolderOutputStore`: files under a folder in a stable layout, written by one process per root, with `expire` for
-  folders whose actor is gone.
+- `FolderOutputStore`: files under a folder in a stable layout, written by one process per container, with `expire` for
+  folders whose actor is gone, and `expire_except` to leave some.
 - `ObjectOutputStore`, behind `objects`: on a host's `object_store` under a prefix and shared by nodes (create-only page
   objects keyed by the page before, a generation object for `remove`, files with a header of path and mode; ADR 0095).
   - It remembers each log's end per value, so an append after it and an idle `log_end` list nothing.
-  - It has `expire` for containers whose newest object is at least a retention's days old.
+  - It has `expire` and `expire_except` for containers whose newest object is at least a retention's days old.
   - It runs on S3 behind `objects-aws` and on Azure Blob behind `objects-azure`.
   - `check_create_only` is for a host to call at start and writes one probe under `<prefix>/probes/` (ADR 0096).
 - `MemoryOutputStore` and `check_output_store`, behind `testing`.
@@ -1283,12 +1283,21 @@ and the routes' own runtime and store. `AgentRuns::add_containers` names the two
   tokens.
 - `CICADA_OUTPUTS` gives the container job, its routes and a `LogArchiver` one output store: a folder, or a bucket that
   `ObjectOutputStore::check_create_only` passed (ADR 0142). A node that cannot use the store that the user named does
-  not start; when it cannot write to the folder of the image, it warns and keeps nothing new. One task removes what is
-  older than `CICADA_OUTPUTS_KEEP_DAYS`, at the start and then each hour, also when that folder takes nothing new. One
-  address belongs to the nodes on one store. The image names its folder in `CICADA_IMAGE_OUTPUTS`, which counts when
-  `CICADA_OUTPUTS` is unset, so a worker over HTTP can drop that folder without a word and warn about one of the user.
-  Without Docker the archiver waits, and says so once. A panic of the client of S3 is an error of the call that it is
-  in, and does not end the server.
+  not start; when it cannot write to the folder of the image, it warns and keeps nothing new, but with a catalog it does
+  not start there either. One task removes what is older than `CICADA_OUTPUTS_KEEP_DAYS`, at the start and then each
+  hour, also when that folder takes nothing new. One address belongs to the nodes on one store. The image names its
+  folder in `CICADA_IMAGE_OUTPUTS`, which counts when `CICADA_OUTPUTS` is unset, so a worker over HTTP can drop that
+  folder without a word and use one of the user. Without Docker the archiver waits, and says so once. A panic of the
+  client of S3 is an error of the call that it is in, and does not end the server.
+- A folder of the user is shared by the node and a worker over HTTP on its machine (ADR 0148). Each container has one
+  writer, the process that hosts its actor; the other one reads. Only a node removes what is old, from a folder and from
+  a bucket. It leaves the containers of every job that has not ended and of every agent run that has not, from
+  `ContainerJobs` and `FlowRuns`, and removes nothing while it cannot read these lists. While a container of such a run
+  has no name in them yet, everything of agent runs stays, as it does in the removal before the start.
+- `CICADA_AGENTS`, a `CatalogConfig` in TOML, makes it host the agent runs (ADR 0148): `AgentRuns` under the types
+  `cicada.agent-run`, `cicada.agent-container` and `cicada.agent-run.door`, on the same Docker and output store, with
+  `FolderSecrets` on `CICADA_AGENTS_SECRETS` and a `LogArchiver` for their containers. A catalog that cannot be used, a
+  missing folder of secrets and a missing place for outputs stop the start. A secret that cannot be read is a warning.
 - Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no
   network and no privilege, `outputs` is a path in the container, and a member it does not know is ignored. A test of
   the binary pins that list.

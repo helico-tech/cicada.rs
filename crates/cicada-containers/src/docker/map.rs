@@ -466,8 +466,8 @@ pub(super) fn status_of(state: &ContainerState) -> Option<ContainerStatus> {
     let failed = |reason: &str| ContainerStatus::Failed { code, reason: reason.to_owned() };
     Some(match state.status? {
         S::CREATED => match error {
-            Some(reason) => failed(reason),
-            None => ContainerStatus::Created,
+            Some(reason) if !start_cut_off(state, reason) => failed(reason),
+            _ => ContainerStatus::Created,
         },
         S::RUNNING | S::PAUSED | S::RESTARTING | S::STOPPING => ContainerStatus::Running,
         S::EXITED | S::REMOVING => match (state.oom_killed == Some(true), error) {
@@ -478,6 +478,14 @@ pub(super) fn status_of(state: &ContainerState) -> Option<ContainerStatus> {
         S::DEAD => failed(error.unwrap_or("dead")),
         S::EMPTY => return None,
     })
+}
+
+/// Whether the created container of `state` has the `error` of a start whose caller went away while Docker made it,
+/// such as a node that was killed. Docker gives that start up, so the container never ran, and a second start works.
+/// Any other error of a start would come again.
+fn start_cut_off(state: &ContainerState, error: &str) -> bool {
+    let started = state.started_at.as_deref().is_some_and(|at| !at.is_empty() && !at.starts_with("0001-"));
+    !started && error.ends_with("context canceled")
 }
 
 /// Whether an inspected container that ended with code 137 may have run out of memory though Docker does not say so,
@@ -1185,6 +1193,27 @@ mod tests {
         assert_eq!(status_of(&error), Some(ContainerStatus::Failed { code: Some(1), reason: "lost".into() }));
         let empty_error = ContainerState { error: Some(String::new()), ..state(S::EXITED) };
         assert_eq!(status_of(&empty_error), Some(ContainerStatus::Exited { code: 0 }));
+        // Docker 29 on a start whose caller went away: the container never ran, and a second start works.
+        let cut_off = ContainerState {
+            error: Some("Canceled: context canceled".into()),
+            exit_code: Some(128),
+            started_at: Some("0001-01-01T00:00:00Z".into()),
+            ..state(S::CREATED)
+        };
+        assert_eq!(status_of(&cut_off), Some(ContainerStatus::Created));
+        let started = ContainerState { started_at: Some("2026-12-27T10:00:00Z".into()), ..cut_off.clone() };
+        for other in [started, ContainerState { status: Some(S::EXITED), ..cut_off }] {
+            let failed = ContainerStatus::Failed { code: Some(128), reason: "Canceled: context canceled".into() };
+            assert_eq!(status_of(&other), Some(failed), "{other:?}");
+        }
+        for error in ["driver failed programming external connectivity: port is already allocated", "bad mount"] {
+            let refused = ContainerState { error: Some(error.into()), exit_code: Some(128), ..state(S::CREATED) };
+            assert_eq!(
+                status_of(&refused),
+                Some(ContainerStatus::Failed { code: Some(128), reason: error.into() }),
+                "tried again, it fails again"
+            );
+        }
         let refused =
             ContainerState { error: Some("exec: nope: not found".into()), exit_code: Some(127), ..state(S::CREATED) };
         assert_eq!(

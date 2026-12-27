@@ -977,7 +977,8 @@ A replayed create step first inspects the container. One without the actor's pre
 job's](#rules-for-hosts) and ends this one `notStarted`. Without a container of the name it [empties the
 store](#a-new-container-starts-with-an-empty-store) under it first. One past `Created`, started by a step whose commit
 was lost, is adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still
-`Created` gets its inputs again, which is safe.
+`Created` gets its inputs again, which is safe, and is started. That is also what `DockerRuntime` says of a container
+whose start Docker gave up because the node was killed during it.
 
 ### A start without its secret files
 
@@ -1384,7 +1385,9 @@ let app = app.task("expire-outputs", move |_system, stopping| async move {
 ```
 
 Give the same store, or a clone, to the container actors and the `LogArchiver`. A running container whose log and
-files stay quiet for the retention's days loses its stored outputs: choose more days than the longest quiet run.
+files stay quiet for the retention's days loses its stored outputs. Choose more days than the longest quiet run, or call
+`expire_except` with what to leave: it gets the name that the store has for each container, `stored_name` of the
+container's name. The [list of container jobs](#see-container-jobs-over-http) says which still run.
 `expire` touches only real folders (no links) with a name the store makes; other entries of `containers/`, and anything
 beside it, stay. It tries every folder, then fails with the first error. Without a retention, or without
 `<root>/containers`, it gives 0.
@@ -1835,9 +1838,11 @@ case-insensitive file system. The layout is stable, as later versions keep readi
   `read_logs` reads from the start of the log to the last line it gives.
 - **The folder is the store's.** `remove` and [`expire`](#retention) delete a container's folder whole: keep nothing of
   your own in it.
-- **One process writes a root.** The locks are shared within the process, not between processes. Run one node with
-  the root, or pin every writer of the root to the node that has it: the container actors of the job types that use
-  it, and the `LogArchiver`. A root on a mount shared by several nodes is not supported: there the append guard of
+- **One process writes the outputs of a container.** The locks are shared within the process, not between processes. So
+  one process writes for a container: the one that hosts its actor, with the `LogArchiver`. Run one node with the root,
+  or pin the container actors of the job types that use it to one node. Two processes of one machine may share a root
+  when each has job types of its own, and one of them calls [`expire_except`](#retention) with what still runs. A root on
+  a mount shared by several nodes that host one type is not supported: there the append guard of
   [one write](#one-write-for-lines-and-cursor) does not hold across nodes. Other processes may read a root.
 - **Errors.** A failed file operation is `Unavailable`; a damaged `files.json` (not JSON, or a bad hash) and a missing
   blob are `Other`. Messages name the container, never a path on the host.

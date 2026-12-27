@@ -100,7 +100,7 @@ pub use orphans::{InvalidOrphanWatch, OrphanSettings, OrphanWatch};
 pub use outputs::ObjectOutputStore;
 pub use outputs::{
     FileContents, FolderOutputStore, LineRule, LogEnd, OpenFile, OutputError, OutputErrorKind, OutputStore, StoredFile,
-    StoredLine, check_container_name, clean_output_path,
+    StoredLine, check_container_name, clean_output_path, stored_name,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};

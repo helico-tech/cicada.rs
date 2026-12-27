@@ -273,13 +273,82 @@ async fn the_runs_of_a_flow_that_a_worker_registers_are_in_the_list() {
     assert_eq!(node.process.stop(), 0);
 }
 
+/// The types that only a server with a catalog hosts.
+const AGENT_TYPES: [&str; 3] = ["cicada.agent-container", "cicada.agent-run", "cicada.agent-run.door"];
+
+/// Writes a catalog of agent runs to `folder`; the variables that name it, and a folder for the outputs.
+fn catalog(folder: &Path) -> [(&'static str, &'static str); 2] {
+    let limits = r#"
+        [limits]
+        default = { time = "PT5M", cpuMillis = 1000, memoryBytes = 1073741824, outputBytes = 104857600 }
+        max = { time = "PT1H", cpuMillis = 2000, memoryBytes = 4294967296, outputBytes = 1073741824 }
+    "#;
+    std::fs::write(folder.join("agents.toml"), limits).unwrap();
+    [("CICADA_AGENTS", "agents.toml"), ("CICADA_OUTPUTS", "kept")]
+}
+
+/// The names of the types that `node` knows, in order.
+async fn types_of(node: &Node) -> Vec<String> {
+    let types = node.get("/types").await;
+    let names = types["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned());
+    let mut names: Vec<String> = names.collect();
+    names.sort_unstable();
+    names
+}
+
+#[tokio::test]
+async fn only_a_server_with_a_catalog_hosts_agent_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let with = Node::start(folder.path(), &catalog(folder.path()), &["dev"]);
+    let mut types = types_of(&with).await;
+    let info = "Agent runs may use what is in the catalog agents.toml";
+    assert!(with.output().contains(info), "{}", with.output());
+    assert_eq!(with.process.stop(), 0);
+    let folder = tempfile::tempdir().unwrap();
+    let without = Node::start(folder.path(), &[], &["dev"]);
+    types.retain(|name| !AGENT_TYPES.contains(&&**name));
+    assert_eq!(types_of(&without).await, types);
+    assert_eq!(types.len(), 13);
+    assert!(!without.output().contains("Agent runs"), "{}", without.output());
+    assert_eq!(without.process.stop(), 0);
+}
+
+/// A secret can come after the start, so one that is missing or empty is a warning with its name and no more.
+#[tokio::test]
+async fn a_secret_that_cannot_be_read_is_a_warning() {
+    let folder = tempfile::tempdir().unwrap();
+    let env = [&catalog(folder.path())[..], &[("CICADA_AGENTS_SECRETS", "secrets")]].concat();
+    let mut tools = std::fs::read_to_string(folder.path().join("agents.toml")).unwrap();
+    std::fs::create_dir(folder.path().join("secrets")).unwrap();
+    for (name, key) in [("blank", Some(" \n")), ("there", Some("s3cret")), ("missing", None)] {
+        tools += &format!(
+            "\n[mcp.{name}]\nurl = \"https://mcp.example.com/\"\nsecret = \"{name}-key\"\n\
+             [mcp.{name}.tools]\nget_issue = {{ marks = [] }}\n"
+        );
+        if let Some(key) = key {
+            std::fs::write(folder.path().join(format!("secrets/{name}-key")), key).unwrap();
+        }
+    }
+    std::fs::write(folder.path().join("agents.toml"), tools).unwrap();
+    let node = Node::start(folder.path(), &env, &["dev"]);
+    let warnings = eventually("the warnings", &node, async || {
+        let output = node.output();
+        let all: Vec<String> = output.lines().filter(|l| l.contains("The secret ")).map(str::to_owned).collect();
+        (all.len() >= 2).then_some(all)
+    });
+    let warnings = warnings.await;
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("WARN") && warnings[0].contains("blank-key") && warnings[0].contains("is empty"));
+    assert!(warnings[1].contains("missing-key") && warnings[1].contains("no such file"), "{warnings:?}");
+    assert!(!node.output().contains("s3cret"));
+    assert_eq!(node.process.stop(), 0);
+}
+
 #[tokio::test]
 async fn the_guide_lists_the_types_that_the_binary_registers() {
     let folder = tempfile::tempdir().unwrap();
-    let node = Node::start(folder.path(), &[], &["dev"]);
-    let types = node.get("/types").await;
-    let registered: Vec<&str> =
-        types["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let node = Node::start(folder.path(), &catalog(folder.path()), &["dev"]);
+    let registered = types_of(&node).await;
     let guide = include_str!("../../../docs/guide/server.md");
     let mut listed: Vec<&str> = guide
         .lines()
@@ -299,11 +368,8 @@ async fn the_guide_lists_the_types_that_the_binary_registers() {
 async fn the_guide_places_every_hosted_type_for_a_limited_token() {
     const SENDS_NOWHERE: [&str; 0] = [];
     let folder = tempfile::tempdir().unwrap();
-    let node = Node::start(folder.path(), &[], &["dev"]);
-    let types = node.get("/types").await;
-    let mut hosted: Vec<&str> =
-        types["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    hosted.sort_unstable();
+    let node = Node::start(folder.path(), &catalog(folder.path()), &["dev"]);
+    let hosted = types_of(&node).await;
     let guide = include_str!("../../../docs/guide/app.md");
     let (_, section) = guide.split_once("\n##### What a limit is not\n").unwrap();
     let section = section.split("\n#").next().unwrap();
@@ -539,24 +605,62 @@ async fn old_logs_and_files_of_containers_are_removed_at_the_start() {
     }
 }
 
-/// A worker over HTTP keeps nothing in a folder, as no server could read it, and says so when the user named one.
+/// A job can wait for longer than the days to keep, such as for a runner that is off.
 #[tokio::test]
-async fn a_worker_over_http_warns_about_a_folder_of_the_user() {
+async fn the_old_logs_and_files_of_a_job_that_has_not_ended_stay() {
     let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("kept");
     let node = Node::start(folder.path(), &[], &["dev"]);
-    let args = ["worker", "--server", &node.base, "--types", "cicada.container"];
-    for (variable, warns) in [("CICADA_OUTPUTS", true), ("CICADA_IMAGE_OUTPUTS", false)] {
-        let mark = "No logs and files of containers are kept";
-        let (worker, output, _) = start_until(folder.path(), &[(variable, "kept")], &args, mark);
-        let output = output.lock().unwrap().clone();
-        assert_eq!(
-            output.contains("CICADA_OUTPUTS is a folder, which a worker over HTTP does not use"),
-            warns,
-            "{output}"
-        );
-        assert_eq!(worker.stop(), 0);
-    }
-    assert!(!folder.path().join("kept").exists());
+    let state = json!({"request": {"image": "alpine:3"}, "goal": "run", "name": "cicada-waits"});
+    let (status, answer) = node.ask(Method::PUT, "/actors/cicada.container/waits", None, json!({"state": state})).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    eventually("the job is in the list", &node, async || {
+        let jobs = node.get("/containers").await;
+        (jobs["items"][0]["name"] == "cicada-waits").then_some(())
+    })
+    .await;
+    assert_eq!(node.process.stop(), 0);
+
+    store_old(&root, "cicada-old", 31).await;
+    store_old(&root, "cicada-waits", 31).await;
+    let node = Node::start(folder.path(), &[("CICADA_OUTPUTS", "kept")], &["dev"]);
+    let line = "Removed old logs and files of containers removed=1 days=30";
+    eventually("the other one is removed", &node, async || node.output().contains(line).then_some(())).await;
+    assert!(FolderOutputStore::new(&root).folder("cicada-waits").unwrap().exists());
+    assert_eq!(node.process.stop(), 0);
+}
+
+/// A worker over HTTP on the machine of the node writes to the folder that the user gives both, and leaves what is old
+/// there to the node. The folder of the image is of one container, so a worker keeps nothing in it.
+#[tokio::test]
+async fn a_worker_over_http_shares_the_folder_of_the_user_and_removes_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[], &["serve", "--store", "a.db", "--no-auth", "--types", "none"]);
+    store_old(&folder.path().join("kept"), "cicada-old", 31).await;
+    let args = ["worker", "--server", &node.base];
+    let mark = "The logs and files of containers are kept: ";
+    let (worker, output, rest) = start_until(folder.path(), &catalog(folder.path()), &args, mark);
+    assert!(rest.ends_with("/kept, which must be the same place in CICADA_OUTPUTS of the node"), "{rest}");
+    let types = eventually("the runner registered its types", &node, async || {
+        let types = types_of(&node).await;
+        AGENT_TYPES.iter().all(|name| types.iter().any(|have| have == name)).then_some(types)
+    })
+    .await;
+    assert_eq!(types.len(), 16, "{types:?}");
+    assert_eq!(worker.stop(), 0);
+    assert!(!output.lock().unwrap().contains("Removed old logs"), "the worker removes nothing");
+    let old = FolderOutputStore::new(folder.path().join("kept")).folder("cicada-old").unwrap();
+    assert!(old.exists());
+    assert_eq!(node.process.stop(), 0);
+
+    let env = [("CICADA_OUTPUTS", "kept")];
+    let node = Node::start(folder.path(), &env, &["serve", "--store", "a.db", "--no-auth", "--types", "none"]);
+    eventually("the node removes it", &node, async || (!old.exists()).then_some(())).await;
+    let mark = "No logs and files of containers are kept";
+    let (worker, ..) =
+        start_until(folder.path(), &[("CICADA_IMAGE_OUTPUTS", "image")], &["worker", "--server", &node.base], mark);
+    assert_eq!(worker.stop(), 0);
+    assert!(!folder.path().join("image").exists());
     assert_eq!(node.process.stop(), 0);
 }
 
@@ -603,6 +707,11 @@ async fn an_s3_address_is_checked_at_the_start() {
             let (text, code) = run(folder.path(), &env, &["dev", "--listen", "127.0.0.1:0"]);
             assert!(code == 1 && text.contains("error: CICADA_OUTPUTS: s3://logs/cicada cannot be used"), "{text}");
             assert!(text.contains("overwrote an object") && !text.contains("s3cret"), "{text}");
+            assert!(text.contains("set CICADA_OUTPUTS to another place or to none"), "{text}");
+            // Agent runs need a place, so none is no way out.
+            let env = [&env[..], &catalog(folder.path())[..1]].concat();
+            let (text, code) = run(folder.path(), &env, &["dev", "--listen", "127.0.0.1:0"]);
+            assert!(code == 1 && text.contains("set CICADA_OUTPUTS to another place: "), "{text}");
         }
         assert!(asked.lock().unwrap()[0].starts_with("PUT /logs/cicada/probes/"), "{asked:?}");
     }

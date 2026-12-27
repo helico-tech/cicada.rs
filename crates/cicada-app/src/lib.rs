@@ -874,6 +874,28 @@ pub fn node_store(args: &[OsString], env: &Env) -> Option<NodeStore> {
     })
 }
 
+/// The types that `serve` or `worker` of `args` (the name of the program first) and the variables `env` names, as
+/// written: from `--types`, else from `CICADA_TYPES`. `None` when neither does, and for any other command. A host asks
+/// it to say why a name is not one of its types.
+///
+/// ```
+/// use cicada_app::{Env, node_types};
+///
+/// let args = |line: &str| line.split(' ').map(Into::into).collect::<Vec<_>>();
+/// let env = Env::from([("CICADA_TYPES".into(), "order".into())]);
+/// assert_eq!(node_types(&args("myapp serve --types order,invoice"), &env).as_deref(), Some("order,invoice"));
+/// assert_eq!(node_types(&args("myapp worker"), &env).as_deref(), Some("order"));
+/// assert_eq!(node_types(&args("myapp dev"), &env), None);
+/// ```
+pub fn node_types(args: &[OsString], env: &Env) -> Option<String> {
+    let types = match command::parse(args, true, Extras::default()).ok()? {
+        Parsed::Serve(args) => args.node.types,
+        Parsed::Worker(args) => args.node.types,
+        _ => return None,
+    };
+    types.or_else(|| settings::variable(env, "CICADA_TYPES").map(str::to_owned))
+}
+
 /// Why a command did not succeed.
 #[derive(Debug)]
 pub enum AppError {

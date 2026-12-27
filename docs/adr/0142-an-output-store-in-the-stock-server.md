@@ -8,7 +8,8 @@ Accepted (2026-12-27, task M22). Amends [ADR
 0116](0116-a-container-in-one-call-and-a-request-that-is-stopped-with-its-run.md): a `Run` can name files to keep.
 Builds on [ADR 0108](0108-a-typescript-package-in-this-repository.md), [ADR
 0110](0110-a-stored-container-log-is-capped.md) and [ADR 0141](0141-the-stored-files-of-a-container-job.md).
-No guarantee changes.
+No guarantee changes. Amended by [ADR 0148](0148-agent-runs-in-the-stock-server.md) (2026-12-27): a worker over HTTP
+uses a folder that the user names and removes nothing, and the removal leaves what still runs.
 
 ## Context
 

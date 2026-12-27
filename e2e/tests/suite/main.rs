@@ -12,6 +12,7 @@ mod ordering;
 mod outcomes_under_fault;
 mod sample_executor;
 mod sqlite_node;
+mod stock_agent_runs;
 mod stock_server;
 mod store_outage;
 mod typescript_flows;
@@ -46,7 +47,8 @@ fn e2e() {
         container_docker::class(),     // @Order(10)
         object_store_docker::class(),  // @Order(11)
         agent_run_docker::class(),     // @Order(12)
-        typescript_flows::class(),     // @Order(13)
-        stock_server::class(),         // @Order(14)
+        stock_agent_runs::class(),     // @Order(13)
+        typescript_flows::class(),     // @Order(14)
+        stock_server::class(),         // @Order(15)
     ]);
 }

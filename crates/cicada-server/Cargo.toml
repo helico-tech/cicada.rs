@@ -12,6 +12,8 @@ publish.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 cicada.workspace = true
+# The agent run with its container and its door, for a server with a catalog (ADR 0148).
+cicada-agents = { path = "../cicada-agents" }
 cicada-actors = { workspace = true, features = ["http"] }
 cicada-app = { workspace = true, features = ["sqlite", "postgres", "tui"] }
 cicada-axum.workspace = true
@@ -20,11 +22,15 @@ futures.workspace = true
 sha2.workspace = true
 # The tasks next to the output store.
 tokio.workspace = true
+# The catalog of the agent runs.
+toml.workspace = true
 tracing.workspace = true
 # The check of the endpoints in the AWS_ variables, on which the client of S3 panics.
 url.workspace = true
 
 [dev-dependencies]
+# The check of the contracts of the agent runs.
+cicada-test.workspace = true
 # The in-memory store of the node that the test of a container's log runs itself.
 cicada = { workspace = true, features = ["testing"] }
 # The fake Docker daemon of the test that no member of a request reaches Docker unseen.

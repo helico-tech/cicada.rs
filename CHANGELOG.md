@@ -19,6 +19,19 @@ moves: a correction is a new version.
   ([limit a worker token](docs/guide/app.md#limit-a-worker-token-to-types),
   [a node, a runner and an app](docs/guide/server.md#a-node-a-runner-and-an-app),
   [ADR 0146](docs/adr/0146-a-worker-token-limited-to-actor-types.md)).
+- `cicada-server` — Agent runs without Rust: name a catalog in `CICADA_AGENTS`, and `serve`, `dev` or
+  `worker --server` hosts the flow `cicada.agent-run` with its container and its door. `CICADA_AGENTS_SECRETS` is the
+  folder with the secrets. So one process has Docker and the key of the LLM, and an app starts runs with a token of
+  `calls=cicada.agent-run` ([run agents](docs/guide/server.md#run-agents),
+  [ADR 0148](docs/adr/0148-agent-runs-in-the-stock-server.md)).
+- `@helico-tech/cicada` — `AgentRunFlow` in `@helico-tech/cicada/actors`: `cicada.flow(AgentRunFlow, key)` starts an agent
+  run of the stock server and waits for its end. `AgentRun`, `AgentContainer` and `DoorContainer` are the references of
+  its three types.
+- `cicada-containers` — `expire_except` of `FolderOutputStore` and `ObjectOutputStore` leaves the outputs that you name,
+  such as those of the jobs that still run, and `stored_name` gives the name to compare with
+  ([retention](docs/guide/containers.md#retention)).
+- `cicada-app` — `node_types(&args, &env)` gives the types that a `serve` or a `worker` names, for a host that explains
+  why it does not have one.
 - `cicada-containers` — `SECRET_FILES_LOST`, the reason of a container that ended because its secret files never
   arrived. A runtime of your own can give it
   ([write or wrap a runtime](docs/guide/containers.md#write-or-wrap-a-runtime)).
@@ -32,6 +45,14 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-server` — A token in `CICADA_OPERATOR_TOKEN`, `CICADA_WORKER_TOKEN` or `CICADA_READ_TOKEN` cannot
   have a space any more: what follows a space is a word that limits it to types. The server does not start with one and
   names the variable. Replace such a token; those of `openssl rand` have no space.
+- **BREAKING** `cicada-server` — `worker --server` keeps the logs and files of containers in the folder that
+  `CICADA_OUTPUTS` names. It ignored a folder before, with a warning. On the machine of the node, name the same folder as
+  the node; else unset it. The worker does not start when it cannot write there
+  ([containers in a process of their own](docs/guide/server.md#containers-in-a-process-of-their-own)).
+- **BREAKING** `cicada-server` — `worker --server` removes no old logs and files from an `s3://` address any more, as it
+  does not know which jobs still run. A node on that address does: give the node the same `CICADA_OUTPUTS`.
+- `cicada-server` — The removal of old logs and files leaves those of a job that has not ended, and those of an agent run
+  that goes on, however old they are.
 - `cicada-containers` — `DockerRuntime` gives a container with secret files an init process only when its spec asks for
   one, also when the daemon adds one by default. The command of such a container starts through a second `/bin/sh`.
 
@@ -42,6 +63,8 @@ moves: a correction is a new version.
   only when Docker proves that the command never ran
   ([ADR 0147](docs/adr/0147-a-container-without-its-secret-files.md),
   [the guide](docs/guide/containers.md#a-start-without-its-secret-files)).
+- `cicada-containers` — a node that was killed while Docker started a container lost the job: it ended `failed` with
+  "context canceled". `DockerRuntime` now reports such a container as `Created`, and the next node starts it.
 - `cicada-agents` — an agent run survives a kill while its door starts: the door is made again and the agent, which
   waits for it, goes on.
 

@@ -334,6 +334,14 @@ the server does not start and names the variable. Tokens of `openssl rand` have 
 node of your own does not start on such a line, and an older stock server answers that token with a `401`. The lines
 that you have stay as they are.
 
+**Look at `CICADA_OUTPUTS` of each `cicada-server worker --server`.** A folder there was ignored, with a warning. The
+worker now keeps logs and files in it, and does not start when it cannot write there. On the machine of the node, name
+the same folder as the node, which removes what is old. Else unset it, or use
+[one `s3://` address](../guide/server.md#containers-in-a-process-of-their-own) for both.
+
+**Give the node the `s3://` address of its workers.** A `worker --server` removed old logs and files from its bucket.
+Now only a node does. When your node has no `CICADA_OUTPUTS`, or another one, nothing removes what is old there.
+
 ## Upgrade to 0.42.0
 
 Do these steps in this order. Nodes of 0.41.0 can keep running while you upgrade, but **you cannot go back**: once the

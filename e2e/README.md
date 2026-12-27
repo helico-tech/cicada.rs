@@ -32,7 +32,8 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   the `docker` CLI does, so no `DOCKER_HOST` is needed. It uses `postgres:18`, pulls `busybox:1.37.0` (removed first when no container uses it) and runs a
   `registry:2` with basic auth for the private pull, so it needs registry access. One test builds the image
   `cicada-rs-e2e-ctr-bash-sh`, `postgres:18` with bash as its `/bin/sh`, and removes it; another puts a Unix socket of
-  its own before Docker's, so `DOCKER_HOST` or the context must name a Unix socket. Everything it makes is named
+  its own before Docker's, so `DOCKER_HOST` or the context must name a Unix socket. One closes the connection during
+  starts, as a killed node does, until Docker gives one up. Everything it makes is named
   `cicada-rs-e2e-ctr-*` and labelled `cicada-rs-e2e=containers`; its hooks sweep that label and the suite's teardown
   removes it. Run only this class with `CICADA_E2E_ONLY=ContainerDockerTest` (the stack still comes up first).
 - `ObjectStoreDockerTest` runs eleventh: `ObjectOutputStore` of `cicada-containers` (features `objects-aws` and
@@ -105,7 +106,14 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `cicada-rs-e2e-agent-*`, their networks too: the class's hooks and the suite's teardown remove containers and
   networks by that name. Run only this class with `CICADA_E2E_ONLY=AgentRunDockerTest` (the stack
   still comes up first).
-- `TypeScriptFlowDockerTest` runs thirteenth: flows across languages and containers. A stock server from the image of
+- `StockAgentRunsDockerTest` runs thirteenth: agent runs in the stock server (ADR 0148), from the images above. A node,
+  `serve --types none` without the Docker socket, and a runner, `worker --server` with it and with a catalog, share a
+  volume for the logs and files. A token that may only call `cicada.agent-run` starts `command` runs that print a line
+  each second. The node shows more and more of the log while the run goes on, and the file of the run after its end. In a
+  second run the test kills the runner and the node, and starts them again: the run goes on in the same container, each
+  line is there once, and it has one end. Everything is named `cicada-rs-e2e-agent-stock-*`, and the volumes have the
+  suite's label. Run only this class with `CICADA_E2E_ONLY=StockAgentRunsDockerTest` (the stack still comes up first).
+- `TypeScriptFlowDockerTest` runs fourteenth: flows across languages and containers. A stock server from the image of
   `images/server/Dockerfile` with its Docker socket and with tokens, under the compose project `cicada-rs-e2e-flows` and
   a host port that Docker picks; a TypeScript worker, `e2e/typescript/worker.ts`, run by the host's `node` (Node 26 or
   later on the `PATH`, no packages needed); and a Rust worker in the test process, both over HTTP. It runs a TypeScript
@@ -183,16 +191,18 @@ Colima gives containers the name `host.docker.internal`, as Docker Desktop and O
 The test waits for another run, removes leftovers of an aborted run, builds the image (`docker build -f
 sample-service/Dockerfile -t cicada-rs-sample:e2e .`) and the agent images (the `command`, `claude-code` and `door`
 targets of `images/agent/Dockerfile`, and `e2e/images/fake-claude`, whose build installs curl from Debian's apt mirror
-and so needs network access) and the stock server's image, starts the compose stack once, runs the classes in a fixed order (API, examples, ordering
-under load, kill / pause / stop a node mid-turn, outcomes while a node is killed, PostgreSQL stopped and started again,
-full cluster restart, SQLite node, sample HTTP executor, Docker containers, object stores, agent runs, the stock server), and always
-removes every container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C. Every
-test is bounded by 4 minutes. A run takes about 8 minutes, plus the first image builds, which compile the workspace and
+and so needs network access) and the stock server's image, starts the compose stack once, runs the classes in a fixed
+order (API, examples, ordering under load, kill / pause / stop a node mid-turn, outcomes while a node is killed,
+PostgreSQL stopped and started again, full cluster restart, SQLite node, sample HTTP executor, Docker containers, object
+stores, agent runs, agent runs of the stock server, flows across languages, the stock server), and always removes every
+container and volume afterwards: at the end of the run, while unwinding from a panic, and on Ctrl-C. Every test is
+bounded by 4 minutes. A run takes about 8 minutes, plus the first image builds, which compile the workspace and
 `cicada-sandbox` in Docker. `--nocapture` shows progress (`E2E: PASS …` per test); without it the output appears only
 when the suite fails.
 
 Container logs of every run are saved to `target/e2e-logs/` before teardown (`compose-<time>.log`,
-`sqlite-<time>.log`, `executor-<time>.log`, `stock-server-<time>.log`).
+`sqlite-<time>.log`, `executor-<time>.log`, `stock-server-<time>.log`, `cicada-rs-e2e-agent-stock-node-<time>.log` and
+`…-runner-<time>.log`).
 
 To remove what an aborted container, object store or agent run class left by hand:
 

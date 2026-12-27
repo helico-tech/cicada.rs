@@ -336,17 +336,17 @@ pub fn clean_output_path(path: &str) -> Result<String, OutputError> {
 const NAME_PREFIX: usize = 64;
 const NAME_HASH: usize = 16;
 
-/// The name a store keys a valid container name by, a folder name or a part of an object key: the name's first 64
-/// characters in lower case, `-`, and 16 hex digits of the SHA-256 of the whole name. So `Job` and `job` stay apart
-/// where case is not kept.
-fn safe_name(container: &str) -> String {
+/// The name that [`FolderOutputStore`] and `ObjectOutputStore` keep the outputs of `container` under, as a folder or a
+/// part of an object key: the container name's first 64 characters in lower case, `-`, and 16 hex digits of the SHA-256
+/// of the whole name. So `Job` and `job` stay apart where case is not kept.
+pub fn stored_name(container: &str) -> String {
     let mut name: String = container.chars().take(NAME_PREFIX).collect::<String>().to_ascii_lowercase();
     name.push('-');
     name.push_str(&hex(container.as_bytes())[..NAME_HASH]);
     name
 }
 
-/// Whether `name` is one [`safe_name`] can make: `[a-z0-9][a-z0-9_.-]{0,63}-[0-9a-f]{16}`.
+/// Whether `name` is one [`stored_name`] can make: `[a-z0-9][a-z0-9_.-]{0,63}-[0-9a-f]{16}`.
 fn is_safe_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     let Some(split) = bytes.len().checked_sub(NAME_HASH + 1) else { return false };

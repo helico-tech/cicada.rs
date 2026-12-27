@@ -104,6 +104,9 @@ const OOM_POLL: Duration = Duration::from_millis(50);
 ///   container that a version before 0.43.0 made. [`list`](ContainerRuntime::list) reads no log and tells every such
 ///   end as `Exited`. A container with secret files and without `init` has no init process, also when the daemon gives
 ///   one by default.
+/// - Docker gives a start up when its caller goes away, as a node that is killed. The container then never ran, and
+///   [`inspect`](ContainerRuntime::inspect) reports `Created`, so the next start runs it. Any other error of a start is
+///   `Failed`.
 /// - Docker starts a container that has ended again. When another caller started one with secret files since the look
 ///   at its state, and it ended, the late start kills it (code 137) before it gets its files, so its command does not
 ///   run.
