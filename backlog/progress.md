@@ -537,6 +537,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-27, T19. `serve` and `worker` share the help of `--store-pool-size`, so `worker --help` names `--types none`,
   which only `serve` takes. `an_open_wait_does_not_hold_up_the_stop_of_the_node` keeps a sleep of 300 ms: on a slow
   machine it can pass without testing the wait.
+- T13: no test pins the forms of `NO_PROXY` that the guide names for a worker on Bun, but the exact host. A later Bun could
+  make that text untrue without a red check.
 
 ## Log
 
