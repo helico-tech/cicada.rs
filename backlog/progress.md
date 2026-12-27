@@ -979,3 +979,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   breaks and restarts, stops it, and lists and downloads its files.
 - 2026-12-27, N07. A stop, a remove or a cancel while the image of a container is pulled starts no command: after a
   second or more of preparation the start is a turn of its own.
+- 2026-12-27, gate with E2E on `04a39827` (N04, N05, N07): the full checks green, E2E red at the build of the server's
+  image. Not the landed code: the build cache that all working copies share gave it a crate of the branch `task/N06`.
+  N09 mends that, and the gate runs again after it.
