@@ -237,6 +237,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   that node and runner share; routes by the key of the run; the transcript from the stored log, some 4 seconds late and
   without `delta`s; a stop as a route and not as a signal. Split into N03 (hosting), N04 (routes), N05 (TypeScript)
   and N06 (counts, models, thoughts).
+- 2026-12-27, N04. The `end` of a transcript says `{"cut": true}` when the reader knows that events are missing. That a stop
+  during the pull of an image still starts the container is only told there; N07 changes it. The memory and the time of many
+  readers of one transcript are N08.
 
 ## For the owner
 
