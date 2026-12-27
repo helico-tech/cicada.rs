@@ -219,6 +219,7 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   perhaps `runtime`: no file in common.
 - 2026-12-27, T17 beside M21. T17 changes the locks in the core's PostgreSQL store, M21 adds wire types and routes of
   container files: no file in common.
+- 2026-12-27, M16 beside M22: they share only the TypeScript package (the owner's word of 2026-12-26).
 
 ## For the owner
 
@@ -503,6 +504,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-27, M21. The log route answers 404 for a gone job that has stored files and no log. On exFAT a crash between two
   steps of `cicada download` can leave an empty file under the name. For the upgrade section: a host command named
   `download` needs another name; an `OutputStore` that wraps another passes `open_file` on.
+- 2026-12-27, T17. `types_turn` casts a setting of PostgreSQL to a number and relies on the order in which a `WHERE` is
+  worked out; a `CASE` would settle it. A node that froze for over 5 s while it registered has to be started again.
 
 ## Log
 
