@@ -217,6 +217,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   round of M13 the clients, the commands and the docs. T15 came from the review of M13: a gate can meet it at any time.
 - 2026-12-26, M20 beside T15. M20 adds wire types and routes of container logs, T15 changes the core's fuzz tests and
   perhaps `runtime`: no file in common.
+- 2026-12-27, T17 beside M21. T17 changes the locks in the core's PostgreSQL store, M21 adds wire types and routes of
+  container files: no file in common.
 
 ## For the owner
 
@@ -493,6 +495,9 @@ Problems seen outside the task at hand that did not become a task.
   lines implements `keeps`. A log that only an archiver stored is told as `cut` after the end, also when it is whole.
 - 2026-12-27, M15. The terminal UI says `active` for an actor of a paused type, and `get run` does not say that the type of
   the run is paused. T17 looks whether a changed contract gets through under steady creates.
+- 2026-12-27, M15. The guide does not say that new claims of every type wait up to 5 s behind each pause of a type while an
+  old claim hangs: no script should loop on that `503`. With a `socket_timeout` of 5 s or less such a pause can end as a
+  plain `store-unavailable`. For the upgrade section: a pause of a type holds once every node is on 0.42.0.
 
 ## Log
 
