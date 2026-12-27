@@ -231,6 +231,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
   stop from the door to the agent, and the review showed runs that completed before and now failed, and doors that never
   recorded their end. A door that ends for another reason than its files still costs the agent's 5 minutes of waiting.
 - N01: a limit is two words on a token's line, `hosts=` and `calls=`; the runner of agent runs has none.
+- 2026-12-27, N03, the design. Accepted: the catalog file in `CICADA_AGENTS`, with the runner alone; a folder for outputs
+  that node and runner share; routes by the key of the run; the transcript from the stored log, some 4 seconds late and
+  without `delta`s; a stop as a route and not as a signal. Split into N03 (hosting), N04 (routes), N05 (TypeScript)
+  and N06 (counts, models, thoughts).
 
 ## For the owner
 

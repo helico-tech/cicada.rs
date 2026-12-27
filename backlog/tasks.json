@@ -125,6 +125,9 @@
     {"id": "P05", "status": "done", "phase": 10, "touches": ["*"], "after": ["T13"], "title": "Open version 0.43.0", "brief": "P05-open-0.43.0.md"},
     {"id": "N01", "status": "done", "phase": 10, "touches": ["cicada", "cicada-axum", "cicada-app", "ts"], "after": ["P05"], "title": "A worker token for some types", "brief": "N01-a-worker-token-for-some-types.md"},
     {"id": "N02", "status": "done", "phase": 10, "touches": ["cicada-containers", "cicada-agents", "e2e"], "after": ["P05"], "title": "An agent run survives a kill while its door starts", "brief": "N02-a-door-without-its-files.md"},
-    {"id": "N03", "status": "doing", "phase": 10, "touches": ["cicada-agents", "cicada-containers", "cicada-app", "ts", "e2e", "scripts"], "after": ["N01", "N02"], "title": "Agent runs in the stock server", "brief": "N03-agent-runs-in-the-stock-server.md", "design": true}
+    {"id": "N03", "status": "doing", "phase": 10, "touches": ["cicada-agents", "cicada-containers", "cicada-app", "ts", "e2e", "scripts"], "after": ["N01", "N02"], "title": "Agent runs in the stock server", "brief": "N03-agent-runs-in-the-stock-server.md", "design": true},
+    {"id": "N04", "status": "todo", "phase": 10, "touches": ["cicada-agents", "cicada-containers", "cicada-axum", "cicada", "ts"], "after": ["N03"], "title": "The routes of an agent run", "brief": "N04-the-routes-of-an-agent-run.md"},
+    {"id": "N05", "status": "todo", "phase": 10, "touches": ["ts", "e2e"], "after": ["N04"], "title": "Agent runs from TypeScript", "brief": "N05-agent-runs-from-typescript.md"},
+    {"id": "N06", "status": "todo", "phase": 10, "touches": ["cicada-agents", "cicada-sandbox", "ts"], "after": ["N03"], "title": "Counts, models and thoughts of an agent run", "brief": "N06-counts-models-and-thoughts.md"}
   ]
 }
