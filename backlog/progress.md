@@ -901,3 +901,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, gate with E2E on `bfec669d`: green, full checks and E2E (T17, M16, M22, M17, M23, T18 and T19).
 - 2026-12-27, **0.42.0 released** on the owner's yes: `main` pushed to `bfec669d`, tag `v0.42.0`, the GitHub release with
   the skill, the fixtures and the TypeScript package. The guides name 0.42.0 in a commit after it, not pushed yet.
+- 2026-12-27, P04. Version 0.42.1 is open.
