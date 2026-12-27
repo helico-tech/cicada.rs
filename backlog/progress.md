@@ -510,6 +510,11 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-27, M16. `cicada get run` (`operator/flow_runs.rs:98`) advises `retry run` also for a run whose state does not
   decode, which does not help it. `crates/cicada/tests/scopes.rs` fails in the run that rewrites `docs/openapi.json` and
   passes on the next. For the upgrade section: a host command named `replace` needs another name.
+- 2026-12-27, M22. An absurd `AWS_POOL_IDLE_TIMEOUT` still prints a panic of a background task of `hyper-util`, without
+  harm; ADR 0142 says that only the place of a panic is logged. No test of the repository covers a stream that panics half
+  way (`crates/cicada-server/src/guard.rs`); the review tried it. A folder that takes nothing is cleaned before the token
+  is checked. At the release: `docs/guide/server.md:28` clones the tag of 0.41.0, whose image has no `CICADA_OUTPUTS`.
+  For the upgrade section: `cicada.container` is version 2, so upgrade all its hosts together.
 
 ## Log
 
