@@ -919,3 +919,8 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, gate with E2E on `f8ae0d5f`: green, full checks and E2E (P04 and T13). 0.42.1 waits for the owner's yes.
 - 2026-12-27, the proof of agent runs in the stock server started, on the local branch `proof/agent-runs`: not a task, not
   merged, not pushed.
+- 2026-12-27, the proof of agent runs in the stock server passed, on `proof/agent-runs` (`e24a4f27`, local): `serve` without
+  Docker, a runner over HTTP with Docker, the catalog and the secrets, on SQLite with a shared folder. Bun and a
+  TypeScript flow start, read and cancel a run; a kill of the runner or the server (3 times each) gives one container and
+  one end. 51 lines of wiring. It found N02. Missing for the real change: a live log, the cost of a cancelled run, tokens
+  limited to types (N01), and what the proof left out: Linux, PostgreSQL, Claude Code with a key.
