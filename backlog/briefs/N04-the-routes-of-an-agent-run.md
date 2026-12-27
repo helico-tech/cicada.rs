@@ -21,13 +21,13 @@ Below `/agent-runs/cicada.agent-run/{key}`, always in `serve`, without a catalog
 
 ## Done when
 
-- [ ] A test measures the delay of the transcript with a runner over HTTP: under 5 seconds. It connects again with
+- [x] A test measures the delay of the transcript with a runner over HTTP: under 5 seconds. It connects again with
       `Last-Event-ID` and misses no event and gets none twice, also when the stored log takes over from the container's.
-- [ ] A stop works while the image of the agent or of the door is pulled, while the agent works, and after the end.
-- [ ] A limited token reads and stops the runs of the types in its `calls=`, and gets `403` for others; the tests of
+- [x] A stop works while the image of the agent or of the door is pulled, while the agent works, and after the end.
+- [x] A limited token reads and stops the runs of the types in its `calls=`, and gets `403` for others; the tests of
       scopes and limits in `crates/cicada/tests` cover the four routes.
-- [ ] A path that leaves the folder of the run is refused.
-- [ ] ADR 0149, `docs/openapi.json` with `npm run gen`, `docs/guide/agents.md`, `docs/guide/http.md` and the upgrade
+- [x] A path that leaves the folder of the run is refused.
+- [x] ADR 0149, `docs/openapi.json` with `npm run gen`, `docs/guide/agents.md`, `docs/guide/http.md` and the upgrade
       guide.
 
 ## Check

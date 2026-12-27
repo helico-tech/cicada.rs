@@ -14,7 +14,7 @@
 # - cicada-sandbox has no other Cicada crate in its tree: its binary runs inside the agent's container (ADR 0097).
 #   Its door builds reqwest; without features it builds no HTTP library. cicada-agents, which turns its default
 #   features off, builds no reqwest, and no axum or hyper through cicada-sandbox (it has axum itself, for the
-#   transcript's router).
+#   routes of a run).
 # - cicada-containers without features builds no Docker client; with docker it builds bollard and no TLS library.
 # - cicada-containers builds object_store only with objects, and then no HTTP client or TLS library; objects-aws and
 #   objects-azure each build object_store and rustls, and neither native-tls nor openssl (openssl-probe, which only

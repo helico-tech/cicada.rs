@@ -128,8 +128,8 @@ headers. A store close ends streams; node stop alone does not. App bounds the dr
 
 `GET /projections/{name}/changes` is an open stream too, behind the same proxy rules. Unlike `GET /changes`, stopping
 the node ends it, at the start of the stop, so `serve`'s drain does not wait for it; the browser connects again, to
-another node behind the balancer. An agent run's transcript route, `GET /agent-runs/{type}/{key}/transcript`, which a
-host merges ([a transcript over HTTP](guide/agents.md#a-transcript-over-http)), is one more.
+another node behind the balancer. [The transcript of an agent
+run](guide/agents.md#the-transcript-as-a-stream), `GET /agent-runs/{type}/{key}/transcript`, is one more.
 
 ### Changing a contract
 

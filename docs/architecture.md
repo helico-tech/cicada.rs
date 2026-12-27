@@ -1276,8 +1276,8 @@ and the routes' own runtime and store. `AgentRuns::add_containers` names the two
 
 - One `App` with every ready-made actor of `cicada-actors` but the node-down monitor, which needs a reader on the
   store before the node is built, and with the container job `cicada.container` on `DockerRuntime::new()`. It merges
-  the routes of flow runs and of container jobs and keeps their lists, `FlowRuns` and `ContainerJobs`. It creates no
-  actor and sets no watch.
+  the routes of flow runs, of container jobs and of agent runs, and keeps the lists `FlowRuns` and `ContainerJobs`. It
+  creates no actor and sets no watch.
 - Its own settings are variables: the images and the name prefix of the containers, and the tokens of each
   scope, with names and the words that limit one, which it hashes for `App::tokens_with`. `dev` reads those but the
   tokens.
@@ -1298,6 +1298,8 @@ and the routes' own runtime and store. `AgentRuns::add_containers` names the two
   `cicada.agent-run`, `cicada.agent-container` and `cicada.agent-run.door`, on the same Docker and output store, with
   `FolderSecrets` on `CICADA_AGENTS_SECRETS` and a `LogArchiver` for their containers. A catalog that cannot be used, a
   missing folder of secrets and a missing place for outputs stop the start. A secret that cannot be read is a warning.
+  The routes of the runs (ADR 0149) are there without a catalog too, for the runs of a runner with the same prefix and
+  place for its outputs.
 - Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no
   network and no privilege, `outputs` is a path in the container, and a member it does not know is ignored. A test of
   the binary pins that list.
@@ -1488,8 +1490,25 @@ comes only from a trusted end, `lost` when the store lacks the patch, and the co
   The reader is that of the container log routes (ADR 0138), but where the run is pinned to this node or to none, a
   runtime that does not answer is a failure of the stream.
 
-`AgentRuns::transcript_router` is an axum router the host merges, with `GET /agent-runs/{type}/{key}/transcript` serving
-a run's transcript as Server-Sent Events that resume from a `seq`; it has no auth of its own (ADR 0087).
+#### Agent runs over HTTP
+
+`AgentRunRoutes` gives four routes below `/agent-runs/{type}/{key}` for `App::routes` (an `ApiRoutes`, ADR 0125), over
+the bodies of `cicada_core::api::agents` (ADR 0149); `AgentRuns::routes` is those of one type. A node serves the types
+that its host names, also when it hosts none of them (`runs_elsewhere`). They read the state of the run and the output
+store, and never act on the runtime.
+
+- `GET …/transcript` is the transcript as Server-Sent Events that resume from a `seq`. A node that does not host the
+  type of the containers asks no runtime: it reads the stored log alone.
+  Its `end` has `{"cut": true}` when the reader knows that events are missing.
+- `GET …/files` lists the files of the run's agent below `/out`, and `…/files/content?path=` gives one, with the headers
+  of ADR 0141. The path is relative to `/out`; one that leaves it is a `400`, so the run's record beside it is not
+  reached.
+- `POST …/stop` sends `Stop` to the container of the run, once the run's journal says that it asked for it, and is a
+  `409` before. A stop during the pull of the agent's image does not keep the container from its start: it is stopped
+  right after. The run then ends on its usual path, with the outcome `stopped`. That end stays when the door failed by
+  itself. A run that is not `running` is left as it is.
+- The reads take the scope `read` or `worker`, the stop `worker`. A token that is limited to types needs the type in its
+  `calls=`, and does not host it.
 
 #### The app's own tools
 

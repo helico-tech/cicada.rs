@@ -1131,6 +1131,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agent-runs/{type}/{key}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What an agent run did, as Server-Sent Events: the events so far, then each new one until the run has ended. It is live on a node that hosts the containers of the runs, and a few seconds behind on another. 404 no-such-type when this node does not serve runs of the type. 503 output-store-unavailable when it has no output store. */
+        get: operations["streamAgentRunTranscript"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-runs/{type}/{key}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The files that an agent run left in its folder /out, such as its result, its transcript and its patch. They are stored when the agent ends. The list is empty for a run that left none, and after its files were removed for their age. 404 no-such-type when this node does not serve runs of the type. 503 output-store-unavailable when the output store does not answer or this node has none. */
+        get: operations["listAgentRunFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-runs/{type}/{key}/files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The contents of one file of an agent run. The path is a query parameter, as given by the list of files. 404 no-such-file when the store has no such file of the run. 503 output-store-unavailable when the output store does not answer or this node has none. */
+        get: operations["downloadAgentRunFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-runs/{type}/{key}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops the agent of a run. The run then ends with the outcome stopped, its files and its costs included; wait for that at GET /flows/{type}/{key}. While the image of the agent is pulled the stop waits for the pull: the container then still starts and is stopped right after, so a short command can have done all its work. A run that has ended, or is being cancelled, stays as it is. 409 agent-run-not-started when the run has not asked for its container yet, as while it waits for a permit or for a runner: try again, or cancel it. */
+        post: operations["stopAgentRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1156,6 +1224,7 @@ export interface components {
              * @example urn:cicada:problem:message-running
              * @example urn:cicada:problem:turn-running
              * @example urn:cicada:problem:state-version-changed
+             * @example urn:cicada:problem:agent-run-not-started
              * @example urn:cicada:problem:message-finished
              * @example urn:cicada:problem:message-id-conflict
              * @example urn:cicada:problem:message-not-retryable
@@ -3530,6 +3599,23 @@ export interface components {
              */
             mode: number;
         };
+        /** @description Response of `GET /agent-runs/{type}/{key}/files`. */
+        AgentRunFileListView: {
+            /** @description The files, by path. */
+            items: components["schemas"]["AgentRunFileView"][];
+            /** @description False while the run has not ended: its files are stored when its agent ends, so the list can still grow. */
+            complete: boolean;
+        };
+        /** @description A file that an agent run left. */
+        AgentRunFileView: {
+            /** @description Its path below `/out` of the run, e.g. `report.json` for `/out/report.json`; the `path` of the download. */
+            path: string;
+            /**
+             * Format: uint64
+             * @description Its size in bytes.
+             */
+            size: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -3656,6 +3742,8 @@ export type ContainerLogLine = components['schemas']['ContainerLogLine'];
 export type ContainerLogStream = components['schemas']['ContainerLogStream'];
 export type ContainerFileListView = components['schemas']['ContainerFileListView'];
 export type ContainerFileView = components['schemas']['ContainerFileView'];
+export type AgentRunFileListView = components['schemas']['AgentRunFileListView'];
+export type AgentRunFileView = components['schemas']['AgentRunFileView'];
 export type $defs = Record<string, never>;
 export interface operations {
     listActors: {
@@ -7599,6 +7687,215 @@ export interface operations {
                     "text/plain": string;
                     "image/*": string;
                 };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    streamAgentRunTranscript: {
+        parameters: {
+            query?: {
+                /** @description The `seq` of the first event to give; 1 by default. */
+                from?: number;
+            };
+            header?: {
+                /** @description The `id` of the last event read, to go on after it; it wins over `from`. */
+                "Last-Event-ID"?: string;
+            };
+            path: {
+                /** @description The type of the runs, e.g. `cicada.agent-run`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `scan-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-Sent Events, UTF-8, each ending in a blank line. `event: event` with an event of the agent as data, the JSON object as the agent wrote it, and its `seq` as `id`; the numbers rise, and some can be left out. `event: notice` with `data: {"message":"…"}` and no `id`: the events after it come from the stored log, where a long one is cut. `event: end` with `data: {}`: the run has ended, and no event is known to be missing; the body ends. `event: end` with `data: {"cut":true}`: the run has ended, and events are missing: the stored log reached its cap or stops before the last event, the outputs of the run were removed, or this node does not read the output store of the runner; the body ends, and to connect again to this node gives no more. `event: failed` with `data: {"message":"…"}`: this node could not read on; the body ends, connect again from the last `id`. `: keep-alive` comments follow each 15 seconds without output. A body that ends without `end`, as when the node stops, is not the end of the transcript. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example id: 1
+                     *     event: event
+                     *     data: {"seq":1,"time":"2026-12-12T10:00:00.000Z","kind":"thought","text":"Read the tests first"}
+                     *
+                     *     : keep-alive
+                     *
+                     *     event: end
+                     *     data: {}
+                     */
+                    "text/event-stream": string;
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listAgentRunFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The type of the runs, e.g. `cicada.agent-run`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `scan-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Response of `GET /agent-runs/{type}/{key}/files`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunFileListView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    downloadAgentRunFile: {
+        parameters: {
+            query: {
+                /**
+                 * @description The path of the file below `/out` of the run, as the list of files has it, e.g. `report.json`. An absolute path
+                 *     and one with `..` or a control character are refused.
+                 */
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description The type of the runs, e.g. `cicada.agent-run`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `scan-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The contents. `Content-Type` is `text/plain; charset=utf-8` for `.txt`, `.log`, `.md`, `.json`, `.jsonl`, `.csv`, `.patch` and `.diff`, `image/png`, `image/jpeg`, `image/gif` or `image/webp` for those images, and `application/octet-stream` for all else, HTML, SVG and scripts included. */
+            200: {
+                headers: {
+                    /** @description The size in bytes; a body that ends before it is not whole. */
+                    "Content-Length": number;
+                    /** @description `attachment` with the name of the file, so that a browser saves it and does not open it: `filename` in ASCII, with `_` for quotes, backslashes and other characters, and `filename*` with the whole name, percent-encoded as UTF-8 (RFC 6266). */
+                    "Content-Disposition": string;
+                    /** @description `nosniff`. */
+                    "X-Content-Type-Options": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "text/plain": string;
+                    "image/*": string;
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stopAgentRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The type of the runs, e.g. `cicada.agent-run`. */
+                type: string;
+                /** @description The run's key: one name, percent-encoded, e.g. `scan-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The agent is told to stop, or there is nothing left to stop. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description No known bearer token. */
             401: {

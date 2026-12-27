@@ -4,7 +4,7 @@
 //! [`log_reader`](crate::log_reader), one page at a time or as Server-Sent Events. Its stored files (ADR 0141) are in
 //! [`files`].
 
-mod files;
+pub mod files;
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -615,7 +615,7 @@ impl LogOf {
     fn places(&self) -> LogPlaces {
         let (runtime, store) = self.served.routes.places(self.address.type_name().as_str());
         LogPlaces {
-            runtime: Arc::clone(runtime),
+            runtime: Some(Arc::clone(runtime)),
             store: store.cloned(),
             interval: LOG_INTERVAL,
             follows: Arc::clone(&self.served.follows),
@@ -818,7 +818,7 @@ fn with_id(kind: &str, data: &impl Serialize, position: &Option<String>) -> Resu
 }
 
 /// Waits until the node of `system` has stopped. One that never started serves on.
-async fn stopped(system: &ActorSystem) {
+pub async fn stopped(system: &ActorSystem) {
     while system.state() != NodeState::Stopped {
         tokio::time::sleep(STOP_INTERVAL).await;
     }

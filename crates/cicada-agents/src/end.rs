@@ -297,12 +297,14 @@ impl RunEnd {
     }
 
     /// This end, or `failed` (`door`) when the run's door ended by itself, with `door`, an end other than `stopped`,
-    /// and this end is neither `completed` nor `notStarted`: then with the door's code, kind, reason and log tail, and
-    /// this end's outputs, usage, session, model, `lastSeq` and changes. `door` is `None` for a run without a door, or
-    /// one whose end did not come.
+    /// and this end is none of `completed`, `notStarted` and `stopped`: then with the door's code, kind, reason and log
+    /// tail, and this end's outputs, usage, session, model, `lastSeq` and changes. `door` is `None` for a run without a
+    /// door, or one whose end did not come.
     pub(crate) fn with_door(self, door: Option<&ContainerEnd>) -> Self {
         let Some(door) = door else { return self };
-        let agent_decided = matches!(self.outcome, RunOutcome::Completed | RunOutcome::NotStarted);
+        // A stop is what the caller asked for, whatever its door did, such as a pull that failed.
+        let agent_decided =
+            matches!(self.outcome, RunOutcome::Completed | RunOutcome::NotStarted | RunOutcome::Stopped);
         if door.outcome == ContainerOutcome::Stopped || agent_decided {
             return self;
         }
@@ -857,7 +859,7 @@ mod tests {
     }
 
     /// Scenario: A door that ends by itself, decided: only a door's end other than `stopped` changes the run's end, and
-    /// only one that is neither `completed` nor `notStarted`.
+    /// only one that is none of `completed`, `notStarted` and `stopped`.
     #[test]
     fn a_door_that_ended_by_itself_fails_a_run_that_did_not_complete() {
         let program_failed = decide(&exited(3), files(Some(runner("programFailed", 3)), None), None, OUTPUTS, None);
@@ -888,6 +890,9 @@ mod tests {
         let not_started = container(ContainerOutcome::Failed, None, Some(FailureKind::NotStarted));
         let not_started = decide(&not_started, files(None, None), None, OUTPUTS, None);
         assert_eq!(not_started.clone().with_door(Some(&door)), not_started, "a caller may retry it");
+        let run_stopped = decide(&stopped, files(None, None), None, OUTPUTS, None);
+        assert_eq!(run_stopped.outcome, RunOutcome::Stopped);
+        assert_eq!(run_stopped.clone().with_door(Some(&door)), run_stopped, "what its caller asked for");
         let agent_timed_out = decide(&timed_out, files(None, None), None, OUTPUTS, None);
         assert_eq!(reason(&agent_timed_out.with_door(Some(&door))), (RunOutcome::Failed, Some(EndReason::Door)));
     }

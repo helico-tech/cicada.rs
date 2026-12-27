@@ -235,9 +235,13 @@ browser's `EventSource` cannot send a token; read a stream with `fetch`, or with
 one until the job ends, so it needs no polling. When no line comes, look at its first event, `source`: with `none` the
 container was not made yet, or runs on a machine out of this node's reach.
 
-**6. Escape what you show.** Keys, errors, labels and lines of a log are text that others wrote. Put them into a page as
-text and never as HTML. On a terminal, replace the control characters and the marks that turn the direction of text, as
-`print` of the example does: a container can print a sequence that clears the screen or changes what is shown.
+**6. Show what an agent does** with [`GET /agent-runs/{type}/{key}/transcript`](agents.md#the-transcript-as-a-stream):
+its events so far, and each new one until the run ends. Connect again with the last `id` as `Last-Event-ID`.
+
+**7. Escape what you show.** Keys, errors, labels, lines of a log and events of an agent are text that others wrote. Put
+them into a page as text and never as HTML. On a terminal, replace the control characters and the marks that turn the
+direction of text, as `print` of the example does: a container can print a sequence that clears the screen or changes
+what is shown.
 
 ### Poll the open failures
 
@@ -276,9 +280,10 @@ ignores `endedSince` and gives the jobs of every day.
 ## HTTP API
 
 The [OpenAPI document](../openapi.json) contains the exact request and response schemas.
-`GET /openapi.json` serves the live copy: the routes that this node has, those of [flow runs](#flow-runs-over-http)
-and of [container jobs](containers.md#see-container-jobs-over-http) only when the host added them. Generate a client
-from either. Payload/state schemas for each actor type come from `GET /types/{name}`.
+`GET /openapi.json` serves the live copy: the routes that this node has, those of [flow runs](#flow-runs-over-http),
+of [container jobs](containers.md#see-container-jobs-over-http) and of [agent runs](agents.md#a-run-over-http) only when
+the host added them. Generate a client from either. Payload/state schemas for each actor type come from
+`GET /types/{name}`.
 
 The document names each route's token scopes: the scheme `bearer` and, per operation, the lowest that suffice. Every
 `GET` names `read`, a write `worker` or `operator`, and `GET /health` none. Where two are named, such as `read` and
@@ -320,6 +325,7 @@ canonical address, preserving its percent-encoded key.
 | [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
 | [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry`; `GET /flows`, `/flows/stats`, `/flows/types`; `POST /flows/bulk-cancel`, `bulk-retry` |
 | [Container jobs](containers.md#see-container-jobs-over-http), when the host merges their routes | `GET /containers`, `GET /containers/{type}/{key}`, `GET …/log`, `GET …/log/stream` (SSE), `GET …/files`, `GET …/files/content` |
+| [An agent run](agents.md#a-run-over-http), when the host merges its routes | `GET /agent-runs/{type}/{key}/transcript` (SSE), `GET …/files`, `GET …/files/content`; `POST …/stop` |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
 
@@ -929,10 +935,10 @@ Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<
 | --- | --- |
 | 400 | Invalid envelope, query, path, order or cursor; unknown request keys; invalid policy; NUL or excessive depth |
 | 404 | No such actor, message, type, node or running turn |
-| 409 | An id belongs to another target/type, a flow run whose status does not allow the call, a contract the [version rule](#register-a-type-over-http) refuses, a state to replace while a turn runs or at another version, or operation cannot apply now |
+| 409 | An id belongs to another target/type, a flow run whose status does not allow the call, a contract the [version rule](#register-a-type-over-http) refuses, a state to replace while a turn runs or at another version, an agent run to stop that has no container yet, or operation cannot apply now |
 | 413 | Body exceeds the configured byte limit |
 | 422 | Schema/decoder refused the payload, state, address or contract |
-| 503 | Store unavailable; operations may be retried according to their idempotency rules |
+| 503 | Store or output store unavailable; operations may be retried according to their idempotency rules |
 | 500 | Unexpected server failure, including unreadable stored data |
 | 401/403 | `urn:cicada:problem:unauthorized` (401) and `urn:cicada:problem:forbidden` (403) from the token check of `serve` ([`App::tokens`](app.md#authentication)); a node without auth answers the 403 to a request that may come from a [web page](app.md#web-pages-and-a-node-without-auth), and the detail names the header; a host's own layer may answer without these types. A token that is [limited to types](app.md#limit-a-worker-token-to-types) gets the 403 beyond them |
 

@@ -13,7 +13,7 @@ use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowRun, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Request,
     Step, Target, Waited,
 };
-use cicada_containers::log_reader::LogPlaces;
+use cicada_axum::ApiRoutes;
 use cicada_containers::{
     ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRoutes, ContainerRuntime,
     ContainerSettings, ContainerState, InvalidArchive, LogArchiver, OutputStore, StoredCopy,
@@ -29,7 +29,7 @@ use crate::inputs::{self, Unchecked};
 use crate::llm::ResolvedLlm;
 use crate::mcp::ResolvedServer;
 use crate::policy::{Author, Limits, PolicyError, Refusal, Resolved, RunPolicy};
-use crate::route;
+use crate::route::AgentRunRoutes;
 use crate::secret::SecretStore;
 use crate::spec::{HarnessSpec, RunSpec, quoted};
 use crate::tools::{self, ToolProvider};
@@ -70,7 +70,7 @@ pub(crate) const SETUP: &str = "setup";
 const CHECK: &str = "check";
 const PERMIT: &str = "permit";
 const PLACE: &str = "place";
-const START: &str = "start";
+pub(crate) const START: &str = "start";
 const END: &str = "end";
 const READ: &str = "read";
 const STOP: &str = "stop";
@@ -176,8 +176,8 @@ struct Pools {
 /// What a host shares between its agent runs and their containers: the policy, the container runtime, the containers'
 /// settings, the output store and the pools. It gives the two actor types to host: [`flow`](Self::flow) and
 /// [`containers`](Self::containers); the [`archiver`](Self::archiver) of their containers' logs, which the host runs as a
-/// task; and a reader of a run's [`transcript`](Self::transcript) (ADR 0103), also over HTTP with the
-/// [`transcript_router`](Self::transcript_router).
+/// task; a reader of a run's [`transcript`](Self::transcript) (ADR 0103); and the [`routes`](Self::routes) of a run
+/// over HTTP: its transcript, its files and its stop (ADR 0149).
 ///
 /// The containers' logs go into the output store without the `delta` events, through the container actor and the
 /// archiver alike: each other stdout line, and each stderr line, is kept as it came.
@@ -387,101 +387,28 @@ impl<R: Runs> AgentRuns<R> {
         from_seq: u64,
     ) -> Result<Option<Transcript>, TranscriptError> {
         let address = FlowRun::<AgentRun<R>>::named(run).address().map_err(|e| TranscriptError::Run(e.to_string()))?;
-        transcript::read::<R>(self.readers(), system, address, from_seq).await
+        transcript::read(self.readers(), system, address, from_seq).await
     }
 
-    /// The router of the runs' transcripts on the node `system`, for the host to merge: one route,
-    /// `GET /agent-runs/{R::TYPE}/{key}/transcript`, which serves [`transcript`](Self::transcript) as Server-Sent
-    /// Events. The type's name is a literal segment, so the routers of two host types merge without a clash.
+    /// The routes of these runs on the node `system`: `GET /agent-runs/{R::TYPE}/{key}/transcript`, which serves
+    /// [`transcript`](Self::transcript) as Server-Sent Events, `GET …/files`, `GET …/files/content?path=` and
+    /// `POST …/stop`. [`AgentRunRoutes`] says what each answers and which token it takes; a host with more than one run
+    /// type builds that itself, as a node serves each route once.
     ///
-    /// **Auth is the host's.** The router checks nothing, and `App::tokens` does not cover a route a host merges (ADR
-    /// 0087). A transcript holds the agent's work and its tools' answers: merge the router only under an auth layer
-    /// of the host's that a browser can pass. A browser's `EventSource` sends no `Authorization` header, so that layer
-    /// takes a cookie, or the page reads the stream with `fetch`. Listening on loopback is no protection (ADR 0090: DNS
-    /// rebinding reaches it). A route of the host's own that calls [`transcript`](Self::transcript) needs the same
-    /// auth.
-    ///
-    /// **The wire.**
-    ///
-    /// - Each event is `event: event` with `id: <seq>` and the event's line as its `data`, in `seq` order.
-    /// - It starts at `?from=<seq>` (1 without it); a `Last-Event-ID` header, which `EventSource` sends when it
-    ///   connects again, wins: the stream starts after it.
-    /// - When the run's transcript file is over [`MAX_TRANSCRIPT_BYTES`](crate::MAX_TRANSCRIPT_BYTES), one `event:
-    ///   notice` with `{"message": …}` and no `id` comes before the events of the stored log. The message is for people
-    ///   and may change.
-    /// - At the transcript's end comes `event: end` with `{}`, and the response ends. A page closes its `EventSource`
-    ///   on it; one that does not connects again about every 3 seconds, reads the transcript again each time, and gets
-    ///   `end` at once.
-    /// - The reader's error (the stream's last item) is `event: failed` with `{"message": …}`, and the response ends,
-    ///   so `EventSource` connects again from its last `id`. A failed lookup of the run in the actors' store is a
-    ///   `200` with that one event. The message names only the kind of failure, never the error's own text, which can
-    ///   name a store's bucket or database: `the output store failed`, `the container runtime failed`, `the follow of
-    ///   the container's log failed`, `the actors' store failed` or `the run could not be read`, each followed by
-    ///   `; see the node's log`. The messages are for people and may change: a page does not match on them. The route
-    ///   logs the error itself with the run type and the run's address, once per `failed` event: at `warn` when the
-    ///   actors' store is unavailable, at `error` otherwise. [`transcript`](Self::transcript) still gives the
-    ///   [`TranscriptError`](crate::TranscriptError) with its text.
-    /// - A key that does not decode (`%FF`), one the run type refuses (`.`) and an absent run are `404` with the
-    ///   problem type `not-found`; a `from` or a `Last-Event-ID` that is not a whole number is `400` `bad-request`.
-    ///   Both bodies are a [`Problem`](cicada::api::Problem) as `application/problem+json`. The key is decoded once,
-    ///   as on `/actors/{type}/{key}`.
-    /// - A comment `keep-alive` follows each 15 seconds without output, with `Cache-Control: no-cache` and
-    ///   `X-Accel-Buffering: no`, as on `GET /changes`.
-    ///
-    /// An event's text comes from the agent (tool answers, web pages): a page shows it as plain text. The router shares
-    /// the readers' cap of [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) follows with [`transcript`](Self::transcript): a viewer
-    /// past it asks the container for new lines every interval. A response that ends, a client that goes away included,
-    /// drops its reader and frees its follow. The router copies the interval of the readers when it is built: call
-    /// [`archiver`](Self::archiver) first.
+    /// Call [`archiver`](Self::archiver) first: the routes copy its interval. They share the cap of
+    /// [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) follows with [`transcript`](Self::transcript): a viewer past it asks the
+    /// container for new lines every interval. A response that ends, a client that goes away included, drops its reader
+    /// and frees its follow.
     ///
     /// ```
-    /// # use std::sync::Arc;
-    /// # use cicada_agents::{AgentRuns, Catalog, CatalogConfig, Runs};
-    /// # use cicada_containers::{ArchiveSettings, ContainerSettings, FakeRuntime, MemoryOutputStore};
-    /// use axum::extract::Request;
-    /// use axum::http::{StatusCode, header};
-    /// use axum::middleware::{self, Next};
-    /// use axum::response::Response;
-    /// use cicada::runtime::ActorSystem;
-    /// use cicada::store::Store;
-    ///
-    /// # struct FactoryRuns;
-    /// # impl Runs for FactoryRuns {
-    /// #     const TYPE: &'static str = "factory.agent-run";
-    /// #     const CONTAINER_TYPE: &'static str = "factory.agent-container";
-    /// # }
-    /// # fn is_session(_cookie: &axum::http::HeaderValue) -> bool { true }
-    /// /// The host's own check of a browser's session cookie.
-    /// async fn signed_in(request: Request, next: Next) -> Result<Response, StatusCode> {
-    ///     match request.headers().get(header::COOKIE) {
-    ///         Some(cookie) if is_session(cookie) => Ok(next.run(request).await),
-    ///         _ => Err(StatusCode::UNAUTHORIZED),
-    ///     }
-    /// }
-    ///
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// # fn config() -> CatalogConfig { serde_json::from_value(serde_json::json!({"limits": {
-    /// #     "default": {"time": "PT30M", "cpuMillis": 2000, "memoryBytes": 4294967296u64, "outputBytes": 104857600},
-    /// #     "max": {"time": "PT2H", "cpuMillis": 4000, "memoryBytes": 8589934592u64, "outputBytes": 1073741824}}})).unwrap() }
-    /// let mut runs = AgentRuns::<FactoryRuns>::new(
-    ///     Arc::new(Catalog::new(config())?),
-    ///     Arc::new(FakeRuntime::new()),
-    ///     ContainerSettings::new("agent-")?,
-    ///     Arc::new(MemoryOutputStore::new()),
-    /// );
-    /// // First: the router copies the archiver's interval.
-    /// let archiver = runs.archiver(ArchiveSettings::new())?;
-    /// let system =
-    ///     ActorSystem::builder(Store::memory()).host(runs.flow()).host(runs.containers()).host(runs.door()).build();
-    /// let transcripts = runs.transcript_router(&system).route_layer(middleware::from_fn(signed_in));
-    /// // With an `App`: `.http(move |router, system| router.merge(runs.transcript_router(system).route_layer(…)))`.
-    /// # let _ = (archiver, transcripts);
-    /// # Ok(())
+    /// # use cicada_agents::{AgentRuns, Runs};
+    /// # fn example<R: Runs>(runs: &AgentRuns<R>, system: cicada::ActorSystem) {
+    /// let routes = runs.routes(system); // with an `App`: `.routes(move |system| runs.routes(system))`
+    /// # let _ = routes;
     /// # }
     /// ```
-    pub fn transcript_router(&self, system: &ActorSystem) -> axum::Router {
-        route::router::<R>(self.readers(), system.clone())
+    pub fn routes(&self, system: ActorSystem) -> ApiRoutes {
+        AgentRunRoutes::new().runs(self).build(system)
     }
 
     /// The router of the app's own tools for these runs, for the host to merge: one route,
@@ -551,17 +478,14 @@ impl<R: Runs> AgentRuns<R> {
     }
 
     /// What the transcript readers share, with the interval of now.
-    fn readers(&self) -> Readers {
-        Readers {
-            places: LogPlaces {
-                runtime: Arc::clone(&self.runtime),
-                store: Some(Arc::clone(&self.events)),
-                interval: self.interval,
-                follows: Arc::clone(&self.follows),
-            },
-            outputs: Arc::clone(&self.outputs),
-            prefix: self.settings.prefix.clone(),
-        }
+    pub(crate) fn readers(&self) -> Readers {
+        Readers::new::<R>(
+            Some(Arc::clone(&self.runtime)),
+            Arc::clone(&self.outputs),
+            self.settings.prefix.clone(),
+            self.interval,
+            Arc::clone(&self.follows),
+        )
     }
 }
 
@@ -627,15 +551,15 @@ impl<R: Runs> AgentRuns<R> {
 /// is missing (as when the door's end did not come), too large, not a door's usage or of another `format` than 1 leaves
 /// the run's end without its `llm`, and is logged once as a warning. `read` reads `/out/end.json` and
 /// `/out/result.json` from the output store and decides the outcome. A door that ended by itself (`exited`, `failed` or
-/// `timedOut`) makes a run whose agent ended otherwise than `completed` or `notStarted` answer `failed` (`door`), with
-/// the door's code, kind, message and log tail, and the agent's outputs, usage, session, model, `lastSeq` and changes.
-/// Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did ([`RunEnd::egress`]): the tunnels
-/// and the refused names, when the door wrote them, and its MCP calls per tool ([`RunEnd::mcp`]); when the usage says
-/// `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers `budgetExceeded` instead, with every
-/// other field kept but its `reason`. Every end after the `door` request names the door's outputs key
-/// ([`RunEnd::door_outputs`]). Then `remove` removes the container and `doorRemove` the door; the run's network
-/// goes with the container of a run without a door, else with whichever of the two is removed last. The place and the
-/// permit are given back, and the run answers. It never retries.
+/// `timedOut`) makes a run whose agent ended otherwise than `completed`, `notStarted` or `stopped` answer `failed`
+/// (`door`), with the door's code, kind, message and log tail, and the agent's outputs, usage, session, model,
+/// `lastSeq` and changes. Then the door's usage goes into the end ([`RunEnd::llm`]), with what its proxy did
+/// ([`RunEnd::egress`]): the tunnels and the refused names, when the door wrote them, and its MCP calls per tool
+/// ([`RunEnd::mcp`]); when the usage says `budgetExceeded`, a `failed` (`programFailed`) or `invalidOutput` end answers
+/// `budgetExceeded` instead, with every other field kept but its `reason`. Every end after the `door` request names the
+/// door's outputs key ([`RunEnd::door_outputs`]). Then `remove` removes the container and `doorRemove` the door; the
+/// run's network goes with the container of a run without a door, else with whichever of the two is removed last. The
+/// place and the permit are given back, and the run answers. It never retries.
 ///
 /// A cancelled run ends cancelled, as every flow does: its cleanup stops the container and the door when their start
 /// was sent and their end had not come, waits for the container's end as long as the main wait does and for the door's

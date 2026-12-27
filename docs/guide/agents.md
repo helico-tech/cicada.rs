@@ -728,16 +728,16 @@ The `reason` of a `failed` run is one of these:
   ([outcomes and exit codes](#outcomes-and-exit-codes)).
 - `container`: the runtime ended the container; its `kind` says how.
 - `door`: the door ended by itself (`exited`, `failed` or `timedOut`, not stopped by the run) and the
-  agent ended otherwise than `completed` or `notStarted`. Its `code`, `kind`, `message` (`the run's door ended by
-  itself: …`) and `logTail` are the door's; `outputs`, `usage`, `session`, `model`, `lastSeq` and `changes` the
+  agent ended otherwise than `completed`, `notStarted` or `stopped`. Its `code`, `kind`, `message` (`the run's door
+  ended by itself: …`) and `logTail` are the door's; `outputs`, `usage`, `session`, `model`, `lastSeq` and `changes` the
   agent's. A `completed` run stays `completed`, and `noEnd` keeps its reason.
 
 Every run whose container started also has `outputs` (the output store's key of its `/out`) and, from `end.json`,
 `usage` (tokens, and the cost when the program reports one), `session` (the agent program's session id; its file is
 `/out/session/<session>.jsonl`), `model` and `lastSeq`. A `notStarted` end has `outputs` only when its key
 still holds something to delete: the run's record, and for `container` maybe log lines. Delete by it as for a started
-run; `outputs` is no sign that a container started, so read the outcome. With the container routes, the files are
-also [there over HTTP](containers.md#download-the-files-of-a-job), under the job of the run's container.
+run; `outputs` is no sign that a container started, so read the outcome. The files are also
+[there over HTTP](#the-files-of-a-run).
 
 Every end of a run with a door, after the run asked for its door, also has `doorOutputs`, the
 output store's key of the door's `/out` (`<prefix>door-<id>`, beside `outputs`): its `usage.json` and its stored log.
@@ -1246,7 +1246,7 @@ Where the events come from:
   cut. The whole file stays in the output store.
 - **On a node whose container runtime has the run's container**, whatever node the run is pinned to: the stored lines up
   to the store's cursor, then a follow of the container from that cursor. An event comes well under a second after the
-  agent writes it, and `delta` events come too.
+  agent writes it, but for the first ones of a run, which can take up to 2 seconds, and `delta` events come too.
 - **On another node**: the stored lines, then the store again every interval (the [archiver's](#running-a-run), 2 s by
   default). An event comes within about two intervals: the archiver's, then the reader's.
 - **Before the container exists** (the check, the permit, the place): the reader looks again every interval. A run that
@@ -1275,16 +1275,22 @@ A viewer that connects again passes the last `seq` it got plus one.
   its tail, and reads it whole when it connects again.
 - The stored log stops at [its cap](containers.md#the-cap-of-a-stored-log), 100,000 lines or 64 MiB by default. A viewer
   on another node misses the later events. After the end `/out/transcript.jsonl` has them all, unless it is missing
-  or over its 32 MiB.
+  or over its 32 MiB. `transcript.is_cut()` says at the end of the stream whether events are known to be missing.
 - Do not read the stream inside an actor turn: it waits as long as the run works.
 
-## A transcript over HTTP
+## A run over HTTP
 
-`runs.transcript_router(&system)` gives an axum router with one route, `GET /agent-runs/{type}/{key}/transcript`,
-which serves the transcript to a browser as Server-Sent Events. The host merges it with `App::http`, or into its own
-axum app. The type's name is a literal segment, so the routers of two run types merge without a clash. Call `archiver`
-first: the router copies the readers' interval when it is built. From the rustdoc example of
-`AgentRuns::transcript_router`:
+A program of any language follows a run, reads the files that it left and stops it, on any node of the store. The start
+and the end of a run are those of [every flow](http.md#flow-runs-over-http), at `/flows/{type}/{key}`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /agent-runs/{type}/{key}/transcript?from=` | [The transcript](#the-transcript-as-a-stream) as Server-Sent Events, also while the run goes on |
+| `GET /agent-runs/{type}/{key}/files` | [The files](#the-files-of-a-run) that the run left in `/out` |
+| `GET /agent-runs/{type}/{key}/files/content?path=` | One of these files |
+| `POST /agent-runs/{type}/{key}/stop` | [Stops the agent](#stop-a-run) |
+
+[The stock server](server.md#run-agents) always has them. In a host of your own, add them with `App::routes`:
 
 <!-- doctest
 # use std::sync::Arc;
@@ -1295,55 +1301,78 @@ first: the router copies the readers' interval when it is built. From the rustdo
 #     const TYPE: &'static str = "factory.agent-run";
 #     const CONTAINER_TYPE: &'static str = "factory.agent-container";
 # }
-# fn is_session(_cookie: &axum::http::HeaderValue) -> bool { true }
 # fn app(
 #     policy: Arc<dyn RunPolicy>,
 #     runtime: Arc<dyn ContainerRuntime>,
 #     outputs: Arc<dyn OutputStore>,
 # ) -> Result<cicada::app::App, Box<dyn std::error::Error>> {
-@@28
+@@14
 # Ok(app)
 # }
 -->
 ```rust,no_run
-use axum::extract::Request;
-use axum::http::{StatusCode, header};
-use axum::middleware::{self, Next};
-use axum::response::Response;
 use cicada::app::App;
 use cicada::containers::{ArchiveSettings, ContainerSettings};
 
-/// The host's own check of a browser's session cookie.
-async fn signed_in(request: Request, next: Next) -> Result<Response, StatusCode> {
-    match request.headers().get(header::COOKIE) {
-        Some(cookie) if is_session(cookie) => Ok(next.run(request).await),
-        _ => Err(StatusCode::UNAUTHORIZED),
-    }
-}
-
 let mut runs = AgentRuns::<FactoryRuns>::new(policy, runtime, ContainerSettings::new("agent-")?, outputs);
-let archiver = runs.archiver(ArchiveSettings::new())?; // first: the router copies its interval
+let archiver = runs.archiver(ArchiveSettings::new())?; // first: the routes copy its interval
 let app = App::new()
     .host(runs.flow())
     .host(runs.containers())
+    .host(runs.door())
     .task("agent-logs", move |_system, stopping| async move {
         archiver.run(async move { stopping.wait().await }).await;
         Ok(())
     })
-    .http(move |router, system| {
-        let transcripts = runs.transcript_router(system).route_layer(middleware::from_fn(signed_in));
-        router.merge(transcripts)
-    });
+    .routes(move |system| runs.routes(system));
 ```
 
-**Auth is the host's.** The router checks nothing, and `App::tokens` does not cover routes a host merges
-([ADR 0087](../adr/0087-scoped-bearer-tokens-for-serve.md)). A transcript holds the agent's work and its tools'
-answers, so merge the router only under an auth layer of the host's own that a browser can pass. A browser's
-`EventSource` sends no `Authorization` header: the layer takes a cookie, or the page reads the stream with `fetch` and
-sends its own header. Listening on loopback alone is no protection, as a web page reaches it by DNS rebinding: a node
-with `--no-auth` refuses [web pages](app.md#web-pages-and-a-node-without-auth), and a host that merges a dashboard
-without a login elsewhere adds one before it merges this router. A route of the host's own that calls `transcript` needs
-the same auth.
+**With the runs on another machine**, the node that has the routes hosts none of the types. It has no catalog and no
+container runtime, but it needs the output store that the runner writes to:
+
+<!-- doctest
+# use std::sync::Arc;
+# use cicada::agents::Runs;
+# use cicada::app::App;
+# use cicada::containers::OutputStore;
+# struct FactoryRuns;
+# impl Runs for FactoryRuns {
+#     const TYPE: &'static str = "factory.agent-run";
+#     const CONTAINER_TYPE: &'static str = "factory.agent-container";
+# }
+# fn node(app: App, outputs: Arc<dyn OutputStore>) -> Result<App, Box<dyn std::error::Error>> {
+@@5
+# Ok(app)
+# }
+-->
+```rust,no_run
+use cicada::agents::AgentRunRoutes;
+use cicada::containers::ContainerSettings;
+
+let routes = AgentRunRoutes::new().runs_elsewhere::<FactoryRuns>(&ContainerSettings::new("agent-")?, Some(outputs));
+let app = app.routes(move |system| routes.build(system));
+```
+
+Such an `App` hosts a type of its own, such as `TopicActor`, as it has no `serve` without one, and adds
+[`flow_routes`](http.md#flow-runs-over-http) to start a run and read its end. Give the routes the prefix of the runner
+too. Several types go into one `AgentRunRoutes`, each with `runs` or `runs_elsewhere`.
+
+**The tokens.** The three reads take a `read` or a `worker` token, and the stop a `worker` or an `operator` token. A
+`worker` token that is [limited to types](app.md#limit-a-worker-token-to-types) reaches the runs of a type that it calls
+and that another program hosts. It reads and stops every run of that type whose key it knows. A transcript and the files
+hold the agent's work and the answers of its tools.
+
+**The errors.** `404` `no-such-type` is a type whose runs this node does not serve, and `404` `no-such-instance` a run
+that is not there. `503` `output-store-unavailable` says that the output store does not answer, or that this node has
+none. The key is percent-encoded once, as on `/actors/{type}/{key}`: the run `team/r1` is
+`/agent-runs/factory.agent-run/team%2Fr1/files`.
+
+### The transcript as a stream
+
+**How late it is.** A node that hosts the containers of the runs follows them itself: an event comes well under a second
+after the agent wrote it, and `delta` events come too. The first events of a run can take up to 2 seconds. Any other
+node reads the stored log. An event then comes within about two intervals of the archiver, about 4 seconds by default,
+and no `delta` comes. [Reading a transcript](#reading-a-transcript) has the rest.
 
 **The wire.**
 
@@ -1354,6 +1383,12 @@ the same auth.
 - A transcript file over 32 MiB: one `event: notice` with `{"message": "…"}` and no `id`, then the events of the stored
   log. The message says that the file was too large and gives its size; it is for people and may change.
 - At the transcript's end: `event: end` with `data: {}`, and the response ends. A page closes its `EventSource` on it.
+- **An end with `data: {"cut": true}` says that events are missing.** The run left no transcript file that the node can
+  read, and its stored log stopped at [the cap](containers.md#the-cap-of-a-stored-log) or before the last event. Or the
+  outputs of the run were removed, or this node does not read the output store of the runner. To connect again to the
+  same node gives no more.
+- **With `{}` no event is known to be missing.** When the container of a run was lost, the last event can be missing and
+  `end` does not show it. The [`RunEnd`](#how-a-run-ends) then says `failed` with the reason `container`.
 - The reader's error: `event: failed` with `{"message": "…"}` (not `error`, which `EventSource` fires itself), and the
   response ends; `EventSource` connects again from its last `id`. The message names only the kind of
   failure, never the error's own text, which could name a bucket, a path or a database's error: `the output store
@@ -1365,33 +1400,68 @@ the same auth.
   open page. A host's own route that calls `transcript` gets the full `TranscriptError` and decides what to show. A failed lookup of the run in the actors' store, such
   as an unavailable store, is a `200` with that one event, so `EventSource` connects again rather than give up on a
   `5xx`.
-- Before the stream: a key that does not decode (`%FF`), a key the run type refuses (`.`) and an absent run are `404`
-  with the problem type `urn:cicada:problem:not-found`; a `from` or `Last-Event-ID` that is not a whole number is `400`
-  `urn:cicada:problem:bad-request`. Both bodies are the core's `Problem` as `application/problem+json`. The key is
-  percent-encoded once, as on `/actors/{type}/{key}`: the run `team/r1` is
-  `/agent-runs/factory.agent-run/team%2Fr1/transcript`.
+- Before the stream: a key that is not valid, and a `from` or `Last-Event-ID` that is not a whole number, are `400`
+  `bad-request`.
 - A `: keep-alive` comment each 15 seconds without output; `Cache-Control: no-cache` and `X-Accel-Buffering: no`, as
   on `GET /changes` ([streams and proxies](../operations.md#streams-and-proxies)).
 
-A page in a browser:
+**A page in a browser.** `EventSource` sends no `Authorization` header. Read the stream with `fetch` and a token, or let
+the page ask your own server, which has the token and the login of your users. A host in Rust can also merge the routes
+under a login of its own, in `App::http`: `Router::from(runs.routes(system.clone())).route_layer(…)`. `App::tokens` does
+not cover what you merge there, so that layer must refuse who is not signed in.
 
 ```js
 const source = new EventSource(`/agent-runs/factory.agent-run/${encodeURIComponent(key)}/transcript`);
 source.addEventListener("event", (e) => show(JSON.parse(e.data)));   // e.lastEventId is the seq
 source.addEventListener("notice", (e) => note(JSON.parse(e.data).message));   // the events are from the stored log
-source.addEventListener("end", () => source.close());
+source.addEventListener("end", (e) => {
+  source.close();
+  if (JSON.parse(e.data).cut) note("Events of this run are missing.");
+});
 source.addEventListener("failed", (e) => note(JSON.parse(e.data).message));   // EventSource connects again
 ```
 
 - A page that ignores `end` connects again every few seconds (a browser's own delay) and reads the whole transcript
   file each time.
 - Event text comes from the agent (tool answers, web pages): show it as plain text, never as HTML.
-- The router shares the cap of 32 follows with `transcript` on the same `AgentRuns`: a viewer past it reads the store,
+- The routes share the cap of 32 follows with `transcript` on the same `AgentRuns`: a viewer past it reads the store,
   more slowly, and the route says nothing of it. A response that ends drops its reader and frees its follow; a client
   that goes away frees it at the next write that fails, within about 15 seconds.
-- The live path is fast only when the node that serves the browser runs the run's container. With placement on worker
-  nodes, a viewer reads the store and waits about two intervals for an event.
-- The route is the host's, so it is not in `docs/openapi.json`.
+- The stop of a node ends its open streams without `end`: connect again, to another node or after the start.
+
+### The files of a run
+
+`GET …/files` lists what the agent left in `/out`, with sizes: `{"items": [{"path": "report.json", "size": 11}],
+"complete": true}`. They are stored when the agent ends, and `complete` says that the run has ended, so no more come.
+`GET …/files/content?path=report.json` gives one:
+
+```sh
+curl -OJ "http://127.0.0.1:8080/agent-runs/factory.agent-run/scan-42/files/content?path=report.json" \
+  -H "authorization: Bearer $TOKEN"
+```
+
+- **A path is one below `/out`**, as the list has it. An absolute path, one with `..` and one with a control character
+  are `400`. A file that is not there is `404` `no-such-file`.
+- **Every file is an attachment**, with the headers of [the files of a job](containers.md#download-the-files-of-a-job).
+  An agent wrote it, so do not show it in a page as HTML.
+- **They go when the output store removes them for their age.** The list is then empty.
+
+### Stop a run
+
+`POST …/stop` tells the run's container to stop. The agent gets SIGTERM, and [the runner](#stopping-a-run) keeps its
+session. The run then ends as always: `done`, with a `RunEnd` whose outcome is `stopped`, with its files and what it
+cost. The answer is `204` at once; wait for the end at `GET /flows/{type}/{key}?wait=60s`.
+
+- **While the image of the agent is pulled** the stop waits for the pull. **The container then still starts**, and is
+  stopped right after. So a short command can have done all its work, though the run ends `stopped`. A cancel does the
+  same. When the image cannot be pulled, the run ends `notStarted`, as without a stop.
+- **While the image of the door is pulled** the run ends `stopped` too, also when that pull fails.
+- **Before the run has asked for its container** there is nothing to stop: `409` `agent-run-not-started`. The run waits
+  for a permit, a place or a runner. Try again, or cancel it.
+- **After the end it changes nothing**, and is `204` too.
+- **A [cancel](#pools-and-cancel)** also works before the run has a container, at `POST /flows/{type}/{key}/cancel`. It
+  ends the run `cancelled`, without a `RunEnd`. Stop a run when you want what it has so far; cancel it when you want
+  nothing.
 
 ## Build an agent image
 
@@ -1593,9 +1663,9 @@ rules keep a well-meaning agent tidy; they are no security boundary. The run's o
 
 ### Stopping a run
 
-The container actor stops a container with SIGTERM and, 10 seconds later, SIGKILL
-([ADR 0066](../adr/0066-container-outputs-at-the-end.md)). The runner, as process 1, then sends every other process
-SIGTERM and 3 seconds later SIGKILL, keeps the session and writes `stopped`.
+[A stop over HTTP](#stop-a-run) and a cancel both come to this. The container actor stops a container with SIGTERM and,
+10 seconds later, SIGKILL ([ADR 0066](../adr/0066-container-outputs-at-the-end.md)). The runner, as process 1, then
+sends every other process SIGTERM and 3 seconds later SIGKILL, keeps the session and writes `stopped`.
 
 - A stop before or during [the changes step](#the-changes-step) gives back no changes: its git is killed,
   `/out/changes/` is removed and `end.json` has no `changes`.

@@ -1,6 +1,7 @@
 //! What a `worker` token reaches that is limited to actor types (ADR 0146), on a node as `App` guards it: requests, and
 //! the effects in the report of a turn. `scopes.rs` has every route.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -9,11 +10,12 @@ use axum::http::{Method, Request, StatusCode};
 use axum::routing::get;
 use cicada::actor::contract_of;
 use cicada::actors::{Flow, FlowActor, FlowRun, Step, flow_routes};
+use cicada::agents::{AgentRuns, Catalog, Runs};
 use cicada::app::{App, Env};
 use cicada::axum::ApiRoutes;
 use cicada::containers::{
     ContainerActor, ContainerRoutes, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, FakeRuntime,
-    LogLine, LogStream, PREFIX_LABEL, Run,
+    LogLine, LogStream, MemoryOutputStore, PREFIX_LABEL, Run,
 };
 use cicada::prelude::*;
 use serde_json::{Value, json};
@@ -32,6 +34,23 @@ impl Flow for Report {
     async fn run(&self, step: &mut Step, name: String) -> Result<String, HandlerError> {
         step.run("check", |_key| async move { Ok::<_, HandlerError>(format!("checked {name}")) }).await
     }
+}
+
+/// The agent runs of the node, whose agent `scanner` is an image that is there already.
+struct Scans;
+
+impl Runs for Scans {
+    const TYPE: &'static str = "crm.agent-run";
+    const CONTAINER_TYPE: &'static str = "crm.agent-container";
+}
+
+fn scans(runtime: &FakeRuntime) -> AgentRuns<Scans> {
+    let limits = json!({"time": "PT5M", "cpuMillis": 1000, "memoryBytes": 1 << 30, "outputBytes": 1 << 20});
+    let catalog = json!({"images": {"scanner": {"reference": "scanner:1", "pull": "never"}},
+        "limits": {"default": limits, "max": limits}});
+    let catalog = Catalog::new(serde_json::from_value(catalog).unwrap()).unwrap();
+    let settings = ContainerSettings::new("scan-").unwrap();
+    AgentRuns::new(Arc::new(catalog), Arc::new(runtime.clone()), settings, Arc::new(MemoryOutputStore::new()))
 }
 
 /// Routes of the host's own, described as ones that take a `worker` token.
@@ -54,8 +73,8 @@ fn line(name: &str, scopes: &str, words: &str) -> String {
     format!("{scopes} sha256:{digest} {name} {words}\n")
 }
 
-/// A node that hosts the flow [`Report`] and the container job, with the tokens `admin` of an operator, `runner` of a
-/// worker without a limit and `shop` of one with a limit.
+/// A node that hosts the flow [`Report`], the container job and the agent runs [`Scans`], with the tokens `admin` of an
+/// operator, `runner` of a worker without a limit and `shop` of one with a limit.
 struct Node {
     routes: Router,
     runtime: FakeRuntime,
@@ -76,12 +95,16 @@ impl Node {
         let runtime = FakeRuntime::new();
         let jobs = ContainerActor::generic(runtime.clone(), ContainerSettings::new("job-").unwrap());
         let containers = ContainerRoutes::new(runtime.clone()).actor(&jobs);
+        let scans = scans(&runtime);
         let (send, receive) = oneshot::channel();
         let app = App::new()
             .host(FlowActor::new(Report))
             .host(jobs)
             .routes(flow_routes)
             .routes(move |system| containers.build(system))
+            .host(scans.flow())
+            .host(scans.containers())
+            .routes(move |system| scans.routes(system))
             .tokens(line("admin", "operator", "") + &line("runner", "worker", "") + &line("shop", "worker", words))
             .routes(|_| host_routes())
             .http(move |routes, _| {
@@ -98,7 +121,7 @@ impl Node {
         let Ok(routes) = receive.await else { panic!("serve ended: {:?}", (&mut serving).await) };
         let node = Self { routes, runtime, stop, serving, _folder: folder };
         // The routes are there before the node has registered its types.
-        for name in ["cicada.container", Report::TYPE] {
+        for name in ["cicada.container", Report::TYPE, Scans::TYPE] {
             let known = async |path: String| node.get("admin", &path).await.0 == StatusCode::OK;
             while !known(format!("/types/{name}")).await && !known(format!("/api/types/{name}")).await {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -349,6 +372,51 @@ async fn the_container_routes_serve_types_that_are_called_and_hosted_by_others()
     node.stop().await;
 }
 
+/// A program that calls the type of the agent runs reads and stops them; the runs of other types are out of its reach.
+#[tokio::test]
+async fn the_routes_of_agent_runs_serve_the_types_that_are_called_and_hosted_by_others() {
+    let node = Node::start("hosts=shop.* calls=crm.agent-run").await;
+    let line = "; its line has hosts=shop.* calls=crm.agent-run";
+    let reads = ["transcript", "files", "files/content?path=report.json"];
+    let routes = |name: &str| {
+        let reads = reads.map(|route| (Method::GET, format!("/agent-runs/{name}/r/{route}")));
+        reads.into_iter().chain([(Method::POST, format!("/agent-runs/{name}/r/stop"))]).collect::<Vec<_>>()
+    };
+    for (method, path) in routes("crm.agent-container").into_iter().chain(routes("shop.agent-run")) {
+        let (status, problem) = node.ask("shop", method.clone(), &path, Value::Null).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {problem}");
+        let what = match (path.contains("shop."), &method) {
+            (false, _) => "call crm.agent-container",
+            (true, &Method::POST) => "stop an agent run of shop.agent-run, which it hosts",
+            (true, _) => "read an agent run of shop.agent-run, which it hosts",
+        };
+        assert_eq!(problem["detail"], format!("the token shop may not {what}{line}"));
+    }
+
+    let run = "/flows/crm.agent-run/r";
+    let spec = json!({"harness": {"kind": "command", "argv": ["scan"]}, "image": "scanner", "prompt": ""});
+    node.done("shop", Method::PUT, run, json!({"input": {"author": {"id": "app"}, "spec": spec}})).await;
+    let stop = "/agent-runs/crm.agent-run/r/stop";
+    loop {
+        let (status, problem) = node.ask("shop", Method::POST, stop, Value::Null).await;
+        if status == StatusCode::NO_CONTENT {
+            break;
+        }
+        let kind = "urn:cicada:problem:agent-run-not-started";
+        assert_eq!((status, &problem["type"]), (StatusCode::CONFLICT, &json!(kind)), "{problem}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let end = node.done("shop", Method::GET, &format!("{run}?wait=30s"), Value::Null).await;
+    assert_eq!(end["output"]["outcome"], "stopped", "{end}");
+    for (method, path) in routes("crm.agent-run") {
+        let (status, problem) = node.ask("shop", method.clone(), &path, Value::Null).await;
+        let reached = if path.ends_with("report.json") { StatusCode::NOT_FOUND } else { StatusCode::OK };
+        let reached = if method == Method::POST { StatusCode::NO_CONTENT } else { reached };
+        assert_eq!(status, reached, "{method} {path}: {problem}");
+    }
+    node.stop().await;
+}
+
 #[tokio::test]
 async fn a_send_to_another_type_is_refused() {
     let node = Node::start(LIMIT).await;
@@ -471,6 +539,8 @@ async fn an_encoded_type_and_a_prefix_change_nothing() {
         (Method::PUT, "/api/actors/cicada.container/a", json!({"state": new_job()}), "call cicada.container"),
         (Method::GET, "/api/flows/cicada.container/a", Value::Null, "call cicada.container"),
         (Method::GET, "/api/containers/cicada.container/a/log", Value::Null, "call cicada.container"),
+        (Method::GET, "/api/agent-runs/crm.agent-run/a/files", Value::Null, "call crm.agent-run"),
+        (Method::POST, "/api/agent-runs/crm.agent-run/a/stop", Value::Null, "call crm.agent-run"),
         (Method::PUT, "/api/types/%63rm.report", json!({"state": {}, "messages": {}}), "host crm.report"),
         (Method::GET, "/api/actors", Value::Null, ""),
     ] {

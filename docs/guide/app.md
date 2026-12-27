@@ -370,15 +370,15 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
 | `read` | Every `GET` in the [OpenAPI document](http.md#http-api) of the node, that document included |
-| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry`, and with the [container routes](containers.md#see-container-jobs-over-http) `GET /containers/{type}/{key}` and its `log` and `log/stream` |
+| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry`, and with the [container routes](containers.md#see-container-jobs-over-http) `GET /containers/{type}/{key}` and its `log` and `log/stream`, and with the [routes of agent runs](agents.md#a-run-over-http) all four |
 | `operator` | Every route, routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
 
 `HEAD` needs what `GET` needs.
 
 - **What a read token can do.** It changes nothing and sees everything: **the state of every actor and the payload of
   every message, with the secrets in them**, the output of every flow run, and the log and [the stored
-  files](containers.md#download-the-files-of-a-job) of every container job. Give it to a dashboard or a colleague,
-  not to a guest.
+  files](containers.md#download-the-files-of-a-job) of every container job and agent run. Give it to a dashboard or a
+  colleague, not to a guest.
 - **What a worker token can do**, unless its line [limits it to types](#limit-a-worker-token-to-types). Workers have
   trusted write authority ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any
   registered type, reading their state and messages, registers contracts, and creates and sends to any type, the
@@ -434,7 +434,7 @@ The program with the token `shop` runs its own types below `shop.`, and starts r
 | Word | Takes | Gives |
 | --- | --- | --- |
 | `hosts=` | a type, or `shop.*` for the types below `shop.`, without `shop` itself | Register the type, run its turns, and pause, resume, purge and delete its actors from a turn. And what `calls=` gives |
-| `calls=` | a type by its whole name, without `*` | Create an actor, send to it and watch it; start, read, signal, cancel and retry a flow run; read a container job and its log |
+| `calls=` | a type by its whole name, without `*` | Create an actor, send to it and watch it; start, read, signal, cancel and retry a flow run; read a container job and its log; read the transcript and the files of an agent run, and stop it |
 
 - **Repeat a word for more types.** One word is enough to limit the token: `calls=` alone fits a program that only
   starts work. A limit goes with the scope `worker` alone. With `read` or `operator` on the line, or a word that does
@@ -447,12 +447,13 @@ The program with the token `shop` runs its own types below `shop.`, and starts r
   client, `request_flow` and the steps of a flow do that by themselves. The type must be registered first.
 - **The results of the steps of a run** (`include=results`) need `hosts=`. The output, the input and the steps without
   their results do not.
-- **The routes of one container job** serve a limited token a type that it calls and that another program hosts. For the
-  jobs of a type that it hosts itself, read them with a `read` token.
+- **The routes of one container job and of an agent run** serve a limited token a type that it calls and that another
+  program hosts. For a type that it hosts itself, read them with a `read` token.
 - **A watch** names one actor, or a prefix inside your `hosts=….*`. `*` is refused.
 - **A route of your own** that needs a token is closed to a limited one, whatever its description says. So are the routes
-  of flow runs and of container jobs when you put them [under a prefix](http.md#add-your-own-routes-to-the-document) in
-  `App::routes`. The whole API under a prefix, in `App::http`, changes nothing.
+  of flow runs, container jobs and agent runs when you put them [under a
+  prefix](http.md#add-your-own-routes-to-the-document) in `App::routes`. The whole API under a prefix, in `App::http`,
+  changes nothing.
 
 **A flow needs `calls=` for each ready-made type that its steps use**: `cicada.container` for a container step,
 `cicada.permits` for a permit and `cicada.placement` for a place. Each of these gives the token more than the step does:
@@ -477,7 +478,7 @@ more types than its line names:
 | `cicada.event` | Starts a run of any flow |
 | `cicada.permits`, `cicada.placement` | Sends its answer to any actor, as a message of a type that you name |
 | `cicada.container` | The same with the end of a container, and starts containers with [every image that the host allows](server.md#who-can-run-what) |
-| `cicada.agent-run` | Runs agents with everything that [the catalog](server.md#run-agents) allows, and sends the end of a run to the actor that its caller names |
+| `cicada.agent-run` | Runs agents with everything that [the catalog](server.md#run-agents) allows, gives the transcript and the files of every run, and sends the end of a run to the actor that its caller names |
 | `cicada.agent-container`, `cicada.agent-run.door` | The two parts of an agent run, for the runner alone. An app starts `cicada.agent-run`. |
 
 **A flow that it calls sends its end to the actor that the caller names**, as `FlowDone`, `FlowFailed` or
@@ -486,7 +487,7 @@ more types than its line names:
 - **What it removes goes with its children.** When an actor that it hosts stops, or one of its turns deletes it, the
   actors that it created as children go too, and theirs, of every type.
 - **It is per type and not per key.** Two programs that call `jobs.build` can read and cancel each other's runs when
-  they know the key.
+  they know the key. The same holds for the transcript, the files and the stop of an agent run.
 - **What a caller writes in an input is what it says.** The flow must allow only what every caller may ask for.
 - **It protects the HTTP API alone.** On one machine, run the programs as different users of the system: who can read
   the store file, the Docker socket or the environment of another process needs no token.

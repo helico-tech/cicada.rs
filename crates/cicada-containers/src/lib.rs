@@ -76,6 +76,16 @@ mod runtime;
 mod spec;
 mod store_log;
 
+/// What the routes of an agent run in `cicada-agents` (ADR 0149) share with those of container jobs. No part of the
+/// API.
+#[cfg(feature = "http")]
+#[doc(hidden)]
+pub mod route_support {
+    pub use crate::log_reader::{in_time, late_store};
+    pub use crate::routes::files::{FileBody, attachment};
+    pub use crate::routes::stopped;
+}
+
 pub use actor::{
     CONTAINER_VERSION, Container, ContainerActor, ContainerEnd, ContainerEnded, ContainerJob, ContainerMsg,
     ContainerProgress, ContainerSettings, ContainerState, EndTarget, FailureKind, Goal, Inputs, InvalidContainer,

@@ -24,6 +24,12 @@ moves: a correction is a new version.
   folder with the secrets. So one process has Docker and the key of the LLM, and an app starts runs with a token of
   `calls=cicada.agent-run` ([run agents](docs/guide/server.md#run-agents),
   [ADR 0148](docs/adr/0148-agent-runs-in-the-stock-server.md)).
+- `cicada-agents`, `cicada-server` — Follow, read and stop an agent run over HTTP, from any node and in any language.
+  Below `/agent-runs/{type}/{key}` are `transcript`, as Server-Sent Events and also while the run goes on, `files`,
+  `files/content?path=` and `stop`. The `end` of the transcript has `{"cut": true}` when events are missing, and
+  `Transcript::is_cut` says the same in Rust. A token with `calls=cicada.agent-run` may use them. The stock server
+  always has them; add them to a host of your own with `App::routes` ([a run over
+  HTTP](docs/guide/agents.md#a-run-over-http), [ADR 0149](docs/adr/0149-the-routes-of-an-agent-run.md)).
 - `@helico-tech/cicada` — `AgentRunFlow` in `@helico-tech/cicada/actors`: `cicada.flow(AgentRunFlow, key)` starts an agent
   run of the stock server and waits for its end. `AgentRun`, `AgentContainer` and `DoorContainer` are the references of
   its three types.
@@ -51,6 +57,11 @@ moves: a correction is a new version.
   ([containers in a process of their own](docs/guide/server.md#containers-in-a-process-of-their-own)).
 - **BREAKING** `cicada-server` — `worker --server` removes no old logs and files from an `s3://` address any more, as it
   does not know which jobs still run. A node on that address does: give the node the same `CICADA_OUTPUTS`.
+- **BREAKING** `cicada-agents` — `AgentRuns::transcript_router(&system)` is now `AgentRuns::routes(system)`, with the
+  files and the stop next to the transcript. Give it to `App::routes`, where the tokens of the node guard it. To keep a
+  login of your own, merge `Router::from(runs.routes(system.clone()))` under it in `App::http`. A run that is not there
+  is `no-such-instance` and no longer `not-found`, and a key that is not valid is a `400`
+  ([upgrade](docs/how-to/upgrading.md#upgrade-to-0430)).
 - `cicada-server` — The removal of old logs and files leaves those of a job that has not ended, and those of an agent run
   that goes on, however old they are.
 - `cicada-containers` — `DockerRuntime` gives a container with secret files an init process only when its spec asks for
@@ -65,6 +76,8 @@ moves: a correction is a new version.
   [the guide](docs/guide/containers.md#a-start-without-its-secret-files)).
 - `cicada-containers` — a node that was killed while Docker started a container lost the job: it ended `failed` with
   "context canceled". `DockerRuntime` now reports such a container as `Created`, and the next node starts it.
+- `cicada-agents` — a run that was stopped ends `stopped` when its door failed by itself, such as when the pull of the
+  door's image failed. It ended `failed` with the reason `door`.
 - `cicada-agents` — an agent run survives a kill while its door starts: the door is made again and the agent, which
   waits for it, goes on.
 

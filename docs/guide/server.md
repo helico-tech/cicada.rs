@@ -435,12 +435,40 @@ const end = await run.result({ timeoutMs: 600_000 });
 - **The catalog holds for every app with such a token.** The app writes the `author` of a run itself, so allow in the
   catalog only what each of these apps may ask for.
 - **The log of a run is stored while it goes on**, some 2 seconds late. Its containers are in `cicada-server get
-  containers`, and `cicada-server logs` prints the log of one. `cicada-server get files` lists what the run left in
-  `/out`. An operator or a read token opens these, and that of the app does not.
+  containers`, and `cicada-server logs` prints the log of one. An operator or a read token opens these, and that of the
+  app does not.
+- **The app follows, reads and stops its runs over HTTP**, with `$APP`:
+  [the next section](#follow-and-stop-a-run). The node needs no catalog for that.
 - **The log and the files stay for 30 days after the last write to them**, most often at the end of the container, or
   for `CICADA_OUTPUTS_KEEP_DAYS` of the node. Those of a run that goes on always stay. While a run waits without a
   container, such as when the runner is off, nothing of any agent run is removed.
 - **A runner or a node that stops loses no run.** Start it again, and the run goes on with the same container.
+
+### Follow and stop a run
+
+Every server has these routes, with a catalog or without one. This is what the app can ask the node for the run
+`scan-42`:
+
+```sh
+run=http://127.0.0.1:8080/agent-runs/cicada.agent-run/scan-42
+curl -N $run/transcript -H "authorization: Bearer $APP"                         # what the agent does, as it does it
+curl $run/files -H "authorization: Bearer $APP"                                 # what it left in /out
+curl -OJ "$run/files/content?path=report.json" -H "authorization: Bearer $APP"  # one of these files
+curl -X POST $run/stop -H "authorization: Bearer $APP"                          # stop the agent
+```
+
+- **An event of the transcript comes at most about 4 seconds late** when a runner has the container, and well under a
+  second from `cicada-server dev` with a catalog. There the first events of a run can take up to 2 seconds. When the
+  connection breaks, go on with `-H "last-event-id: <the last id>"`.
+- **A stopped run ends as always**, with the outcome `stopped`, the files that the agent left and what it cost. When the
+  run has not asked for its container yet, as without a runner, the stop is a `409`: cancel the run.
+- **The node needs the `CICADA_OUTPUTS` of the runner** for the transcript and the files. Without one they are a `503`.
+  When it names another place, the transcript stays empty and so does the list of files. The `end` of the transcript
+  then has `{"cut": true}`.
+- **A token with `calls=cicada.agent-run` reads and stops every agent run whose key it knows**, also those of another
+  app.
+
+[A run over HTTP](agents.md#a-run-over-http) has the events, the headers and the errors.
 
 ## The actors it hosts
 

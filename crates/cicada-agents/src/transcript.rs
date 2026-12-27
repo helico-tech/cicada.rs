@@ -5,12 +5,13 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use cicada::address::{AddressError, TypeName};
 use cicada::prelude::*;
 use cicada::runtime::{ActorSystem, OpError};
 use cicada_actors::{FlowState, FlowStatus};
@@ -18,17 +19,17 @@ use cicada_containers::log_reader::{
     self, JobLog, LogError, LogEvent, LogJob, LogPlaces, LogReader, Look, Position, ReadLine, ReadText,
 };
 use cicada_containers::{
-    Container, ContainerError, CopyFile, LineRule, LogCursor, LogEnd, LogLine, LogPage, LogStream, OpenFile,
+    ContainerError, ContainerRuntime, CopyFile, LineRule, LogCursor, LogEnd, LogLine, LogPage, LogStream, OpenFile,
     OutputError, OutputStore, StoredFile, StoredLine,
 };
 use cicada_sandbox::AgentEvent;
 use futures::Stream;
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
-use crate::container::AgentContainer;
 use crate::end::{Stored, read_capped};
-use crate::run::{Runs, SETUP, Setup};
+use crate::run::{Runs, SETUP, START, Setup};
 
 /// The most follows of containers' logs one [`AgentRuns`](crate::AgentRuns) holds at once for its transcript readers:
 /// a reader past them asks the container for new lines at each interval.
@@ -148,6 +149,7 @@ pub enum TranscriptError {
 pub struct Transcript {
     items: Items,
     oversized: Option<u64>,
+    cut: bool,
 }
 
 impl Transcript {
@@ -156,6 +158,13 @@ impl Transcript {
     /// to the file, which is after the run's end: ask again at the stream's end.
     pub fn oversized_file(&self) -> Option<u64> {
         self.oversized
+    }
+
+    /// Whether the reader knows at the stream's end that events are missing, as the run left no transcript file that it
+    /// can read. The stored log then stops before the `lastSeq` of the run's end; or, for an end without one, at its
+    /// cap, or the output store has nothing of the run. False until then: ask at the stream's end.
+    pub fn is_cut(&self) -> bool {
+        self.cut
     }
 
     /// What the reader gives, the notice of an oversized file in its place among the lines.
@@ -172,6 +181,7 @@ impl Stream for Transcript {
             match ready!(self.items.as_mut().poll_next(cx)) {
                 Some(Ok(Item::Line(line))) => return Poll::Ready(Some(Ok(line))),
                 Some(Ok(Item::Oversized(size))) => self.oversized = Some(size),
+                Some(Ok(Item::Cut)) => self.cut = true,
                 Some(Err(error)) => return Poll::Ready(Some(Err(error))),
                 None => return Poll::Ready(None),
             }
@@ -188,6 +198,8 @@ pub(crate) enum Item {
     Line(TranscriptLine),
     /// The transcript file, of so many bytes, is over the cap: the events after this come from the stored log. Once.
     Oversized(u64),
+    /// The last item of a transcript that is known to miss events.
+    Cut,
 }
 
 /// What a reader looks at in an event's line. Its other fields, which the agent can make large and deeply nested, are
@@ -213,6 +225,8 @@ impl From<LogError> for TranscriptError {
 /// What a reader shares with its [`AgentRuns`](crate::AgentRuns).
 #[derive(Clone)]
 pub(crate) struct Readers {
+    /// The type name of the runs' containers.
+    pub(crate) containers: &'static str,
     /// The runtime and the store of the runs' containers.
     pub(crate) places: LogPlaces,
     /// The store of the runs' `/out`.
@@ -220,8 +234,43 @@ pub(crate) struct Readers {
     pub(crate) prefix: String,
 }
 
+impl Readers {
+    /// Of the runs `R`, whose containers have the names `prefix…` in `runtime`, if this node has one, and their `/out`
+    /// and their log in `outputs`.
+    pub(crate) fn new<R: Runs>(
+        runtime: Option<Arc<dyn ContainerRuntime>>,
+        outputs: Arc<dyn OutputStore>,
+        prefix: String,
+        interval: Duration,
+        follows: Arc<Semaphore>,
+    ) -> Self {
+        let store: Arc<dyn OutputStore> = Arc::new(EventsOnly(Arc::clone(&outputs)));
+        let places = LogPlaces { runtime, store: Some(store), interval, follows };
+        Readers { containers: R::CONTAINER_TYPE, places, outputs, prefix }
+    }
+}
+
+/// A run's state as its readers need it: its input and output are JSON, as only its status and its setup matter.
+pub(crate) type RunState = FlowState<Value, Value>;
+
+/// Whether the run of `state` has ended.
+pub(crate) fn is_ended(state: &RunState) -> bool {
+    matches!(state.status, FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed)
+}
+
+/// The address of the actor of the container `key`, whose type is `containers`.
+pub(crate) fn container_address(containers: &str, key: &str) -> Result<ActorAddress, AddressError> {
+    ActorAddress::of(&TypeName::parse(containers)?, key)
+}
+
+/// The key of the container of the run of `state`, once the run saved it: after the containers' prefix it is the name
+/// of the container and of its outputs.
+pub(crate) fn container_key(state: &RunState) -> Result<Option<String>, serde_json::Error> {
+    Ok(state.result::<Setup>(SETUP).transpose()?.map(|setup| setup.container))
+}
+
 /// The transcript of the run at `run` from `from_seq`, or `None` when the run is absent.
-pub(crate) async fn read<R: Runs>(
+pub(crate) async fn read(
     readers: Readers,
     system: &ActorSystem,
     run: ActorAddress,
@@ -230,9 +279,10 @@ pub(crate) async fn read<R: Runs>(
     if system.get_actor(&run).await.map_err(TranscriptError::Actors)?.is_none() {
         return Ok(None);
     }
-    let reader = Reader::<R> {
+    let reader = Reader {
         log: LogReader::new(readers.places, Position::START),
         run: Run {
+            containers: readers.containers,
             outputs: readers.outputs,
             prefix: readers.prefix,
             system: system.clone(),
@@ -241,9 +291,13 @@ pub(crate) async fn read<R: Runs>(
             oversized: None,
             no_file: false,
             file: None,
-            runs: PhantomData,
+            last_seq: None,
+            removed: false,
         },
         last: from_seq.saturating_sub(1),
+        seen: 0,
+        cut: false,
+        told: false,
         oversized: false,
         ready: VecDeque::new(),
         done: false,
@@ -252,15 +306,21 @@ pub(crate) async fn read<R: Runs>(
         let item = reader.next().await?;
         Some((item, reader))
     });
-    Ok(Some(Transcript { items: Box::pin(stream), oversized: None }))
+    Ok(Some(Transcript { items: Box::pin(stream), oversized: None, cut: false }))
 }
 
 /// A reader of one run's transcript: the events in the log of its container, and those of its transcript file.
-struct Reader<R> {
+struct Reader {
     log: LogReader,
-    run: Run<R>,
+    run: Run,
     /// The last `seq` given.
     last: u64,
+    /// The highest `seq` read, also of the events that the viewer has.
+    seen: u64,
+    /// The log ended before its last lines.
+    cut: bool,
+    /// The viewer was told how it ended: nothing follows.
+    told: bool,
     /// The notice of an oversized transcript file was given.
     oversized: bool,
     /// The items read and not yet given.
@@ -270,7 +330,8 @@ struct Reader<R> {
 }
 
 /// The run whose transcript is read, as the reader of its container's log looks at it.
-struct Run<R> {
+struct Run {
+    containers: &'static str,
     outputs: Arc<dyn OutputStore>,
     prefix: String,
     system: ActorSystem,
@@ -283,27 +344,33 @@ struct Run<R> {
     no_file: bool,
     /// The run's transcript file, and how far it was read.
     file: Option<(Vec<u8>, usize)>,
-    runs: PhantomData<fn() -> R>,
+    /// The `seq` of the ended run's last event, when its runner said it.
+    last_seq: Option<u64>,
+    /// The ended run had a container, and the store has nothing of it any more.
+    removed: bool,
 }
 
-impl<R: Runs> LogJob for Run<R> {
+impl LogJob for Run {
     /// Reads the run and its container's actor. Once the run ended, its transcript file takes the place of the log's
     /// rest, unless there is none or it is too large.
     async fn look(&mut self) -> Result<Look, LogError> {
         let run = self.system.get_actor(&self.address).await.map_err(LogError::Actors)?;
         // Without its run, what the container left is the transcript.
         let mut ended = run.is_none();
+        let mut ran = false;
         if let Some(run) = run {
-            // Its input and output as JSON: only its status and its setup matter here.
-            let state: FlowState<Value, Value> = serde_json::from_value(run.state).map_err(unreadable)?;
+            let state: RunState = serde_json::from_value(run.state).map_err(unreadable)?;
             if self.container.is_none()
-                && let Some(setup) = state.result::<Setup>(SETUP)
+                && let Some(key) = container_key(&state).map_err(unreadable)?
             {
-                let key = setup.map_err(unreadable)?.container;
-                let address = Container::<AgentContainer<R>>::named(key.clone()).address().map_err(unreadable)?;
+                let address = container_address(self.containers, &key).map_err(unreadable)?;
                 self.container = Some((address, format!("{}{key}", self.prefix)));
             }
-            ended = matches!(state.status, FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed);
+            ended = is_ended(&state);
+            let end = |name: &str| state.output.as_ref().and_then(|end| end.get(name));
+            self.last_seq = end("lastSeq").and_then(Value::as_u64);
+            ran = state.journal.iter().any(|entry| entry.id() == START)
+                && end("outcome").and_then(Value::as_str) != Some("notStarted");
         }
         let Some((container, name)) = &self.container else {
             return Ok(if ended { Look::Stop } else { Look::Wait });
@@ -312,6 +379,8 @@ impl<R: Runs> LogJob for Run<R> {
         if ended && !self.no_file {
             // The store's listing comes first, so a file over the cap is never read.
             let listed = self.outputs.files(name).await.map_err(LogError::Outputs)?;
+            // The run stores its record before it asks for its container.
+            self.removed = ran && listed.is_empty();
             let file = read_capped(&*self.outputs, name, &listed, TRANSCRIPT_FILE, MAX_TRANSCRIPT_BYTES).await;
             match file.map_err(LogError::Outputs)? {
                 Stored::Read(contents) => {
@@ -337,7 +406,7 @@ fn unreadable(why: impl fmt::Display) -> LogError {
     LogError::Job(why.to_string())
 }
 
-impl<R: Runs> Reader<R> {
+impl Reader {
     /// The next item, or the stream's last error, or `None` at its end.
     async fn next(&mut self) -> Option<Result<Item, TranscriptError>> {
         loop {
@@ -345,7 +414,14 @@ impl<R: Runs> Reader<R> {
                 return Some(item);
             }
             if self.done {
-                self.file()?;
+                if self.file().is_none() {
+                    // The number of the last event decides: past the cap of a log there can be lines of stderr alone.
+                    let cut = match self.run.last_seq {
+                        Some(last) => self.seen < last,
+                        None => self.cut || self.run.removed,
+                    };
+                    return (!std::mem::replace(&mut self.told, true) && cut).then_some(Ok(Item::Cut));
+                }
                 continue;
             }
             let event = self.log.next(&mut self.run).await;
@@ -360,8 +436,12 @@ impl<R: Runs> Reader<R> {
                         self.take(&line.text, live);
                     }
                 }
+                Some(Ok(LogEvent::End { cut })) => self.cut = cut,
                 Some(Ok(_)) => {}
-                Some(Err(error)) => self.ready.push_back(Err(error.into())),
+                Some(Err(error)) => {
+                    self.told = true;
+                    self.ready.push_back(Err(error.into()));
+                }
                 None => self.done = true,
             }
         }
@@ -391,6 +471,7 @@ impl<R: Runs> Reader<R> {
             return;
         }
         let Ok(head) = serde_json::from_str::<Head>(text) else { return };
+        self.seen = self.seen.max(head.seq);
         if head.seq > self.last && (live || head.kind != "delta") {
             self.last = head.seq;
             self.ready.push_back(Ok(Item::Line(TranscriptLine::new(head.seq, text))));

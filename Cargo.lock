@@ -512,6 +512,7 @@ dependencies = [
  "cicada-core",
  "cicada-otel",
  "cicada-test",
+ "futures",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
@@ -548,9 +549,11 @@ dependencies = [
 name = "cicada-agents"
 version = "0.43.0"
 dependencies = [
+ "aide",
  "async-trait",
  "axum",
  "cicada-actors",
+ "cicada-axum",
  "cicada-containers",
  "cicada-core",
  "cicada-sandbox",

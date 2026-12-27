@@ -34,7 +34,7 @@ pub(super) struct FileQuery {
 }
 
 /// The contents of a file, as the body of a response.
-pub(super) struct FileBody;
+pub struct FileBody;
 
 impl OperationOutput for FileBody {
     type Inner = Self;
@@ -150,8 +150,8 @@ pub(super) async fn download(State(served): State<Arc<Served>>, req: Request) ->
 }
 
 /// The response that a browser saves under the file's own name. A read that fails on the way cuts the body short of its
-/// `Content-Length`; the cause goes into the node's log alone.
-fn attachment(file: OpenFile, job: String) -> Response {
+/// `Content-Length`; the cause goes into the node's log alone, with `job`, whose file it is.
+pub fn attachment(file: OpenFile, job: String) -> Response {
     let name = file.path.rsplit('/').next().unwrap_or_default();
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(name)));

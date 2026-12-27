@@ -342,6 +342,22 @@ the same folder as the node, which removes what is old. Else unset it, or use
 **Give the node the `s3://` address of its workers.** A `worker --server` removed old logs and files from its bucket.
 Now only a node does. When your node has no `CICADA_OUTPUTS`, or another one, nothing removes what is old there.
 
+**Replace `AgentRuns::transcript_router`**, if your own host serves the transcripts of agent runs:
+
+```rust,ignore
+// Before
+App::new().http(move |router, system| router.merge(runs.transcript_router(system).route_layer(login)))
+// Now, under the tokens of the node
+App::new().routes(move |system| runs.routes(system))
+// Or still under your own login
+App::new().http(move |router, system| router.merge(Router::from(runs.routes(system.clone())).route_layer(login)))
+```
+
+Under your own login, whoever passes it can now also [read the files of a run and stop
+it](../guide/agents.md#a-run-over-http). The path of the transcript is the same. Two errors differ: a
+run that is not there has the problem type `no-such-instance`, and a key that is not valid is a `400`. The data of `end`
+is no longer always `{}`: it is `{"cut": true}` when events are missing.
+
 ## Upgrade to 0.42.0
 
 Do these steps in this order. Nodes of 0.41.0 can keep running while you upgrade, but **you cannot go back**: once the

@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use cicada::actors::{TopicActor, flow_routes};
+use cicada::agents::AgentRunRoutes;
 use cicada::app::{App, Env};
 use cicada::containers::{ContainerRoutes, FakeRuntime};
 use serde_json::{Value, json};
@@ -22,7 +23,7 @@ const OF_OTHERS: [bool; 3] = [false, true, false];
 /// What a `worker` token reaches: the routes of a worker and of a program that starts work. Every other write needs
 /// `operator`, and every `GET` takes a `read` token; a route that is added later is checked by these two rules. One
 /// that takes a `worker` token needs a line here, which says what a limited token gets there.
-const WORKER: [(&str, &str, [bool; 3]); 21] = [
+const WORKER: [(&str, &str, [bool; 3]); 25] = [
     ("GET", "/openapi.json", OPEN),
     ("GET", "/node", OPEN),
     ("GET", "/types", OPEN),
@@ -44,6 +45,10 @@ const WORKER: [(&str, &str, [bool; 3]); 21] = [
     ("GET", "/containers/{type}/{key}", OF_OTHERS),
     ("GET", "/containers/{type}/{key}/log", OF_OTHERS),
     ("GET", "/containers/{type}/{key}/log/stream", OF_OTHERS),
+    ("GET", "/agent-runs/{type}/{key}/transcript", OF_OTHERS),
+    ("GET", "/agent-runs/{type}/{key}/files", OF_OTHERS),
+    ("GET", "/agent-runs/{type}/{key}/files/content", OF_OTHERS),
+    ("POST", "/agent-runs/{type}/{key}/stop", OF_OTHERS),
 ];
 
 /// The types of the columns, for the limit [`LIMIT`].
@@ -108,6 +113,7 @@ async fn each_scope_reaches_what_the_table_says_on_every_described_route() {
         .host(TopicActor)
         .routes(flow_routes)
         .routes(|system| ContainerRoutes::new(FakeRuntime::new()).build(system))
+        .routes(|system| AgentRunRoutes::new().build(system))
         .tokens(SCOPES.map(|scope| line(scope, scope, "")).concat() + &line("worker", "limited", LIMIT))
         .http(move |routes, _| {
             let _ = send.send(routes.clone());

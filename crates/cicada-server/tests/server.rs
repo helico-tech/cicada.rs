@@ -664,6 +664,54 @@ async fn a_worker_over_http_shares_the_folder_of_the_user_and_removes_nothing() 
     assert_eq!(node.process.stop(), 0);
 }
 
+/// The split of `docs/guide/server.md`: the runs are on a runner, and the node, which has no catalog, serves their
+/// routes from the folder that both write to.
+#[tokio::test]
+async fn a_node_without_a_catalog_serves_the_agent_runs_of_a_runner() {
+    let folder = tempfile::tempdir().unwrap();
+    let args = ["serve", "--store", "a.db", "--no-auth", "--types", "none"];
+    let node = Node::start(folder.path(), &[("CICADA_OUTPUTS", "kept")], &args);
+    let run = "/agent-runs/cicada.agent-run/r1";
+    let (status, problem) = node.ask(Method::POST, &format!("{run}/stop"), None, Value::Null).await;
+    assert_eq!((status, &problem["type"]), (StatusCode::NOT_FOUND, &json!("urn:cicada:problem:no-such-instance")));
+
+    let args = ["worker", "--server", &node.base];
+    let mark = "Agent runs may use what is in the catalog";
+    let mut env = catalog(folder.path()).to_vec();
+    let catalog = std::fs::read_to_string(folder.path().join("agents.toml")).unwrap();
+    let image = "\n[images.scanner]\nreference = \"scanner:1\"\npull = \"never\"\n";
+    std::fs::write(folder.path().join("agents.toml"), catalog + image).unwrap();
+    env.push(("RUST_LOG", "info"));
+    let (runner, ..) = start_until(folder.path(), &env, &args, mark);
+    let spec = json!({"harness": {"kind": "command", "argv": ["scan"]}, "image": "scanner", "prompt": ""});
+    let input = json!({"input": {"author": {"id": "app"}, "spec": spec}});
+    let flow = "/flows/cicada.agent-run/r1";
+    eventually("the run starts", &node, async || {
+        let (status, _) = node.ask(Method::PUT, flow, None, input.clone()).await;
+        status.is_success().then_some(())
+    })
+    .await;
+    // The runner has no Docker, so the run waits for its container. Its files are those that its container would leave.
+    let key = eventually("the run asks for its container", &node, async || {
+        let state = node.get("/actors/cicada.agent-run/r1").await;
+        let journal = state["state"]["journal"].as_array().unwrap();
+        let entry = |id: &str| journal.iter().find(|entry| entry["id"] == id);
+        entry("start")?;
+        Some(entry("setup")?["result"]["container"].as_str()?.to_owned())
+    })
+    .await;
+    let store = FolderOutputStore::new(folder.path().join("kept"));
+    let name = format!("cicada-agent-{key}");
+    store.put_file(&name, &CopyFile::new("/out/report.json", "{}")).await.unwrap();
+    let files = node.get(&format!("{run}/files")).await;
+    assert_eq!(files["items"], json!([{"path": "report.json", "size": 2}]));
+    assert_eq!(node.get(&format!("{run}/files/content?path=report.json")).await, json!({}));
+    let (status, _) = node.ask(Method::POST, &format!("{run}/stop"), None, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(runner.stop(), 0);
+    assert_eq!(node.process.stop(), 0);
+}
+
 /// The requests that an S3 store got, and whether it keeps `If-None-Match`.
 type Bucket = (Arc<Mutex<Vec<String>>>, bool);
 

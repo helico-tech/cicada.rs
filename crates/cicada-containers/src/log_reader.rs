@@ -112,8 +112,8 @@ impl FromStr for Position {
 /// Where a reader looks for logs.
 #[derive(Clone)]
 pub struct LogPlaces {
-    /// This node's container runtime.
-    pub runtime: Arc<dyn ContainerRuntime>,
+    /// This node's container runtime; none for a node that reads the store alone.
+    pub runtime: Option<Arc<dyn ContainerRuntime>>,
     /// The output store of the job.
     pub store: Option<Arc<dyn OutputStore>>,
     /// The time between two looks for new lines, where no follow gives them.
@@ -429,7 +429,12 @@ impl LogReader {
 
     /// Opens a follow of the container `name` from the position on.
     async fn open(&mut self, name: String) -> Result<(), LogError> {
-        let follow = self.places.runtime.follow_logs(&name, self.runtime_cursor()).await;
+        // The read that chose the follow found the container in this runtime.
+        let Some(runtime) = self.places.runtime.clone() else {
+            self.state = State::Look;
+            return Ok(());
+        };
+        let follow = runtime.follow_logs(&name, self.runtime_cursor()).await;
         self.state = match follow {
             Ok(follow) => {
                 self.whole = false;
@@ -457,8 +462,11 @@ impl LogReader {
             // A lost follow: after the wait, look again, from the last cursor.
             Some(Err(e)) => return Err(LogError::Follow(e)),
             None => {
-                let status = self.places.runtime.inspect(&name).await;
-                self.whole = matches!(status, Ok(ContainerStatus::Exited { .. } | ContainerStatus::Failed { .. }));
+                let status = match &self.places.runtime {
+                    Some(runtime) => runtime.inspect(&name).await.ok(),
+                    None => None,
+                };
+                self.whole = matches!(status, Some(ContainerStatus::Exited { .. } | ContainerStatus::Failed { .. }));
                 // One that gave nothing waits before the next, so a runtime that ends follows at once costs no loop.
                 if gave && !self.whole { State::Look } else { State::Wait(self.places.interval) }
             }
@@ -477,9 +485,10 @@ impl LogReader {
     /// the store or the tail of its end. A read can give fewer lines while there are [`more`](Batch::more).
     pub async fn read(&mut self, at: &JobLog, max: u32) -> Result<Batch, LogError> {
         let mut gone = true;
-        if let Some((name, prefix)) = at.name.as_ref().filter(|_| at.in_runtime && !self.blind) {
-            match has_container(&*self.places.runtime, name, prefix).await {
-                Ok(true) => match self.read_container(at, name, max).await {
+        let runtime = self.places.runtime.clone().filter(|_| at.in_runtime && !self.blind);
+        if let (Some(runtime), Some((name, prefix))) = (runtime, &at.name) {
+            match has_container(&*runtime, name, prefix).await {
+                Ok(true) => match self.read_container(&*runtime, at, name, max).await {
                     Err(LogError::Runtime(e)) if e.kind == ErrorKind::Unsupported => {
                         (self.blind, gone) = (true, false);
                     }
@@ -510,14 +519,19 @@ impl LogReader {
 
     /// Reads the log of a container that this node has: the stored lines first, and then the container from the store's
     /// cursor, so no line falls between the two.
-    async fn read_container(&mut self, at: &JobLog, name: &str, max: u32) -> Result<Batch, LogError> {
-        let runtime = Arc::clone(&self.places.runtime);
+    async fn read_container(
+        &mut self,
+        runtime: &dyn ContainerRuntime,
+        at: &JobLog,
+        name: &str,
+        max: u32,
+    ) -> Result<Batch, LogError> {
         let runs = at.given_up && matches!(runtime.inspect(name).await, Ok(ContainerStatus::Running));
         let ended = at.ended && !runs;
         let source = ContainerLogSource::Container;
         let mut batch = Batch { source, lines: Vec::new(), more: false, ended, cut: false, follow: false };
         if let Some(lines) = self.tail {
-            batch.lines = self.tail_of_container(&*runtime, name, lines).await?;
+            batch.lines = self.tail_of_container(runtime, name, lines).await?;
             self.tail = None;
             batch.follow = !ended && self.may_follow();
             return Ok(batch);
@@ -571,7 +585,7 @@ impl LogReader {
                 }
             }
         } else {
-            let later = later_place(&*runtime, name, start, &page.lines).await?;
+            let later = later_place(runtime, name, start, &page.lines).await?;
             for (line, read) in page.lines.into_iter().zip(1..).skip(1) {
                 let next = later.filter(|_| read == count).unwrap_or(self.behind.cursor().counting(&line));
                 self.behind = Behind::new(next);
@@ -811,8 +825,8 @@ fn unanswered(name: &str, error: &ContainerError) {
     tracing::debug!("The container runtime did not say whether it has the container {name}: {error}");
 }
 
-/// The answer of a read, or `late` when it takes longer than [`READ_WAIT`].
-pub(crate) async fn in_time<T, E>(read: impl Future<Output = Result<T, E>>, late: fn(String) -> E) -> Result<T, E> {
+/// The answer of `read`, or `late` when it takes longer than `READ_WAIT`.
+pub async fn in_time<T, E>(read: impl Future<Output = Result<T, E>>, late: fn(String) -> E) -> Result<T, E> {
     let answer = tokio::time::timeout(READ_WAIT, read).await;
     answer.unwrap_or_else(|_| Err(late(format!("no answer within {READ_WAIT:?}"))))
 }
@@ -821,7 +835,8 @@ fn late_runtime(why: String) -> ContainerError {
     ContainerError::new(ErrorKind::DaemonUnavailable, why)
 }
 
-pub(crate) fn late_store(why: String) -> OutputError {
+/// The error of an output store that did not answer in time.
+pub fn late_store(why: String) -> OutputError {
     OutputError::new(OutputErrorKind::Unavailable, why)
 }
 

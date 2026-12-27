@@ -12,8 +12,9 @@
 //!
 //! The bodies of the remote turn operations (`/leases`, ADR 0040) are stricter in both directions; see [`leases`].
 //! Those of the flow routes (`/flows`, ADR 0122) are in [`flows`], and those of the container routes (`/containers`,
-//! ADR 0132) in [`containers`].
+//! ADR 0132) in [`containers`]. Those of the routes of an agent run (`/agent-runs`, ADR 0149) are in [`agents`].
 
+pub mod agents;
 pub mod containers;
 pub mod flows;
 pub mod leases;
@@ -1187,7 +1188,8 @@ pub mod problem_types {
         NO_SUCH_NODE = "urn:cicada:problem:no-such-node";
         /// 404: no worker with this id is in the worker table: its row goes a day after it was last seen.
         NO_SUCH_WORKER = "urn:cicada:problem:no-such-worker";
-        /// 404: the output store of the serving node has no file of the container job at this path (ADR 0141).
+        /// 404: the output store of the serving node has no file of the container job, or of the agent run, at this
+        /// path (ADR 0141 and 0149).
         NO_SUCH_FILE = "urn:cicada:problem:no-such-file";
         /// 404: no turn is running on the instance (there is no valid lease).
         NO_RUNNING_TURN = "urn:cicada:problem:no-running-turn";
@@ -1208,6 +1210,9 @@ pub mod problem_types {
         /// 409: the actor has another version than the one given with its new state, so the state is not replaced (ADR
         /// 0143). The detail names the version it has now: read the actor again.
         STATE_VERSION_CHANGED = "urn:cicada:problem:state-version-changed";
+        /// 409: the agent run has not asked for its container yet, so there is nothing to stop (ADR 0149). Try again,
+        /// or cancel the run.
+        AGENT_RUN_NOT_STARTED = "urn:cicada:problem:agent-run-not-started";
         /// 409: the message already has an outcome.
         MESSAGE_FINISHED = "urn:cicada:problem:message-finished";
         /// 409: the message id was already accepted for a different message (another target or type).
@@ -1255,7 +1260,8 @@ pub mod problem_types {
         /// 503: the type is paused, but a claim from before the pause hangs, so a turn of it may still start. Pause it
         /// again to wait for that claim (ADR 0140).
         CLAIM_UNDER_WAY = "urn:cicada:problem:claim-under-way";
-        /// 503: the store of container outputs does not answer or failed (ADR 0138, ADR 0141).
+        /// 503: the store of container outputs does not answer or failed (ADR 0138, ADR 0141); or, for the routes
+        /// of an agent run, the serving node has none (ADR 0149).
         OUTPUT_STORE_UNAVAILABLE = "urn:cicada:problem:output-store-unavailable";
         /// 503: the container runtime that has the container stopped answering (ADR 0138).
         CONTAINER_RUNTIME_UNAVAILABLE = "urn:cicada:problem:container-runtime-unavailable";

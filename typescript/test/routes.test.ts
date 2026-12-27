@@ -142,6 +142,10 @@ const exceptions: Record<string, string> = {
   renewTurn: "the worker of `@helico-tech/cicada/worker` has the lease routes",
   releaseTurn: "the worker of `@helico-tech/cicada/worker` has the lease routes",
   completeTurn: "the worker of `@helico-tech/cicada/worker` has the lease routes",
+  streamAgentRunTranscript: "no method yet: a script reads the route with `fetch`",
+  listAgentRunFiles: "no method yet: a script reads the route with `fetch`",
+  downloadAgentRunFile: "no method yet: a script reads the route with `fetch`",
+  stopAgentRun: "no method yet: a script calls the route with `fetch`",
 };
 
 const operations = Object.entries(document.paths).flatMap(([path, item]) =>

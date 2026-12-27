@@ -1,8 +1,8 @@
 //! `cicada-server`, the stock server (ADR 0108): a node for teams that write no Rust. It hosts the ready-made actors
 //! that need no type of a host's, the container job `cicada.container` and, with a catalog, the agent runs. It keeps the
-//! lists of flow runs and of container jobs, and serves the actor API with the routes of both. Everything else runs in
-//! workers over HTTP, which register their own types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its
-//! generated help.
+//! lists of flow runs and of container jobs, and serves the actor API with the routes of both and those of the agent
+//! runs, also of the runs that a runner hosts. Everything else runs in workers over HTTP, which register their own
+//! types. `docs/guide/server.md` is its guide, `docs/reference/server.md` its generated help.
 
 mod agents;
 mod guard;
@@ -77,6 +77,7 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
     if let Some(agents) = &agents {
         container_routes = agents.add_containers(container_routes);
     }
+    let run_routes = agents::routes(agents.as_ref(), &prefix, outputs.kept.as_ref())?;
     let (kept, expiring) = (outputs.kept.clone(), outputs.expiring.clone());
     let mut app = App::new()
         .version(concat!("cicada-server ", env!("CARGO_PKG_VERSION")))
@@ -99,6 +100,7 @@ fn app(args: &[OsString], env: &Env) -> Result<App, String> {
         .routes(flow_routes)
         .project(ContainerJobs)
         .routes(move |system| container_routes.build(system))
+        .routes(move |system| run_routes.build(system))
         .on_start(move |api| async move {
             if let Some(warning) = &outputs.warning {
                 tracing::warn!("{warning}");

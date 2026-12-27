@@ -238,6 +238,11 @@ impl Node {
         self.runs.transcript(self.test.system(), key, from).await.unwrap()
     }
 
+    /// The routes of the runs on this node.
+    fn routes(&self) -> axum::Router {
+        self.runs.routes(self.test.system().clone()).into()
+    }
+
     /// The texts of the stored log of the container `name`.
     async fn stored(&self, name: &str) -> Vec<String> {
         let lines = self.store.store.read_logs(name, 0, 1000).await.unwrap();
@@ -405,6 +410,102 @@ async fn an_ended_run_without_its_transcript_file_reads_the_stored_log() {
     node.store.store.remove(&name).await.unwrap();
     let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
     assert_eq!((seqs.len(), error.is_none()), (0, true), "both gone: nothing more");
+}
+
+/// The `end` of the route for the run `r1`, after the last event `last`.
+async fn end_of(node: &Node, last: Option<&str>) -> Frame {
+    let mut got = read_body(get(&node.routes(), &path("r1"), last).await).await;
+    got.pop().unwrap()
+}
+
+fn cut() -> Frame {
+    named("end", r#"{"cut":true}"#)
+}
+
+/// A log that reached its cap: `end` says that events are missing, but not when the transcript file has them all.
+#[tokio::test(start_paused = true)]
+async fn the_end_says_that_a_log_was_cut_at_its_cap() {
+    let events: Vec<String> = (1..=5).map(|seq| event(seq, "thought")).collect();
+    for file in [false, true] {
+        let mut settings = ContainerSettings::new(PREFIX).unwrap();
+        settings.stored_log_lines = 3;
+        let node = Node::with_settings(false, settings).await;
+        node.start("r1", "node-agent").await;
+        let name = node.name("r1").await;
+        node.write(&name, &events);
+        node.finish(&name, file.then_some(&events)).await;
+        let mut transcript = node.transcript("r1", 1).await.unwrap();
+        let mut seqs = Vec::new();
+        while let Some(line) = transcript.next().await {
+            assert!(!transcript.is_cut(), "only at the end");
+            seqs.push(line.unwrap().seq);
+        }
+        assert_eq!((seqs.len(), transcript.is_cut()), if file { (5, false) } else { (3, true) });
+        let expected = if file { named("end", "{}") } else { cut() };
+        for last in [None, Some("3")] {
+            assert_eq!(end_of(&node, last).await, expected, "{file} {last:?}");
+        }
+    }
+}
+
+/// Outputs that go while somebody reads, and before somebody connects again.
+#[tokio::test(start_paused = true)]
+async fn the_end_says_that_the_outputs_were_removed() {
+    let mut node = Node::new(false).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought"), event(2, "thought")]);
+    node.test.advance_time_by(secs(5)).await;
+    let mut away = node.elsewhere().transcript(node.test.system(), "r1", 1).await.unwrap().unwrap();
+    for seq in [1, 2] {
+        assert_eq!(away.next().await.unwrap().unwrap().seq, seq);
+    }
+    node.finish(&name, None).await;
+    node.store.store.remove(&name).await.unwrap();
+    assert!(away.next().await.is_none() && away.is_cut());
+    for last in [None, Some("2")] {
+        assert_eq!(end_of(&node, last).await, cut());
+    }
+}
+
+/// The runner says the number of its last event, so a log that stops before it misses events.
+#[tokio::test(start_paused = true)]
+async fn the_end_says_that_the_stored_log_stops_before_the_last_event() {
+    for (last_seq, expected) in [(2, named("end", "{}")), (3, cut())] {
+        let node = Node::new(false).await;
+        node.start("r1", "node-agent").await;
+        let name = node.name("r1").await;
+        node.write(&name, &[event(1, "thought"), event(2, "thought")]);
+        let end = json!({"format": 1, "outcome": "completed", "exitCode": 0, "lastSeq": last_seq});
+        node.fake.put_file(&name, CopyFile::new("/out/end.json", end.to_string()));
+        node.finish(&name, None).await;
+        for last in [None, Some("2"), Some("9")] {
+            assert_eq!(end_of(&node, last).await, expected, "{last_seq} {last:?}");
+        }
+    }
+}
+
+/// What the cap left out after the last event is a line of stderr, so no event is missing.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_log_that_was_cut_after_its_last_event_misses_nothing() {
+    for (last_seq, expected) in [(Some(2), named("end", "{}")), (None, cut())] {
+        let mut settings = ContainerSettings::new(PREFIX).unwrap();
+        settings.stored_log_lines = 2;
+        let node = Node::with_settings(false, settings).await;
+        node.start("r1", "node-agent").await;
+        let name = node.name("r1").await;
+        node.write(&name, &[event(1, "thought"), event(2, "thought")]);
+        node.fake.push_log(&name, line(LogStream::Err, "bye"));
+        let mut end = json!({"format": 1, "outcome": "completed", "exitCode": 0});
+        if let Some(last_seq) = last_seq {
+            end["lastSeq"] = json!(last_seq);
+        }
+        node.fake.put_file(&name, CopyFile::new("/out/end.json", end.to_string()));
+        node.finish(&name, None).await;
+        assert!(node.store.store.log_end(&name).await.unwrap().cut);
+        assert_eq!(end_of(&node, None).await, expected, "{last_seq:?}");
+    }
 }
 
 /// The stored log is read in pages of 1000 lines, and the file that is not there is looked for once.
@@ -1042,7 +1143,7 @@ async fn the_route_gives_a_late_viewer_every_event_then_end() {
     let name = node.name("r1").await;
     let file = [event(1, "thought"), event(3, "thought"), event(4, "thought")];
     node.finish(&name, Some(&file)).await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
 
     let response = get(&router, &path("r1"), None).await;
     assert_eq!(response.status(), 200);
@@ -1067,7 +1168,7 @@ async fn the_route_resumes_after_the_last_event_id() {
     let name = node.name("r1").await;
     let file: Vec<String> = (1..=10).map(|seq| event(seq, "thought")).collect();
     node.finish(&name, Some(&file)).await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let got = read_body(get(&router, &format!("{}?from=2", path("r1")), Some("7")).await).await;
     let ids: Vec<_> = got.iter().map(|frame| frame.id.as_deref()).collect();
     assert_eq!(ids, [Some("8"), Some("9"), Some("10"), None]);
@@ -1081,7 +1182,7 @@ async fn the_route_streams_a_running_runs_events() {
     let node = Node::new(false).await;
     node.start("r1", "node-agent").await;
     let name = node.name("r1").await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let mut listener = Listener::new(get(&router, &path("r1"), None).await);
     assert!(listener.seen().await.is_empty());
     node.write(&name, &[event(1, "thought"), event(2, "delta")]);
@@ -1107,7 +1208,7 @@ async fn the_route_ends_with_failed_on_a_reader_error() {
     let name = node.name("r1").await;
     node.finish(&name, Some(&[event(1, "thought")])).await;
     node.store.files.fail(OutputErrorKind::Other, 1);
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let (log, _guard) = logging();
     let got = read_body(get(&router, &path("r1"), None).await).await;
     assert_eq!(got, [named("failed", r#"{"message":"the output store failed; see the node's log"}"#)]);
@@ -1127,7 +1228,7 @@ async fn the_route_reports_the_fallback_log_failure_once() {
     let name = node.name("r1").await;
     node.finish(&name, None).await;
     node.store.logs.fail(OutputErrorKind::Unavailable, 6);
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let mut got = read_body(get(&router, &path("r1"), None).await).await;
     got.retain(|frame| frame.comment.is_none());
     assert_eq!(got, [named("failed", r#"{"message":"the output store failed; see the node's log"}"#)]);
@@ -1141,7 +1242,7 @@ async fn the_route_notices_a_transcript_file_over_the_cap() {
     let name = node.name("r1").await;
     node.write(&name, &[event(1, "thought"), event(2, "cut")]);
     node.finish(&name, Some(&["x".repeat(MAX_TRANSCRIPT_BYTES + 1)])).await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let message = "the run's transcript file is 33554433 bytes, more than the 33554432 a node reads: from here on the \
                    events come from the stored log, where a long event is cut";
     let notice = || named("notice", &json!({ "message": message }).to_string());
@@ -1157,7 +1258,7 @@ async fn the_route_notices_a_transcript_file_over_the_cap() {
 async fn a_client_that_goes_away_frees_its_follow() {
     let node = Node::new(false).await;
     node.start("r1", "node-agent").await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let mut listeners = Vec::new();
     for _ in 0..=MAX_FOLLOWS {
         let mut listener = Listener::new(get(&router, &path("r1"), None).await);
@@ -1177,13 +1278,13 @@ async fn a_client_that_goes_away_frees_its_follow() {
     assert_eq!(node.follows().len(), MAX_FOLLOWS + 1, "the place is free for another viewer");
 }
 
-/// Scenario: An absent run is a `404`.
+/// Scenario: An absent run is a `404`, as on every route of an actor.
 #[tokio::test(start_paused = true)]
 async fn the_route_answers_404_for_an_absent_run() {
     let node = Node::new(false).await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let instance = format!("{}?from=2", path("nope"));
-    assert_problem(get(&router, &instance, None).await, 404, "not-found", &instance).await;
+    assert_problem(get(&router, &instance, None).await, 404, "no-such-instance", &instance).await;
 }
 
 /// Scenario: The lookup fails. A closed store: `200` with one `failed` event.
@@ -1191,7 +1292,7 @@ async fn the_route_answers_404_for_an_absent_run() {
 async fn the_route_answers_a_failed_lookup_with_one_failed_event() {
     let node = Node::new(false).await;
     node.start("r1", "node-agent").await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     node.test.store().close().await;
     let (log, _guard) = logging();
     let response = get(&router, &path("r1"), None).await;
@@ -1208,7 +1309,7 @@ async fn the_route_answers_a_failed_lookup_with_one_failed_event() {
 async fn the_route_answers_400_for_bad_numbers() {
     let node = Node::new(false).await;
     node.start("r1", "node-agent").await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     for from in ["x", "-1", "1.5", ""] {
         let instance = format!("{}?from={from}", path("r1"));
         assert_problem(get(&router, &instance, None).await, 400, "bad-request", &instance).await;
@@ -1218,13 +1319,13 @@ async fn the_route_answers_400_for_bad_numbers() {
     }
 }
 
-/// Scenario: A key the run type refuses, or that does not decode, is a `404` `not-found`.
+/// Scenario: A key that no actor has, or that does not decode, is a `400`, as on every route of an actor.
 #[tokio::test(start_paused = true)]
-async fn the_route_answers_404_for_a_refused_key() {
+async fn the_route_answers_400_for_a_refused_key() {
     let node = Node::new(false).await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     for key in [".", "%2E", "%FF"] {
-        assert_problem(get(&router, &path(key), None).await, 404, "not-found", &path(key)).await;
+        assert_problem(get(&router, &path(key), None).await, 400, "bad-request", &path(key)).await;
     }
 }
 
@@ -1235,11 +1336,11 @@ async fn the_route_finds_a_run_by_its_key_encoded_once() {
     node.start("team/r1", "node-agent").await;
     let name = node.name("team/r1").await;
     node.finish(&name, Some(&[event(1, "thought")])).await;
-    let router = node.runs.transcript_router(node.test.system());
+    let router = node.routes();
     let got = read_body(get(&router, &path("team%2Fr1"), None).await).await;
     assert_eq!(got, [sse_event(1, event(1, "thought")), named("end", "{}")]);
     let twice = path("team%252Fr1");
-    assert_problem(get(&router, &twice, None).await, 404, "not-found", &twice).await;
+    assert_problem(get(&router, &twice, None).await, 404, "no-such-instance", &twice).await;
 }
 
 /// What the subscriber wrote.

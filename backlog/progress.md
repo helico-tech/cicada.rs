@@ -963,3 +963,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   shares its folder of outputs with a node that has none (ADR 0148). A container whose start was cut off is started
   again. BREAKING: `worker --server` uses `CICADA_OUTPUTS`, and only a node removes old outputs.
 - 2026-12-27, gate with E2E on `8f940514` (P06, N03): green, 25 minutes.
+- 2026-12-27, N04. An app that knows only the key of an agent run reads its transcript while it goes on, some 4
+  seconds late with a runner of its own, lists and downloads its files, and stops it with a `RunEnd` (ADR 0149).
+  BREAKING: `AgentRuns::transcript_router` is `AgentRuns::routes`.

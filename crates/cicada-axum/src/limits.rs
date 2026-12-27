@@ -30,16 +30,20 @@ pub(crate) enum Rule {
     Calls(&'static str),
     /// It calls the flow in the path, and hosts it to read what each step gave.
     FlowRun(&'static str),
-    /// It calls the container job in the path, and does not host it.
-    Container(&'static str),
+    /// It calls the type in the path, and does not host it. The second text says what the route does with an actor of
+    /// the type.
+    OfOthers(&'static str, &'static str),
     /// The handler checks the types that the path or the body names.
     Handler,
     /// No limited token gets here.
     Closed,
 }
 
+const READ_CONTAINER: Rule = Rule::OfOthers("/containers/", "read a container");
+const READ_RUN: Rule = Rule::OfOthers("/agent-runs/", "read an agent run");
+
 /// The rule of each route, by its method and its whole template. A route that is not here is [`Rule::Closed`].
-const RULES: [(Method, &str, Rule); 21] = [
+const RULES: [(Method, &str, Rule); 25] = [
     (Method::GET, "/openapi.json", Rule::Open),
     (Method::GET, "/node", Rule::Open),
     (Method::GET, "/types", Rule::Open),
@@ -58,9 +62,13 @@ const RULES: [(Method, &str, Rule); 21] = [
     (Method::POST, "/flows/{type}/{key}/signals", Rule::Calls("/flows/")),
     (Method::POST, "/flows/{type}/{key}/cancel", Rule::Calls("/flows/")),
     (Method::POST, "/flows/{type}/{key}/retry", Rule::Calls("/flows/")),
-    (Method::GET, "/containers/{type}/{key}", Rule::Container("/containers/")),
-    (Method::GET, "/containers/{type}/{key}/log", Rule::Container("/containers/")),
-    (Method::GET, "/containers/{type}/{key}/log/stream", Rule::Container("/containers/")),
+    (Method::GET, "/containers/{type}/{key}", READ_CONTAINER),
+    (Method::GET, "/containers/{type}/{key}/log", READ_CONTAINER),
+    (Method::GET, "/containers/{type}/{key}/log/stream", READ_CONTAINER),
+    (Method::GET, "/agent-runs/{type}/{key}/transcript", READ_RUN),
+    (Method::GET, "/agent-runs/{type}/{key}/files", READ_RUN),
+    (Method::GET, "/agent-runs/{type}/{key}/files/content", READ_RUN),
+    (Method::POST, "/agent-runs/{type}/{key}/stop", Rule::OfOthers("/agent-runs/", "stop an agent run")),
 ];
 
 impl Rule {
@@ -201,12 +209,10 @@ impl TypeLimit {
                 }
                 Ok(())
             }
-            Rule::Container(root) => {
-                let job = request::address(uri, root)?;
-                self.may_call(job.type_name())?;
-                self.need(!self.hosts(job.type_name()), || {
-                    format!("read a container of {}, which it hosts", job.type_name())
-                })
+            Rule::OfOthers(root, what) => {
+                let actor = request::address(uri, root)?;
+                self.may_call(actor.type_name())?;
+                self.need(!self.hosts(actor.type_name()), || format!("{what} of {}, which it hosts", actor.type_name()))
             }
             Rule::Closed => Err(forbidden(self.refusal("use this route"))),
         }

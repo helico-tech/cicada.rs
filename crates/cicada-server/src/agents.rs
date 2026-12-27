@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use cicada_agents::{AgentRuns, Catalog, CatalogConfig, FolderSecrets, Runs, SecretStore as _};
+use cicada_agents::{AgentRunRoutes, AgentRuns, Catalog, CatalogConfig, FolderSecrets, Runs, SecretStore as _};
 use cicada_app::{App, Env};
 use cicada_containers::{ArchiveSettings, ContainerRoutes, ContainerRuntime, ContainerSettings, LogArchiver};
 
@@ -37,6 +37,21 @@ pub(crate) fn need_catalog(types: &str) -> Result<(), String> {
 /// The start of the names of the runs' containers, for a server whose own containers start with `prefix`.
 pub(crate) fn prefix(prefix: &str) -> String {
     format!("{prefix}agent-")
+}
+
+/// The settings of the runs' containers, for a server whose own containers start with `own`.
+fn containers(own: &str) -> Result<ContainerSettings, String> {
+    ContainerSettings::new(prefix(own)).map_err(|e| format!("CICADA_CONTAINER_PREFIX: {e}"))
+}
+
+/// The routes of an agent run: of `agents`, the runs of this server, and without a catalog of those that a runner hosts
+/// with the same prefix and the same place for its outputs as `own` and `kept`.
+pub(crate) fn routes(agents: Option<&StockAgents>, own: &str, kept: Option<&Kept>) -> Result<AgentRunRoutes, String> {
+    let routes = AgentRunRoutes::new();
+    Ok(match agents {
+        Some(agents) => routes.runs(&agents.runs),
+        None => routes.runs_elsewhere::<StockRuns>(&containers(own)?, kept.map(Kept::store)),
+    })
 }
 
 /// What `CICADA_AGENTS` and `CICADA_AGENTS_SECRETS` come to.
@@ -86,7 +101,7 @@ impl Agents {
             ));
         };
         let prefix = prefix(own);
-        let settings = ContainerSettings::new(&*prefix).map_err(|e| format!("CICADA_CONTAINER_PREFIX: {e}"))?;
+        let settings = containers(own)?;
         let mut runs = AgentRuns::new(Arc::new(self.catalog), docker, settings, kept.store());
         let mut unread = Vec::new();
         if let Some(secrets) = self.secrets {

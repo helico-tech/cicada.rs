@@ -19,7 +19,8 @@
 //!   the spec with the policy again, takes a permit and a place when the host gives pools, runs the agent container
 //!   ([`AgentContainer`]) as its child on its own internal, isolated network ([`RunNetwork`]), and answers once with a
 //!   [`RunEnd`]. [`AgentRuns`] gives a host both actor types, the archiver of their containers' logs, and a reader of
-//!   a run's [`Transcript`] (ADR 0103), also as Server-Sent Events from a router the host merges.
+//!   a run's [`Transcript`] (ADR 0103).
+//! - [`AgentRunRoutes`]: a run over HTTP (ADR 0149): its transcript as Server-Sent Events, its files and its stop.
 //! - [`ToolProvider`]: the app's own tools ([`ToolDef`], [`ToolCall`], [`ToolError`]), which
 //!   [`AgentRuns::tools_router`] serves as MCP over HTTP to the runs' doors, behind a secret. [`ActorTools`] is the
 //!   ready-made one: each call is a message to an actor, whose [`ToolReply`] to the call's [`ToolInbox`] is the answer.
@@ -77,6 +78,7 @@ pub use policy::{
     Author, Limits, MountKind, PolicyError, Pull, Refusal, Resolved, ResolvedCheckout, ResolvedImage, ResolvedMount,
     RunPolicy,
 };
+pub use route::AgentRunRoutes;
 pub use run::{AGENTS_VERSION, AgentRun, AgentRuns, END_ROOM, RunRequest, Runs};
 pub use secret::{FolderSecrets, Secret, SecretError, SecretStore};
 pub use spec::{Checkout, Effort, HarnessSpec, MAX_SPEC_BYTES, MAX_SPEC_DEPTH, PartialLimits, RunSpec, StoredInput};

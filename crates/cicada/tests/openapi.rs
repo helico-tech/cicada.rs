@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use cicada::actors::flow_routes;
+use cicada::agents::AgentRunRoutes;
 use cicada::axum::{ApiConfig, ApiRoutes, actor_api_documenting};
 use cicada::containers::{ContainerRoutes, FakeRuntime};
 use cicada::{ActorSystem, Store};
@@ -19,7 +20,8 @@ const COMMITTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi
 async fn served() -> Value {
     let system = ActorSystem::builder(Store::memory()).build();
     let containers = ContainerRoutes::new(FakeRuntime::new()).build(system.clone());
-    let parts: [ApiRoutes; 2] = [flow_routes(system.clone()), containers];
+    let runs = AgentRunRoutes::new().build(system.clone());
+    let parts: [ApiRoutes; 3] = [flow_routes(system.clone()), containers, runs];
     let api = actor_api_documenting(system, ApiConfig::default(), &parts).unwrap();
     let request = Request::get("/openapi.json").body(Body::empty()).unwrap();
     let response = axum::Router::from(api).oneshot(request).await.unwrap();
