@@ -30,6 +30,9 @@ The owner's standing decisions. Only the owner's word changes this section.
 - Pushing `main`: no standing yes. Commit locally; ask before a push.
 - A release, a tag, publishing a package or an image: no standing yes.
 - 0.42.0 went out on the owner's yes of 2026-12-27, which is used up: a later push, a release and npm need a new one.
+- 2026-12-27. After T13 comes new work: agent runs in the stock server, as Factory asked, first as a proof on a local branch
+  that is not merged, and tokens that can be limited to actor types (ADR 0087 left that for later). This ends the wait of
+  agent runs over HTTP of 2026-12-26. No push or release comes with it.
 
 ## Decisions
 
@@ -248,8 +251,8 @@ Questions, blocked tasks, and what waits for a yes.
 - **Factory asks for agent runs in the stock server** (2026-12-27, from its session, which says that its user agreed):
   `cicada-server` hosts `cicada.agent-run` and its two containers from a catalog file, in a worker process of its own that
   alone holds the Docker socket and the LLM key; a proof on a branch comes first. The Direction of 2026-12-26 lets agent
-  runs over HTTP wait until someone needs them. Two questions: may the proof be built on a branch, without a merge, and
-  does Cicada want this at all. Its case is one Linux machine with SQLite and a folder that both processes share, which a
+  runs over HTTP wait until someone needs them. The owner said yes to the proof on
+  2026-12-27; whether it lands is decided on its result. Its case is one Linux machine with SQLite and a folder that both processes share, which a
   worker with `--server` ignores today.
 
 ## Machine
