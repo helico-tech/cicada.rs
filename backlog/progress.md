@@ -523,6 +523,10 @@ Problems seen outside the task at hand that did not become a task.
   the limit of the body, a 413 with nothing deleted; `--yes` avoids it. "No actor created since the question goes" leaves
   out a new child of a listed actor and an address that was created again (`docs/operations.md:564`, ADR 0144, the help).
   For the upgrade section: code that matches every `OpError` adds `DeleteStopped`.
+- 2026-12-27, M23. `GET /flows` and `GET /containers` ignore an unknown parameter without a word, as the other lists do; a
+  `400` would be safer. The served document names the errors of the flow, container and worker routes only as `default`.
+  Routes nested under a prefix still show in `operations` of `GET /node`. At the release: the READMEs of the TypeScript
+  examples download the package of 0.42.0.
 
 ## Log
 
