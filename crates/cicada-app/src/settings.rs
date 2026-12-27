@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use cicada::runtime::{NodeConfig, WorkerConfig};
+use cicada::runtime::{NodeConfig, WorkerConfig, connections_needed};
 use cicada::store::NodeId;
 use cicada_axum::ApiConfig;
 use clap::{Args, Parser};
@@ -98,8 +98,8 @@ pub(crate) struct NodeArgs {
     /// The schema, on PostgreSQL [env: CICADA_STORE_SCHEMA] [default: public]
     #[arg(long, value_name = "SCHEMA", help_heading = "Store")]
     pub store_schema: Option<String>,
-    /// The connections of this node, on PostgreSQL [env: CICADA_STORE_POOL_SIZE] [default: the larger of the store's
-    /// default and the concurrency plus 4]
+    /// The connections of this node, on PostgreSQL [env: CICADA_STORE_POOL_SIZE] [default: what the node
+    /// needs, which is its concurrency (not with `--types none`) plus 4 plus one for each projection, and at least 20]
     #[arg(long, value_name = "N", value_parser = number::<u32>, help_heading = "Store")]
     pub store_pool_size: Option<u32>,
     /// How long outcomes are kept, which is also the window in which a message id is known; the same on every node
@@ -279,12 +279,13 @@ pub(crate) struct Settings<N = NodeConfig> {
 }
 
 impl Settings {
-    /// The pool on PostgreSQL: the one given, else the larger of the store's default and the concurrency plus 4.
+    /// The pool on PostgreSQL: the one given, else what a node with so many `projections` needs, by the count of its
+    /// warning at the start, and at least the store's default.
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    pub(crate) fn pool_size(&self, store_default: u32) -> u32 {
+    pub(crate) fn pool_size(&self, projections: usize, store_default: u32) -> u32 {
         self.pool_size.unwrap_or_else(|| {
-            let needed = u32::try_from(self.node.concurrency.saturating_add(4)).unwrap_or(u32::MAX);
-            needed.max(store_default)
+            let needed = connections_needed(self.node.concurrency, !self.types.is_empty(), projections);
+            u32::try_from(needed).unwrap_or(u32::MAX).max(store_default)
         })
     }
 }
@@ -986,11 +987,16 @@ mod tests {
 
     /// Scenario: The pool.
     #[test]
-    fn the_pool_is_the_given_one_or_room_for_the_concurrency() {
-        let pg = ["--store", "postgres://db/x"];
-        assert_eq!(serve(&[&pg[..], &["--store-pool-size", "5"]].concat()).pool_size(20), 5);
-        assert_eq!(serve(&[&pg[..], &["--concurrency", "40"]].concat()).pool_size(20), 44);
-        assert_eq!(serve(&[&pg[..], &["--concurrency", "4"]].concat()).pool_size(20), 20, "the store's default");
+    fn the_pool_is_the_given_one_or_room_for_the_concurrency_and_the_projections() {
+        let pool = |args: &[&str], projections| {
+            serve(&[&["--store", "postgres://db/x"], args].concat()).pool_size(projections, 20)
+        };
+        assert_eq!(pool(&["--store-pool-size", "5"], 2), 5, "as given, though it is too small");
+        assert_eq!(pool(&["--concurrency", "40"], 0), 44);
+        assert_eq!(pool(&["--concurrency", "40"], 3), 47);
+        assert_eq!(pool(&[], 2), 22, "the default concurrency with the two lists of the stock server");
+        assert_eq!(pool(&["--concurrency", "4"], 2), 20, "the store's default");
+        assert_eq!(pool(&["--types", "none", "--concurrency", "40"], 2), 20, "no turns, so no concurrency");
     }
 
     /// Scenario: The default address.

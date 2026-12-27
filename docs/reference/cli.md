@@ -3520,7 +3520,7 @@ Options:
 Store:
       --store <STORE>          Which store: a postgres:// or postgresql:// address, sqlite:FILE, or the path of a SQLite file. PostgreSQL that does not answer is tried again for about a minute; one try can take seconds, and a wrong password is tried again like an unreachable database [env: CICADA_STORE]
       --store-schema <SCHEMA>  The schema, on PostgreSQL [env: CICADA_STORE_SCHEMA] [default: public]
-      --store-pool-size <N>    The connections of this node, on PostgreSQL [env: CICADA_STORE_POOL_SIZE] [default: the larger of the store's default and the concurrency plus 4]
+      --store-pool-size <N>    The connections of this node, on PostgreSQL [env: CICADA_STORE_POOL_SIZE] [default: what the node needs, which is its concurrency (not with `--types none`) plus 4 plus one for each projection, and at least 20]
       --retention <DURATION>   How long outcomes are kept, which is also the window in which a message id is known; the same on every node [env: CICADA_RETENTION] [default: 7d]
 
 Node:
@@ -3562,7 +3562,7 @@ Options:
 Store:
       --store <STORE>          Which store: a postgres:// or postgresql:// address, sqlite:FILE, or the path of a SQLite file. PostgreSQL that does not answer is tried again for about a minute; one try can take seconds, and a wrong password is tried again like an unreachable database [env: CICADA_STORE]
       --store-schema <SCHEMA>  The schema, on PostgreSQL [env: CICADA_STORE_SCHEMA] [default: public]
-      --store-pool-size <N>    The connections of this node, on PostgreSQL [env: CICADA_STORE_POOL_SIZE] [default: the larger of the store's default and the concurrency plus 4]
+      --store-pool-size <N>    The connections of this node, on PostgreSQL [env: CICADA_STORE_POOL_SIZE] [default: what the node needs, which is its concurrency (not with `--types none`) plus 4 plus one for each projection, and at least 20]
       --retention <DURATION>   How long outcomes are kept, which is also the window in which a message id is known; the same on every node [env: CICADA_RETENTION] [default: 7d]
 
 Node:

@@ -8,7 +8,7 @@ For version changes use [the upgrade procedure](how-to/upgrading.md); for exact 
 | Resource | Starting point | Watch for |
 | --- | --- | --- |
 | Turn concurrency | 16 per node | Lag for busy types; slow dependencies |
-| PostgreSQL pool | At least concurrency + 4 (default 20) | Renewal delays from connection starvation; the start warning “The PostgreSQL pool has N connections, fewer than the M this node needs” |
+| PostgreSQL pool | Leave it unset: `serve` and `worker` take what the node needs, its concurrency + 4 + 1 for each projection, and at least 20; with `--types none` the concurrency does not count. A pool that you set stays as it is, and so does the 20 of a node without `App` | Renewal delays from connection starvation; the start warning “The PostgreSQL pool has N connections, fewer than the M this node needs” |
 | PostgreSQL connections | Sum node pools plus up to 2 listener/probe connections per node | Server `max_connections` |
 | Lease TTL | 30 s, heartbeat every 10 s | Recovery speed versus tolerance of pauses |
 | Maximum turn | 15 min, overridable by type | Timeouts and blocking handlers |

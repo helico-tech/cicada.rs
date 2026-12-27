@@ -7,8 +7,8 @@ PostgreSQL 12 or later (`PostgresOptions`, feature `postgres`):
 | --- | --- | --- |
 | `schema` | `public` | Created on start when absent. Separate schemas let environments or tests share a database. |
 | `retention` | 7 days | Outcome retention and the dedup window of message ids. |
-| `max_pool_size` | 20 | At least `concurrency + 4`; see [Sizing](../operations.md#sizing). A node that hosts types warns at start, with both numbers and the settings to change, when its pool is smaller, and starts anyway. Each node checks only its own concurrency, not the sum of nodes or workers sharing one `Store`. |
-| `socket_timeout` | 30 s | Longest single transaction attempt; then it fails and its connection is closed, so a dead peer without a TCP reset cannot block a claim, commit or stop. It also bounds the largest tree a delete or a stop can remove ([On call](../operations.md#on-call)). Zero disables it. |
+| `max_pool_size` | 20; with `App` what the node needs, and at least 20 | A node needs its `concurrency` plus 4 plus 1 for each projection; without types to host, its concurrency does not count. See [Sizing](../operations.md#sizing). A node that hosts types or keeps a projection warns at start, with both numbers and the settings to change, when its pool is smaller, and starts anyway. Each node checks only its own need, not the sum of nodes or workers sharing one `Store`. |
+| `socket_timeout` | 30 s | How long the work of a transaction may take, and then how long its commit may take. The two are timed apart, so one attempt can last nearly twice as long. After either limit it fails and its connection is closed, so a dead peer without a TCP reset cannot block a claim, commit or stop. It also bounds the largest tree a delete or a stop can remove ([On call](../operations.md#on-call)). Zero disables it. |
 
 Connection parameters (`sslmode`, `sslrootcert`, `application_name`, `options`, …) go in the URL of
 `Store::postgres(url, options)`; it is the one way to open the store, and a setting a URL cannot carry is added to

@@ -442,7 +442,7 @@ pub(crate) async fn serve(
         }
         _ => None,
     };
-    let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
+    let Some(store) = open_unless_stopped(&settings, parts.projections.len(), &stop).await? else { return Ok(()) };
     let bound = match bound {
         Some(bound) => Ok(bound),
         None => bind(settings.listen, false).await,
@@ -526,7 +526,7 @@ async fn serve_and_close(
 
 /// `worker`: steps 1, 4 and 5 of the start, then work until the stop.
 pub(crate) async fn worker(parts: Parts, settings: Settings, stop: Stop) -> Result<(), AppError> {
-    let Some(store) = open_unless_stopped(&settings, &stop).await? else { return Ok(()) };
+    let Some(store) = open_unless_stopped(&settings, parts.projections.len(), &stop).await? else { return Ok(()) };
     let system = build(parts.types, parts.projections, parts.observers, &settings, &store, false);
     if !start(&system, &store, parts.on_start, &stop).await? {
         return Ok(());
@@ -698,17 +698,18 @@ async fn wait_for_server(source: &dyn TurnSource, stop: &Stop) -> Result<bool, S
     }
 }
 
-/// The store of `settings`, or `None` when the stop came while it was waited for.
-async fn open_unless_stopped(settings: &Settings, stop: &Stop) -> Result<Option<Store>, AppError> {
+/// The store of `settings` for a node with so many `projections`, or `None` when the stop came while it was waited for.
+async fn open_unless_stopped(settings: &Settings, projections: usize, stop: &Stop) -> Result<Option<Store>, AppError> {
     tokio::select! {
         biased;
         () = stop.wait() => Ok(None),
-        store = open(settings) => store.map(Some).map_err(AppError::Failed),
+        store = open(settings, projections) => store.map(Some).map_err(AppError::Failed),
     }
 }
 
 /// Opens the store already checked by `App`. Waits for PostgreSQL while it answers "unavailable".
-async fn open(settings: &Settings) -> anyhow::Result<Store> {
+#[cfg_attr(not(feature = "postgres"), allow(unused_variables))]
+async fn open(settings: &Settings, projections: usize) -> anyhow::Result<Store> {
     match &settings.store {
         StoreSpec::Sqlite(path) => {
             #[cfg(feature = "sqlite")]
@@ -730,7 +731,7 @@ async fn open(settings: &Settings) -> anyhow::Result<Store> {
         StoreSpec::Postgres(url) => {
             #[cfg(feature = "postgres")]
             {
-                let options = postgres_options(settings);
+                let options = postgres_options(settings, projections);
                 wait_for_store(|| Store::postgres(url, options.clone()))
                     .await
                     .context("cannot open the PostgreSQL store")
@@ -744,11 +745,11 @@ async fn open(settings: &Settings) -> anyhow::Result<Store> {
     }
 }
 
-/// The options of a PostgreSQL store from `settings`.
+/// The options of a PostgreSQL store from `settings`, with a pool that has room for so many `projections`.
 #[cfg(feature = "postgres")]
-fn postgres_options(settings: &Settings) -> cicada::store::PostgresOptions {
+fn postgres_options(settings: &Settings, projections: usize) -> cicada::store::PostgresOptions {
     let mut options = cicada::store::PostgresOptions::for_schema(&settings.schema);
-    options.max_pool_size = settings.pool_size(options.max_pool_size);
+    options.max_pool_size = settings.pool_size(projections, options.max_pool_size);
     if let Some(retention) = settings.retention {
         options.retention = retention;
     }

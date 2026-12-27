@@ -21,6 +21,10 @@ use cicada_conformance::app::{Probe, ProbeMsg, ProbeRef, ProbeState, start};
 use cicada_containers::{CopyFile, FolderOutputStore, LogLine, LogPage, LogStream, OutputStore};
 use serde_json::{Value, json};
 
+#[path = "../../cicada-core/src/tests/postgres/connect.rs"]
+#[allow(dead_code)] // the retry of a store
+mod pg;
+
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// `program` in `folder` with only `env`, no config file and, unless `env` says otherwise, no Docker.
@@ -206,6 +210,40 @@ async fn dev_leaves_only_its_store_in_the_folder_it_runs_in() {
     assert_eq!(names(folder.path()), [".cicada".to_owned()].into());
     let store = names(&folder.path().join(".cicada"));
     assert!(store.iter().all(|name| name == ".gitignore" || name.starts_with("dev.db")), "{store:?}");
+}
+
+/// With `CICADA_PG_URL`: a user who sets nothing gets no warning about the pool, which has room for the two lists of the
+/// server too, with any concurrency. A pool that is set stays as it is, and warns when it is too small.
+#[tokio::test]
+async fn on_postgresql_only_a_pool_that_was_set_too_small_warns() {
+    let Ok(url) = std::env::var("CICADA_PG_URL") else {
+        eprintln!("CICADA_PG_URL is not set; skipping");
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let schema = format!("server_pool_{:012x}", nanos & 0xffff_ffff_ffff);
+    let store = [("CICADA_STORE", url.as_str()), ("CICADA_STORE_SCHEMA", &schema), ("CICADA_NO_AUTH", "true")];
+    for (set, expected) in [
+        // Empty, as `images/server/compose.yml` passes a variable that nobody set.
+        (("CICADA_STORE_POOL_SIZE", ""), None),
+        (("CICADA_CONCURRENCY", "40"), None),
+        (
+            ("CICADA_STORE_POOL_SIZE", "21"),
+            Some("21 connections, fewer than the 22 this node needs (concurrency 16 + 4 + 2 projections)"),
+        ),
+    ] {
+        let node = Node::start(folder.path(), &[&store[..], &[set]].concat(), &["serve"]);
+        let output = node.output();
+        assert_eq!(node.process.stop(), 0);
+        match expected {
+            None => assert!(!output.contains("The PostgreSQL pool has"), "{set:?}: {output}"),
+            Some(warning) => assert!(output.contains(warning), "{set:?}: {output}"),
+        }
+    }
+    let mut probe = pg::connect(&url).await.unwrap();
+    let drop = format!("DROP SCHEMA \"{schema}\" CASCADE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(drop)).execute(&mut probe).await.unwrap();
 }
 
 #[tokio::test]

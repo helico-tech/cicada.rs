@@ -24,11 +24,11 @@ Source: the work loop, 2026-12-27: the trial of T18, and the red gate on `66f5f1
 
 ## Done when
 
-- [ ] A test: a node with default settings, with the lists of the stock server, does not warn; the pool grows with the
+- [x] A test: a node with default settings, with the lists of the stock server, does not warn; the pool grows with the
       concurrency and with the projections; a smaller pool that was set still warns.
-- [ ] The stock server on PostgreSQL, started by hand with its defaults, logs no warning.
-- [ ] The whole file `flow_routes.rs`, 16 at once, five times over, passes; the report has the counts before and after.
-- [ ] `docs/operations.md` (Sizing), `docs/reference/stores.md`, the help of the setting and what T18 wrote on the pool
+- [x] The stock server on PostgreSQL, started by hand with its defaults, logs no warning.
+- [x] The whole file `flow_routes.rs`, 16 at once, five times over, passes; the report has the counts before and after.
+- [x] `docs/operations.md` (Sizing), `docs/reference/stores.md`, the help of the setting and what T18 wrote on the pool
       in `docs/how-to/upgrading.md` say what is so. `docs/reference/stores.md` on `socket_timeout`: the work and the
       commit of a transaction are timed apart.
 

@@ -1795,8 +1795,9 @@ not record which nodes declare it, so another node that still does builds it aga
   parent itself. The prefix is a stable convention of `cicada-otel`; the core and the HTTP API treat these headers like
   any other, and links are best effort (a missing field, another propagator or the header limit leaves them out).
 - **PostgreSQL settings.** Connection parameters go in the URL; no type of the SQL driver is in the public API, so a
-  setting a URL cannot carry is added to `PostgresOptions` when a host needs it (ADR 0018). `socket_timeout` bounds a whole transaction attempt (the
-  connection is then closed), not every read, because sqlx has no per-read timeout.
+  setting a URL cannot carry is added to `PostgresOptions` when a host needs it (ADR 0018).
+  `socket_timeout` bounds the work of a transaction attempt and then its commit, each on its own (the connection is then
+  closed), not every read, because sqlx has no per-read timeout.
 - **A new connection that breaks.** A call on an open PostgreSQL store waits up to 10 seconds for a connection of the
   pool. When the pool opens one and it is reset or gets a garbled answer before it is ready, the call tries again up to
   3 times within that time. No statement was sent, so nothing runs twice. A wrong password or a missing database ends the

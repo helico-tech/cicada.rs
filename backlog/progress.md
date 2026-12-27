@@ -897,3 +897,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, T18. The upgrade to 0.42.0 was followed on the examples of 0.41.0 and on databases that a 0.41.0
   server wrote, on SQLite and PostgreSQL; its section is complete and in the order in which a reader acts. One
   review round; the last fixes were text, read by the loop.
+- 2026-12-27, T19. The default pool on PostgreSQL counts the lists that a node keeps, so the stock server no longer
+  warns at its start; the tests of the flow commands wait on conditions and no longer on the clock. One review
+  round; the last fixes were text, read by the loop.

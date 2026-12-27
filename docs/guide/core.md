@@ -842,7 +842,7 @@ let page = system.rows::<CodeFindings>().filter("repo", "monorepo").limit(50).pa
   types it names and those the last scan found that it takes. `system.undeclared_projections()` lists the projections
   that are stored and that this node does not declare, with their versions.
 - **Connections.** A node needs one PostgreSQL connection more per declared projection; the pool warning at start
-  counts them, also on a node that hosts no type.
+  and the default pool of `App` count them, also on a node that hosts no type.
 
 Not provided: rows made from several actors together, sums (read the rows and add them up), rows that outlive their
 actor, rows in the same commit as the actor, reading one's own write, and any order across actors. A screen that must

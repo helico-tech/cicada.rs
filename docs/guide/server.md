@@ -72,6 +72,9 @@ CICADA_STORE=postgres://cicada:cicada@postgres/cicada \
   docker compose -f images/server/compose.yml --profile postgres up -d
 ```
 
+The server opens as many connections to PostgreSQL as it needs, 22 by default. Set `CICADA_STORE_POOL_SIZE` when your
+database allows fewer; the server then warns at its start.
+
 **This file runs without tokens, for development on your own machine.** Every program that reaches the port can do
 everything. That is why the port is open on `127.0.0.1` only. For anything else, set tokens first.
 

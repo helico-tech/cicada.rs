@@ -208,10 +208,14 @@ moves: a correction is a new version.
 - **BREAKING** `cicada-server` — The image writes the logs of containers to `/data/outputs` in its volume, at most 64
   MiB for each container and for 30 days. Set `CICADA_OUTPUTS=none` to turn it off
   ([upgrading](docs/how-to/upgrading.md#upgrade-to-0420)).
+- `cicada-app` — The default pool on PostgreSQL counts the projections of the node too: its concurrency plus 4 plus one
+  for each projection, and at least 20. So a node on its defaults no longer warns about its pool. With
+  `--types none` a node runs no turns, so its concurrency no longer counts and its default pool can shrink: with
+  `CICADA_CONCURRENCY=40` from 44 to 20. Set `CICADA_STORE_POOL_SIZE` if it needs more.
 - `cicada-server` — The server always keeps two lists, the flow runs and the container jobs, and each takes a connection
-  of its pool on PostgreSQL: 22 with the default concurrency. If you set `CICADA_STORE_POOL_SIZE`, check that it is
-  large enough; the start warns when it is not ([before the first
-  node](docs/how-to/upgrading.md#before-the-first-node-of-0420)).
+  of its pool on PostgreSQL: 22 with the default concurrency. `images/server/compose.yml` passes
+  `CICADA_STORE_POOL_SIZE` and `CICADA_CONCURRENCY` on. If you set the pool, check that it is large enough; the start
+  warns when it is not ([before the first node](docs/how-to/upgrading.md#before-the-first-node-of-0420)).
 - **BREAKING** `cicada-containers` — `cicada.container` has version 2, for the new `outputs`. Upgrade every node and
   worker that hosts it together, and before the flows that use `outputs`.
 - **BREAKING** `cicada` — `TypeView` has the field `paused`: if you build one yourself, add `paused: false`. In place of

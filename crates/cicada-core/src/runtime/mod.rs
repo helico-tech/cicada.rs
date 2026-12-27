@@ -22,6 +22,8 @@ pub use results::{
     RetryResult, SendResult, TurnLease, WatchResult, WorkerAbout, WorkerDetail, WorkerInfo,
 };
 pub use source::{SourceError, SourceTypes, TurnSource};
+#[doc(hidden)]
+pub use system::connections_needed;
 #[cfg(feature = "testing")]
 pub(crate) use system::register_for_start;
 #[cfg(test)]

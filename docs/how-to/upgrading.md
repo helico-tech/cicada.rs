@@ -371,8 +371,9 @@ The nodes go on by themselves once the index is there. On SQLite every write wai
 **If you set the size of the PostgreSQL pool yourself, check that it is large enough.** A node needs its concurrency,
 plus 4, plus one connection for each projection. The stock server now always keeps two projections, the flow runs and
 the container jobs, so with the default concurrency of 16 it needs 22. The default pool of `App` and of the stock server
-counts them. A `CICADA_STORE_POOL_SIZE`, a `--store-pool-size` or, in a node without `App`, a
-`PostgresOptions::max_pool_size` that is too small logs a warning at the start, with the number that the node needs.
+counts them. A `CICADA_STORE_POOL_SIZE` or a `--store-pool-size` that is too small logs a warning at the start, with the
+number that the node needs. So does `PostgresOptions::max_pool_size` in a node without `App`, where it stays 20 unless
+you set it.
 Look too whether `max_connections` of the database has room for the pools of all nodes.
 
 **Replace a token of the stock server that has a comma or a colon in it.** `CICADA_OPERATOR_TOKEN` and

@@ -107,13 +107,20 @@ fn node_details(hostname: Option<String>, label: Option<String>, settings: NodeS
     NodeDetails { hostname, cicada_version, label, settings: Some(settings) }
 }
 
-/// The warning for a store pool smaller than a node's `concurrency` plus 4 plus one per declared projection: the
-/// connections its turns, renewals, background calls and projection runners need at once. A node that hosts no type
-/// runs no turns, so its concurrency does not count. `None` when the store has no pool or the pool is large enough.
+/// The connections that the turns, renewals, background calls and projection runners of a node need at once: its
+/// `concurrency` plus 4 plus one per declared projection. A node that hosts no type runs no turns, so its concurrency
+/// does not count. For the crates of Cicada, and no part of the API.
+#[doc(hidden)]
+pub fn connections_needed(concurrency: usize, hosts_types: bool, projections: usize) -> usize {
+    let turns = if hosts_types { concurrency } else { 0 };
+    turns.saturating_add(4).saturating_add(projections)
+}
+
+/// The warning for a store pool smaller than the [`connections_needed`]. `None` when the store has no pool or the pool
+/// is large enough.
 fn pool_warning(pool: Option<u32>, concurrency: usize, hosts_types: bool, projections: usize) -> Option<String> {
     let pool = pool?;
-    let turns = if hosts_types { concurrency } else { 0 };
-    let needed = turns.saturating_add(4).saturating_add(projections);
+    let needed = connections_needed(concurrency, hosts_types, projections);
     if usize::try_from(pool).is_ok_and(|pool| pool >= needed) {
         return None;
     }

@@ -24,13 +24,15 @@ pub struct PostgresOptions {
     /// How long outcomes are retained; also the dedup window for message ids (S10). Default 7 days.
     pub retention: Duration,
     /// Maximum number of pooled connections. Default 20: the node's default turn concurrency (16) plus headroom for
-    /// heartbeats, the dispatch loop and HTTP traffic. Size it to at least the node's `concurrency` plus a few; a pool
-    /// that is too small delays lease renewals, and a renewal that waits too long makes the node give up the turn.
+    /// heartbeats, the dispatch loop and HTTP traffic. Size it to at least the node's `concurrency` plus 4, plus one for
+    /// each projection; a pool that is too small delays lease renewals, and a renewal that waits too long makes the
+    /// node give up the turn.
     pub max_pool_size: u32,
-    /// The longest one transaction may take on its connection before it fails as unavailable and the connection is
-    /// closed. Default 30 s, far above any transaction of the store, so a hanging connection (a dead peer without a
-    /// TCP reset) turns into an error instead of blocking a claim, a commit or a node's stop forever. Zero disables
-    /// it. (sqlx has no timeout on a single read.)
+    /// The longest the work of one transaction may take on its connection, and then its commit, before it fails as
+    /// unavailable and the connection is closed: the two are timed apart. Default 30 s, far above any
+    /// transaction of the store, so a hanging connection (a dead peer without a TCP reset) turns into an error instead
+    /// of blocking a claim, a commit or a node's stop forever. Zero disables it. (sqlx has no timeout on a single
+    /// read.)
     pub socket_timeout: Duration,
 }
 

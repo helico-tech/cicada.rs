@@ -36,6 +36,8 @@ cicada-containers = { path = "../cicada-containers", features = ["testing"] }
 cicada-conformance = { path = "../cicada-conformance" }
 reqwest.workspace = true
 serde_json.workspace = true
+# For the schema of a test on PostgreSQL.
+sqlx = { workspace = true, features = ["postgres"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

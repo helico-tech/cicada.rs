@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,15 @@ async fn myapp(base: &str, args: &[&str]) -> Result<String, String> {
     })
 }
 
+/// Waits until `run` waits for the signal `approval`, however long its first turn takes on a busy machine.
+async fn waits_for_approval(base: &str, run: &str) {
+    eventually("the run waits for approval", || async {
+        let table = myapp(base, &["get", "run", run]).await.unwrap();
+        table.lines().nth(1).unwrap().split_whitespace().nth(2) == Some("approval")
+    })
+    .await;
+}
+
 const QUICK: &str = r#"{"email":"quick@example.com"}"#;
 const SLOW: &str = r#"{"email":"a@example.com"}"#;
 
@@ -101,6 +111,7 @@ async fn a_run_is_read_signalled_and_cancelled_from_the_command_line() {
     let db = TempDb::new();
     let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
     myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW]).await.unwrap();
+    waits_for_approval(&base, "flows.onboarding/u1").await;
 
     let late = myapp(&base, &["get", "run", "flows.onboarding/u1", "--wait=500ms"]).await.unwrap_err();
     assert_eq!(late, "timed out after 500ms: run flows.onboarding/u1 is still running, waiting for approval");
@@ -155,6 +166,13 @@ async fn the_runs_are_listed_from_the_command_line() {
         }
     };
     eventually("two runs are done", || async { runs(&["--status", "done"]).await == ["c", "a"] }).await;
+    // The list follows the runs: `b` may come later than the other two, and its signal later than `b`.
+    let running = ["get", "runs", "--status", "running", "-o", "json"];
+    let waiting = || async {
+        let json: Value = serde_json::from_str(&myapp(&base, &running).await.unwrap()).unwrap();
+        json[0]["waiting"] == "approval"
+    };
+    eventually("the list has the third, which waits", waiting).await;
     assert_eq!(runs(&[]).await, ["c", "b", "a"]);
     assert_eq!(runs(&["--asc", "--limit", "2"]).await, ["a", "b"]);
     assert_eq!(runs(&["--limit", "1", "--all"]).await, ["c", "b", "a"]);
@@ -180,7 +198,7 @@ async fn the_runs_are_listed_from_the_command_line() {
     assert_eq!(headers(&["get", "run", "flows.onboarding/a"]).await, one);
     assert_eq!(headers(&["get", "runs"]).await, [&one[..8], &one[9..]].concat());
 
-    let json = myapp(&base, &["get", "runs", "--status", "running", "-o", "json"]).await.unwrap();
+    let json = myapp(&base, &running).await.unwrap();
     let json: Value = serde_json::from_str(&json).unwrap();
     assert_eq!((&json[0]["key"], &json[0]["waiting"]), (&json!("b"), &json!("approval")), "{json}");
     node.stop().await.unwrap();
@@ -192,6 +210,8 @@ async fn a_stuck_run_is_found_explained_and_moved_on_from_the_command_line() {
     let db = TempDb::new();
     let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
     myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW, "--label", "team=core"]).await.unwrap();
+    // Before the pause below, which would hold up its first turn.
+    waits_for_approval(&base, "flows.onboarding/u1").await;
     let state = json!(FlowRun::<Onboarding>::initial(User { email: "a@example.com".to_owned() })).to_string();
     myapp(&base, &["create", "actor", "flows.onboarding/u2", "--state", &state]).await.unwrap();
 
@@ -350,9 +370,19 @@ async fn a_refused_host_is_not_told_as_missing_routes() {
 #[tokio::test]
 async fn an_open_wait_does_not_hold_up_the_stop_of_the_node() {
     let db = TempDb::new();
-    let (node, base) = Running::serve(app(), &db.env(), &OPEN).await;
+    let arrived = Arc::new(AtomicBool::new(false));
+    let seen = arrived.clone();
+    let app = app().http(move |router, _| {
+        router.layer(axum::middleware::map_request(move |request: axum::extract::Request| {
+            seen.fetch_or(request.uri().query() == Some("wait=60s"), Ordering::SeqCst);
+            async { request }
+        }))
+    });
+    let (node, base) = Running::serve(app, &db.env(), &OPEN).await;
     myapp(&base, &["run", "flows.onboarding/u1", "--input", SLOW]).await.unwrap();
     let waiting = tokio::spawn(reqwest::get(format!("{base}/flows/flows.onboarding/u1?wait=60s")));
+    eventually("the node has the request", || async { arrived.load(Ordering::SeqCst) }).await;
+    // From its arrival to its wait, which nothing outside shows; a stop before the wait passes too.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let stopping = Instant::now();
     node.stop().await.unwrap();

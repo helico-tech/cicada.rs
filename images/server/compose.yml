@@ -17,6 +17,10 @@ services:
       - "127.0.0.1:${CICADA_PORT:-8080}:8080"
     environment:
       CICADA_STORE: ${CICADA_STORE:-/data/cicada.db}
+      # On PostgreSQL: the connections of the server. Empty is as many as it needs.
+      CICADA_STORE_POOL_SIZE: ${CICADA_STORE_POOL_SIZE:-}
+      # The turns that run at once. Empty is 16.
+      CICADA_CONCURRENCY: ${CICADA_CONCURRENCY:-}
       CICADA_NO_AUTH: ${CICADA_NO_AUTH:-true}
       CICADA_OPERATOR_TOKEN: ${CICADA_OPERATOR_TOKEN:-}
       CICADA_WORKER_TOKEN: ${CICADA_WORKER_TOKEN:-}

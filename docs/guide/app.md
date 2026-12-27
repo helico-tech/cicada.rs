@@ -520,7 +520,7 @@ An invalid label from a flag or variable is a usage error; an invalid label in t
 | --- | --- | --- | --- |
 | `--store` | `CICADA_STORE` | required, but for a worker over HTTP | `postgres://…` or `postgresql://…` (PostgreSQL 12 or later), `sqlite:FILE`, or the path of a SQLite file. Another value with `://`, or one that starts with `postgres:`, is refused and never printed, as it may hold a password |
 | `--store-schema` | `CICADA_STORE_SCHEMA` | `public` | the schema, on PostgreSQL |
-| `--store-pool-size` | `CICADA_STORE_POOL_SIZE` | the larger of 20 and the concurrency plus 4 | the connections of this node, on PostgreSQL; a smaller value is used as given, and the node then warns at start |
+| `--store-pool-size` | `CICADA_STORE_POOL_SIZE` | what the node needs: its concurrency plus 4 plus 1 for each projection, and at least 20; with `--types none` the concurrency does not count | the connections of this node, on PostgreSQL; a smaller value is used as given, and the node then warns at start |
 | `--retention` | `CICADA_RETENTION` | 7 days | how long outcomes are kept, also the window in which a message id is known (S10); set one value on every node |
 | `--listen` | `CICADA_LISTEN` | `127.0.0.1:8080` | the address `serve` listens on |
 | `--max-body` | `CICADA_MAX_BODY` | `1048576` (1 MiB) | the most bytes of a request body on the routes of the API, else `413`; it does not cover a route you add with `App::http`; a worker over HTTP reports its whole turn in one body, so raise it for large states |
