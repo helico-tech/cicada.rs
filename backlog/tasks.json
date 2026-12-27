@@ -1,5 +1,5 @@
 {
-  "phases": {"0": "Ground", "1": "Audit fixes", "2": "Start fast", "3": "Flows", "4": "Containers", "5": "Less to write", "6": "TypeScript", "7": "Kept from the old list", "8": "Management API", "9": "Bun"},
+  "phases": {"0": "Ground", "1": "Audit fixes", "2": "Start fast", "3": "Flows", "4": "Containers", "5": "Less to write", "6": "TypeScript", "7": "Kept from the old list", "8": "Management API", "9": "Bun", "10": "Agent runs in the stock server"},
   "tasks": [
     {"id": "P01", "status": "done", "phase": 0, "touches": ["*"], "after": [], "title": "Open version 0.41.0", "brief": "P01-open-0.41.0.md"},
     {"id": "P02", "status": "done", "phase": 0, "touches": ["*"], "after": [], "title": "Guides without \"since 0.x\" notes", "brief": "P02-guides-without-since-notes.md"},
@@ -121,6 +121,8 @@
     {"id": "T18", "status": "done", "phase": 8, "touches": ["docs", "examples"], "after": ["M23"], "title": "The upgrade to 0.42.0, tried on a 0.41.0 project", "brief": "T18-the-upgrade-to-0.42.0-tried.md"},
     {"id": "T19", "status": "done", "phase": 8, "touches": ["cicada-app"], "after": ["T18"], "title": "No false warning about the pool, and no race in the tests of the flow commands", "brief": "T19-the-default-pool-and-a-test-under-load.md"},
     {"id": "P04", "status": "done", "phase": 9, "touches": ["*"], "after": [], "title": "Open version 0.42.1", "brief": "P04-open-0.42.1.md"},
-    {"id": "T13", "status": "done", "phase": 9, "touches": ["ts", "scripts", "e2e"], "after": ["P04"], "title": "Bun is a supported runtime of the TypeScript package", "brief": "T13-bun-as-a-runtime.md"}
+    {"id": "T13", "status": "done", "phase": 9, "touches": ["ts", "scripts", "e2e"], "after": ["P04"], "title": "Bun is a supported runtime of the TypeScript package", "brief": "T13-bun-as-a-runtime.md"},
+    {"id": "P05", "status": "blocked", "phase": 10, "touches": ["*"], "after": ["T13"], "title": "Open version 0.43.0", "brief": "P05-open-0.43.0.md", "note": "waits for the release of 0.42.1, or for the owner's word to skip it"},
+    {"id": "N01", "status": "todo", "phase": 10, "touches": ["cicada", "cicada-axum", "cicada-app", "ts"], "after": ["P05"], "title": "A worker token for some types", "brief": "N01-a-worker-token-for-some-types.md"}
   ]
 }
