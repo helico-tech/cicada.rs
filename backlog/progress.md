@@ -848,3 +848,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, M21. The stored files of a container job over HTTP, as a list and as a download that is streamed and
   never runs in a browser: `GET …/files` and `…/files/content`, `cicada get files`, `cicada download`, both clients.
   An end after a failed collection counts what was stored. Three review rounds.
+- 2026-12-27, gate with E2E on `a0bde003`: green, full checks and E2E (M20, T16, M14, M15 and M21).
