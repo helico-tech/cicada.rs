@@ -961,3 +961,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, N03. The stock server hosts agent runs from a catalog file in `CICADA_AGENTS`; a runner with Docker
   shares its folder of outputs with a node that has none (ADR 0148). A container whose start was cut off is started
   again. BREAKING: `worker --server` uses `CICADA_OUTPUTS`, and only a node removes old outputs.
+- 2026-12-27, gate with E2E on `8f940514` (P06, N03): green, 25 minutes.
