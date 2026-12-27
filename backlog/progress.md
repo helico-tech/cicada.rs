@@ -562,6 +562,7 @@ Problems seen outside the task at hand that did not become a task.
 - N03: a job whose state a node cannot decode has no row in `cicada.container-jobs`
   (`crates/cicada-containers/src/container_jobs.rs:55`), so the removal of old files does not spare it. Not real today: for
   whoever raises `CONTAINER_VERSION`.
+- N04: `crates/cicada-core/src/runtime/system.rs:1323` has a rustdoc link that does not resolve, `TurnSend::retry_of`.
 
 ## Log
 
