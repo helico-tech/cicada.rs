@@ -227,6 +227,10 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-27, M16 beside M22: they share only the TypeScript package (the owner's word of 2026-12-26).
 - 2026-12-27, M17 beside M22: they share only the TypeScript package too. ADR numbers: M22 0142, M17 0144.
 - 2026-12-27, M17: a `null` in the body of a bulk action on actors is refused, as a script that lost its labels sends one.
+- N02: the second change of its brief (a run ends soon after its door) is dropped. It needed another order of a run and a
+  stop from the door to the agent, and the review showed runs that completed before and now failed, and doors that never
+  recorded their end. A door that ends for another reason than its files still costs the agent's 5 minutes of waiting.
+- N01: a limit is two words on a token's line, `hosts=` and `calls=`; the runner of agent runs has none.
 
 ## For the owner
 
