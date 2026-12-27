@@ -177,7 +177,8 @@ $ cicada-server logs -f cicada.container/build-42
 ```
 
 `logs` prints [the log of a job](containers.md#read-the-log-of-a-job), and with `-f` each new line until the job has
-ended. The server stores no logs: once a container is gone, the last lines are left, at most 200.
+ended. The server stores no logs: once a container is gone, the last lines are left, at most 200. It stores no
+[files of a job](containers.md#download-the-files-of-a-job) either, so `get files` lists none.
 
 The binary uses the Docker that your `docker` command uses, and starts without it too. The image needs the Docker socket,
 which a second file gives it:

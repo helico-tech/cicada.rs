@@ -25,6 +25,7 @@ Commands:
   run          Start a flow run; one that exists goes on as it is, and the input is not used
   signal       Send a flow run a signal
   logs         Print the log of a container job: every line so far, or the last ones, and with `-f` each new one
+  download     Save a stored file of a container job, such as a report or the patch of an agent. `get files` lists them
   cancel       Cancel a message, messages, a running turn, or a flow run
   retry        Send failed or cancelled messages again, or run a failed flow run again
   dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
@@ -79,6 +80,7 @@ Commands:
   runs         The runs of every flow, newest first by their start
   container    One container job: its status, its end and where the server reads its log. `get containers` lists jobs
   containers   The container jobs of every type, newest first by their creation
+  files        The files that a container job left in the server's output store, by path. `download` saves one
   children     The direct children of one actor, in address order: the actors its turns created as children
   tree         One actor and every actor under it, as a tree
   mailbox      The pending messages of one actor, in delivery order
@@ -422,6 +424,46 @@ Options:
       --all
           Follow the cursor to the last page
 
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada get files`
+
+```text
+The files that a container job left in the server's output store, by path. `download` saves one.
+
+They are stored when the container ends, and stay when the job's actor is gone. MODE is in octal, as in `chmod`. A line on standard error says why the list is empty or can still grow.
+
+Usage: cicada get files [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>
+          The job, `type/key`, such as `ci.build/main`
+
+Options:
   -h, --help
           Print help (see a summary with '-h')
 
@@ -1991,6 +2033,55 @@ Options:
 
       --tail <LINES>
           Start this many lines before the end, 1 to 1000
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada download`
+
+```text
+Save a stored file of a container job, such as a report or the patch of an agent. `get files` lists them.
+
+The file appears under its name only when it is whole. It never replaces one that is there without `--force`, and does not get the permissions that it had in the container. Ctrl-C leaves nothing of it behind.
+
+Usage: cicada download [OPTIONS] <JOB> <PATH>
+
+Arguments:
+  <JOB>
+          The job, `type/key`, such as `ci.build/main`
+
+  <PATH>
+          The path of the file in the container, such as `/out/report.html`
+
+Options:
+      --to <FILE>
+          Save it here: a file, or a folder that exists, which keeps the name. `-` writes the contents to standard output. Without this it goes into the current folder under its own name
+
+      --force
+          Replace a file that is there
 
   -h, --help
           Print help (see a summary with '-h')

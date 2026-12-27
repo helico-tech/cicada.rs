@@ -22,7 +22,8 @@
 //! so client and server cannot disagree on the format. Request bodies leave absent optional fields out, so a node that
 //! does not know a field yet still accepts a request that does not set it. The [`reqwest::Client`]'s own configuration
 //! (default headers for authentication, timeouts, TLS) applies to every request. Only the streams, such as
-//! [`ActorClient::changes`], override the total request timeout, for their long-lived response bodies.
+//! [`ActorClient::changes`], and the download of a file, [`ActorClient::download_container_file`], override the total
+//! request timeout, as their response bodies take long.
 //!
 //! **Results.** Expected alternatives are values: a missing instance or message is `None`, a create reports whether it
 //! [created](CreateActorResponse::created) the instance, a send whether it was a
@@ -72,7 +73,7 @@ use serde_json::Value;
 
 pub use actor_api::HttpActorApi;
 pub use changes::{Change, ChangeStream, ChangeStreamError, ProjectionChange, ProjectionChangeStream};
-pub use containers::{ContainerLogEvent, ContainerLogFollow, ContainerLogQuery, ContainersQuery};
+pub use containers::{ContainerFile, ContainerLogEvent, ContainerLogFollow, ContainerLogQuery, ContainersQuery};
 pub use flows::FlowRunsQuery;
 pub use projections::RowsQuery;
 
@@ -237,7 +238,8 @@ impl ActorClient {
     }
 
     /// A client for the API mounted at `base_url` on `http`, whose configuration (authentication headers, timeouts,
-    /// TLS) applies to every request, with a total timeout override for [`Self::changes`].
+    /// TLS) applies to every request, with a total timeout override for the streams, such as
+    /// [`Self::changes`], and the download of a file.
     pub fn with_client(base_url: impl AsRef<str>, http: reqwest::Client) -> Self {
         Self {
             base: base_url.as_ref().trim_end_matches('/').to_owned(),

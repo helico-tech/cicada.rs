@@ -18,8 +18,8 @@ use cicada_containers::log_reader::{
     self, JobLog, LogError, LogEvent, LogJob, LogPlaces, LogReader, Look, Position, ReadLine, ReadText,
 };
 use cicada_containers::{
-    Container, ContainerError, CopyFile, LineRule, LogCursor, LogEnd, LogLine, LogPage, LogStream, OutputError,
-    OutputStore, StoredFile, StoredLine,
+    Container, ContainerError, CopyFile, LineRule, LogCursor, LogEnd, LogLine, LogPage, LogStream, OpenFile,
+    OutputError, OutputStore, StoredFile, StoredLine,
 };
 use cicada_sandbox::AgentEvent;
 use futures::Stream;
@@ -92,6 +92,10 @@ impl OutputStore for EventsOnly {
 
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
         self.0.read_file(container, path).await
+    }
+
+    async fn open_file(&self, container: &str, path: &str) -> Result<Option<OpenFile>, OutputError> {
+        self.0.open_file(container, path).await
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
@@ -396,7 +400,8 @@ impl<R: Runs> Reader<R> {
 
 #[cfg(test)]
 mod tests {
-    use cicada_containers::MemoryOutputStore;
+    use cicada_containers::{FolderOutputStore, MemoryOutputStore};
+    use futures::StreamExt;
 
     use super::*;
 
@@ -411,5 +416,14 @@ mod tests {
         assert_eq!(store.append_logs("agent-1", None, &page).await.unwrap(), 1);
         let end = store.log_end("agent-1").await.unwrap();
         assert_eq!((end.cursor, end.lines, end.bytes, end.cut), (Some(page.next), 1, 4, true));
+    }
+
+    #[tokio::test]
+    async fn a_file_comes_in_the_parts_of_the_store_inside() {
+        let root = tempfile::tempdir().unwrap();
+        let store = EventsOnly(Arc::new(FolderOutputStore::new(root.path())));
+        store.put_file("agent-1", &CopyFile::new("/out/a", vec![7; 200_000])).await.unwrap();
+        let file = store.open_file("agent-1", "/out/a").await.unwrap().unwrap();
+        assert!(file.size == 200_000 && file.contents.count().await > 1);
     }
 }

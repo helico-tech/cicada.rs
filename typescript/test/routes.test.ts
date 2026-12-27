@@ -120,6 +120,8 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
     ),
   getContainer: c => c.containers.get(counter),
   readContainerLog: c => c.containers.log(counter, { cursor: "5.100:2", tail: 1, limit: 1 }),
+  listContainerFiles: c => c.containers.files(counter),
+  downloadContainerFile: c => c.containers.download(counter, "/out/a.txt"),
   streamContainerLog: c => first(c.containers.followLog(counter, { cursor: "5.100:2", tail: 1 })),
   startFlowRun: c => c.flow({ type: "flow" }, "a").start(1),
   getFlowRun: c => c.flow({ type: "flow" }, "a").get({ include: ["input", "steps", "results"] }),

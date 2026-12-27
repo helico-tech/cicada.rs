@@ -1384,12 +1384,14 @@ if (job) console.log(job.end?.reason, job.end?.logs, job.log.source);
 | `containers.get(job)` | One job with its end and where the node reads its log, or `null` when there is none |
 | `containers.log(job, { cursor, tail, limit })` | One page of [its log](#follow-the-log-of-a-container-job), or `null` when there is no such job and nothing is stored of its log |
 | `containers.followLog(job, { cursor, tail, signal })` | The lines of its log, and each new one until the job has ended |
+| `containers.files(job)` | [The files](#download-the-files-of-a-container-job) that it left, or `null` when there is no such job and nothing is stored of it |
+| `containers.download(job, path, { signal })` | One of them, or `null` when it is not there |
 
 The guide of containers says what [each status and each source of the log](containers.md#see-container-jobs-over-http)
 means. The request of a job is in neither answer, as its environment can hold tokens. But `end` of one job can quote a
 part of it, such as the image, a program or a path on the host, in the words of Docker or of the job. `complete` of a
-page is `false` while the node still builds the list. A node without the list answers with a `NotFoundError`. `list`
-needs a `read` token; `get`, `log` and `followLog` take a `worker` token too.
+page is `false` while the node still builds the list. A node without the list answers with a `NotFoundError`. `list`,
+`files` and `download` need a `read` token; `get`, `log` and `followLog` take a `worker` token too.
 
 ### Follow the log of a container job
 
@@ -1423,6 +1425,38 @@ while (page) {
 ```
 
 [The guide of containers](containers.md#read-the-log-of-a-job) says where a node reads a log, and what `cut` means.
+
+### Download the files of a container job
+
+`files` lists what a job left in the output store of the node, and `download` opens one file:
+
+```ts
+const files = await cicada.containers.files("ci.build/main");
+for (const file of files?.items ?? []) console.log(file.path, file.size);
+
+const summary = await cicada.containers.download("ci.build/main", "/out/summary.txt");
+if (summary) console.log(await summary.text());
+```
+
+`download` gives the `Response` of `fetch` with its body unread: take `text()`, `json()` or `arrayBuffer()`. A large
+file goes to the disk as it comes:
+
+```ts
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+const patch = await cicada.containers.download("ci.build/main", "/out/changes/changes.patch");
+if (patch?.body) await pipeline(Readable.fromWeb(patch.body), createWriteStream("changes.patch"));
+```
+
+- **The files are stored when the job ends.** `complete` of the list is `false` before that. `stored` is `false` when no
+  files of the job are kept, as on `cicada-server`, which has no output store.
+- **Reading a file that breaks off throws**, so what you read to the end is whole.
+- **`timeoutMs` of the client** is the time until the file starts. End a download that takes too long with a `signal`.
+- **The files come from the program in the container.** Do not put one into a page as it is.
+
+[The guide of containers](containers.md#download-the-files-of-a-job) says how a job keeps files, and who can read them.
 
 ## Test a flow, and run a node in a test
 

@@ -5337,6 +5337,216 @@
           }
         ]
       }
+    },
+    "/containers/{type}/{key}/files": {
+      "get": {
+        "summary": "The files a container job left in the output store, such as its outputs and, of an agent, its artifacts, its patch and its session. They are stored when the container ends. The list is empty for a job that stored none, and on a node without the store. 404 no-such-instance when there is no such job and nothing is stored of it. 503 output-store-unavailable when the store does not answer.",
+        "operationId": "listContainerFiles",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "description": "The container job type, e.g. `cicada.container`.",
+            "required": true,
+            "schema": {
+              "description": "The container job type, e.g. `cicada.container`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+            "required": true,
+            "schema": {
+              "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Response of `GET /containers/{type}/{key}/files`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerFileListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ]
+      }
+    },
+    "/containers/{type}/{key}/files/content": {
+      "get": {
+        "summary": "The contents of one stored file of a container job. The path is a query parameter, as given by the list of files. 404 no-such-instance when there is no such job and nothing is stored of it, and no-such-file when this node's store has no such file of it. 503 output-store-unavailable when the store does not answer.",
+        "operationId": "downloadContainerFile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "description": "The container job type, e.g. `cicada.container`.",
+            "required": true,
+            "schema": {
+              "description": "The container job type, e.g. `cicada.container`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+            "required": true,
+            "schema": {
+              "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "description": "The absolute path of the file in the container, e.g. `/out/changes/changes.patch`. A path with `..` or a control\ncharacter is refused.",
+            "required": true,
+            "schema": {
+              "description": "The absolute path of the file in the container, e.g. `/out/changes/changes.patch`. A path with `..` or a control\ncharacter is refused.",
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "The contents. `Content-Type` is `text/plain; charset=utf-8` for `.txt`, `.log`, `.md`, `.json`, `.jsonl`, `.csv`, `.patch` and `.diff`, `image/png`, `image/jpeg`, `image/gif` or `image/webp` for those images, and `application/octet-stream` for all else, HTML, SVG and scripts included.",
+            "headers": {
+              "Content-Length": {
+                "description": "The size in bytes; a body that ends before it is not whole.",
+                "style": "simple",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              },
+              "Content-Disposition": {
+                "description": "`attachment` with the name of the file, so that a browser saves it and does not open it: `filename` in ASCII, with `_` for quotes, backslashes and other characters, and `filename*` with the whole name, percent-encoded as UTF-8 (RFC 6266).",
+                "style": "simple",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-Type-Options": {
+                "description": "`nosniff`.",
+                "style": "simple",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token's scope does not reach this route.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -5357,6 +5567,7 @@
               "urn:cicada:problem:no-such-message",
               "urn:cicada:problem:no-such-node",
               "urn:cicada:problem:no-such-worker",
+              "urn:cicada:problem:no-such-file",
               "urn:cicada:problem:no-running-turn",
               "urn:cicada:problem:no-such-watch",
               "urn:cicada:problem:no-such-projection",
@@ -10615,6 +10826,59 @@
             "type": "string",
             "const": "err"
           }
+        ]
+      },
+      "ContainerFileListView": {
+        "description": "Response of `GET /containers/{type}/{key}/files`.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "The files, by path. At most as many as the job may store, 1000 by default.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContainerFileView"
+            }
+          },
+          "complete": {
+            "description": "False while the job has not ended: its files are stored at its end, so the list can still grow.",
+            "type": "boolean"
+          },
+          "stored": {
+            "description": "Whether files of this job are kept. After the end: whether its files went into an output store, or some of them\nbefore that failed. It can be a store that this node does not read; the list is then empty. Before the end:\nwhether this node has an output store for the job's type. True also for a job that left no file.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "complete",
+          "stored"
+        ]
+      },
+      "ContainerFileView": {
+        "description": "A stored file of a container.",
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "Its absolute path in the container, e.g. `/out/report.html`; the `path` of the download.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Its size in bytes.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "mode": {
+            "description": "Its permission bits, as a number: 420 is `0644`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path",
+          "size",
+          "mode"
         ]
       }
     },

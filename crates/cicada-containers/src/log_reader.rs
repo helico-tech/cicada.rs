@@ -812,7 +812,7 @@ fn unanswered(name: &str, error: &ContainerError) {
 }
 
 /// The answer of a read, or `late` when it takes longer than [`READ_WAIT`].
-async fn in_time<T, E>(read: impl Future<Output = Result<T, E>>, late: fn(String) -> E) -> Result<T, E> {
+pub(crate) async fn in_time<T, E>(read: impl Future<Output = Result<T, E>>, late: fn(String) -> E) -> Result<T, E> {
     let answer = tokio::time::timeout(READ_WAIT, read).await;
     answer.unwrap_or_else(|_| Err(late(format!("no answer within {READ_WAIT:?}"))))
 }
@@ -821,7 +821,7 @@ fn late_runtime(why: String) -> ContainerError {
     ContainerError::new(ErrorKind::DaemonUnavailable, why)
 }
 
-fn late_store(why: String) -> OutputError {
+pub(crate) fn late_store(why: String) -> OutputError {
     OutputError::new(OutputErrorKind::Unavailable, why)
 }
 

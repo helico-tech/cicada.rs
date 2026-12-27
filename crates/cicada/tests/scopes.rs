@@ -108,6 +108,10 @@ async fn each_scope_reaches_what_the_table_says_on_every_described_route() {
         }
     }
     assert_eq!(worker, WORKER.len(), "each route of the table is in the document");
+    // Left out of the table on purpose: keys are easy to guess, and the files can hold secrets (ADR 0141).
+    for path in ["/containers/x/x/files", "/containers/x/x/files/content?path=/out/a"] {
+        assert_eq!(ask(&routes, &Method::GET, path, Some("worker")).await.status(), StatusCode::FORBIDDEN, "{path}");
+    }
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
 }

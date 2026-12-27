@@ -372,7 +372,8 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 `HEAD` needs what `GET` needs.
 
 - **What a read token can do.** It changes nothing and sees everything: **the state of every actor and the payload of
-  every message, with the secrets in them**, and the output of every flow run. Give it to a dashboard or a colleague,
+  every message, with the secrets in them**, the output of every flow run, and the log and [the stored
+  files](containers.md#download-the-files-of-a-job) of every container job. Give it to a dashboard or a colleague,
   not to a guest.
 - **What a worker token can do.** Workers have trusted write authority
   ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
@@ -703,7 +704,7 @@ Use [generated CLI help](../reference/cli.md) for flags and command details.
 | Inspect | `get actors`, `get actors --paused`, `get actor ADDR`, `get tree ADDR`, `get mailbox ADDR`, `get message ID`, `get projections`, `get rows NAME` |
 | Inspect in full | `describe actor ADDR` (YAML); add `-o json` for JSON |
 | [Flow runs](#flow-runs-on-the-command-line) | `run ADDR --input JSON`, `get runs`, `get run ADDR`, `signal run ADDR NAME --value JSON`, `cancel run ADDR`, `retry run ADDR`; for many `cancel runs`, `retry runs` |
-| [Container jobs](containers.md#see-container-jobs-over-http) | `get containers --status failed`, `get container ADDR` |
+| [Container jobs](containers.md#see-container-jobs-over-http) | `get containers --status failed`, `get container ADDR`, `get files ADDR`, `download ADDR PATH` |
 | Create/send | `create actor ADDR --state JSON`; `send ADDR --type TYPE --payload JSON`, with `--create` and `--wait` |
 | Recover | `retry message ID`, `retry messages` with [filters](../operations.md#retry-after-an-incident), `dismiss message ID`, `dismiss messages`, `deliver-now ID`, `resume ADDR`, `resume type NAME` |
 | Control | `pause ADDR`, [`pause type NAME`](../operations.md#pause-a-type), `purge ADDR`, `cancel turn ADDR`, `delete actor ADDR`, `delete projection NAME` |

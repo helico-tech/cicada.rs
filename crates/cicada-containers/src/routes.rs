@@ -1,7 +1,10 @@
 //! Container jobs over HTTP (ADR 0132): [`ContainerRoutes`], which a host merges next to the actor API, with their
 //! OpenAPI document. The list reads the projection [`ContainerJobs`]; one job is read from its actor, with one question
 //! to the container runtime and one to the output store about its log. The log itself (ADR 0138) is read by
-//! [`log_reader`](crate::log_reader), one page at a time or as Server-Sent Events.
+//! [`log_reader`](crate::log_reader), one page at a time or as Server-Sent Events. Its stored files (ADR 0141) are in
+//! [`files`].
+
+mod files;
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -19,9 +22,10 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use axum::response::sse::Event;
 use cicada::api::containers::{
-    ContainerEndView, ContainerFailureKind, ContainerGoal, ContainerJobStatus, ContainerLogEnd, ContainerLogFailure,
-    ContainerLogInfo, ContainerLogLine, ContainerLogOrigin, ContainerLogPage, ContainerLogSource, ContainerLogStream,
-    ContainerOutcome, ContainerOutputsReport, ContainerPage, ContainerSkippedFile, ContainerSummaryView, ContainerView,
+    ContainerEndView, ContainerFailureKind, ContainerFileListView, ContainerGoal, ContainerJobStatus, ContainerLogEnd,
+    ContainerLogFailure, ContainerLogInfo, ContainerLogLine, ContainerLogOrigin, ContainerLogPage, ContainerLogSource,
+    ContainerLogStream, ContainerOutcome, ContainerOutputsReport, ContainerPage, ContainerSkippedFile,
+    ContainerSummaryView, ContainerView,
 };
 use cicada::api::problem_types;
 use cicada::projection::Projection;
@@ -67,8 +71,9 @@ const STOP_INTERVAL: Duration = Duration::from_secs(1);
 const LAST_EVENT_ID: &str = "last-event-id";
 
 /// Container jobs over HTTP, for programs of any language: the list of the jobs of every type, one job with its end and
-/// where its log is, and that log. The answers never have the request of a job, as its environment can hold tokens. The
-/// reason of an end can quote a part of it, such as the image, a program or a path on the host.
+/// where its log is, that log, and the files that the job left in the output store. The answers never have
+/// the request of a job, as its environment can hold tokens. The reason of an end can quote a part of it, such as the
+/// image, a program or a path on the host.
 ///
 /// | Method and path | Success | Errors |
 /// | --- | --- | --- |
@@ -76,21 +81,26 @@ const LAST_EVENT_ID: &str = "last-event-id";
 /// | `GET /containers/{type}/{key}` | 200 the job | 404 a type that is not registered or is no container job, or no such job |
 /// | `GET /containers/{type}/{key}/log?cursor=&tail=&limit=` | 200 lines of its log, and where to go on | 404 as above, but for a job that is gone and has a stored log; 503 the output store or the container runtime fails |
 /// | `GET /containers/{type}/{key}/log/stream?cursor=&tail=` | 200 its log as Server-Sent Events, until the job has ended | 404 as above |
+/// | `GET /containers/{type}/{key}/files` | 200 its stored files, by path | 404 as above, but for a job that is gone and has a stored file or log; 503 the output store fails |
+/// | `GET /containers/{type}/{key}/files/content?path=` | 200 the contents of one, as an attachment | 404 as above, or no such file; 400 a `path` that is not absolute or has `..`; 503 as above |
 ///
 /// The log comes from the container when `runtime` has it, and else from the output store, up to its last stored line.
 /// A position in the log holds on every node, so a reader may go from one to the other. At most 32 streams at once
 /// follow a container; the ones after them see its new lines every 2 seconds.
 ///
-/// `runtime` is where this node looks for a container, and [`outputs`](Self::outputs) for its stored log. Name each
-/// type that the host runs, with [`actor`](Self::actor) or [`job`](Self::job): the list and the view then give the
+/// The files are those that [`ContainerJob::outputs`] asks for, and go into the store at the end of the job. A download
+/// is read from the store part by part ([`OutputStore::open_file`]).
+///
+/// `runtime` is where this node looks for a container, and [`outputs`](Self::outputs) for its stored log and files. Name
+/// each type that the host runs, with [`actor`](Self::actor) or [`job`](Self::job): the list and the view then give the
 /// container's name also for a job that saved none, and look in the right runtime and store. A type that is not named,
 /// such as one that a worker over HTTP hosts, is in the list and can be read too; for it the routes use the name that
 /// its job saved, and `runtime` and the store of [`outputs`](Self::outputs).
 ///
 /// The list reads the projection [`ContainerJobs`], which the host declares with `project(ContainerJobs)`; without it
-/// [`build`](Self::build) logs a warning. Under `serve` with tokens the list takes a `read` token, and one job and its
-/// log a `read` or a `worker` token. The errors are the problem documents of `cicada-axum`; the bodies are in
-/// [`cicada::api::containers`].
+/// [`build`](Self::build) logs a warning. Under `serve` with tokens the list and the files take a `read` token, and one
+/// job and its log a `read` or a `worker` token. The errors are the problem documents of `cicada-axum`; the bodies are
+/// in [`cicada::api::containers`].
 ///
 /// An `App` of `cicada-app` takes them with `App::routes(move |system| routes.build(system))`, behind its token check,
 /// and describes them in its `GET /openapi.json`. A host with a server of its own merges them:
@@ -130,8 +140,8 @@ impl ContainerRoutes {
         Self { runtime: runtime.into(), store: None, jobs: BTreeMap::new() }
     }
 
-    /// Looks for the stored logs in `store`: that of the jobs named with [`job`](Self::job), before or after this call,
-    /// and of the types that are not named.
+    /// Looks for the stored logs and files in `store`: those of the jobs named with [`job`](Self::job), before or
+    /// after this call, and of the types that are not named.
     pub fn outputs(mut self, store: Arc<dyn OutputStore>) -> Self {
         self.store = Some(store);
         self
@@ -146,7 +156,7 @@ impl ContainerRoutes {
     }
 
     /// Names the type of `actor`, with its prefix and its own runtime and store. An actor without a store has its logs
-    /// looked for in that of [`outputs`](Self::outputs).
+    /// and files looked for in that of [`outputs`](Self::outputs).
     pub fn actor<J: ContainerJob>(mut self, actor: &ContainerActor<J>) -> Self {
         let job = Job {
             prefix: actor.settings.prefix.clone(),
@@ -311,7 +321,8 @@ impl OperationOutput for LogEventStream {
 }
 
 /// The list takes a `read` token. One job and its log take a `worker` token too: a script that starts a container must
-/// see how it ended with the token it started it with.
+/// see how it ended with the token it started it with. The files take `read` alone: keys are easy to guess, and a job's
+/// files, such as the patch or the session of an agent, are more than the leases of a worker show it.
 fn routes() -> ApiRouter<Arc<Served>> {
     ApiRouter::new()
         .api_route(
@@ -381,6 +392,39 @@ fn routes() -> ApiRouter<Arc<Served>> {
                 )
                 .input::<(Path<ContainerPath>, Query<LogStreamQuery>, LogStreamHeaders)>()
                 .response::<200, LogEventStream>()
+            }),
+        )
+        .api_route(
+            "/containers/{type}/{key}/files",
+            get_with(files::list, |op| {
+                described(
+                    op,
+                    &[Scope::Read],
+                    "listContainerFiles",
+                    "The files a container job left in the output store, such as its outputs and, of an agent, its \
+                     artifacts, its patch and its session. They are stored when the container ends. The list is empty \
+                     for a job that stored none, and on a node without the store. 404 no-such-instance when there is \
+                     no such job and nothing is stored of it. 503 output-store-unavailable when the store does not \
+                     answer.",
+                )
+                .input::<Path<ContainerPath>>()
+                .response::<200, Json<ContainerFileListView>>()
+            }),
+        )
+        .api_route(
+            "/containers/{type}/{key}/files/content",
+            get_with(files::download, |op| {
+                described(
+                    op,
+                    &[Scope::Read],
+                    "downloadContainerFile",
+                    "The contents of one stored file of a container job. The path is a query parameter, as given by \
+                     the list of files. 404 no-such-instance when there is no such job and nothing is stored of it, \
+                     and no-such-file when this node's store has no such file of it. 503 output-store-unavailable when \
+                     the store does not answer.",
+                )
+                .input::<(Path<ContainerPath>, Query<files::FileQuery>)>()
+                .response::<200, files::FileBody>()
             }),
         )
 }
@@ -508,20 +552,21 @@ async fn log(routes: &ContainerRoutes, job: &ContainerSummaryView, state: &Conta
     log
 }
 
-/// The job whose log a request reads.
+/// The job whose log or files a request reads.
 struct LogOf {
     served: Arc<Served>,
     address: ActorAddress,
     /// Of the last look: the pin and the status of its actor, `None` for one that is gone.
     pinned_to: Option<NodeId>,
     status: Option<ContainerJobStatus>,
+    /// Of the last look: what the end says about the outputs.
+    outputs: Option<OutputsReport>,
 }
 
 impl LogOf {
     /// The job of `address` and where its log is; `404` when there is no such job and nothing is stored of it.
     async fn find(served: Arc<Served>, address: ActorAddress) -> Result<(Self, JobLog), ApiError> {
-        let mut job = Self { served, address, pinned_to: None, status: None };
-        let at = job.locate().await.map_err(failed)?;
+        let (job, at) = Self::look_up(served, address).await?;
         if job.status.is_none() {
             let (_, store) = job.served.routes.places(job.address.type_name().as_str());
             let stored = match (&at.name, store) {
@@ -539,12 +584,19 @@ impl LogOf {
         Ok((job, at))
     }
 
+    /// The job of `address` and where its log is, also for one that is not there: its status is then `None`.
+    async fn look_up(served: Arc<Served>, address: ActorAddress) -> Result<(Self, JobLog), ApiError> {
+        let mut job = Self { served, address, pinned_to: None, status: None, outputs: None };
+        let at = job.locate().await.map_err(failed)?;
+        Ok((job, at))
+    }
+
     /// Reads where the log is now. Without the job's actor, the type tells the name of its container, and the store can
     /// still have the log.
     async fn locate(&mut self) -> Result<JobLog, LogError> {
         let Served { system, routes, .. } = &*self.served;
         let Some(job) = system.get_actor(&self.address).await.map_err(LogError::Actors)? else {
-            (self.pinned_to, self.status) = (None, None);
+            (self.pinned_to, self.status, self.outputs) = (None, None, None);
             let prefix = routes.prefix(self.address.type_name().as_str());
             let name = prefix.and_then(|prefix| Some((name_of(prefix, &self.address.name()).ok()?, prefix.to_owned())));
             // What its end said about the log is gone too.
@@ -554,7 +606,9 @@ impl LogOf {
         let mut summary = summary(job.address, job.created_at, &state);
         routes.name(&mut summary);
         (self.pinned_to, self.status) = (job.pinned_to, Some(summary.status));
-        Ok(job_log(&summary, &state))
+        let at = job_log(&summary, &state);
+        self.outputs = state.end.and_then(|end| end.outputs);
+        Ok(at)
     }
 
     /// Where the job's type has its containers and their logs.
@@ -695,7 +749,7 @@ fn failed(error: LogError) -> ApiError {
             "The container runtime that has the container failed",
         ),
     };
-    tracing::warn!("The read of a container's log failed: {error}");
+    tracing::warn!("The read of a container's log or files failed: {error}");
     ApiProblem::new(StatusCode::SERVICE_UNAVAILABLE, problem, title, detail).into()
 }
 

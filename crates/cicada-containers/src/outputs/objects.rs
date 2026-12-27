@@ -15,13 +15,15 @@ use object_store::{Error, GetOptions, ObjectMeta, ObjectStore, ObjectStoreExt, P
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name, clean_output_path,
-    hex, is_safe_name, safe_name,
+    LogEnd, OpenFile, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name,
+    clean_output_path, hex, is_safe_name, safe_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
 /// The folder under the prefix that holds one folder per container.
 const CONTAINERS: &str = "containers";
+/// How many empty parts in a row a file may have; a connection can give one now and then.
+const MAX_EMPTY_PARTS: u32 = 100;
 /// The folder under the prefix that holds the objects of [`ObjectOutputStore::check_create_only`] (ADR 0096).
 const PROBES: &str = "probes";
 /// The object that names a container's current generation.
@@ -95,10 +97,10 @@ const REMEMBERED: usize = 1024;
 /// `append_logs` 6 (5 for the first), 3 with a remembered end, and 1 more for a write the object store retried after
 /// it landed; `read_logs` 3 and one per page it reads and 1 list per block of 1000 pages crossed, `put_file` 2 (3 for
 /// the first write), `files` 2 and one per file (more for a header over 4 KiB: each next read is twice as long),
-/// `read_file` 2, `remove` 3 and the deletes (2 for nothing stored). A list costs one request per 1000 keys. With a
-/// remembered end an idle container followed by the [`LogArchiver`](crate::LogArchiver) costs 2 requests per round and
-/// no list, and a round that stores a page 5; a round of a new value that stores a page costs 7, as its `log_end`
-/// remembers the end. The first round of a new container costs 9, as its log starts with an empty page.
+/// `read_file` and `open_file` 2, `remove` 3 and the deletes (2 for nothing stored). A list costs one request per 1000
+/// keys. With a remembered end an idle container followed by the [`LogArchiver`](crate::LogArchiver) costs 2 requests
+/// per round and no list, and a round that stores a page 5; a round of a new value that stores a page costs 7, as its
+/// `log_end` remembers the end. The first round of a new container costs 9, as its log starts with an empty page.
 ///
 /// **Expiry.** With [`with_retention_days`](Self::with_retention_days), [`expire`](Self::expire) removes the
 /// containers whose newest object, as the object store lists it, is that many days old, as
@@ -554,6 +556,45 @@ impl ObjectOutputStore {
         let header = c.header(&bytes[..newline], key.filename())?;
         Ok(Some(CopyFile { path: header.path, contents: bytes[newline + 1..].to_vec(), mode: header.mode }))
     }
+
+    /// The file at the cleaned `path`: its header is read here, and the contents after it as they are asked for.
+    async fn open_file_at(&self, c: &Keys<'_>, path: &str) -> Result<Option<OpenFile>, OutputError> {
+        let Some(id) = self.read_gen(c).await? else { return Ok(None) };
+        let what = format!("reading {path}");
+        let key = c.file(&id, path);
+        let got = match self.store.get(&key).await {
+            Ok(got) => got,
+            Err(Error::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(c.failed(&what, Call::Get, error)),
+        };
+        let size = got.meta.size;
+        let mut parts = got.into_stream();
+        let mut read = Vec::new();
+        let newline = loop {
+            let Some(part) = parts.next().await else { return Err(c.damaged("a file has no header line")) };
+            let searched = read.len();
+            read.extend_from_slice(&part.map_err(|e| c.failed(&what, Call::Get, e))?);
+            if let Some(at) = read[searched..].iter().position(|byte| *byte == b'\n') {
+                break searched + at;
+            }
+        };
+        let header = c.header(&read[..newline], key.filename())?;
+        let first = read.split_off(newline + 1);
+        let name = c.name.to_owned();
+        // `object_store` gives empty parts without end for a file on a local disk that got shorter while it is read.
+        let mut empty = 0;
+        let rest = parts.map(move |part| {
+            let part = part.map_err(|e| failed_call(&name, &what, Call::Get, e))?;
+            empty = if part.is_empty() { empty + 1 } else { 0 };
+            if empty > MAX_EMPTY_PARTS {
+                let why = format!("outputs of {name}: {what}: the file is shorter than it was");
+                return Err(OutputError::new(OutputErrorKind::Other, why));
+            }
+            Ok(part.into())
+        });
+        let contents = stream::iter((!first.is_empty()).then_some(Ok(first))).chain(rest);
+        Ok(Some(OpenFile::new(header.path, size.saturating_sub(newline as u64 + 1), header.mode, contents)))
+    }
 }
 
 /// Runs a try of a call up to [`TRIES`] times while it asks for a restart, then fails with `Unavailable`.
@@ -618,6 +659,11 @@ impl OutputStore for ObjectOutputStore {
         let c = self.container(container)?;
         let path = clean_output_path(path)?;
         self.read_file_once(&c, path).await
+    }
+
+    async fn open_file(&self, container: &str, path: &str) -> Result<Option<OpenFile>, OutputError> {
+        let c = self.container(container)?;
+        self.open_file_at(&c, &clean_output_path(path)?).await
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
@@ -728,12 +774,16 @@ impl Keys<'_> {
         OutputError::new(OutputErrorKind::Unavailable, message)
     }
 
-    /// The error of a failed call to the object store, by its cause (ADR 0095). The message holds no key or host path;
-    /// the full error goes to `tracing`.
     fn failed(&self, what: &str, call: Call, error: Error) -> OutputError {
-        tracing::debug!(container = self.name, what, error = %error, "a call to the object store failed");
-        map_error(&format!("outputs of {}", self.name), what, call, &error)
+        failed_call(self.name, what, call, error)
     }
+}
+
+/// The error of a failed call to the object store for the container `name`, by its cause (ADR 0095). The message holds
+/// no key or host path; the full error goes to `tracing`.
+fn failed_call(name: &str, what: &str, call: Call, error: Error) -> OutputError {
+    tracing::debug!(container = name, what, error = %error, "a call to the object store failed");
+    map_error(&format!("outputs of {name}"), what, call, &error)
 }
 
 /// What [`ObjectOutputStore::check_create_only`] calls itself in its errors.

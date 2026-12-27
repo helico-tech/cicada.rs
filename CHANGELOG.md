@@ -142,6 +142,18 @@ moves: a correction is a new version.
   tail in the job's end; each answer says which. A reader that is cut off goes on after its last line, also at another
   node ([read the log of a job](docs/guide/containers.md#read-the-log-of-a-job), [ADR
   0138](docs/adr/0138-the-log-of-a-container.md)).
+- `cicada-containers`, `cicada-client`, `cicada-app`, `cicada-server`, `@helico-tech/cicada` — The files that a
+  container job left, such as a report or the patch of an agent. `cicada get files ci.build/main` lists them and
+  `cicada download ci.build/main /out/report.html` saves one. In TypeScript there are `cicada.containers.files` and
+  `.download`, in Rust `ActorClient::list_container_files` and `download_container_file`, over
+  `GET /containers/{type}/{key}/files` and `/files/content?path=`. A browser saves such a file and never opens it. They
+  need a `read` token and a host with an output store, which `cicada-server` does not have. **BREAKING** for an app with
+  a command of its own named `download`: rename it
+  ([download the files of a job](docs/guide/containers.md#download-the-files-of-a-job),
+  [ADR 0141](docs/adr/0141-the-stored-files-of-a-container-job.md)).
+- `cicada-containers` — `OutputStore::open_file` gives a stored file with its size and a stream of its contents. It has
+  a default that reads the whole file, so a store of your own compiles as it is; forward it when you wrap one ([keep
+  outputs](docs/guide/containers.md#keep-outputs)).
 - `cicada-containers` — `ContainerRuntime::logs_tail` gives the last lines of a log, each with the cursor to go on from.
   It has a default, so a runtime of your own compiles as it is; forward it when you wrap one
   ([write or wrap a runtime](docs/guide/containers.md#write-or-wrap-a-runtime)).
@@ -271,6 +283,9 @@ moves: a correction is a new version.
 
 ### Fixed
 
+- `cicada-containers` — The end of a container job whose collection failed half way, or was ended by a `Remove`, counts
+  the files that the output store has by then, in `stored` and `bytes` of its `outputs`. It said 0 after a `Remove`, and
+  when the store or the runtime had failed too often in a row ([outputs at the end](docs/guide/containers.md#outputs-at-the-end)).
 - `cicada`, `cicada-actors` — A retry keeps the sender of a message: by id, in bulk, of a flow run, and as the redrive
   of a dead letter. So a flow that waits for a `Reply` that failed goes on when you retry it. Before, the copy had no
   sender: the flow ignored it and waited for ever, and the failure no longer showed as open. For such a flow, retry the

@@ -1,6 +1,7 @@
 import { type ActorRef, addressOf, type FlowRef, type Messages, segment, type Signals, watchTarget } from "./address.ts";
 import {
   ConflictError,
+  isProblem,
   NotFoundError,
   ResponseError,
   UnavailableError,
@@ -717,10 +718,6 @@ function failuresRequest(call: string, selection: FailureSelection): wire.BulkFa
 /** An answer with an item that its filter leaves out: an older node ignores a filter it does not know. */
 function ignoredFilter(): ResponseError {
   return new ResponseError("The node ignored a filter; upgrade it to 0.42.0 or later");
-}
-
-function isProblem(error: unknown, kind: typeof NotFoundError | typeof ConflictError, slug: string): boolean {
-  return error instanceof kind && error.problem.type === `urn:cicada:problem:${slug}`;
 }
 
 function receipt(answer: Answer): Omit<Receipt, "duplicate"> {

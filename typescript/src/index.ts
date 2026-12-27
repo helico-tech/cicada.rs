@@ -39,6 +39,7 @@ export type {
   ContainerLogOptions,
   Containers,
   ContainersPage,
+  DownloadOptions,
   FollowLogOptions,
   Nodes,
   Projections,

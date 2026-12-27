@@ -1142,20 +1142,21 @@ let actor = ContainerActor::new(Tests, runtime, ContainerSettings::new("ci-")?).
   container](#removal-at-the-end). Ends the container did not run for (`notStarted`,
   `missing`, `runtimeErrors`) never collect.
 - **Errors.** A runtime or store error a retry can cure counts as a runtime error and backs off; at `max_errors` in a
-  row the end goes out with its outcome unchanged and `error: "(no outputs: failed N times in a row: …)"`, with a
-  warning in the log. A collecting turn past the job's `MAX_TURN` commits nothing and is not a runtime error, but
-  after 3 failed tries of the same poll, timeouts included, the next try makes no copy and sends the end with
-  `error: "(no outputs: the collection failed 3 times; last: …)"`, the counts of what the store already holds and a
-  warning in the log; so a copy that always takes too long, or a store that hangs, still ends, after about three turn
-  limits. The counts are 0 when the store does not answer within 2 seconds. A relative outputs path, a runtime
-  without `copy_out`, and a container that someone else removed or whose name [another job took](#rules-for-hosts) end
-  the collection at once with the error; a runtime without `logs_since` skips the log. What was stored before an error
-  stays stored.
+  row the end goes out with its outcome unchanged, `error: "(no outputs: failed N times in a row: …)"` and the counts of
+  what the store already holds, with a warning in the log. A collecting turn past the job's `MAX_TURN` commits nothing
+  and is not a runtime error, but after 3 failed tries of the same poll, timeouts included, the next try makes no copy
+  and sends the end with `error: "(no outputs: the collection failed 3 times; last: …)"`, the same counts and a warning
+  in the log; so a copy that always takes too long, or a store that hangs, still ends, after about three turn limits.
+  The counts are 0 when the store does not answer within 2 seconds. A relative outputs path, a runtime without
+  `copy_out`, and a container that someone else removed or whose name [another job took](#rules-for-hosts) end the
+  collection at once with the error; a runtime without `logs_since` skips the log. What was stored before an error stays
+  stored.
 - **Messages meanwhile.** A second `Start` changes nothing: the end goes to the first target. A `Stop` does not cut the
   collection short: the container has stopped already, and the end comes with all outputs. A `Remove` ends the
   collection: the next poll sends the end with its outcome unchanged and
-  `error: "(no outputs: a Remove ended the collection)"`, and then the container is removed. **To keep the outputs, send
-  `Remove` after you got the end.** A `Remove` that came before the container ended still collects first.
+  `error: "(no outputs: a Remove ended the collection)"` and the counts of what the store already holds, and then the
+  container is removed. **To keep the outputs, send `Remove` after you got the end.** A `Remove` that came before the
+  container ended still collects first.
 - **Next to a `LogArchiver`.** Give both the same store: the guarded append stores each line once, and the actor
   stores the lines the archiver had not read when the container ended.
 - **Turn limit and memory.** The copy runs in one turn, one hour at most by default: a job's own `MAX_TURN` must be
@@ -1411,7 +1412,7 @@ fn main() -> std::process::ExitCode {
     App::new()
         .host(jobs)
         .project(ContainerJobs) // keeps the list
-        .routes(move |system| routes.build(system)) // GET /containers, one job, and its log
+        .routes(move |system| routes.build(system)) // GET /containers, one job, its log and its files
         .run()
 }
 ```
@@ -1483,12 +1484,14 @@ One job also has its `goal`, its `end` with the exit code, the reason and the la
   actor may not see the container until its end. `end` says what happened.
 - **Docker that does not answer** holds an answer up for two seconds at most; the log then counts as not here. The node
   logs a warning.
-- **Tokens.** The list takes a `read` token; one job and its log a `read` or a `worker` token.
+- **Tokens.** The list and the [files](#download-the-files-of-a-job) take a `read` token; one job and its log a `read`
+  or a `worker` token.
 
 An [agent run](agents.md) starts containers of two types. Add both with one call:
 `agent_runs.add_containers(ContainerRoutes::new(docker))`.
 
-On the command line there are `get containers`, `get container` and [`logs`](#read-the-log-of-a-job), in TypeScript
+On the command line there are `get containers`, `get container`, [`logs`](#read-the-log-of-a-job), and
+[`get files` and `download`](#download-the-files-of-a-job), in TypeScript
 [`cicada.containers`](typescript.md#list-the-container-jobs), and in Rust:
 
 <!-- doctest
@@ -1599,6 +1602,85 @@ curl -N 'http://localhost:8080/containers/cicada.container/build-42/log/stream'
 
 The tests are in [`tests/container_log.rs`](../../crates/cicada-containers/tests/container_log.rs).
 
+### Download the files of a job
+
+What a job leaves in [its outputs](#keep-outputs) can be listed and saved from another machine, such as a report, or
+the patch of an [agent](agents.md):
+
+```sh
+cicada get files ci.build/main
+cicada download ci.build/main /out/report.html
+```
+
+```text
+PATH              SIZE   MODE
+/out/report.html  48210  0644
+```
+
+`download` saves the file in the current folder, and replaces none there without `--force`. `--to` gives it another
+place, and `--to -` prints it. In TypeScript there are
+[`cicada.containers.files` and `.download`](typescript.md#download-the-files-of-a-container-job), and in Rust:
+
+<!-- doctest
+# async fn example(actors: cicada::client::ActorClient, job: cicada::ActorAddress) -> Result<(), Box<dyn std::error::Error>> {
+@@11
+# Ok(()) }
+-->
+```rust,no_run
+use std::io::Write;
+
+let Some(list) = actors.list_container_files(&job).await? else { return Ok(()) }; // no such job
+for file in &list.items {
+    println!("{}: {} bytes", file.path, file.size);
+}
+let Some(mut report) = actors.download_container_file(&job, "/out/report.html").await? else { return Ok(()) };
+let mut saved = std::fs::File::create("report.html")?;
+while let Some(part) = report.chunk().await? {
+    saved.write_all(&part)?;
+}
+```
+
+They need these two routes:
+
+| Route | It gives |
+| --- | --- |
+| `GET /containers/{type}/{key}/files` | The path, the size and the mode of each file, by path |
+| `GET /containers/{type}/{key}/files/content?path=` | The contents of one file |
+
+```sh
+curl 'http://localhost:8080/containers/ci.build/main/files'
+curl -OJ 'http://localhost:8080/containers/ci.build/main/files/content?path=/out/report.html'
+```
+
+```json
+{"items": [{"path": "/out/report.html", "size": 48210, "mode": 420}], "complete": true, "stored": true}
+```
+
+- **The files are stored when the container ends.** Until the job has ended, `complete` is `false` and the list is
+  empty or not whole. `mode` is a number: 420 is `0644`.
+- **The job says what to keep, and the host where.** Give the job its [`outputs`](#outputs-at-the-end), and the
+  actor an output store. Without a store `stored` is `false` and the list is empty. `cicada-server` has no output store.
+- **A store that failed half way** keeps what it had by then: the files are in the list, and `stored` is `true`. The
+  `end.outputs` of the job says why the rest is missing.
+- **When `stored` is `true` and the list is empty**, the job left no file, or this node reads another store than the one
+  that has them. Give each node that has the routes the same store.
+- **A browser saves the file and never opens it.** The files come from the program in the container, and a page of its
+  making must not run at the address of your node. So each answer is an attachment, and only text files (`.txt`, `.log`,
+  `.md`, `.json`, `.jsonl`, `.csv`, `.patch`, `.diff`) and PNG, JPEG, GIF and WebP images have a type of their own.
+  HTML, SVG and all else is `application/octet-stream`.
+- **These files can hold secrets**, and whoever has a `read` token can read them all. The
+  [session of an agent](agents.md#the-folders) holds its prompt and what its tools printed. A `worker` token does
+  not reach them.
+- **A large file is read part by part**, so a download takes little memory. A store of your own does the same with
+  [`open_file`](#keep-outputs). When the store fails on the way, the connection breaks off: the commands and both
+  clients then give an error, and not a short file.
+- **A job that is gone** still has its files, when the host named its type. A job whose name another job's container
+  took has none.
+- **The refusals** are `400` for a `path` that is not absolute or has `..`, `404` with the type `no-such-file` or
+  `no-such-instance`, and `503` with `output-store-unavailable` when the store does not answer.
+
+The tests are in [`tests/container_files.rs`](../../crates/cicada-containers/tests/container_files.rs).
+
 ## Keep outputs
 
 A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore`, keyed
@@ -1619,6 +1701,7 @@ as a database table, follows the rules of [one write](#one-write-for-lines-and-c
 | `put_file(container, file)` | Stores a `CopyFile`, as `copy_out` gives them, replacing one at the same path |
 | `files(container)` | The path, size and mode of each stored file, in path order |
 | `read_file(container, path)` | The file, or none |
+| `open_file(container, path)` | The file as `read_file` finds it, with its size and a stream of its contents, for [a download](#download-the-files-of-a-job). The default reads the whole file first, so write your own when files are large. A store that wraps another passes the call on |
 | `remove(container)` | Deletes lines, cursor and files; afterwards the cursor is `None` again. Nothing stored is `Ok` |
 
 This follows a container's log into the in-memory store of the tests, `MemoryOutputStore`, and checks the store's
@@ -1760,8 +1843,8 @@ file under the SHA-256 of its path.
 - **Requests.** `log_end` 4 (1 when nothing is stored), 2 with a remembered end, 5 when another value appended after
   it; `append_logs` 6 (5 for the first), 3 with a remembered end; `read_logs` 3, one per page it reads and one list per
   block of 1000 pages crossed; `put_file` 2 (3 for a container's first write); `files` 2 and one per file (more for a
-  header over 4 KiB); `read_file` 2; `remove` 3 and the deletes (2 when nothing is stored), once before each new
-  container too. A running container costs 2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a
+  header over 4 KiB); `read_file` and `open_file` 2; `remove` 3 and the deletes (2 when nothing is stored), once
+  before each new container too. A running container costs 2 requests and no list per idle round of the `LogArchiver` (2 s), 5 for a
   round that stores a page, and 3 for each further page in that round. The first round of a new value that stores a page
   costs 7. The first round of a new container costs 9, as its log starts with an empty page.
 - **Expire.** Give the store a retention with `with_retention_days(days)` and call `expire()` from an app

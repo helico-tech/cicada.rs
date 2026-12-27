@@ -724,7 +724,8 @@ Every run whose container started also has `outputs` (the output store's key of 
 `usage` (tokens, and the cost when the program reports one), `session` (the agent program's session id; its file is
 `/out/session/<session>.jsonl`), `model` and `lastSeq`. A `notStarted` end has `outputs` only when its key
 still holds something to delete: the run's record, and for `container` maybe log lines. Delete by it as for a started
-run; `outputs` is no sign that a container started, so read the outcome.
+run; `outputs` is no sign that a container started, so read the outcome. With the container routes, the files are
+also [there over HTTP](containers.md#download-the-files-of-a-job), under the job of the run's container.
 
 Every end of a run with a door, after the run asked for its door, also has `doorOutputs`, the
 output store's key of the door's `/out` (`<prefix>door-<id>`, beside `outputs`): its `usage.json` and its stored log.

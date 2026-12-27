@@ -1097,6 +1097,8 @@ pub mod problem_types {
         NO_SUCH_NODE = "urn:cicada:problem:no-such-node";
         /// 404: no worker with this id is in the worker table: its row goes a day after it was last seen.
         NO_SUCH_WORKER = "urn:cicada:problem:no-such-worker";
+        /// 404: the output store of the serving node has no file of the container job at this path (ADR 0141).
+        NO_SUCH_FILE = "urn:cicada:problem:no-such-file";
         /// 404: no turn is running on the instance (there is no valid lease).
         NO_RUNNING_TURN = "urn:cicada:problem:no-running-turn";
         /// 404: the watch is not stored.
@@ -1157,7 +1159,7 @@ pub mod problem_types {
         /// 503: the type is paused, but a claim from before the pause hangs, so a turn of it may still start. Pause it
         /// again to wait for that claim (ADR 0140).
         CLAIM_UNDER_WAY = "urn:cicada:problem:claim-under-way";
-        /// 503: the store of container outputs does not answer or failed (ADR 0138).
+        /// 503: the store of container outputs does not answer or failed (ADR 0138, ADR 0141).
         OUTPUT_STORE_UNAVAILABLE = "urn:cicada:problem:output-store-unavailable";
         /// 503: the container runtime that has the container stopped answering (ADR 0138).
         CONTAINER_RUNTIME_UNAVAILABLE = "urn:cicada:problem:container-runtime-unavailable";

@@ -12,11 +12,11 @@ publish.workspace = true
 # `FakeRuntime`, an in-memory runtime for tests. Only dev-dependencies turn it on (the examples' guide doctests).
 testing = []
 # `DockerRuntime`, the backend over the Docker Engine API (bollard).
-docker = ["dep:base64", "dep:bollard", "dep:futures", "dep:tar", "dep:tokio-util"]
+docker = ["dep:base64", "dep:bollard", "dep:tar", "dep:tokio-util"]
 # The routes of container jobs over HTTP (`ContainerRoutes`), which a host merges next to the actor API.
-http = ["dep:aide", "dep:axum", "dep:cicada-axum", "dep:futures"]
+http = ["dep:aide", "dep:axum", "dep:cicada-axum"]
 # `ObjectOutputStore`, an `OutputStore` on a host's object store (object_store, re-exported), ADR 0095.
-objects = ["dep:futures", "dep:object_store", "dep:uuid"]
+objects = ["dep:object_store", "dep:uuid"]
 # The S3 and Azure Blob backends of object_store, on the rustls and aws-lc-rs the workspace already builds.
 objects-aws = ["objects", "object_store/aws"]
 objects-azure = ["objects", "object_store/azure"]
@@ -33,7 +33,8 @@ cicada.workspace = true
 # `ReplyTo`, the route of a flow that starts a container with `StartWithReply` (ADR 0085).
 cicada-actors.workspace = true
 cicada-axum = { workspace = true, optional = true }
-futures = { workspace = true, optional = true }
+# The streams of `open_file`. The core builds it too.
+futures.workspace = true
 # The `Stream` of `follow_logs`.
 futures-core.workspace = true
 object_store = { workspace = true, optional = true }
@@ -59,7 +60,6 @@ axum.workspace = true
 cicada-axum.workspace = true
 cicada-containers = { path = ".", features = ["testing", "objects"] }
 cicada-test.workspace = true
-futures.workspace = true
 # The config folders and credential helper scripts of the Docker backend's tests.
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

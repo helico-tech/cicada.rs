@@ -182,6 +182,9 @@ async fn run_on(
         Command::Logs { job, follow, tail } => {
             containers::logs(&client, &job, follow, tail, LogPrinter { format, terminal, out }).await
         }
+        Command::Download { job, path, to, force } => {
+            containers::download(&client, &job, &path, to.as_deref(), force, format, out).await
+        }
         Command::Cancel(Cancel::Run { run }) => flow_runs::cancel(&client, &run, format, out).await,
         Command::Retry(Retry::Run { run, wait }) => flow_runs::retry(&client, &run, wait, format, out).await,
         Command::Cancel(Cancel::Runs(runs)) => flow_runs::cancel_many(&client, runs, format, out).await,
@@ -483,6 +486,7 @@ async fn get_command(
             list(out, format, &flow_runs::list(client, query, page).await?)
         }
         Get::Container { job } => containers::get(client, &job, format, out).await,
+        Get::Files { job } => list(out, format, &containers::files(client, &job).await?),
         Get::Containers { types, statuses, prefix, labels, created_since, created_until, asc, page } => {
             let mut query = types.iter().fold(ContainersQuery::new(), |q, name| q.job_type(name.as_str()));
             query = statuses.into_iter().fold(query, ContainersQuery::status);

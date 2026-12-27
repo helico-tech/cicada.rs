@@ -1,5 +1,5 @@
-//! The container routes, `/containers` and `/containers/{type}/{key}` (ADR 0132) with the log of a job (ADR 0138):
-//! container jobs by address, for a caller without the job's type.
+//! The container routes, `/containers` and `/containers/{type}/{key}` (ADR 0132) with the log of a job (ADR 0138)
+//! and its stored files (ADR 0141): container jobs by address, for a caller without the job's type.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use cicada::ActorAddress;
 use cicada::api::containers::{
-    ContainerJobStatus, ContainerLogEnd, ContainerLogFailure, ContainerLogLine, ContainerLogOrigin, ContainerLogPage,
-    ContainerPage, ContainerView,
+    ContainerFileListView, ContainerJobStatus, ContainerLogEnd, ContainerLogFailure, ContainerLogLine,
+    ContainerLogOrigin, ContainerLogPage, ContainerPage, ContainerView,
 };
 use cicada::api::{Problem, problem_types};
 use cicada::time::{Timestamp, format_instant};
 use futures_core::Stream;
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, Response, StatusCode};
 use tokio::sync::mpsc;
 
 use super::{ActorClient, ClientError, ClientResult};
@@ -21,6 +21,12 @@ use crate::changes::{ChangeStreamError, Hint, HintStream, read_stream};
 
 /// The failures in a row that end a [`ContainerLogFollow`], the last without a wait after it.
 const MAX_FAILURES: u32 = 6;
+
+/// How long the server may take to open a file: longer than it waits for its own output store.
+const FILE_WAIT: Duration = Duration::from_secs(40);
+
+/// The longest wait for the next part of a file.
+const PART_WAIT: Duration = Duration::from_secs(45);
 
 /// The filters, order and page of [`ActorClient::list_containers`]: the container jobs of every type, newest first,
 /// until set otherwise.
@@ -299,6 +305,41 @@ impl Follower {
     }
 }
 
+/// A stored file of a container job that is being downloaded, from
+/// [`download_container_file`](ActorClient::download_container_file).
+#[derive(Debug)]
+pub struct ContainerFile {
+    response: Response,
+    /// What it is, for an error.
+    what: String,
+}
+
+impl ContainerFile {
+    /// Its size in bytes, as the server says; `None` when a proxy left that out.
+    pub fn size(&self) -> Option<u64> {
+        self.response.content_length()
+    }
+
+    /// The next part of its contents, `None` after the last one. A file that is cut off, as when the server's output
+    /// store fails on the way, and one of which nothing comes for 45 seconds, is an error: what was read before is then
+    /// not the whole file.
+    pub async fn chunk(&mut self) -> ClientResult<Option<Vec<u8>>> {
+        let part = tokio::time::timeout(PART_WAIT, self.response.chunk()).await;
+        let late = |_| ClientError::Body(format!("{}: nothing came for {} s", self.what, PART_WAIT.as_secs()));
+        let part = part.map_err(late)?.map_err(|error| ClientError::Http(error.without_url()))?;
+        Ok(part.map(Vec::from))
+    }
+
+    /// The rest of its contents, whole in memory.
+    pub async fn bytes(mut self) -> ClientResult<Vec<u8>> {
+        let mut contents = Vec::new();
+        while let Some(part) = self.chunk().await? {
+            contents.extend(part);
+        }
+        Ok(contents)
+    }
+}
+
 /// Container jobs of any type that the server knows. The server must have the container routes
 /// (`cicada_containers::ContainerRoutes`), or each call is a [`ClientError::Api`](crate::ClientError::Api) with a `404`
 /// whose problem type is `about:blank`.
@@ -408,5 +449,45 @@ impl ActorClient {
             }
         });
         Ok(Some(Box::pin(Follow(received))))
+    }
+
+    /// The files that `job` left in the output store of the server (`GET /containers/{path}/files`), by path; `None`
+    /// when there is no such job and nothing is stored of it. They are stored at the end of the job:
+    /// [`ContainerFileListView::complete`] is false before it.
+    pub async fn list_container_files(&self, job: &ActorAddress) -> ClientResult<Option<ContainerFileListView>> {
+        let answer = self.call(Method::GET, self.url(&format!("/containers/{job}/files"), &[])?, None).await?;
+        match answer.status {
+            StatusCode::OK => answer.decode().map(Some),
+            StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_INSTANCE),
+            _ => Err(answer.failure()),
+        }
+    }
+
+    /// Opens the stored file of `job` at `path`, one of [`Self::list_container_files`], to read it part by part
+    /// (`GET /containers/{path}/files/content`); `None` when the server has no such file or job. The timeout of the
+    /// client does not count for the contents, so a large file may take its time.
+    ///
+    /// ```no_run
+    /// # async fn example(
+    /// #     actors: cicada_client::ActorClient,
+    /// #     job: cicada::ActorAddress,
+    /// # ) -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::io::Write;
+    ///
+    /// let Some(mut report) = actors.download_container_file(&job, "/out/report.html").await? else { return Ok(()) };
+    /// let mut saved = std::fs::File::create("report.html")?;
+    /// while let Some(part) = report.chunk().await? {
+    ///     saved.write_all(&part)?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn download_container_file(&self, job: &ActorAddress, path: &str) -> ClientResult<Option<ContainerFile>> {
+        let url = self.url(&format!("/containers/{job}/files/content"), &[("path", path.to_owned())])?;
+        let absent = [problem_types::NO_SUCH_INSTANCE, problem_types::NO_SUCH_FILE];
+        match self.open(url, FILE_WAIT).await {
+            Ok(response) => Ok(Some(ContainerFile { response, what: format!("the file {path} of {job}") })),
+            Err(ClientError::Api(problem)) if absent.contains(&problem.problem_type.as_str()) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }

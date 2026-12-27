@@ -14,9 +14,11 @@ mod memory;
 mod objects;
 
 use std::fmt;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures::{Stream, stream};
 use sha2::{Digest, Sha256};
 
 #[cfg(any(test, feature = "testing"))]
@@ -95,6 +97,13 @@ pub trait OutputStore: Send + Sync + 'static {
     /// The stored file at `path`, with its cleaned path, or `None`.
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError>;
 
+    /// The stored file at `path` as [`read_file`](Self::read_file) finds it, opened: its size, and its contents part by
+    /// part, so that a large file need not be in memory whole. The download of a file over HTTP reads it. The default
+    /// reads the whole file. A store that wraps another one passes the call on, or a download holds the whole file.
+    async fn open_file(&self, container: &str, path: &str) -> Result<Option<OpenFile>, OutputError> {
+        Ok(self.read_file(container, path).await?.map(OpenFile::from))
+    }
+
     /// Deletes the container's lines, cursor and files; `Ok` when nothing is stored.
     async fn remove(&self, container: &str) -> Result<(), OutputError>;
 }
@@ -162,6 +171,49 @@ impl StoredFile {
     /// The file at `path` of `size` bytes with `mode`.
     pub fn new(path: impl Into<String>, size: u64, mode: u32) -> Self {
         Self { path: path.into(), size, mode }
+    }
+}
+
+/// The contents of an [`OpenFile`], in parts of any size; an error is the last item.
+pub type FileContents = Pin<Box<dyn Stream<Item = Result<Vec<u8>, OutputError>> + Send>>;
+
+/// A stored file opened to be read part by part, from [`OutputStore::open_file`].
+#[non_exhaustive]
+pub struct OpenFile {
+    /// Its cleaned absolute path in the container.
+    pub path: String,
+    /// Its length in bytes, that of all parts of the contents together.
+    pub size: u64,
+    /// Its permission bits.
+    pub mode: u32,
+    /// Its contents.
+    pub contents: FileContents,
+}
+
+impl OpenFile {
+    /// The file at `path` of `size` bytes with `mode`, which `contents` gives.
+    pub fn new(
+        path: impl Into<String>,
+        size: u64,
+        mode: u32,
+        contents: impl Stream<Item = Result<Vec<u8>, OutputError>> + Send + 'static,
+    ) -> Self {
+        Self { path: path.into(), size, mode, contents: Box::pin(contents) }
+    }
+}
+
+impl From<CopyFile> for OpenFile {
+    /// The file with its contents as one part.
+    fn from(file: CopyFile) -> Self {
+        let size = file.contents.len() as u64;
+        Self::new(file.path, size, file.mode, stream::iter([Ok(file.contents)]))
+    }
+}
+
+impl fmt::Debug for OpenFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { path, size, mode, .. } = self;
+        f.debug_struct("OpenFile").field("path", path).field("size", size).field("mode", mode).finish_non_exhaustive()
     }
 }
 

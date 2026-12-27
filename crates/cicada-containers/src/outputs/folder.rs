@@ -11,11 +11,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use futures::stream;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name, clean_output_path,
-    hex, is_safe_name, safe_name,
+    LogEnd, OpenFile, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name,
+    clean_output_path, hex, is_safe_name, safe_name,
 };
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
 
@@ -27,6 +28,8 @@ const BLOBS: &str = "blobs";
 const TMP: &str = "tmp";
 /// The first step of a read of the log's last record from its end; each next step is twice as long.
 const TAIL_READ: u64 = 64 * 1024;
+/// The largest part of a file that `open_file` reads at once.
+const FILE_READ: u64 = 64 * 1024;
 
 /// The process-wide locks of every store value: one per container folder, picked by a hash of its path.
 static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
@@ -189,17 +192,41 @@ impl OutputStore for FolderOutputStore {
         check_container_name(container)?;
         let path = clean_output_path(path)?;
         self.run(container, move |folder, name| {
-            let Some(entry) = read_index(folder, name)?.remove(&path) else { return Ok(None) };
-            let contents = match fs::read(folder.join(BLOBS).join(&entry.sha256)) {
-                Ok(contents) => contents,
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    return Err(damaged(name, format!("the contents of {path} are missing")));
-                }
-                Err(error) => return Err(unavailable(name, &format!("reading {path}"), &error)),
-            };
+            let Some((mut blob, entry)) = open_blob(folder, name, &path)? else { return Ok(None) };
+            let mut contents = Vec::new();
+            blob.read_to_end(&mut contents).map_err(|error| unavailable(name, &format!("reading {path}"), &error))?;
             Ok(Some(CopyFile { path, contents, mode: entry.mode }))
         })
         .await
+    }
+
+    async fn open_file(&self, container: &str, path: &str) -> Result<Option<OpenFile>, OutputError> {
+        check_container_name(container)?;
+        let path = clean_output_path(path)?;
+        let (name, wanted) = (container.to_owned(), path.clone());
+        let opened = self.run(container, move |folder, name| open_blob(folder, name, &wanted)).await?;
+        let Some((blob, entry)) = opened else { return Ok(None) };
+        // Without the folder's lock: a blob is never written again, and one that is deleted stays readable while open.
+        let what = format!("reading {path}");
+        let contents = stream::try_unfold((blob, entry.size), move |(blob, left)| {
+            let (name, what) = (name.clone(), what.clone());
+            async move {
+                let read = tokio::task::spawn_blocking(move || {
+                    let mut part = Vec::new();
+                    (&blob)
+                        .take(FILE_READ)
+                        .read_to_end(&mut part)
+                        .map_err(|error| unavailable(&name, &what, &error))?;
+                    if part.is_empty() && left > 0 {
+                        return Err(damaged(&name, format!("{what}: the contents end {left} bytes too early")));
+                    }
+                    let left = left.saturating_sub(part.len() as u64);
+                    Ok((!part.is_empty()).then_some((part, (blob, left))))
+                });
+                joined(read.await, "reading a file")
+            }
+        });
+        Ok(Some(OpenFile::new(path, entry.size, entry.mode, contents)))
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
@@ -392,6 +419,21 @@ fn read_index(folder: &Path, name: &str) -> Result<BTreeMap<String, Entry>, Outp
         }
     }
     Ok(index)
+}
+
+/// The contents of the file at the cleaned `path`, opened, with its entry; `None` when none is stored there.
+fn open_blob(folder: &Path, name: &str, path: &str) -> Result<Option<(File, Entry)>, OutputError> {
+    let Some(entry) = read_index(folder, name)?.remove(path) else { return Ok(None) };
+    let failed = |error: io::Error| match error.kind() {
+        ErrorKind::NotFound => damaged(name, format!("the contents of {path} are missing")),
+        _ => unavailable(name, &format!("reading {path}"), &error),
+    };
+    let blob = File::open(folder.join(BLOBS).join(&entry.sha256)).map_err(failed)?;
+    let size = blob.metadata().map_err(failed)?.len();
+    if size != entry.size {
+        return Err(damaged(name, format!("the contents of {path} have {size} bytes, not {}", entry.size)));
+    }
+    Ok(Some((blob, entry)))
 }
 
 /// Stores `file` at the cleaned `path`: its blob when missing, then `files.json`; nothing for an equal entry.

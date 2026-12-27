@@ -82,6 +82,25 @@ export class Http {
     });
   }
 
+  /**
+   * Opens the body of a `200` for the caller to read. The time limit of the client is for its start; `signal` ends it
+   * also while the body is read.
+   */
+  async download(path: string, query: URLSearchParams, signal: AbortSignal | undefined): Promise<Response> {
+    const late = new AbortController();
+    const limit = setTimeout(() => late.abort(new Error(`nothing came within ${this.timeoutMs} ms`)), this.timeoutMs);
+    try {
+      return await this.#attempt("GET", path, signal, async () => {
+        const either = signal ? AbortSignal.any([signal, late.signal]) : late.signal;
+        const response = await this.#send("GET", path, query, { signal: either });
+        if (response.status !== 200) throw apiError(response.status, response.statusText, await response.text());
+        return response;
+      });
+    } finally {
+      clearTimeout(limit);
+    }
+  }
+
   #send(method: string, path: string, query: URLSearchParams | undefined, init: RequestInit): Promise<Response> {
     const search = query?.size ? `?${query}` : "";
     return this.#fetch(`${this.#base}${path}${search}`, {

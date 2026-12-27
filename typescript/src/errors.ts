@@ -74,6 +74,11 @@ export function isUnavailable(error: unknown): boolean {
   return error instanceof ConnectionError || error instanceof UnavailableError;
 }
 
+/** True for an error of `kind` whose problem is the node's own `slug`, and not that of a proxy or a wrong URL. */
+export function isProblem(error: unknown, kind: typeof NotFoundError | typeof ConflictError, slug: string): boolean {
+  return error instanceof kind && error.problem.type === `urn:cicada:problem:${slug}`;
+}
+
 function problemOf(text: string): Problem | undefined {
   try {
     const value = parseJson(text) as Problem | null;

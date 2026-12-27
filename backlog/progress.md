@@ -845,3 +845,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, M15. A whole type can be paused, also for actors that are created later: `POST /types/{name}/pause`
   and `/resume`, `cicada pause type`, both clients. Once the pause has answered, no turn of the type starts, on
   every store. Schema 28; S8 says it. Three review rounds.
+- 2026-12-27, M21. The stored files of a container job over HTTP, as a list and as a download that is streamed and
+  never runs in a browser: `GET …/files` and `…/files/content`, `cicada get files`, `cicada download`, both clients.
+  An end after a failed collection counts what was stored. Three review rounds.

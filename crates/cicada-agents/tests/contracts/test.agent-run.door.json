@@ -431,7 +431,7 @@
         ]
       },
       "OutputsReport": {
-        "description": "What the container actor stored at a container's end, in [`ContainerEnd::outputs`]: the rest of its log, then the\nfiles of its job's [`outputs`](crate::ContainerJob::outputs) folder within its limits. The counts are those of the\nlast attempt; all 0 without an outputs folder.",
+        "description": "What the container actor stored at a container's end, in [`ContainerEnd::outputs`]: the rest of its log, then the\nfiles of its job's [`outputs`](crate::ContainerJob::outputs) folder within its limits. The counts are those of the\ncollection that went through, all 0 without an outputs folder. With an `error` they are those of what\nthe store holds, or 0 when it did not answer in time or another job's container took the name.",
         "properties": {
           "bytes": {
             "description": "Their bytes together.",

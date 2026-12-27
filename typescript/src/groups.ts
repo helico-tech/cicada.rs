@@ -1,6 +1,6 @@
 import { type ActorRef, addressOf, segment, watchTarget } from "./address.ts";
 import type { Listing, Page, PageOptions } from "./client.ts";
-import { ResponseError } from "./errors.ts";
+import { isProblem, NotFoundError, ResponseError } from "./errors.ts";
 import { type ContainerLogEnd, followLog, followProjection, type ProjectionChange } from "./events.ts";
 import { type Answer, type Call, decode, type Http, type Query, search } from "./http.ts";
 import { instant } from "./send.ts";
@@ -69,6 +69,12 @@ export interface ContainerLogOptions {
 /** Which lines of a log to follow. */
 export interface FollowLogOptions extends Pick<ContainerLogOptions, "cursor" | "tail"> {
   /** Ends the reading. */
+  signal?: AbortSignal;
+}
+
+/** How to download a file. */
+export interface DownloadOptions {
+  /** Ends the download, also while its body is read. */
   signal?: AbortSignal;
 }
 
@@ -217,6 +223,39 @@ export class Containers {
   ): AsyncGenerator<wire.ContainerLogLine, ContainerLogEnd | undefined, undefined> {
     const { cursor, tail, signal } = options;
     return followLog(this.#calls.http, `/containers/${addressOf(job)}/log/stream`, search({ cursor, tail }), signal);
+  }
+
+  /**
+   * The files that a job left in the output store of the node, by path, or null when there is no such job and nothing
+   * is stored of it. They are stored at the end of the job: `complete` is false before it. `stored` is false when no
+   * files of the job are kept.
+   */
+  async files(job: ActorRef | string): Promise<wire.ContainerFileListView | null> {
+    return this.#calls.read(`/containers/${addressOf(job)}/files`, "no-such-instance");
+  }
+
+  /**
+   * Opens the stored file of a job at `path`, one of {@link files}, or gives null when the node has no such file or
+   * job. The answer is that of `fetch`, with its body still to be read: `await file.text()`,
+   * `await file.arrayBuffer()`, or `file.body` for a large file. Reading it rejects when the file breaks off. `timeoutMs`
+   * of the client is the time until the file starts, not that of the whole file.
+   *
+   * ```ts
+   * const report = await cicada.containers.download("ci.build/main", "/out/report.txt");
+   * if (report) console.log(await report.text());
+   * ```
+   */
+  async download(job: ActorRef | string, path: string, options: DownloadOptions = {}): Promise<Response | null> {
+    const from = `/containers/${addressOf(job)}/files/content`;
+    try {
+      // Not `search`: an empty path is a mistake for the node to refuse.
+      return await this.#calls.http.download(from, new URLSearchParams({ path }), options.signal);
+    } catch (error) {
+      if (isProblem(error, NotFoundError, "no-such-file") || isProblem(error, NotFoundError, "no-such-instance")) {
+        return null;
+      }
+      throw error;
+    }
   }
 }
 

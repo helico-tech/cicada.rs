@@ -22,13 +22,13 @@ Operations, as `openapi.json` of the design has them (`operationId`): `listConta
 
 ## Done when
 
-- [ ] Tests of the names: a quote, a `;`, a name that is not ASCII, `..`, HTML and SVG.
-- [ ] A test: a file of 64 MiB is served without holding it in memory, from a folder and from an object store.
-- [ ] A test: the files of a job whose actor is gone are still served.
-- [ ] A test: a `worker` token gets 403.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] Tests of the names: a quote, a `;`, a name that is not ASCII, `..`, HTML and SVG.
+- [x] A test: a file of 64 MiB is served without holding it in memory, from a folder and from an object store.
+- [x] A test: the files of a job whose actor is gone are still served.
+- [x] A test: a `worker` token gets 403.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/containers.md` and `docs/guide/typescript.md` say it, with an example.
+- [x] `docs/guide/containers.md` and `docs/guide/typescript.md` say it, with an example.
 
 ## Check
 

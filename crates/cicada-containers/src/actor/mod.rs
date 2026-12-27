@@ -684,10 +684,25 @@ fn retry_policy() -> RetryPolicy {
     RetryPolicy::new(7, backoff).expect("a valid retry policy")
 }
 
-/// The report of a collection that stopped for `error`: whether the stored log of `name` is cut comes from the store.
-async fn uncollected(store: &dyn OutputStore, name: &str, error: &str) -> OutputsReport {
+/// The report of a collection that stopped for `error`. The store says whether the stored log of `name` is cut and which
+/// files it holds, those stored before the error; it has `wait` for that. The counts are 0 when it cannot say, with a
+/// warning in the log and no other error, so that a store that is down does not hold up the end. It checks no label: when
+/// it is unknown whose container has the name, the count can include files of another job that took it.
+async fn uncollected(store: &dyn OutputStore, name: &str, error: &str, wait: Duration) -> OutputsReport {
     let mut report = OutputsReport::failed(error);
-    report.log_cut = log_cut(store, name, STORE_WAIT).await;
+    let (cut, files) = tokio::join!(log_cut(store, name, wait), tokio::time::timeout(wait, store.files(name)));
+    report.log_cut = cut;
+    match files {
+        Ok(Ok(files)) => {
+            report.stored = u32::try_from(files.len()).unwrap_or(u32::MAX);
+            report.bytes = files.iter().fold(0u64, |sum, file| sum.saturating_add(file.size));
+        }
+        Ok(Err(e)) => {
+            let error = text::one_line(&e.to_string());
+            tracing::warn!(container = name, error, "the stored outputs could not be counted");
+        }
+        Err(_) => tracing::warn!(container = name, "the stored outputs could not be counted: the store hangs"),
+    }
     report
 }
 
@@ -1708,7 +1723,9 @@ impl<J: ContainerJob> ContainerActor<J> {
         let owned = match self.owns(name).await {
             Ok(Some(false)) => {
                 let error = name_taken(name, &self.settings.prefix);
-                let report = uncollected(&*store, name, &error).await;
+                // What the store holds under the name can be the other job's, so nothing is counted.
+                let mut report = OutputsReport::failed(&error);
+                report.log_cut = log_cut(&*store, name, STORE_WAIT).await;
                 return self.record_pending(turn, report).await;
             }
             // Gone: the reads below say so.
@@ -1717,7 +1734,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         };
         let pending = turn.state().pending.as_ref().and_then(|pending| pending.outputs.as_ref());
         if owned.is_ok() && pending.is_some_and(|outputs| *outputs == OutputsReport::failed(REMOVED)) {
-            let report = uncollected(&*store, name, REMOVED).await;
+            let report = uncollected(&*store, name, REMOVED, STORE_WAIT).await;
             return self.finish(turn, name, report).await;
         }
         let mut read = LogAmount { lines: turn.state().log_lines_read, bytes: turn.state().log_bytes_read };
@@ -1749,7 +1766,7 @@ impl<J: ContainerJob> ContainerActor<J> {
         let mut given_up = None;
         let report = match collected {
             Ok(report) => report,
-            Err(Halt::End(error)) => uncollected(&*store, name, &error).await,
+            Err(Halt::End(error)) => uncollected(&*store, name, &error, STORE_WAIT).await,
             Err(Halt::Retry(error)) => {
                 let state = turn.state_mut();
                 state.errors = state.errors.saturating_add(1);
@@ -1760,7 +1777,7 @@ impl<J: ContainerJob> ContainerActor<J> {
                 }
                 let reason = format!("failed {errors} times in a row: {error}");
                 given_up = Some((errors, error));
-                uncollected(&*store, name, &reason).await
+                uncollected(&*store, name, &reason, STORE_WAIT).await
             }
         };
         self.finish(turn, name, report).await?;
@@ -1833,21 +1850,9 @@ impl<J: ContainerJob> ContainerActor<J> {
     async fn give_up(&self, turn: &mut ContainerTurn<J>, store: &dyn OutputStore, name: &str) -> HandlerResult {
         let message = turn.message();
         let (failures, last) = (message.failures, last_error(message).to_owned());
-        let mut report = OutputsReport::failed(&format!("the collection failed {failures} times; last: {last}"));
+        let error = format!("the collection failed {failures} times; last: {last}");
         let wait = if failures == COLLECT_TRIES { STORE_WAIT } else { Duration::ZERO };
-        let (cut, files) = tokio::join!(log_cut(store, name, wait), tokio::time::timeout(wait, store.files(name)));
-        report.log_cut = cut;
-        match files {
-            Ok(Ok(files)) => {
-                report.stored = u32::try_from(files.len()).unwrap_or(u32::MAX);
-                report.bytes = files.iter().fold(0u64, |sum, file| sum.saturating_add(file.size));
-            }
-            Ok(Err(e)) => {
-                let error = text::one_line(&e.to_string());
-                tracing::warn!(container = name, error, "the stored outputs could not be counted");
-            }
-            Err(_) => tracing::warn!(container = name, "the stored outputs could not be counted: the store hangs"),
-        }
+        let report = uncollected(store, name, &error, wait).await;
         self.record_pending(turn, report).await?;
         log_uncollected(turn.self_address(), failures, &last);
         Ok(())

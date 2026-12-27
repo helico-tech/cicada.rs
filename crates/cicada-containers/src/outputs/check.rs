@@ -2,6 +2,8 @@
 
 use std::fmt::Debug;
 
+use futures::TryStreamExt;
+
 use super::{LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile};
 use crate::{CopyFile, LogCursor, LogLine, LogPage, LogStream};
 
@@ -16,8 +18,8 @@ const B: &str = "cicada-output-check-b";
 /// It checks the input rules (`Invalid` for a bad or too long name and for a bad path, a control character in it too,
 /// and one file for `/a`, `//a` and `/./a`), `log_end` before and after appends with its lines, bytes and `cut`,
 /// appends read back across pages, the guard of `append_logs` (a wrong or repeated `after` fails with `Conflict` and
-/// stores nothing), an empty page that moves the cursor, `read_logs` past the end, files replaced, listed in path order, read and missing, `remove` of
-/// everything and of nothing, and two containers apart.
+/// stores nothing), an empty page that moves the cursor, `read_logs` past the end, files replaced, listed in path
+/// order, read, opened and missing, `remove` of everything and of nothing, and two containers apart.
 ///
 /// It cannot prove that a write is all or nothing after a crash, nor that the guard holds under writers in parallel:
 /// the host's store promises that. Nor does it check a file at `/a` next to one at `/a/b`: `copy_out` gives only
@@ -46,12 +48,14 @@ async fn input_rules(store: &dyn OutputStore) {
         invalid(store.put_file(name, &file).await, &rule);
         invalid(store.files(name).await, &rule);
         invalid(store.read_file(name, "/out/a.txt").await, &rule);
+        invalid(store.open_file(name, "/out/a.txt").await, &rule);
         invalid(store.remove(name).await, &rule);
     }
     for path in ["out/a.txt", "../x", "/out/../../etc/passwd", "/", "", "/out/a\0b", "/out/a\nb", "/out\u{1}/a"] {
         let rule = format!("a bad path {path:?} is Invalid");
         invalid(store.put_file(A, &CopyFile::new(path, "x")).await, &rule);
         invalid(store.read_file(A, path).await, &rule);
+        invalid(store.open_file(A, path).await, &rule);
     }
     equal(ok(store.files(A).await, "files"), Vec::new(), "a refused put_file stores nothing");
     equal(ok(store.log_end(A).await, "log_end"), LogEnd::default(), "a refused call stores nothing");
@@ -107,7 +111,7 @@ async fn logs(store: &dyn OutputStore) {
     equal(stored.into_iter().map(|s| s.line).collect(), vec![line(4, "l3")], "read_logs gives the stored line whole");
 }
 
-/// `put_file`, `files` and `read_file`.
+/// `put_file`, `files`, `read_file` and `open_file`.
 async fn files(store: &dyn OutputStore) {
     let mut first = CopyFile::new("/out/a.txt", "one");
     first.mode = 0o644;
@@ -138,6 +142,19 @@ async fn files(store: &dyn OutputStore) {
     equal(read, Some(b"/./a".to_vec()), "`/a`, `//a` and `/./a` are one file");
     equal(ok(store.read_file(A, "/missing").await, "read_file"), None, "read_file of a missing file is none");
     equal(ok(store.read_file(A, "/out").await, "read_file"), None, "read_file of a folder is none");
+
+    let rule = "open_file gives what read_file gives";
+    for path in ["/out/./a.txt", "/a", "/out/b.bin", "/out.log", "/missing", "/out"] {
+        let opened = match ok(store.open_file(A, path).await, "open_file") {
+            Some(file) => {
+                let contents = ok(file.contents.try_concat().await, "open_file");
+                equal(contents.len() as u64, file.size, "the size of open_file is that of its contents");
+                Some(CopyFile { path: file.path, contents, mode: file.mode })
+            }
+            None => None,
+        };
+        equal(opened, ok(store.read_file(A, path).await, "read_file"), rule);
+    }
 }
 
 /// Two containers keep their own outputs; `remove` deletes all of one, and nothing is `Ok`.

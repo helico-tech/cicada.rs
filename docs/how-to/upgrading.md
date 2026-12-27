@@ -448,6 +448,12 @@ name now. If you wrote an output store that drops lines, implement
 still on 0.41.0 has no routes for logs: a `cicada logs -f` or a `followLog` that connects again to such a node ends with
 its `404`.
 
+**The routes of container jobs give the stored files too** ([ADR
+0141](../adr/0141-the-stored-files-of-a-container-job.md)). If your app has a command of its own named `download`,
+rename it, as [`cicada download`](../guide/containers.md#download-the-files-of-a-job) has that name now. Whoever has a
+`read` token can read these files. If you wrap an output store, forward
+[`open_file`](../guide/containers.md#keep-outputs): without that a download holds the whole file in memory.
+
 **A retry keeps the sender of a message now** ([ADR 0134](../adr/0134-a-retry-keeps-the-sender.md)). If a flow still
 waits for a `Reply` that failed and was retried before the upgrade, retry the failed `Reply` once more by its id. If a
 worker over HTTP hosts the dead letters, upgrade the nodes first: an older node refuses the redrive of a new worker.

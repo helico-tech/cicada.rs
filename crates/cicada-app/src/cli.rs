@@ -2,6 +2,7 @@
 //! that hosts types.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use cicada::address::TypeName;
 use cicada::api::containers::ContainerJobStatus;
@@ -92,6 +93,24 @@ pub enum Command {
         /// Start this many lines before the end, 1 to 1000.
         #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=1000))]
         tail: Option<u32>,
+    },
+    /// Save a stored file of a container job, such as a report or the patch of an agent. `get files` lists them.
+    ///
+    /// The file appears under its name only when it is whole. It never replaces one that is there without `--force`,
+    /// and does not get the permissions that it had in the container. Ctrl-C leaves nothing of it behind.
+    Download {
+        /// The job, `type/key`, such as `ci.build/main`.
+        #[arg(value_parser = address)]
+        job: ActorAddress,
+        /// The path of the file in the container, such as `/out/report.html`.
+        path: String,
+        /// Save it here: a file, or a folder that exists, which keeps the name. `-` writes the contents to standard
+        /// output. Without this it goes into the current folder under its own name.
+        #[arg(long, value_name = "FILE")]
+        to: Option<PathBuf>,
+        /// Replace a file that is there.
+        #[arg(long)]
+        force: bool,
     },
     /// Cancel a message, messages, a running turn, or a flow run.
     #[command(subcommand)]
@@ -303,6 +322,15 @@ pub enum Get {
         /// Paging.
         #[command(flatten)]
         page: Page,
+    },
+    /// The files that a container job left in the server's output store, by path. `download` saves one.
+    ///
+    /// They are stored when the container ends, and stay when the job's actor is gone. MODE is in octal, as in `chmod`.
+    /// A line on standard error says why the list is empty or can still grow.
+    Files {
+        /// The job, `type/key`, such as `ci.build/main`.
+        #[arg(value_parser = address)]
+        job: ActorAddress,
     },
     /// The direct children of one actor, in address order: the actors its turns created as children.
     Children {

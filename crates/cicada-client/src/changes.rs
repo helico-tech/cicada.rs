@@ -198,11 +198,25 @@ impl ActorClient {
 
     /// The open response of `GET url`, a stream of Server-Sent Events.
     pub(crate) async fn open_events(&self, url: Url) -> ClientResult<Response> {
+        let response = self.open(url, HEADER_WAIT).await?;
+        let event_stream =
+            response.headers().get(CONTENT_TYPE).and_then(|header| header.to_str().ok()).is_some_and(|value| {
+                value.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream")
+            });
+        if !event_stream {
+            return Err(ClientError::Body("expected a text/event-stream response".to_owned()));
+        }
+        Ok(response)
+    }
+
+    /// The `200` response of `GET url`, whose body may take longer than the timeout of the client; its headers, or the
+    /// problem of another status, must come within `wait`.
+    pub(crate) async fn open(&self, url: Url, wait: Duration) -> ClientResult<Response> {
         let request = self.http.get(url).timeout(REQUEST_LIMIT);
-        let open_by = Instant::now() + HEADER_WAIT;
+        let open_by = Instant::now() + wait;
         let response = timeout_at(open_by, request.send())
             .await
-            .map_err(|_| ClientError::Body("no response headers within 10 s".to_owned()))?
+            .map_err(|_| ClientError::Body(format!("no response headers within {} s", wait.as_secs())))?
             .map_err(|error| ClientError::Http(error.without_url()))?;
         let status = response.status();
         if status != StatusCode::OK {
@@ -212,13 +226,6 @@ impl ActorClient {
                 .and_then(Result::ok)
                 .unwrap_or_else(|| Answer::status_problem(status));
             return Err(ClientError::Api(problem));
-        }
-        let event_stream =
-            response.headers().get(CONTENT_TYPE).and_then(|header| header.to_str().ok()).is_some_and(|value| {
-                value.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("text/event-stream")
-            });
-        if !event_stream {
-            return Err(ClientError::Body("expected a text/event-stream response".to_owned()));
         }
         Ok(response)
     }

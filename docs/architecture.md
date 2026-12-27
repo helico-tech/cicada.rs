@@ -1185,7 +1185,7 @@ by type and status, and the order is the creation. A poll that changes nothing e
 job's gives a warning and no row. `ContainerState` keeps the container's name from the first step on, the time its start
 was seen and the time its end was recorded.
 
-`ContainerRoutes`, behind the feature `http`, gives four routes for `App::routes` (an `ApiRoutes`, ADR 0125), over the
+`ContainerRoutes`, behind the feature `http`, gives six routes for `App::routes` (an `ApiRoutes`, ADR 0125), over the
 bodies of `cicada_core::api::containers`:
 
 - `GET /containers` pages through the list, with the rules of `GET /flows` for versions and cursors.
@@ -1212,6 +1212,13 @@ bodies of `cicada_core::api::containers`:
   store, look every 2 s. A failed read is tried again, and the sixth failure in a row ends the stream with `failed`. A
   stream ends without `end` when its node has stopped. The stored log of a job whose actor is gone is served when the
   host named its type.
+- `GET /containers/{type}/{key}/files` lists the files that the output store has of the job, and `…/files/content?path=`
+  gives one (ADR 0141). They need the scope `read`; a `worker` token does not reach them. The store is read with
+  `OutputStore::open_file`, which gives the size and a stream, so the node does not hold the file. Every file is an
+  attachment with `nosniff`; only text and plain images have a content type of their own, as the files come from a
+  container and are served at the address of the node. A read that fails after the headers breaks the body off before
+  its `Content-Length`. The files are found as the stored log is: also for a job whose actor is gone, and not for one
+  whose name another job's container has.
 
 No answer has the request of a job, as its environment can hold tokens; the end of one job can quote a part of it, such
 as the image or a path on the host. The host names its types with their prefix,

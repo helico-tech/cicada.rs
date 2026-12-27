@@ -5,7 +5,7 @@ use std::io::Write;
 
 use chrono::Utc;
 use cicada::ActorAddress;
-use cicada::api::containers::{ContainerSummaryView, ContainerView};
+use cicada::api::containers::{ContainerFileView, ContainerSummaryView, ContainerView};
 use cicada::api::flows::{FlowRunView, FlowStepView};
 use cicada::api::{
     ActorView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeView, OutcomeView,
@@ -126,8 +126,9 @@ fn brief(text: Option<&str>, wide: bool) -> String {
     }
 }
 
-/// `text` for one line of human output: each control character escaped (`\n`, `\r`, `\t`, else `\u{hex}`), so that a
-/// stored value can neither break the line nor drive the terminal.
+/// `text` for one line of human output: each control character and each mark that turns the direction of text escaped
+/// (`\n`, `\r`, `\t`, else `\u{hex}`), so that a stored value can neither break the line, nor drive the terminal, nor
+/// show as another one.
 pub(crate) fn escaped(text: &str) -> String {
     escaped_but(text, &[])
 }
@@ -156,11 +157,17 @@ pub(crate) fn escaped_program(text: &str) -> String {
     shown
 }
 
+/// Whether `c` does something to the text around it: a control character, or a mark that turns its direction, with
+/// which `exe.txt` can show for `txt.exe`.
+fn acts(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn escaped_but(text: &str, kept: &[char]) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            c if !c.is_control() || kept.contains(&c) => shown.push(c),
+            c if !acts(c) || kept.contains(&c) => shown.push(c),
             '\n' => shown.push_str("\\n"),
             '\r' => shown.push_str("\\r"),
             '\t' => shown.push_str("\\t"),
@@ -170,13 +177,13 @@ fn escaped_but(text: &str, kept: &[char]) -> String {
     shown
 }
 
-/// `value` as one line of JSON for one cell of a table. JSON escapes U+0000 to U+001F but leaves DEL and the C1
-/// controls as they are; this escapes those too, in JSON's form (`\u007f`), so that the cell stays JSON and no control
-/// reaches the terminal.
+/// `value` as one line of JSON for one cell of a table. JSON escapes U+0000 to U+001F but leaves DEL, the C1
+/// controls and the marks that turn the direction of text as they are; this escapes those too, in JSON's form
+/// (`\u007f`), so that the cell stays JSON and none of them reaches the terminal.
 fn json_cell(value: &Value) -> String {
     let mut cell = String::new();
     for c in value.to_string().chars() {
-        if c.is_control() {
+        if acts(c) {
             cell.push_str(&format!("\\u{:04x}", u32::from(c)));
         } else {
             cell.push(c);
@@ -326,6 +333,15 @@ impl Columns for ContainerView {
         let mut cells = self.summary.cells(wide, now);
         cells.extend([wire(&self.log.source), brief(self.end.as_ref().map(|end| end.reason.as_str()), wide)]);
         cells
+    }
+}
+
+impl Columns for ContainerFileView {
+    fn headers(_: bool) -> Vec<&'static str> {
+        vec!["PATH", "SIZE", "MODE"]
+    }
+    fn cells(&self, _: bool, _: Timestamp) -> Vec<String> {
+        vec![self.path.clone(), self.size.to_string(), format!("{:04o}", self.mode)]
     }
 }
 
@@ -800,6 +816,9 @@ mod tests {
     #[test]
     fn a_cell_escapes_control_characters_and_keeps_printable_unicode() {
         assert_eq!(escaped("a\nb\rc\td\u{0}e\u{1b}f\u{7f}g"), "a\\nb\\rc\\td\\u{0}e\\u{1b}f\\u{7f}g");
+        let turned = "a\u{200e}\u{200f}\u{202a}\u{202e}b\u{2066}\u{2069}";
+        assert_eq!(escaped(turned), "a\\u{200e}\\u{200f}\\u{202a}\\u{202e}b\\u{2066}\\u{2069}");
+        assert_eq!(json_cell(&Value::from("a\u{202e}b")), r#""a\u202eb""#);
         assert_eq!(escaped("Zürich 東京 🦀 \\n"), "Zürich 東京 🦀 \\n", "a backslash is not a control character");
     }
 

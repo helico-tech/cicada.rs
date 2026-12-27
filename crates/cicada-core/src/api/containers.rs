@@ -1,7 +1,8 @@
 //! The bodies of the container routes (ADR 0132): `/containers`, the container jobs of every type,
-//! `/containers/{type}/{key}`, one of them, and its log at `/log` and `/log/stream` (ADR 0138).
-//! `cicada-containers` serves them behind its feature `http`; they are here because `cicada-client` and `cicada-app`
-//! speak them and do not depend on that crate.
+//! `/containers/{type}/{key}`, one of them, its log at `/log` and `/log/stream` (ADR 0138), and its stored files at
+//! `/files` (ADR 0141); the contents of a file, at `/files/content`, are no JSON. `cicada-containers` serves them
+//! behind its feature `http`; they are here because `cicada-client` and `cicada-app` speak them and do not depend on
+//! that crate.
 //!
 //! No body has the request of a job, as it can hold tokens in its environment; `GET /actors/{type}/{key}` has it. The
 //! [`reason`](ContainerEndView::reason) of an end can quote a part of it. Only [`ContainerEndView::outputs`] can be
@@ -386,6 +387,30 @@ pub struct ContainerLogEnd {
 pub struct ContainerLogFailure {
     /// What failed, for a person; the node's own log has more.
     pub message: String,
+}
+
+/// Response of `GET /containers/{type}/{key}/files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContainerFileListView {
+    /// The files, by path. At most as many as the job may store, 1000 by default.
+    pub items: Vec<ContainerFileView>,
+    /// False while the job has not ended: its files are stored at its end, so the list can still grow.
+    pub complete: bool,
+    /// Whether files of this job are kept. After the end: whether its files went into an output store, or some of them
+    /// before that failed. It can be a store that this node does not read; the list is then empty. Before the end:
+    /// whether this node has an output store for the job's type. True also for a job that left no file.
+    pub stored: bool,
+}
+
+/// A stored file of a container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContainerFileView {
+    /// Its absolute path in the container, e.g. `/out/report.html`; the `path` of the download.
+    pub path: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its permission bits, as a number: 420 is `0644`.
+    pub mode: u32,
 }
 
 #[cfg(test)]

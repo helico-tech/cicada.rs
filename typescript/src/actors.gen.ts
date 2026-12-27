@@ -301,7 +301,8 @@ export namespace cicadaContainer {
   /**
    * What the container actor stored at a container's end, in [`ContainerEnd::outputs`]: the rest of its log, then the
    * files of its job's [`outputs`](crate::ContainerJob::outputs) folder within its limits. The counts are those of the
-   * last attempt; all 0 without an outputs folder.
+   * collection that went through, all 0 without an outputs folder. With an `error` they are those of what
+   * the store holds, or 0 when it did not answer in time or another job's container took the name.
    */
   export type OutputsReport = {
     /** Their bytes together. */

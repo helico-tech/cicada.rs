@@ -1017,6 +1017,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/containers/{type}/{key}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The files a container job left in the output store, such as its outputs and, of an agent, its artifacts, its patch and its session. They are stored when the container ends. The list is empty for a job that stored none, and on a node without the store. 404 no-such-instance when there is no such job and nothing is stored of it. 503 output-store-unavailable when the store does not answer. */
+        get: operations["listContainerFiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{type}/{key}/files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The contents of one stored file of a container job. The path is a query parameter, as given by the list of files. 404 no-such-instance when there is no such job and nothing is stored of it, and no-such-file when this node's store has no such file of it. 503 output-store-unavailable when the store does not answer. */
+        get: operations["downloadContainerFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1033,6 +1067,7 @@ export interface components {
              * @example urn:cicada:problem:no-such-message
              * @example urn:cicada:problem:no-such-node
              * @example urn:cicada:problem:no-such-worker
+             * @example urn:cicada:problem:no-such-file
              * @example urn:cicada:problem:no-running-turn
              * @example urn:cicada:problem:no-such-watch
              * @example urn:cicada:problem:no-such-projection
@@ -3347,6 +3382,34 @@ export interface components {
         };
         /** @description The stream that a line was written to. */
         ContainerLogStream: "out" | "err";
+        /** @description Response of `GET /containers/{type}/{key}/files`. */
+        ContainerFileListView: {
+            /** @description The files, by path. At most as many as the job may store, 1000 by default. */
+            items: components["schemas"]["ContainerFileView"][];
+            /** @description False while the job has not ended: its files are stored at its end, so the list can still grow. */
+            complete: boolean;
+            /**
+             * @description Whether files of this job are kept. After the end: whether its files went into an output store, or some of them
+             *     before that failed. It can be a store that this node does not read; the list is then empty. Before the end:
+             *     whether this node has an output store for the job's type. True also for a job that left no file.
+             */
+            stored: boolean;
+        };
+        /** @description A stored file of a container. */
+        ContainerFileView: {
+            /** @description Its absolute path in the container, e.g. `/out/report.html`; the `path` of the download. */
+            path: string;
+            /**
+             * Format: uint64
+             * @description Its size in bytes.
+             */
+            size: number;
+            /**
+             * Format: uint32
+             * @description Its permission bits, as a number: 420 is `0644`.
+             */
+            mode: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -3469,6 +3532,8 @@ export type ContainerLogSource = components['schemas']['ContainerLogSource'];
 export type ContainerLogPage = components['schemas']['ContainerLogPage'];
 export type ContainerLogLine = components['schemas']['ContainerLogLine'];
 export type ContainerLogStream = components['schemas']['ContainerLogStream'];
+export type ContainerFileListView = components['schemas']['ContainerFileListView'];
+export type ContainerFileView = components['schemas']['ContainerFileView'];
 export type $defs = Record<string, never>;
 export interface operations {
     listActors: {
@@ -7075,6 +7140,124 @@ export interface operations {
             };
             /** @description No known bearer token. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listContainerFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The container job type, e.g. `cicada.container`. */
+                type: string;
+                /** @description The job's key: one name, percent-encoded, e.g. `build-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Response of `GET /containers/{type}/{key}/files`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerFileListView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    downloadContainerFile: {
+        parameters: {
+            query: {
+                /**
+                 * @description The absolute path of the file in the container, e.g. `/out/changes/changes.patch`. A path with `..` or a control
+                 *     character is refused.
+                 */
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description The container job type, e.g. `cicada.container`. */
+                type: string;
+                /** @description The job's key: one name, percent-encoded, e.g. `build-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The contents. `Content-Type` is `text/plain; charset=utf-8` for `.txt`, `.log`, `.md`, `.json`, `.jsonl`, `.csv`, `.patch` and `.diff`, `image/png`, `image/jpeg`, `image/gif` or `image/webp` for those images, and `application/octet-stream` for all else, HTML, SVG and scripts included. */
+            200: {
+                headers: {
+                    /** @description The size in bytes; a body that ends before it is not whole. */
+                    "Content-Length": number;
+                    /** @description `attachment` with the name of the file, so that a browser saves it and does not open it: `filename` in ASCII, with `_` for quotes, backslashes and other characters, and `filename*` with the whole name, percent-encoded as UTF-8 (RFC 6266). */
+                    "Content-Disposition": string;
+                    /** @description `nosniff`. */
+                    "X-Content-Type-Options": string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "text/plain": string;
+                    "image/*": string;
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
