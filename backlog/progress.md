@@ -500,6 +500,9 @@ Problems seen outside the task at hand that did not become a task.
   plain `store-unavailable`. For the upgrade section: a pause of a type holds once every node is on 0.42.0.
 - 2026-12-27, T17. After a socket timeout the abandoned statement goes on waiting in PostgreSQL (seen: 82 s) and keeps its
   place in the queue of a lock (`timed`, `store/postgres/store.rs`).
+- 2026-12-27, M21. The log route answers 404 for a gone job that has stored files and no log. On exFAT a crash between two
+  steps of `cicada download` can leave an empty file under the name. For the upgrade section: a host command named
+  `download` needs another name; an `OutputStore` that wraps another passes `open_file` on.
 
 ## Log
 
