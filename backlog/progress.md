@@ -489,6 +489,8 @@ Problems seen outside the task at hand that did not become a task.
 - 2026-12-26, M20. `read_logs` of the folder store reads the file from its start for every page, so paging a full log takes
   quadratic time. A sample node warns at its start that its pool of 20 connections is one short of what it may need.
   `ClusterRestartTest` failed once with lost claims while a fuzz run used the machine, and passed alone.
+- 2026-12-27, M20. For the upgrade section: a host command named `logs` needs another name; an `OutputStore` that drops
+  lines implements `keeps`. A log that only an archiver stored is told as `cut` after the end, also when it is whole.
 
 ## Log
 
