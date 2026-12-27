@@ -119,6 +119,7 @@
     {"id": "T16", "status": "done", "phase": 8, "touches": ["cicada-containers", "e2e"], "after": [], "title": "A container that ran out of memory always says so", "brief": "T16-out-of-memory-is-always-told.md"},
     {"id": "T17", "status": "done", "phase": 8, "touches": ["cicada"], "after": ["M15"], "title": "A deploy with a changed contract gets through while actors are created", "brief": "T17-a-new-contract-under-load.md"},
     {"id": "T18", "status": "doing", "phase": 8, "touches": ["docs", "examples"], "after": ["M23"], "title": "The upgrade to 0.42.0, tried on a 0.41.0 project", "brief": "T18-the-upgrade-to-0.42.0-tried.md"},
+    {"id": "T19", "status": "todo", "phase": 8, "touches": ["cicada-app"], "after": ["T18"], "title": "No false warning about the pool, and no race in the tests of the flow commands", "brief": "T19-the-default-pool-and-a-test-under-load.md"},
     {"id": "T13", "status": "blocked", "phase": 9, "touches": ["ts", "scripts", "e2e"], "after": ["M23"], "title": "Bun is a supported runtime of the TypeScript package", "brief": "T13-bun-as-a-runtime.md", "note": "waits for the release of the management API, on the owner's word; then add the task that opens the next version, put it in `after` and set this to todo"}
   ]
 }

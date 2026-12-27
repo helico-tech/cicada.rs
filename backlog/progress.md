@@ -889,3 +889,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, M23. The management API as a whole: one section of the HTTP guide for who builds a UI or a script, and
   `typescript/examples/dashboard/`, a script that shows runs, open failures, workers and the log of a running
   container with a `read` token. All 71 operations of the design that are not held are served. Two review rounds.
+- 2026-12-27, gate on `66f5f1e5` (T17, M16, M22, M17 and M23): red. One test in `crates/cicada-app/tests/flow_routes.rs` hangs on
+  500 ms; under load it fails on `a0bde003`, before the batch, too. T19 mends the test; the E2E checks did not run.
