@@ -547,6 +547,8 @@ Problems seen outside the task at hand that did not become a task.
   machine it can pass without testing the wait.
 - T13: no test pins the forms of `NO_PROXY` that the guide names for a worker on Bun, but the exact host. A later Bun could
   make that text untrue without a red check.
+- N01: a `FlowHandle` with a limited token, at an address under a prefix of `App::routes`, names the missing operator scope
+  instead of the words of its line. The command line does it right.
 
 ## Log
 
