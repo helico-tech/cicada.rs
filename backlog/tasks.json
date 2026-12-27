@@ -132,6 +132,6 @@
     {"id": "P06", "status": "done", "phase": 10, "touches": ["docs"], "after": ["P05"], "title": "The repository is public", "brief": "P06-the-repository-is-public.md"},
     {"id": "N07", "status": "done", "phase": 10, "touches": ["cicada-containers"], "after": ["N04"], "title": "A stop before the container starts", "brief": "N07-a-stop-before-the-container-starts.md"},
     {"id": "N08", "status": "doing", "phase": 10, "touches": ["cicada-agents", "cicada-containers"], "after": ["N04", "N06", "N07"], "title": "Many readers of a transcript and a log", "brief": "N08-many-readers-of-a-transcript.md"},
-    {"id": "N09", "status": "doing", "phase": 10, "touches": ["e2e", "scripts"], "after": [], "title": "An image is built from its own sources", "brief": "N09-an-image-is-built-from-its-own-sources.md"}
+    {"id": "N09", "status": "done", "phase": 10, "touches": ["e2e", "scripts"], "after": [], "title": "An image is built from its own sources", "brief": "N09-an-image-is-built-from-its-own-sources.md"}
   ]
 }

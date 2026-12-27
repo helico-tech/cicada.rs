@@ -18,9 +18,9 @@ who builds an image from two versions on one machine has the same.
 
 ## Done when
 
-- [ ] A check by hand, described in the report: two contexts that differ in one crate, whose build times are crossed. The
+- [x] A check by hand, described in the report: two contexts that differ in one crate, whose build times are crossed. The
       second image has its own code; before the change it has that of the first.
-- [ ] A build without a change of the sources is still taken from the layers, and one with a change compiles no dependency
+- [x] A build without a change of the sources is still taken from the layers, and one with a change compiles no dependency
       of the registry again. The time of a build before and after is in the report.
 - [ ] The three images build and the E2E classes that use them pass.
 

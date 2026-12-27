@@ -24,9 +24,16 @@ COPY . .
 # which is not part of the image.
 # Two jobs, as in sample-service/Dockerfile: Docker is often one small virtual machine that several projects share, and
 # fewer jobs need less memory at the peak.
+# The cached target folder outlives this checkout: it holds what other checkouts built, and cargo compares the times of
+# files, so a crate that another checkout built later than this one wrote its files would count as fresh and the image
+# would hold that code. `touch` gives every file of the context the time of this build, so the workspace is always built
+# from its own sources; the dependencies of the registry stay cached, as cargo does not look at times for them.
+# The target folder is `sharing=locked`, so a build that runs at the same time waits for the folder before its `touch`,
+# not only before cargo, and does not take the other build's newer files as its own.
 RUN --mount=type=cache,id=cicada-agent-cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=cicada-agent-target,target=/src/target \
-    cargo build --release --locked --jobs 2 -p cicada-sandbox --bin cicada-sandbox \
+    --mount=type=cache,id=cicada-agent-target,sharing=locked,target=/src/target \
+    find . -path ./target -prune -o -type f -exec touch {} + \
+ && cargo build --release --locked --jobs 2 -p cicada-sandbox --bin cicada-sandbox \
  && cp target/release/cicada-sandbox /usr/local/bin/
 
 # ---- sandbox: the binary alone, to copy into another image ----

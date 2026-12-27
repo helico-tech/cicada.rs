@@ -9,13 +9,21 @@ FROM rust:1.94-slim-bookworm AS build
 WORKDIR /src
 
 COPY . .
-# The registry and the target folder are build caches, so a source change rebuilds only what changed.
+# The registry and the target folder are build caches: they spare the dependencies from the registry, while the crates
+# of the workspace are compiled in each build whose context changed.
 # The binaries are copied out of the cached target folder, which is not part of the image.
 # Two jobs, because Docker is often one small virtual machine that several projects share: the build then needs about
 # 1.6 GB at its peak in place of 2.4 GB with four.
+# The cached target folder outlives this checkout: it holds what other checkouts built, and cargo compares the times of
+# files, so a crate that another checkout built later than this one wrote its files would count as fresh and the image
+# would hold that code. `touch` gives every file of the context the time of this build, so the workspace is always built
+# from its own sources; the dependencies of the registry stay cached, as cargo does not look at times for them.
+# The target folder is `sharing=locked`, so a build that runs at the same time waits for the folder before its `touch`,
+# not only before cargo, and does not take the other build's newer files as its own.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked --jobs 2 -p cicada-sample-service --bins \
+    --mount=type=cache,sharing=locked,target=/src/target \
+    find . -path ./target -prune -o -type f -exec touch {} + \
+ && cargo build --release --locked --jobs 2 -p cicada-sample-service --bins \
  && cp target/release/cicada-sample-service target/release/cicada-sample-executor /usr/local/bin/
 
 # ---- runtime: Debian slim ----

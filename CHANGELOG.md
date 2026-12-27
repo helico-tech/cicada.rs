@@ -108,6 +108,12 @@ moves: a correction is a new version.
   door's image failed. It ended `failed` with the reason `door`.
 - `cicada-agents` — an agent run survives a kill while its door starts: the door is made again and the agent, which
   waits for it, goes on.
+- `images/server`, `images/agent`, `sample-service` — an image holds only the code of its own build context. The
+  Dockerfiles keep one cargo `target` folder for every build on a machine, and cargo compares the times of files, so
+  after a build of another branch an image could hold that branch's crates. Each build now gives the files of its
+  context the time of the build, so the crates of the workspace are compiled again and the ones of the registry are
+  not. The `target` cache is locked, so two builds at once take turns. A Dockerfile of an earlier version has
+  neither, so building one on the same machine can still mix versions.
 
 ## 0.42.1 — 2026-12-27
 

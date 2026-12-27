@@ -9,10 +9,18 @@ WORKDIR /src
 
 COPY . .
 # The build caches of sample-service/Dockerfile, with the same base image and folder, so that the end-to-end suite,
-# which builds both, compiles the shared crates once. Two jobs for the same reason as there: a small Docker machine.
+# which builds both, compiles the dependencies from the registry once; the crates of the workspace are compiled in each
+# build whose context changed. Two jobs for the same reason as there: a small Docker machine.
+# The cached target folder outlives this checkout: it holds what other checkouts built, and cargo compares the times of
+# files, so a crate that another checkout built later than this one wrote its files would count as fresh and the image
+# would hold that code. `touch` gives every file of the context the time of this build, so the workspace is always built
+# from its own sources; the dependencies of the registry stay cached, as cargo does not look at times for them.
+# The target folder is `sharing=locked`, so a build that runs at the same time waits for the folder before its `touch`,
+# not only before cargo, and does not take the other build's newer files as its own.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked --jobs 2 -p cicada-server \
+    --mount=type=cache,sharing=locked,target=/src/target \
+    find . -path ./target -prune -o -type f -exec touch {} + \
+ && cargo build --release --locked --jobs 2 -p cicada-server \
  && cp target/release/cicada-server /usr/local/bin/
 
 # ---- runtime: Debian slim ----

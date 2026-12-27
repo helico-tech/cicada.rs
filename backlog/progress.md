@@ -989,3 +989,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, N06. `RunEnd.countsIncomplete` when the counts of a run can be too low; only the models that a run
   names pass its door; a catalog can keep no thoughts (ADR 0150). BREAKING: other models go in `harness.models`;
   build the agent and door images again.
+- 2026-12-27, N09. An image is built from its own sources: two versions that are built on one machine no longer mix
+  in the shared cache.
