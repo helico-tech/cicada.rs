@@ -21,7 +21,7 @@ Commands:
   get          List or show resources
   describe     Show one resource in full
   create       Create an actor or a watch
-  delete       Delete an actor, a type registration, a projection or a watch
+  delete       Delete an actor, many actors, a type registration, a projection or a watch
   send         Send a message to an actor
   run          Start a flow run; one that exists goes on as it is, and the input is not used
   signal       Send a flow run a signal
@@ -31,8 +31,8 @@ Commands:
   retry        Send failed or cancelled messages again, or run a failed flow run again
   dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
   deliver-now  Make a pending message due now
-  pause        Pause an actor's mailbox, or a whole type: messages queue up, no turn starts
-  resume       Resume a paused actor, or a paused type
+  pause        Pause an actor's mailbox, those of many actors, or a whole type: messages queue up, no turn starts
+  resume       Resume a paused actor, many paused actors, or a paused type
   replace      Replace the state of an actor, to repair it
   purge        Give outcome `purged` to every pending message of an actor
   stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total

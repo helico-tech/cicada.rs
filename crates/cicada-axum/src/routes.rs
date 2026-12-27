@@ -24,11 +24,12 @@ use cicada::api::leases::{
     RenewTurnRequest, RenewTurnResponse,
 };
 use cicada::api::{
-    ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse, HealthView,
-    MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, OutcomeView, PageView, Problem,
-    ProjectionListView, ProjectionRowsView, ProjectionSchemaView, PurgeResponse, RegisterTypeRequest,
-    RemoveProjectionResponse, ReplaceStateRequest, RunningTurnView, SendRequest, SendResponse, ServingNodeView,
-    StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView, problem_types,
+    ActorView, BulkActorsRequest, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest,
+    CreateActorResponse, HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView,
+    OutcomeView, PageView, Problem, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, PurgeResponse,
+    RegisterTypeRequest, RemoveProjectionResponse, ReplaceStateRequest, RunningTurnView, SendRequest, SendResponse,
+    ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView, WorkerDetailView, WorkerListView,
+    problem_types,
 };
 use schemars::JsonSchema;
 use serde_json::json;
@@ -931,6 +932,56 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             }),
         )
         .api_route(
+            "/actors/bulk-pause",
+            post_with(handlers::bulk_pause_actors, |op| {
+                described(
+                    op,
+                    &[Operator],
+                    "bulkPauseActors",
+                    "Pauses actors by address or by filter, at most 1000 per call, in one transaction. Actors that are \
+                     paused already are skipped, so repeat the call until `more` is false.",
+                )
+                .description(BULK_PAUSE)
+                .input::<Json<BulkActorsRequest>>()
+                .response_with::<200, Json<BulkResponse>, _>(|r| r.description("How many were paused."))
+            }),
+        )
+        .api_route(
+            "/actors/bulk-resume",
+            post_with(handlers::bulk_resume_actors, |op| {
+                described(
+                    op,
+                    &[Operator],
+                    "bulkResumeActors",
+                    "Resumes paused actors by address or by filter, at most 1000 per call, in one transaction. Repeat \
+                     the call until `more` is false.",
+                )
+                .description(BULK_PAUSE)
+                .input::<Json<BulkActorsRequest>>()
+                .response_with::<200, Json<BulkResponse>, _>(|r| r.description("How many were resumed."))
+            }),
+        )
+        .api_route(
+            "/actors/bulk-delete",
+            post_with(handlers::bulk_delete_actors, |op| {
+                described(
+                    op,
+                    &[Operator],
+                    "bulkDeleteActors",
+                    "Deletes actors by address or by filter, at most 1000 per call and for at most 5 seconds, each with \
+                     every descendant and all their mailboxes. Repeat the call until `more` is false.",
+                )
+                .description(
+                    "Each actor goes with its descendants, also those that do not pass the filter, in a transaction of \
+                     its own, so a call that fails half way keeps what it did. `affected` counts the actors deleted by \
+                     themselves, without the descendants that went with them. List the same filter with `GET /actors` \
+                     first to see what goes.",
+                )
+                .input::<Json<BulkActorsRequest>>()
+                .response_with::<200, Json<BulkResponse>, _>(|r| r.description("How many were deleted."))
+            }),
+        )
+        .api_route(
             "/messages/bulk-cancel",
             post_with(handlers::bulk_cancel, |op| {
                 described(
@@ -1088,6 +1139,11 @@ fn write_routes(router: ApiRouter<Arc<Api>>) -> ApiRouter<Arc<Api>> {
             }),
         )
 }
+
+/// What a client should know of a bulk pause and a bulk resume.
+const BULK_PAUSE: &str = "A call that changes more than 100 actors sends one `resync` on `GET /changes`, after which every \
+    projection checks all its actors. For a whole type use `POST /types/{name}/pause` and `/resume`, which cost one \
+    write.";
 
 /// The title of the document.
 const TITLE: &str = "Cicada HTTP API";

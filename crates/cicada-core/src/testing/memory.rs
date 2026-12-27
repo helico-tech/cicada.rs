@@ -14,9 +14,9 @@ use crate::store::projection::{
 };
 use crate::store::support::{self, Notice, Ran, Removal, check_limit};
 use crate::store::{
-    ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
-    NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
+    ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult,
+    CreateResult, DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId,
+    MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
     OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult,
     RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock,
     TurnOutcome, TypeDef, TypeStats, WorkerRecord,
@@ -1164,6 +1164,35 @@ impl Backend for InMemoryStore {
                 }
                 None => false,
             })
+        })
+    }
+
+    async fn set_paused_many(
+        &self,
+        selection: &ActorSelection,
+        paused: bool,
+        limit: usize,
+    ) -> StoreResult<(u64, bool)> {
+        check_limit(limit)?;
+        self.locked(|s, _| {
+            let mut found: Vec<ActorAddress> = match selection {
+                ActorSelection::Addresses(addresses) => {
+                    let asked: BTreeSet<&str> = addresses.iter().map(ActorAddress::as_str).collect();
+                    let rows = asked.into_iter().filter_map(|a| s.actors.get(a)).filter(|r| r.paused != paused);
+                    rows.take(limit + 1).map(|r| r.address.clone()).collect()
+                }
+                ActorSelection::Matching(filter) => {
+                    let filter = filter.clone().paused(!paused);
+                    Self::filtered_rows(s, &filter, None).take(limit + 1).map(|r| r.address.clone()).collect()
+                }
+            };
+            let more = found.len() > limit;
+            found.truncate(limit);
+            for address in &found {
+                s.actors.get_mut(address.as_str()).expect("found above").paused = paused;
+            }
+            s.changes.add_all(&found);
+            Ok((found.len() as u64, more))
         })
     }
 

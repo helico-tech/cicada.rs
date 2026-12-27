@@ -17,6 +17,9 @@
 //! | `POST /actors/{type}/{key}/mailbox/pause` | 204 | 404 |
 //! | `POST /actors/{type}/{key}/mailbox/resume` | 204 | 404 |
 //! | `POST /actors/{type}/{key}/mailbox/purge` | 200 `{purged}` | 404 |
+//! | `POST /actors/bulk-pause` body `{addresses}` or `{prefix?, labels?}` (at most 1000 actors in one transaction; ADR 0144) | 200 `{affected, more}` | 400 no selection, two, or an empty one |
+//! | `POST /actors/bulk-resume` body as of `bulk-pause` | 200 `{affected, more}` | 400 as `bulk-pause` |
+//! | `POST /actors/bulk-delete` body as of `bulk-pause` (at most 1000 actors for at most 5 seconds, each with its descendants in a transaction of its own) | 200 `{affected, more}` | 400 as `bulk-pause` |
 //! | `GET /actors/{type}/{key}/turn` | 200 | 404 no running turn |
 //! | `POST /actors/{type}/{key}/turn/cancel` | 202 | 404 no running turn |
 //! | `GET /messages?prefix=&messageType=&correlationId=&overdue=&cursor=&limit=` | 200 | 400 an `overdue` other than `true` or `false`, a filter that is empty or too long, a cursor of the other order |

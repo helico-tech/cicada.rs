@@ -14,7 +14,9 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use cicada::address::TypeName;
-use cicada::api::{BulkFailuresRequest, BulkRequest, MessageState, problem_types as pt};
+use cicada::api::{
+    BulkActorsRequest, BulkFailuresRequest, BulkRequest, BulkResponse, MessageState, problem_types as pt,
+};
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::store::{Delivery, MessageId, NodeId, OutcomeStatus, RemoveTypeResult};
@@ -1143,6 +1145,27 @@ async fn stats_of_an_older_server_without_the_counts_per_type_are_an_error() {
 }
 
 #[tokio::test]
+async fn many_actors_are_paused_resumed_and_deleted_in_one_call() {
+    let (actors, _, _) = client_test(|r| r).await;
+    for (tenant, id) in [("acme", 1), ("acme", 2), ("bolt", 1)] {
+        let options = CreateOptions::new().label("tenant", tenant);
+        actors.create_with(&account(tenant, id), &AccountState::default(), options).await.unwrap();
+    }
+    let did = |r: BulkResponse| (r.affected, r.more);
+    let acme = BulkActorsRequest::prefix("account/").label("tenant", "acme");
+    assert_eq!(did(actors.bulk_pause_actors(&acme).await.unwrap()), (2, false));
+    let one = BulkActorsRequest::addresses([account("acme", 1).address().unwrap()]);
+    assert_eq!(did(actors.bulk_resume_actors(&one).await.unwrap()), (1, false));
+    assert!(actors.get(&account("acme", 2)).await.unwrap().unwrap().paused);
+    let labelled = BulkActorsRequest::default().label("tenant", "acme");
+    assert_eq!(did(actors.bulk_delete_actors(&labelled).await.unwrap()), (2, false));
+    assert!(actors.get(&account("bolt", 1)).await.unwrap().is_some());
+    for nothing in [BulkActorsRequest::default(), BulkActorsRequest::prefix(""), BulkActorsRequest::addresses([])] {
+        assert_problem(actors.bulk_delete_actors(&nothing).await, 400, pt::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn a_state_is_replaced_at_the_version_that_was_read() {
     let (actors, _, _) = client_test(|r| r).await;
     let address = acme().address().unwrap();
@@ -1585,6 +1608,9 @@ fn the_client_only_calls_documented_routes() {
         ("post", "/messages/{id}/cancel"),
         ("post", "/messages/{id}/retry"),
         ("post", "/messages/{id}/deliver-now"),
+        ("post", "/actors/bulk-pause"),
+        ("post", "/actors/bulk-resume"),
+        ("post", "/actors/bulk-delete"),
         ("post", "/messages/bulk-cancel"),
         ("post", "/messages/bulk-retry"),
         ("post", "/messages/bulk-dismiss"),

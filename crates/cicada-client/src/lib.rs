@@ -52,11 +52,11 @@ use std::time::Duration;
 
 use cicada::address::{TypeName, percent};
 use cicada::api::{
-    ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest, CreateActorResponse,
-    MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
-    OutcomeView, PageView, Problem, PurgeResponse, RegisterTypeRequest, ReplaceStateRequest, RunningTurnView,
-    SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest, WatchView,
-    WorkerDetailView, WorkerListView, WorkerView, problem_types,
+    ActorView, BulkActorsRequest, BulkFailuresRequest, BulkRequest, BulkResponse, CreateActorRequest,
+    CreateActorResponse, MailboxMessageView, MessageState, MessageStatusView, MessageView, NodeDetailView,
+    NodeListView, NodeView, OutcomeView, PageView, Problem, PurgeResponse, RegisterTypeRequest, ReplaceStateRequest,
+    RunningTurnView, SendRequest, SendResponse, ServingNodeView, StatsView, TypeListView, TypeView, WatchRequest,
+    WatchView, WorkerDetailView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::runtime::ActorApiError;
@@ -750,6 +750,40 @@ impl ActorClient {
             StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_MESSAGE),
             _ => Err(answer.failure()),
         }
+    }
+
+    /// Pauses actors by addresses or filter, at most 1000 per call, in one transaction (`POST /actors/bulk-pause`). Ones
+    /// that are paused already or do not exist are skipped: call again while [`BulkResponse::more`]. It holds the actors
+    /// that exist now; [`Self::pause_type`] also holds those that are created later.
+    pub async fn bulk_pause_actors(&self, request: &BulkActorsRequest) -> ClientResult<BulkResponse> {
+        let url = self.url("/actors/bulk-pause", &[])?;
+        self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
+    }
+
+    /// Resumes paused actors by addresses or filter, at most 1000 per call, in one transaction (`POST
+    /// /actors/bulk-resume`): call again while [`BulkResponse::more`].
+    pub async fn bulk_resume_actors(&self, request: &BulkActorsRequest) -> ClientResult<BulkResponse> {
+        let url = self.url("/actors/bulk-resume", &[])?;
+        self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
+    }
+
+    /// Deletes actors by addresses or filter, each with every descendant, at most 1000 per call and for at most 5
+    /// seconds (`POST /actors/bulk-delete`): call again while [`BulkResponse::more`]. A descendant that went with its
+    /// ancestor is not counted. Each actor is a transaction of its own, so a call that fails half way keeps what it did,
+    /// and the detail of the problem names the actor at which it stopped and how many went.
+    /// [`Self::list_actors`] with the same prefix and labels lists what goes.
+    ///
+    /// ```no_run
+    /// # async fn example(actors: cicada_client::ActorClient) -> Result<(), cicada_client::ClientError> {
+    /// use cicada::api::BulkActorsRequest;
+    ///
+    /// let test_tenant = BulkActorsRequest::prefix("order/").label("tenant", "test-7");
+    /// while actors.bulk_delete_actors(&test_tenant).await?.more {}
+    /// # Ok(()) }
+    /// ```
+    pub async fn bulk_delete_actors(&self, request: &BulkActorsRequest) -> ClientResult<BulkResponse> {
+        let url = self.url("/actors/bulk-delete", &[])?;
+        self.call(Method::POST, url, Some(encode(request)?)).await?.ok()
     }
 
     /// Cancels messages by ids or filter, at most 1000 per call (`POST /messages/bulk-cancel`).

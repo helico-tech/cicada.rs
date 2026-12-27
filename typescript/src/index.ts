@@ -2,6 +2,7 @@ export type { ActorRef, FlowRef, Messages, Signals } from "./address.ts";
 export { Cicada } from "./client.ts";
 export type {
   ActorFilter,
+  ActorSelection,
   ActorView,
   CancelResult,
   CicadaOptions,

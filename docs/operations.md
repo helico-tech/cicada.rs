@@ -170,9 +170,9 @@ that transaction alone, and keeps a shorter value of yours.
 - **A change the new code cannot read**, or a flow whose steps change order or id, still needs a new type name or a
   maintenance window.
 
-`DELETE /types/{name}` refuses while actors exist. Deleting an actor also removes descendants, purges its mailbox and
-notifies watchers: plan for those effects before resetting. A type gaining watch variants, or a new Failed cause,
-changes watcher contracts too. [Upgrading](how-to/upgrading.md) has the version-specific procedures.
+`DELETE /types/{name}` refuses while actors exist; [delete them](#pause-resume-or-delete-many-actors) first.
+Deleting an actor also removes descendants, purges its mailbox and notifies watchers: plan for those effects before
+resetting. A type gaining watch variants, or a new Failed cause, changes watcher contracts too. [Upgrading](how-to/upgrading.md) has the version-specific procedures.
 
 ## Upgrading
 
@@ -526,12 +526,79 @@ cicada resume type mailer
   program, test the type of the problem for `urn:cicada:problem:claim-under-way`, with the status `503`.
 - **With hundreds of thousands of due actors of a paused type on PostgreSQL, claims of the other types get slower**,
   as each walks past them: up to about 65 ms a claim with 950,000, in place of 0.1. The nodes still work.
-  An actor that is paused by itself does not count here, so when it hurts, pause those actors too, each with
-  `pause mailer/KEY`, and resume them by themselves later.
+  An actor that is paused by itself does not count here, so when it hurts, [pause those actors
+  too](#pause-resume-or-delete-many-actors), and resume them later.
 - **A deploy keeps the pause**, also one with a new version of the type. Removing the type ends it.
 - **To stop a turn that runs**, use `cancel turn mailer/acme`.
 - **Every node must run 0.42.0 or later.** An older one goes on with the type.
 - Over HTTP it is `POST /types/mailer/pause` and `/resume`, with an `operator` token.
+
+### Pause, resume or delete many actors
+
+To hold one tenant, name its actors by their label, by the start of their address, or by both. Look first at what the
+filter takes:
+
+```sh
+cicada get actors --prefix order/ --label tenant=acme
+cicada pause actors --prefix order/ --label tenant=acme
+```
+
+The pause holds the actors that exist now. Turns that run end as always. Later, let them go on:
+
+```sh
+cicada resume actors --prefix order/ --label tenant=acme
+```
+
+One call takes at most 1000 actors, and a delete also stops after 5 seconds. It then says that more remain: run it
+again. A script reads that from `more`.
+
+**Empty a type, and remove it.** A type cannot be removed while it has actors. Stop what creates them first, and then
+delete them by the prefix `TYPE/`, with the slash: `sync` alone is also the start of `sync-log/7`.
+
+```text
+$ cicada delete actors --prefix sync/
+Delete the first 1000 actors of more with the prefix sync/ on http://localhost:8080, with every descendant and all their messages? [y/N] y
+1000 actors deleted; more remain, run it again
+```
+
+A yes deletes the actors that the question counted, and none that was created since. `--yes` skips the question. A script
+needs it, as nobody can answer there:
+
+```sh
+while [ "$(cicada delete actors --prefix sync/ --yes -o json | jq .more)" = true ]; do :; done
+cicada delete type sync
+```
+
+- **A delete has no undo**, and takes every descendant of an actor along, also one of another type or without the
+  label. `get tree ADDR` shows them. The question counts the actors that you selected, without such descendants. The
+  answer can be lower, as an actor that went with one above it is not counted.
+- **An empty value is refused**, over HTTP also a `null`. `--prefix "$TYPE"` without a value in `TYPE` is an error and
+  acts on nothing. But `--prefix "$TYPE/$KEY"` without a `KEY` is a whole type.
+- **A prefix is text.** `order` also takes `order-archive/7`, and `order/7` also `order/71`. `cicada.` takes the actors
+  that Cicada itself runs on, such as schedulers, supervisors and permit pools.
+- **A resume by filter also resumes what somebody paused by itself.** `get actors --paused` with the same filter shows
+  all that are paused.
+- **For every actor of a type** use [`pause type`](#pause-a-type): it is one write, and it also holds actors that are
+  created later. A call that changes more than 100 actors makes every projection check all its actors.
+- **A delete of a flow run runs no cleanup.** [Cancel the runs](#retry-or-cancel-many-flow-runs) first, and delete them
+  once they ended.
+- **A delete of a container job leaves its container running**, and then only the
+  [orphan watch](guide/containers.md#find-containers-without-their-actor) finds it. First cancel the flow run that
+  started it, or send the job `Remove`: `cicada send cicada.container/build-7 --type Remove`. Delete the job once its
+  phase is `removed` ([removal at the end](guide/containers.md#removal-at-the-end)).
+- **A delete that fails says where it stopped**: `Actors deleted: 312. The delete of sync/eu then failed: …`. Those 312 are
+  gone. A repeat stops at the same actor for as long as it fails, for example because its tree is too large for one
+  transaction: [delete its leaves first](#destructive-controls).
+- **To act on a list**, repeat `--actor order/7`. An actor that does not exist is skipped.
+- Over HTTP, with an `operator` token, `addresses` takes the place of the filter for such a list. In Rust these are
+  `ActorClient::bulk_pause_actors`, `bulk_resume_actors` and `bulk_delete_actors`, and in TypeScript
+  `cicada.bulkPauseActors`, `.bulkResumeActors` and `.bulkDeleteActors`:
+
+```sh
+curl -X POST http://localhost:8080/actors/bulk-pause -H 'Content-Type: application/json' \
+  -d '{"prefix": "order/", "labels": {"tenant": "acme"}}'
+# {"affected":312,"more":false}
+```
 
 ### Repair the state of an actor
 
@@ -606,11 +673,11 @@ curl -X PUT http://localhost:8080/actors/order/1042/state -H 'Content-Type: appl
 
 | Operation | Effect |
 | --- | --- |
-| Pause | Stop new claims of one actor, or of [a whole type](#pause-a-type); keep running turns and pending messages |
+| Pause | Stop new claims of one actor, of [many](#pause-resume-or-delete-many-actors) or of [a whole type](#pause-a-type); keep running turns and pending messages |
 | Purge | End pending messages except the running one as purged |
 | [Replace the state](#repair-the-state-of-an-actor) | Write a new state in place of the stored one; keep the messages and children |
 | Cancel running turn | Request cancellation at heartbeat; only wins before the handler ends |
-| Delete | Remove actor and descendants; purge all their pending/running messages |
+| Delete | Remove an actor, or [many](#pause-resume-or-delete-many-actors), and their descendants; purge all their pending/running messages |
 | Operator retry | Create a new message/id; may repeat external work |
 | Dismiss | Take a failure off the open ones for good; the message can still be retried by its id |
 

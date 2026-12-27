@@ -621,6 +621,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/actors/bulk-pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pauses actors by address or by filter, at most 1000 per call, in one transaction. Actors that are paused already are skipped, so repeat the call until `more` is false.
+         * @description A call that changes more than 100 actors sends one `resync` on `GET /changes`, after which every projection checks all its actors. For a whole type use `POST /types/{name}/pause` and `/resume`, which cost one write.
+         */
+        post: operations["bulkPauseActors"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/actors/bulk-resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resumes paused actors by address or by filter, at most 1000 per call, in one transaction. Repeat the call until `more` is false.
+         * @description A call that changes more than 100 actors sends one `resync` on `GET /changes`, after which every projection checks all its actors. For a whole type use `POST /types/{name}/pause` and `/resume`, which cost one write.
+         */
+        post: operations["bulkResumeActors"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/actors/bulk-delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deletes actors by address or by filter, at most 1000 per call and for at most 5 seconds, each with every descendant and all their mailboxes. Repeat the call until `more` is false.
+         * @description Each actor goes with its descendants, also those that do not pass the filter, in a transaction of its own, so a call that fails half way keeps what it did. `affected` counts the actors deleted by themselves, without the descendants that went with them. List the same filter with `GET /actors` first to see what goes.
+         */
+        post: operations["bulkDeleteActors"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/messages/bulk-cancel": {
         parameters: {
             query?: never;
@@ -2350,6 +2410,37 @@ export interface components {
             purged: number;
         };
         /**
+         * @description Body of `POST /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete` (ADR 0144): either
+         *     `addresses` or a filter of `prefix` and/or `labels`. Both, neither, and one of them that is empty or `null` are `400`,
+         *     so that a lost value cannot select more actors. Leave out a field that you do not use.
+         */
+        BulkActorsRequest: {
+            /** @description The actors to act on, at most 1000; ones that do not exist are skipped. */
+            addresses?: string[];
+            /** @description Only actors whose address starts with this: `order/` is one type, and `order/7` is also `order/71`. Never empty. */
+            prefix?: string;
+            /** @description Only actors with all of these labels, name to value; at least one and at most 16. */
+            labels?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry`, `POST /messages/bulk-dismiss`, `POST
+         *     /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete`.
+         */
+        BulkResponse: {
+            /**
+             * Format: uint64
+             * @description How many messages or actors were acted on; ones that were not eligible are not counted.
+             */
+            affected: number;
+            /**
+             * @description True when matches remain beyond the cap of 1000 per call, or when a retry by filter or a delete of actors stopped
+             *     after 5 seconds.
+             */
+            more: boolean;
+        };
+        /**
          * @description Body of `POST /messages/bulk-cancel`: either [`Self::ids`] or a filter, a [`Self::prefix`] and/or a
          *     [`Self::message_type`], not both and not neither.
          */
@@ -2360,16 +2451,6 @@ export interface components {
             prefix?: string | null;
             /** @description Only messages of this type. */
             messageType?: string | null;
-        };
-        /** @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`. */
-        BulkResponse: {
-            /**
-             * Format: uint64
-             * @description How many messages were acted on; ones that were not eligible are not counted.
-             */
-            affected: number;
-            /** @description True when matches remain beyond the cap of 1000 per call, or when a retry by filter stopped after 5 seconds. */
-            more: boolean;
         };
         /**
          * @description Body of `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`: either `ids` or a filter over the open
@@ -3513,8 +3594,9 @@ export type SendRequest = components['schemas']['SendRequest'];
 export type SendResponse = components['schemas']['SendResponse'];
 export type ReplaceStateRequest = components['schemas']['ReplaceStateRequest'];
 export type PurgeResponse = components['schemas']['PurgeResponse'];
-export type BulkRequest = components['schemas']['BulkRequest'];
+export type BulkActorsRequest = components['schemas']['BulkActorsRequest'];
 export type BulkResponse = components['schemas']['BulkResponse'];
+export type BulkRequest = components['schemas']['BulkRequest'];
 export type BulkFailuresRequest = components['schemas']['BulkFailuresRequest'];
 export type LeaseTurnsRequest = components['schemas']['LeaseTurnsRequest'];
 export type LeaseTurnsResponse = components['schemas']['LeaseTurnsResponse'];
@@ -5886,6 +5968,174 @@ export interface operations {
             };
         };
     };
+    bulkPauseActors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Body of `POST /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete` (ADR 0144): either
+         *     `addresses` or a filter of `prefix` and/or `labels`. Both, neither, and one of them that is empty or `null` are `400`,
+         *     so that a lost value cannot select more actors. Leave out a field that you do not use.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkActorsRequest"];
+            };
+        };
+        responses: {
+            /** @description How many were paused. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkResumeActors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Body of `POST /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete` (ADR 0144): either
+         *     `addresses` or a filter of `prefix` and/or `labels`. Both, neither, and one of them that is empty or `null` are `400`,
+         *     so that a lost value cannot select more actors. Leave out a field that you do not use.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkActorsRequest"];
+            };
+        };
+        responses: {
+            /** @description How many were resumed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    bulkDeleteActors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Body of `POST /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete` (ADR 0144): either
+         *     `addresses` or a filter of `prefix` and/or `labels`. Both, neither, and one of them that is empty or `null` are `400`,
+         *     so that a lost value cannot select more actors. Leave out a field that you do not use.
+         */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkActorsRequest"];
+            };
+        };
+        responses: {
+            /** @description How many were deleted. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BulkResponse"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token's scope does not reach this route. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     bulkCancelMessages: {
         parameters: {
             query?: never;
@@ -5903,7 +6153,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`. */
+            /**
+             * @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry`, `POST /messages/bulk-dismiss`, `POST
+             *     /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete`.
+             */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5960,7 +6213,10 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`. */
+            /**
+             * @description Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry`, `POST /messages/bulk-dismiss`, `POST
+             *     /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete`.
+             */
             200: {
                 headers: {
                     [name: string]: unknown;

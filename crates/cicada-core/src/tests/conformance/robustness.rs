@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use crate::store::{
-    ActorCreate, CancelResult, CommitRequest, CommitResult, Delivery, EnqueueResult, MessageId, MessageStatus,
-    OutcomeStatus, OutcomesQuery, OutgoingMessage, RenewResult, StateChange, StoreError,
+    ActorCreate, ActorSelection, CancelResult, CommitRequest, CommitResult, Delivery, EnqueueResult, MessageId,
+    MessageStatus, OutcomeStatus, OutcomesQuery, OutgoingMessage, RenewResult, StateChange, StoreError,
 };
 use crate::time::{self, MAX_INSTANT, Timestamp};
 use chrono::{DateTime, Utc};
@@ -608,6 +608,7 @@ pub async fn closed_after_close_every_operation_fails_as_unavailable<B: FixtureF
             store.cancel(&m.id),
             store.replace_state(&a, json!({}), 0),
             store.set_paused(&a, true),
+            store.set_paused_many(&ActorSelection::Addresses(vec![a.clone()]), true, 10),
             store.purge(&a),
             store.status(&m.id),
             store.outcomes(&OutcomesQuery::new().since(since).limit(10)),

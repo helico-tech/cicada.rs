@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use crate::address::{ActorAddress, TypeName};
 use crate::store::{
-    ActorCreate, Backend, CancelResult, CommitRequest, Control, ControlEffect, CreateResult, DeleteResult,
-    DeliverNowResult, Delivery, MessageId, MessageStatus, NodeId, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
-    PageCursor, RemoveTypeResult, ReplaceStateResult, StateChange, TurnOutcome,
+    ActorCreate, ActorSelection, Backend, CancelResult, CommitRequest, Control, ControlEffect, CreateResult,
+    DeleteResult, DeliverNowResult, Delivery, MessageId, MessageStatus, NodeId, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, Page, PageCursor, RemoveTypeResult, ReplaceStateResult, StateChange, TurnOutcome,
 };
 use crate::tests::conformance::{committed, enqueue_ok, type_def};
 use crate::watch::{WatchChange, WatchTarget};
@@ -166,6 +166,9 @@ pub async fn operations(store: &dyn Backend, round: &str) {
     assert!(matches!(replaced, ReplaceStateResult::Replaced(_)), "{replaced:?}");
     assert!(store.set_paused(&actor, true).await.unwrap());
     assert!(store.set_paused(&actor, false).await.unwrap());
+    let one = ActorSelection::Addresses(vec![actor.clone()]);
+    assert_eq!(store.set_paused_many(&one, true, 10).await.unwrap(), (1, false));
+    assert_eq!(store.set_paused_many(&one, false, 10).await.unwrap(), (1, false));
     assert_eq!(store.purge(&actor).await.unwrap(), Some(2), "the retry and the message made due");
     assert_eq!(store.stats(prefix).await.unwrap().actors, 4);
     store.heartbeat_node(&node, &types.keys().cloned().collect(), &Default::default()).await.unwrap();

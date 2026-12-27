@@ -23,14 +23,15 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::address::ActorAddress;
 use crate::retention::Retention;
 use crate::retry::RetryPolicy;
 use crate::runtime::{BulkSelection, FailureSelection, NodeHealth, NodeSettings, WorkerAbout};
-use crate::store::{MessageId, NodeId, OutcomesQuery};
+use crate::store::{ActorFilter, ActorSelection, MessageId, NodeId, OutcomesQuery};
 use crate::time::{Timestamp, serde_duration, serde_instant};
 use crate::watch::WatchTarget;
 
@@ -273,6 +274,50 @@ impl BulkFailuresRequest {
                 (query.address, query.message_type, query.error_contains) = (address, message_type, error_contains);
                 (query.since, query.until) = (since, until);
                 Ok(FailureSelection::Matching(query))
+            }
+        }
+    }
+}
+
+impl BulkActorsRequest {
+    /// A request for these actors.
+    pub fn addresses(addresses: impl IntoIterator<Item = ActorAddress>) -> Self {
+        Self { addresses: Some(addresses.into_iter().collect()), ..Self::default() }
+    }
+
+    /// A request for the actors whose address starts with `prefix`, which is not empty. Add labels to narrow it.
+    pub fn prefix(prefix: impl Into<String>) -> Self {
+        Self { prefix: Some(prefix.into()), ..Self::default() }
+    }
+
+    /// Also requires the label `name` with `value`. [`Self::default`] with a label takes the actors under any address.
+    pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.get_or_insert_default().insert(name.into(), value.into());
+        self
+    }
+
+    /// The selection this request asks for; fails unless it gives either addresses or a filter, and when the prefix or
+    /// the labels it gives are empty.
+    pub fn selection(&self) -> Result<ActorSelection, RequestError> {
+        let refused = |why: &str| Err(RequestError(why.to_owned()));
+        let Self { addresses, prefix, labels } = self.clone();
+        match (addresses, prefix, labels) {
+            (None, None, None) => refused("Give either addresses or a filter (prefix, labels)"),
+            (Some(addresses), None, None) if addresses.is_empty() => {
+                refused("The addresses are empty: give at least one, or a filter (prefix, labels)")
+            }
+            (Some(addresses), None, None) => Ok(ActorSelection::Addresses(addresses)),
+            (Some(_), _, _) => refused("Give either addresses or a filter (prefix, labels), not both"),
+            (_, Some(prefix), _) if prefix.is_empty() => {
+                refused("The prefix is empty: give one, or leave it out to select by labels alone")
+            }
+            (_, _, Some(labels)) if labels.is_empty() => {
+                refused("The labels are empty: give at least one, or leave them out to select by prefix alone")
+            }
+            (None, prefix, labels) => {
+                let mut filter = ActorFilter::prefix(prefix.unwrap_or_default());
+                filter.labels = labels.unwrap_or_default();
+                Ok(ActorSelection::Matching(filter))
             }
         }
     }
@@ -734,12 +779,42 @@ pub struct BulkFailuresRequest {
     pub until: Option<Timestamp>,
 }
 
-/// Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry` and `POST /messages/bulk-dismiss`.
+/// Body of `POST /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete` (ADR 0144): either
+/// `addresses` or a filter of `prefix` and/or `labels`. Both, neither, and one of them that is empty or `null` are `400`,
+/// so that a lost value cannot select more actors. Leave out a field that you do not use.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BulkActorsRequest {
+    /// The actors to act on, at most 1000; ones that do not exist are skipped.
+    #[schemars(with = "Vec<ActorAddress>", length(min = 1, max = 1000))]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "not_null")]
+    pub addresses: Option<Vec<ActorAddress>>,
+    /// Only actors whose address starts with this: `order/` is one type, and `order/7` is also `order/71`. Never empty.
+    #[schemars(with = "String", length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "not_null")]
+    pub prefix: Option<String>,
+    /// Only actors with all of these labels, name to value; at least one and at most 16.
+    #[schemars(with = "BTreeMap<String, String>", extend("minProperties" = 1, "maxProperties" = 16))]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "not_null")]
+    pub labels: Option<BTreeMap<String, String>>,
+}
+
+/// Reads a field that may be left out and must not be `null`: a script that lost a value sends that.
+fn not_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<Option<T>, D::Error> {
+    match Option::deserialize(value)? {
+        None => Err(D::Error::custom("a filter or the addresses are null; leave out a field that you do not use")),
+        given => Ok(given),
+    }
+}
+
+/// Response of `POST /messages/bulk-cancel`, `POST /messages/bulk-retry`, `POST /messages/bulk-dismiss`, `POST
+/// /actors/bulk-pause`, `POST /actors/bulk-resume` and `POST /actors/bulk-delete`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BulkResponse {
-    /// How many messages were acted on; ones that were not eligible are not counted.
+    /// How many messages or actors were acted on; ones that were not eligible are not counted.
     pub affected: u64,
-    /// True when matches remain beyond the cap of 1000 per call, or when a retry by filter stopped after 5 seconds.
+    /// True when matches remain beyond the cap of 1000 per call, or when a retry by filter or a delete of actors stopped
+    /// after 5 seconds.
     pub more: bool,
 }
 

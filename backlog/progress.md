@@ -876,3 +876,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, M22. The stock server keeps the logs and files of containers: in its volume in the image, or in a
   folder or an S3 bucket with `CICADA_OUTPUTS`, for 30 days. A request to `cicada.container`, also from a TypeScript
   flow, names the folder whose files are kept (ADR 0142). Three review rounds.
+- 2026-12-27, M17. Pause, resume and delete many actors in one call, by address or by prefix and labels, at most
+  1000: `POST /actors/bulk-pause`, `/bulk-resume` and `/bulk-delete`, `cicada pause|resume|delete actors`, both
+  clients (ADR 0144). An empty selection is refused, and a yes deletes what was shown. Two review rounds.

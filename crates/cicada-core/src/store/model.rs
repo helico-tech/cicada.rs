@@ -237,6 +237,20 @@ impl From<String> for ActorFilter {
     }
 }
 
+/// Which actors a bulk action takes: [`ActorSystem::bulk_pause_actors`](crate::ActorSystem::bulk_pause_actors),
+/// [`bulk_resume_actors`](crate::ActorSystem::bulk_resume_actors) and
+/// [`bulk_delete_actors`](crate::ActorSystem::bulk_delete_actors) (ADR 0144). They refuse an empty selection, so that a
+/// value that got lost cannot select every actor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActorSelection {
+    /// These actors, at least one and at most [`BULK_LIMIT`](crate::runtime::BULK_LIMIT); ones that do not exist are
+    /// skipped.
+    Addresses(Vec<ActorAddress>),
+    /// The actors that pass the filter, which needs a prefix that is not empty, or a label.
+    /// [`ActorSystem::list_actors`](crate::ActorSystem::list_actors) with the same filter lists them.
+    Matching(ActorFilter),
+}
+
 /// Which pending messages a listing returns: those of the actors whose address starts with [`Self::prefix`], of one
 /// type or one correlation id when it names them, or only the overdue ones. A `&str` or `String` converts into the filter
 /// of that prefix, so `system.list_pending("order/", None, 100)` lists as before.

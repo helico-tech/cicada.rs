@@ -399,10 +399,10 @@ pub enum FailureSelection {
 /// What a bulk action did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BulkResult {
-    /// How many messages were acted on; messages that were not eligible are not counted.
+    /// How many messages or actors were acted on; ones that were not eligible are not counted.
     pub affected: u64,
-    /// True when matches remain beyond the cap of [`super::BULK_LIMIT`], or beyond what a retry by filter did in
-    /// [`super::BULK_TIME`].
+    /// True when matches remain beyond the cap of [`super::BULK_LIMIT`], or can remain beyond what a retry by filter or
+    /// a delete did in [`super::BULK_TIME`].
     pub more: bool,
 }
 
@@ -478,6 +478,17 @@ pub enum OpError {
     /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// A [bulk delete](super::ActorSystem::bulk_delete_actors) stopped at an actor that the store could not delete, with
+    /// the work done so far kept. HTTP answers as for [`Self::Store`], and names both in the detail.
+    #[error("Actors deleted: {deleted}. The delete of {address} then failed: {source}")]
+    DeleteStopped {
+        /// The actor whose delete failed. It and its descendants are still there.
+        address: ActorAddress,
+        /// How many actors the call had deleted before it.
+        deleted: u64,
+        /// Why it failed.
+        source: StoreError,
+    },
     /// The node could not initialize (an invalid hosted type or a contract conflict).
     #[error(transparent)]
     Start(#[from] super::StartError),

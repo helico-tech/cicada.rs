@@ -58,6 +58,7 @@ macro_rules! expect_matches {
     }};
 }
 
+mod bulk_actors;
 mod chain;
 mod changes;
 mod children;
@@ -92,6 +93,7 @@ pub use fixture::{FixtureFactory, StoreFixture};
 
 /// Every case of the suite, as an `async fn`, one module per suite.
 pub mod cases {
+    pub use super::bulk_actors::*;
     pub use super::chain::*;
     pub use super::changes::*;
     pub use super::children::*;
@@ -378,6 +380,15 @@ macro_rules! for_each_case {
             lost_claims_a_commit_after_the_lease_ran_out_succeeds_and_counts_nothing,
             lost_claims_the_message_of_a_lost_claim_is_cancelled_or_purged_and_the_next_one_has_none,
             lost_claims_the_message_in_an_outcome_keeps_its_count,
+            // bulk_actors.rs
+            bulk_pause_holds_what_the_filter_takes_and_a_resume_releases_it,
+            bulk_pause_by_addresses_skips_the_absent_and_counts_once,
+            bulk_pause_stops_at_its_limit_and_goes_on_when_it_is_repeated,
+            bulk_pause_of_a_parent_and_its_child_holds_each_by_itself,
+            bulk_pause_lets_a_running_turn_finish,
+            bulk_pause_of_many_at_once_counts_each_actor_once,
+            bulk_delete_takes_a_parent_and_its_child_in_one_page,
+            bulk_delete_by_addresses_or_labels_leaves_the_others,
             // replace_state.rs
             replace_state_writes_the_state_and_the_next_version_and_keeps_everything_else,
             replace_state_refuses_an_absent_instance_a_running_turn_and_another_version,
@@ -449,6 +460,7 @@ macro_rules! for_each_case {
             paused_filter_lists_the_paused_actors_or_the_others,
             // changes.rs
             changes_creates_pauses_resumes_and_deletes_from_outside_are_reported_after_they_commit,
+            changes_a_bulk_pause_reports_the_actors_it_changed_or_one_resync,
             changes_a_replaced_state_is_reported_after_it_commits_and_a_refused_one_is_not,
             changes_a_turn_reports_its_new_state_even_an_equal_one_its_creates_controls_and_restarts_once_each,
             changes_a_stop_and_a_delete_by_a_commit_report_every_removed_actor_with_its_descendants,
@@ -507,6 +519,7 @@ fn every_case_is_generated() {
     use std::collections::BTreeSet;
 
     let sources = [
+        include_str!("bulk_actors.rs"),
         include_str!("chain.rs"),
         include_str!("changes.rs"),
         include_str!("children.rs"),

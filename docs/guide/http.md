@@ -206,6 +206,7 @@ canonical address, preserving its percent-encoded key.
 | Task | Routes |
 | --- | --- |
 | Create, inspect, delete | `PUT`, `GET`, `DELETE /actors/{type}/{key}` |
+| [Pause, resume or delete many](../operations.md#pause-resume-or-delete-many-actors) | `POST /actors/bulk-pause`, `bulk-resume`, `bulk-delete` |
 | [Repair a state](../operations.md#repair-the-state-of-an-actor) | `PUT /actors/{type}/{key}/state` |
 | List addresses or state, by prefix, [labels](#list-actors-with-their-state) or [pause](#list-the-paused-actors) | `GET /actors`, `GET /actors/states` |
 | List direct children | `GET /actors/{type}/{key}/children` |

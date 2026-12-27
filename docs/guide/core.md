@@ -372,7 +372,9 @@ Adding the two variants changes your contract. [Supervision](../../examples/src/
 
 The `_at` variants take raw addresses. Missing targets are ignored. To hold every actor of a type, also one
 created later, an operator [pauses the type](../operations.md#pause-a-type); in host code call
-`ActorSystem::pause_type` and `resume_type`. No turn can do it. Nor can a turn write the state of another actor; an
+`ActorSystem::pause_type` and `resume_type`. To act on
+[many actors at once](../operations.md#pause-resume-or-delete-many-actors), by address, prefix or label, call
+`bulk_pause_actors`, `bulk_resume_actors` or `bulk_delete_actors`. No turn can do these. Nor can a turn write the state of another actor; an
 operator can [repair one](../operations.md#repair-the-state-of-an-actor), with `ActorSystem::replace_state` in host
 code. A turn stops itself with `stop()`, and cannot delete an ancestor. To restart a child, call `delete` then
 `create_child`; creating before deleting is invalid. A send to an actor that the turn deletes and does not create again

@@ -22,12 +22,12 @@ Operations, as `openapi.json` of the design has them (`operationId`): `bulkPause
 
 ## Done when
 
-- [ ] Conformance on every store, a parent and its child in one page among them.
-- [ ] A test: emptying a type by repeated calls, then removing the type.
-- [ ] A test: every form of an empty or missing selection is refused.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] Conformance on every store, a parent and its child in one page among them.
+- [x] A test: emptying a type by repeated calls, then removing the type.
+- [x] A test: every form of an empty or missing selection is refused.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/operations.md` says it, with an example.
+- [x] `docs/operations.md` says it, with an example.
 
 ## Check
 

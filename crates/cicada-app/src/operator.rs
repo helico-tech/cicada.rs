@@ -1,15 +1,17 @@
 //! The operator commands: one parsed [`Cli`] run against a node over HTTP, through [`ActorClient`].
 
-use std::io::Write;
+use std::collections::BTreeSet;
+use std::io::{BufRead, IsTerminal as _, Write};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 use cicada::api::flows::StartFlowRunRequest;
 use cicada::api::{
-    BulkFailuresRequest, BulkRequest, BulkResponse, MessageState, MessageStatusView, PageView, ProjectedRowView,
-    problem_types,
+    BulkActorsRequest, BulkFailuresRequest, BulkRequest, BulkResponse, MessageState, MessageStatusView, PageView,
+    ProjectedRowView, problem_types,
 };
 use cicada::projection::RemoveProjectionResult;
+use cicada::runtime::BULK_LIMIT;
 use cicada::store::{MessageId, RemoveTypeResult};
 use cicada::time::format_instant;
 use cicada::{ActorFilter, CreateOptions, MessageFilter, OutcomesQuery, SendOptions};
@@ -23,8 +25,8 @@ use containers::LogPrinter;
 
 use crate::Env;
 use crate::cli::{
-    Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, PauseTarget, Replace,
-    Retry, Selection, SendArgs, Signal, WatchArgs,
+    Actors, Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, PauseTarget,
+    Replace, Retry, Selection, SendArgs, Signal, WatchArgs,
 };
 use crate::config::{self, Config, Overrides, Target};
 use crate::output::{self, Format, list, one, settings_table, structured};
@@ -149,6 +151,19 @@ async fn run_on(
             found(client.delete_actor(&actor).await?.then_some(()), || format!("actor {actor}"))?;
             say(out, &format!("actor {actor} deleted"))
         }
+        Command::Delete(Delete::Actors { which, yes }) => {
+            let request = actors(which);
+            let deleted = if yes {
+                client.bulk_delete_actors(&request).await?
+            } else if std::io::stdin().is_terminal() {
+                let answer =
+                    async |question: &str| confirmed(question, &mut std::io::stdin().lock(), &mut std::io::stderr());
+                delete_asked(&client, request, &target.server, answer).await?
+            } else {
+                bail!("nothing was deleted: there is no terminal to ask on; --yes deletes without a question");
+            };
+            bulk_done(out, format, "actors deleted", deleted)
+        }
         Command::Delete(Delete::Watch(WatchArgs { target, watcher })) => {
             found(client.unwatch(&target, &watcher).await?.then_some(()), || {
                 format!("watch of {watcher} on {target}")
@@ -233,6 +248,10 @@ async fn run_on(
         Command::Pause(paused) => {
             let (done, what) = match paused.target() {
                 PauseTarget::Actor(actor) => (client.pause_mailbox(&actor).await?, format!("actor {actor}")),
+                PauseTarget::Actors(which) => {
+                    let paused = client.bulk_pause_actors(&actors(which)).await?;
+                    return bulk_done(out, format, "actors paused", paused);
+                }
                 PauseTarget::Type(name) => (client.pause_type(&name).await?, format!("type {name}")),
             };
             found(done.then_some(()), || what.clone())?;
@@ -241,6 +260,10 @@ async fn run_on(
         Command::Resume(paused) => {
             let (done, what) = match paused.target() {
                 PauseTarget::Actor(actor) => (client.resume_mailbox(&actor).await?, format!("actor {actor}")),
+                PauseTarget::Actors(which) => {
+                    let resumed = client.bulk_resume_actors(&actors(which)).await?;
+                    return bulk_done(out, format, "actors resumed", resumed);
+                }
                 PauseTarget::Type(name) => (client.resume_type(&name).await?, format!("type {name}")),
             };
             found(done.then_some(()), || what.clone())?;
@@ -785,6 +808,64 @@ fn bulk_text(what: &str, affected: u64, more: bool) -> String {
     format!("{affected} {what}{}", if more { "; more remain, run it again" } else { "" })
 }
 
+fn actors(Actors { actors, prefix, labels }: Actors) -> BulkActorsRequest {
+    let addresses = (!actors.is_empty()).then_some(actors);
+    BulkActorsRequest { addresses, prefix, labels: (!labels.is_empty()).then(|| Cli::labels(labels)) }
+}
+
+/// `delete actors` with a question: lists what `request` takes on `server`, asks `answer` whether to delete that, and on
+/// a yes deletes those that it listed, so not one that was created since.
+async fn delete_asked(
+    client: &ActorClient,
+    request: BulkActorsRequest,
+    server: &str,
+    answer: impl AsyncFnOnce(&str) -> std::io::Result<bool>,
+) -> anyhow::Result<BulkResponse> {
+    let (which, addresses, more) = match request.addresses {
+        Some(addresses) => {
+            let addresses: BTreeSet<_> = addresses.into_iter().collect();
+            (count_of(addresses.len(), "actor"), addresses.into_iter().collect(), false)
+        }
+        None => {
+            let mut filter = ActorFilter::prefix(request.prefix.unwrap_or_default());
+            filter.labels = request.labels.unwrap_or_default();
+            let mut with = Vec::new();
+            if !filter.prefix.is_empty() {
+                with.push(format!("the prefix {}", filter.prefix));
+            }
+            with.extend(filter.labels.iter().map(|(name, value)| format!("the label {name}={value}")));
+            let page = client.list_actors(filter, None, Some(BULK_LIMIT)).await?;
+            if page.items.is_empty() {
+                return Ok(BulkResponse { affected: 0, more: false });
+            }
+            let more = page.next.is_some();
+            let count = count_of(page.items.len(), "actor");
+            let count = if more { format!("the first {count} of more") } else { count };
+            (format!("{count} with {}", with.join(" and ")), page.items, more)
+        }
+    };
+    let question = format!("Delete {which} on {server}, with every descendant and all their messages? [y/N] ");
+    if !answer(&question).await? {
+        bail!("nothing was deleted");
+    }
+    let deleted = client.bulk_delete_actors(&BulkActorsRequest::addresses(addresses)).await?;
+    Ok(BulkResponse { more: more || deleted.more, ..deleted })
+}
+
+/// `1 actor`, `2 actors`.
+fn count_of(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Writes `question` to `ask` and reads one line of `answer`: true for `y` or `yes`. An end of the input is a no.
+fn confirmed(question: &str, answer: &mut dyn BufRead, ask: &mut dyn Write) -> std::io::Result<bool> {
+    write!(ask, "{}", output::escaped(question))?;
+    ask.flush()?;
+    let mut line = String::new();
+    answer.read_line(&mut line)?;
+    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
 fn failures(selection: Failures) -> BulkFailuresRequest {
     let Failures { ids, address, prefix, message_type, error_contains, since, until } = selection;
     BulkFailuresRequest {
@@ -808,14 +889,18 @@ fn bulk(selection: Selection) -> BulkRequest {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use axum::Router;
     use axum::extract::Request;
     use axum::http::{StatusCode, header};
     use axum::middleware::{self, Next};
     use axum::response::IntoResponse;
-    use axum::routing::get;
+    use axum::routing::{get, post};
+    use cicada::contract::Contract;
     use cicada::prelude::*;
     use clap::Parser as _;
+    use serde_json::Value;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -844,6 +929,98 @@ mod tests {
         let system = ActorSystem::builder(cicada::Store::memory()).build();
         system.start().await.unwrap();
         cicada_axum::actor_api(system)
+    }
+
+    /// The answer of `delete actors` to a yes, and what it asked, on a node whose list of actors is `listed`; the
+    /// addresses that it then sent to delete.
+    async fn asked(listed: usize, next: bool, args: &[&str]) -> (BulkResponse, String, Value) {
+        let items: Vec<String> = (0..listed).map(|n| format!("nop/{n}")).collect();
+        let page = json!({"items": items, "next": next.then_some("nop/999")});
+        let list = move || async move { ([("cicada-label-filter", "applied")], axum::Json(page)) };
+        let (send, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let delete = move |axum::Json(body): axum::Json<Value>| async move {
+            send.send(body["addresses"].clone()).unwrap();
+            axum::Json(json!({"affected": 1, "more": false}))
+        };
+        let router = Router::new().route("/actors", get(list)).route("/actors/bulk-delete", post(delete));
+        let client = ActorClient::new(served(router).await);
+        let cli = Cli::try_parse_from([&["myapp", "delete", "actors"], args].concat()).unwrap();
+        let Command::Delete(Delete::Actors { which, .. }) = cli.command else { panic!("delete actors") };
+        let mut question = String::new();
+        let answer = async |text: &str| {
+            question = text.to_owned();
+            Ok(true)
+        };
+        let deleted = delete_asked(&client, actors(which), "http://n", answer).await.unwrap();
+        (deleted, question, sent.try_recv().unwrap_or_default())
+    }
+
+    /// The question of `delete actors` says which, how many and where, and a yes deletes those.
+    #[tokio::test]
+    async fn a_delete_of_many_actors_says_which_and_how_many() {
+        let rest = "on http://n, with every descendant and all their messages? [y/N] ";
+        let nops = ["--prefix", "nop/"];
+        let (deleted, question, sent) = asked(0, false, &nops).await;
+        assert_eq!((deleted.affected, question.as_str(), sent), (0, "", Value::Null), "nothing to ask");
+        let (_, question, sent) = asked(1, false, &nops).await;
+        assert_eq!(question, format!("Delete 1 actor with the prefix nop/ {rest}"));
+        assert_eq!(sent, json!(["nop/0"]));
+        let (deleted, question, sent) =
+            asked(1000, true, &["--label", "b=2", "--label", "a=1", "--prefix", "nop/"]).await;
+        let with = "the prefix nop/ and the label a=1 and the label b=2";
+        assert_eq!(question, format!("Delete the first 1000 actors of more with {with} {rest}"));
+        assert_eq!((sent.as_array().unwrap().len(), deleted.more), (1000, true), "more, as the list had more");
+        let twice = ["--actor", "nop/1", "--actor", "nop/2", "--actor", "nop/1"];
+        let (deleted, question, sent) = asked(0, false, &twice).await;
+        assert_eq!(question, format!("Delete 2 actors {rest}"));
+        assert_eq!((sent, deleted.more), (json!(["nop/1", "nop/2"]), false));
+    }
+
+    #[test]
+    fn only_a_yes_is_a_yes() {
+        for (answer, yes) in [
+            ("y\n", true),
+            ("YES\n", true),
+            (" y \n", true),
+            ("", false),
+            ("\n", false),
+            ("n\n", false),
+            ("yeah\n", false),
+        ] {
+            let mut asked = Vec::new();
+            assert_eq!(
+                confirmed("Delete? \u{1b}[y/N] ", &mut answer.as_bytes(), &mut asked).unwrap(),
+                yes,
+                "{answer:?}"
+            );
+            assert_eq!(String::from_utf8(asked).unwrap(), "Delete? \\u{1b}[y/N] ");
+        }
+    }
+
+    /// A yes is to what the question counted: an actor that is created before the answer stays.
+    #[tokio::test]
+    async fn an_actor_created_between_the_question_and_the_yes_is_kept() {
+        let system = ActorSystem::builder(cicada::Store::memory()).build();
+        let contract = Contract::new("nop".parse().unwrap(), json!({"type": "object"}), BTreeMap::new());
+        let _ = system.register_contract(&contract).await.unwrap();
+        let client = ActorClient::new(served(cicada_axum::actor_api(system)).await);
+        let create = async |address: &str| {
+            assert!(client.create_actor(&address.parse().unwrap(), json!({})).await.unwrap().created);
+        };
+        create("nop/1").await;
+        create("nop/3").await;
+        let nops = || BulkActorsRequest::prefix("nop/");
+        let kept = delete_asked(&client, nops(), "http://n", async |_: &str| Ok(false)).await.unwrap_err();
+        assert_eq!(kept.to_string(), "nothing was deleted");
+        let answer = async |question: &str| {
+            assert!(question.starts_with("Delete 2 actors "), "{question}");
+            create("nop/2").await;
+            Ok(true)
+        };
+        let deleted = delete_asked(&client, nops(), "http://n", answer).await.unwrap();
+        assert_eq!(deleted, BulkResponse { affected: 2, more: false });
+        let left = client.list_actors(ActorFilter::new(), None, None).await.unwrap().items;
+        assert_eq!(left, ["nop/2".parse().unwrap()]);
     }
 
     #[tokio::test]

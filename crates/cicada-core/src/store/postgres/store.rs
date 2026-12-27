@@ -18,12 +18,12 @@ use crate::store::projection::{
 };
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
-    ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, ClaimUnderWay, CommitRequest, CommitResult,
-    CreateResult, DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter, MessageId,
-    MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
-    OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult,
-    RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef,
-    TypeStats, WorkerRecord,
+    ActorCreate, ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, ClaimUnderWay, CommitRequest,
+    CommitResult, CreateResult, DeleteResult, DeliverNowResult, EndedWake, EnqueueResult, Message, MessageFilter,
+    MessageId, MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus,
+    OutcomesQuery, OutgoingMessage, Page, PageCursor, PendingWake, RegisterResult, RemoveTypeResult, RenewResult,
+    ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats,
+    TurnOutcome, TypeDef, TypeStats, WorkerRecord,
 };
 use crate::time::{self, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -59,6 +59,8 @@ const CONNECT_AGAIN: [Duration; 3] =
 enum Access {
     /// Writes, and what a turn reads to write. A statement stays prepared with one plan, which costs a turn no planning.
     Write,
+    /// Writes the rows that a listing finds, which is planned as one of [`Self::Listing`].
+    WriteListed,
     /// Reads rows by their key, a whole small table, or what a turn needs. The plans are those of [`Self::Write`].
     Lookup,
     /// Lists or counts: every other read. Each statement is planned with its values at every execution. With one plan
@@ -76,6 +78,7 @@ impl Access {
     fn begin(self) -> &'static str {
         match self {
             Self::Write => "BEGIN ISOLATION LEVEL READ COMMITTED",
+            Self::WriteListed => "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL plan_cache_mode = force_custom_plan",
             Self::Lookup => "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
             Self::Listing => {
                 "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan"
@@ -125,7 +128,8 @@ macro_rules! transaction {
 /// its page and where the next one starts in two statements at `REPEATABLE READ` (ADR 0130). A transaction that writes an instance or its mailbox first
 /// locks the instance's `actors` row (`SELECT … FOR UPDATE`), so all writes to one instance are serialised (S3);
 /// `commit` locks the committing instance together with every instance it sends to, creates, pauses, resumes, purges or
-/// deletes, in address order, which avoids deadlocks between commits. A commit that deletes and creates one address
+/// deletes, in address order, which avoids deadlocks between commits. A bulk pause or resume locks its page of
+/// instances in address order too, so it does not deadlock with a commit. A commit that deletes and creates one address
 /// restarts it in its row (a new life), so a transaction waiting for that row finds the actor; for an address that is
 /// absent, the row it inserts to hold the lock is the create. An enqueue that creates its target (ADR 0118) inserts the
 /// row, or waits for the insert of another, before it reads the clock, as the creates of a commit do. `claim_due` locks
@@ -142,8 +146,8 @@ macro_rules! transaction {
 /// theirs, each level with its own statement. A child is created only in a commit that holds its parent's row lock, so
 /// once a level is locked no commit can add a child below it, and the next statement sees every child committed
 /// before. One recursive query would read a single snapshot and could miss a child that a commit it waited for added.
-/// These locks are not in address order, so a removal can deadlock with a commit that sends up or down the tree; the
-/// re-run covers that.
+/// These locks are not in address order, so a removal can deadlock with a commit that sends up or down the tree, and
+/// with a bulk pause or resume that takes several actors of the tree; the re-run covers that.
 ///
 /// **Watches.** A watch changes only under the lock of its watcher's row: the watcher's own commit holds it, and a
 /// change from outside takes it. A commit that ends a message `failed`, stops or deletes, and a delete, first read the
@@ -2758,6 +2762,48 @@ impl Backend for PostgresStore {
                 tx.notify(t.clone());
             }
             commit(t.is_some())
+        })
+    }
+
+    async fn set_paused_many(
+        &self,
+        selection: &ActorSelection,
+        paused: bool,
+        limit: usize,
+    ) -> StoreResult<(u64, bool)> {
+        check_limit(limit)?;
+        transaction!(self, Access::WriteListed, |tx| -> (u64, bool) {
+            let mut select = match selection {
+                ActorSelection::Matching(filter) => {
+                    actors_page("address, type", &filter.clone().paused(!paused), None, limit)
+                }
+                ActorSelection::Addresses(addresses) => {
+                    let mut q = QueryBuilder::new("SELECT address, type FROM actors WHERE address = ANY (");
+                    q.push_bind(addresses.iter().map(ActorAddress::to_string).collect::<Vec<_>>());
+                    q.push(") AND paused = ").push_bind(!paused);
+                    q.push(" ORDER BY address LIMIT ").push_bind(limit as i64 + 1);
+                    q
+                }
+            };
+            // The locks are taken in address order, as those of a commit. A row that another transaction changed
+            // meanwhile is checked again, and does not count for the limit when it has the wanted flag by then.
+            select.push(" FOR UPDATE");
+            let mut found: Vec<(String, String)> = select.build_query_as().fetch_all(&mut *tx.c).await?;
+            let more = found.len() > limit;
+            found.truncate(limit);
+            let addresses: Vec<&str> = found.iter().map(|(address, _)| address.as_str()).collect();
+            sqlx::query("UPDATE actors SET paused = $1 WHERE address = ANY ($2)")
+                .bind(paused)
+                .bind(&addresses)
+                .execute(&mut *tx.c)
+                .await?;
+            for (address, t) in &found {
+                tx.changed(address);
+                if !paused {
+                    tx.notify(t.clone());
+                }
+            }
+            commit((found.len() as u64, more))
         })
     }
 

@@ -58,11 +58,14 @@ async fn a_create_of_an_actor_with_a_corrupt_row_is_fatal() {
 #[test]
 fn each_op_error_maps_to_its_kind() {
     let start = StartError { problems: vec![StartProblem::Other("a setting is out of range".into())] };
+    let stopped = |source| OpError::DeleteStopped { address: "parcel/1".parse().unwrap(), deleted: 2, source };
     let cases = [
         (OpError::Invalid("bad".into()), "invalid"),
         (OpError::Store(StoreError::Invalid("refused".into())), "invalid"),
         (OpError::Store(StoreError::unavailable("down")), "unavailable"),
         (OpError::Store(StoreError::Corrupt("garbled".into())), "fatal"),
+        (stopped(StoreError::unavailable("down")), "unavailable"),
+        (stopped(StoreError::Corrupt("garbled".into())), "fatal"),
         (OpError::Start(start), "fatal"),
     ];
     for (error, kind) in cases {

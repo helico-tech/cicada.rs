@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use super::common::*;
 use crate::address::ActorAddress;
-use crate::runtime::{BulkSelection, FailureSelection, NodeConfig, NodeHealth, ReplaceActorStateResult, RetryResult};
+use crate::runtime::{
+    BulkResult, BulkSelection, FailureSelection, NodeConfig, NodeHealth, OpError, ReplaceActorStateResult, RetryResult,
+};
 use crate::schema::SchemaCheck;
 use crate::store::{
-    Backend, CommitRequest, CommitResult, CreateResult, DeliverNowResult, MessageStatus, OutcomeStatus, OutcomesQuery,
-    Store, StoreResult,
+    ActorFilter, ActorSelection, Backend, CommitRequest, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
+    MessageId, MessageStatus, OutcomeStatus, OutcomesQuery, RemoveTypeResult, Store, StoreError, StoreResult,
 };
 use crate::{ActorSystem, SendOptions};
 use async_trait::async_trait;
@@ -544,6 +546,143 @@ async fn bulk_retry_by_filter_skips_already_retried_messages() {
     let result =
         system.bulk_retry(FailureSelection::Matching(OutcomesQuery::new().message_type("Nope"))).await.unwrap();
     assert_eq!((result.affected, result.more), (0, false));
+}
+
+/// `count` counters `many-0000` and so on, each with one message that adds 1.
+async fn many_counters(system: &ActorSystem, count: usize) {
+    for n in 0..count {
+        let counter = Counter::new(&format!("many-{n:04}"));
+        system.create(&counter, &CounterState::default()).await.unwrap();
+        system.send(&counter, CounterMsg::Add { n: 1 }).await.unwrap();
+    }
+}
+
+/// The recipe of the operations guide: a type that has actors cannot be removed, so repeated calls empty it first.
+#[tokio::test(start_paused = true)]
+async fn a_type_is_emptied_by_repeated_calls_and_then_removed() {
+    let memory = virtual_store();
+    let system = slow_node(memory.clone(), "n1");
+    many_counters(&system, 2_003).await;
+    let (counter, all) = ("counter".parse().unwrap(), || ActorSelection::Matching("counter/".into()));
+    assert_eq!(system.remove_type(&counter).await.unwrap(), RemoveTypeResult::InUse);
+    let mut calls = Vec::new();
+    loop {
+        let did = system.bulk_delete_actors(all()).await.unwrap();
+        calls.push(did.affected);
+        if !did.more {
+            break;
+        }
+    }
+    assert_eq!(calls, [1000, 1000, 3]);
+    assert_eq!(system.remove_type(&counter).await.unwrap(), RemoveTypeResult::Removed);
+    assert_eq!(system.stats("").await.unwrap().pending, 0, "their messages are gone too");
+}
+
+/// A delete that takes long stops with `more`, and each call deletes one at least, by filter and by address alike.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_delete_that_takes_long_answers_that_more_is_left() {
+    let memory = virtual_store();
+    let system = slow_node(memory.clone(), "n1");
+    many_counters(&system, 5).await;
+    let filter = ActorSelection::Matching(ActorFilter::prefix("counter/many-000"));
+    assert_eq!(system.bulk_delete_for(filter, Duration::ZERO).await.unwrap(), BulkResult { affected: 1, more: true });
+    let left = memory.list(&"".into(), None, 10).await.unwrap().items;
+    assert_eq!(left.len(), 4);
+    // The first is gone, so it does not count as the one of its call.
+    let these =
+        || ActorSelection::Addresses([Counter::new("many-0000").address()].into_iter().chain(left.clone()).collect());
+    for more in [true, true, true, false] {
+        let did = system.bulk_delete_for(these(), Duration::ZERO).await.unwrap();
+        assert_eq!(did, BulkResult { affected: 1, more });
+    }
+}
+
+/// A store that cannot delete one actor.
+struct Undeletable(ActorAddress);
+
+#[async_trait]
+impl Faults for Undeletable {
+    async fn delete(
+        &self,
+        inner: &dyn Backend,
+        address: &ActorAddress,
+        event: &MessageId,
+    ) -> StoreResult<DeleteResult> {
+        if *address == self.0 {
+            return Err(StoreError::unavailable("the tree is too large"));
+        }
+        inner.delete(address, event).await
+    }
+}
+
+/// An actor that cannot be deleted is named, with how many went before it, and a repeat stops at it again.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_delete_that_fails_names_the_actor_at_which_it_stopped() {
+    let stuck = Counter::new("many-0002").address();
+    let memory = virtual_store();
+    let system = node(Faulty::new(memory.clone(), Undeletable(stuck.clone())), "n1").host(CounterActor).build();
+    many_counters(&system, 5).await;
+    let filter = || ActorSelection::Matching(ActorFilter::prefix("counter/many-"));
+    for went in [2, 0] {
+        let error = system.bulk_delete_actors(filter()).await.unwrap_err();
+        let text = format!(
+            "Actors deleted: {went}. The delete of {stuck} then failed: store unavailable: the tree is too large"
+        );
+        assert_eq!(error.to_string(), text);
+        assert!(
+            matches!(error, OpError::DeleteStopped { address, deleted, .. } if address == stuck && deleted == went)
+        );
+        assert_eq!(memory.list(&"".into(), None, 10).await.unwrap().items.len(), 3);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bulk_pause_caps_at_a_thousand_and_a_bulk_resume_wakes_the_node() {
+    let memory = virtual_store();
+    let system = node(memory.clone(), "n1").host(CounterActor).build();
+    many_counters(&system, 1_002).await;
+    let all = || ActorSelection::Matching(ActorFilter::prefix("counter/many-"));
+    let first = system.bulk_pause_actors(all()).await.unwrap();
+    assert_eq!(first, BulkResult { affected: 1000, more: true });
+    assert_eq!(system.bulk_pause_actors(all()).await.unwrap(), BulkResult { affected: 2, more: false });
+    system.start().await.unwrap();
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(system.stats("").await.unwrap().pending, 1_002, "nothing ran");
+
+    // A filter of its own for the flag narrows it, and one for what is done already takes none.
+    let unpaused = ActorSelection::Matching(ActorFilter::prefix("counter/").paused(false));
+    assert_eq!(system.bulk_resume_actors(unpaused).await.unwrap().affected, 0);
+    let one = ActorSelection::Addresses(vec![Counter::new("many-0000").address()]);
+    assert_eq!(system.bulk_resume_actors(one).await.unwrap(), BulkResult { affected: 1, more: false });
+    settle().await;
+    assert_eq!(system.stats("").await.unwrap().pending, 1_001, "it ran at once");
+    system.stop().await;
+}
+
+/// Nothing is done for a selection without a restriction, or beyond its bounds.
+#[tokio::test(start_paused = true)]
+async fn an_empty_or_too_large_selection_of_actors_is_refused() {
+    let memory = virtual_store();
+    let system = slow_node(memory.clone(), "n1");
+    system.create(&a(), &CounterState::default()).await.unwrap();
+    let too_many = (0..1001).map(|n| Counter::new(&n.to_string()).address()).collect();
+    for refused in [
+        ActorSelection::Addresses(vec![]),
+        ActorSelection::Addresses(too_many),
+        ActorSelection::Matching(ActorFilter::new()),
+        ActorSelection::Matching("".into()),
+        ActorSelection::Matching(ActorFilter::new().paused(true)),
+        ActorSelection::Matching(ActorFilter::prefix("counter/").label("team", "")),
+    ] {
+        for did in [
+            system.bulk_pause_actors(refused.clone()).await,
+            system.bulk_resume_actors(refused.clone()).await,
+            system.bulk_delete_actors(refused.clone()).await,
+        ] {
+            assert!(matches!(did, Err(OpError::Invalid(_))), "{refused:?}: {did:?}");
+        }
+    }
+    assert!(!system.get_actor(&a().address()).await.unwrap().expect("not deleted").paused);
 }
 
 #[tokio::test(start_paused = true)]

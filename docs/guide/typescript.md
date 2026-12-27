@@ -176,10 +176,11 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `turns.get(actor)`, `turns.cancel(actor)` | The turn on one actor, or `null`; asks its node to stop it, `false` when none runs |
 | `replaceState(actor, state, expectedVersion)` | [Repairs the state of an actor](../operations.md#repair-the-state-of-an-actor) and gives the actor as it is then, `null` for an unknown one; a `ConflictError` while a turn runs, or when its `version` is no longer the one you read |
 | `purgeMailbox(actor)` | Gives the waiting messages the outcome `purged`, and tells how many; `null` for an unknown actor |
+| `bulkPauseActors(selection)`, `bulkResumeActors(selection)`, `bulkDeleteActors(selection)` | `{ affected, more }`: [acts on many actors](../operations.md#pause-resume-or-delete-many-actors), at most 1000 a call. `selection` has `actors`, or a `prefix`, `labels` or both; an empty one is an `InvalidError`. A delete takes everything below each actor along |
 | `caused(id)` | The messages that the turn of a message sent, as a listing |
 | `bulkCancel(selection)` | `{ affected, more }`: the waiting messages of these `ids`, or of a `prefix` and `messageType`; at most 1000 a call |
 | `bulkRetry(selection)`, `bulkDismiss(selection)` | `{ affected, more }`: sends failures again, or [marks them as seen](../operations.md#dismiss-a-failure). `selection` has `ids`, or filters of `outcomes`: `actor`, `prefix`, `messageType`, `errorContains`, `since`, `until`. A filter takes only failures that were neither retried nor dismissed; a retry by `ids` sends another copy each time |
-| `removeType(name)` | `false` when absent; a `ConflictError` while actors of the type exist |
+| `removeType(name)` | `false` when absent; a `ConflictError` while actors of the type exist, which `bulkDeleteActors({ prefix: "NAME/" })` removes |
 | `pauseType(name)`, `resumeType(name)` | [Hold every actor of a type](../operations.md#pause-a-type), also one created later, and let them go on. `false` when the type is absent |
 | `projections.list()`, `projections.schema(name)` | The projections that the node declares, and the schema of a row |
 | `projections.undeclared()` | The projections that are stored and that the node does not declare, with their versions |
@@ -188,12 +189,13 @@ and no such reason. The calls about one subject sit in a group on the client:
 | `watches.list({ watcher, target })`, `watches.remove(watcher, target)` | The stored watches; `false` when there is none to remove |
 
 One thing that is not there is a value, as everywhere: `null` for a read, `false` for a change. A bulk call stops at 1000
-messages, and `bulkRetry` with a filter also after 5 seconds; call it again while `more` is true.
+messages or actors, and `bulkDeleteActors` and `bulkRetry` with a filter also after 5 seconds; call it again while
+`more` is true.
 
 **A bulk call refuses a filter that is `undefined` or `null`**, and a field that it does not take, such as `node`. In a
-listing `undefined` means "no filter". Here a variable that you forgot to set would select every message under the
-prefix, and a dismissal has no undo. So the call throws a `TypeError` that names the field, and sends nothing. Leave a
-filter out when you do not want it.
+listing `undefined` means "no filter". Here a variable that you forgot to set would select every message or actor
+under the prefix, and a dismissal or a delete has no undo. So the call throws a `TypeError` that names the
+field, and sends nothing. Leave a filter out when you do not want it.
 
 ```ts
 const node = await cicada.node();

@@ -436,6 +436,21 @@ state is checked as that of a create. Then one transaction, under the lock of th
 A refusal changes nothing. The mailbox, children, parent, labels, pin, pause and `lastTurnAt` stay. Change hints and
 projections see the new state like one from a commit.
 
+### Act on many actors
+
+`POST /actors/bulk-pause`, `/bulk-resume` and `/bulk-delete` do to at most 1000 actors what the routes of one actor do
+([ADR 0144](adr/0144-bulk-actions-on-actors.md)). The body has `addresses`, or a filter of `prefix`, `labels` or both
+with the meaning of `GET /actors`. One that is empty or `null`, both and neither are a `400`.
+
+- A pause or a resume is one transaction. It takes the actors without the wanted flag, in the order of their addresses,
+  and locks them in that order. More than 100 of them send one `resync` in place of their hints. The resume wakes the
+  nodes.
+- A delete is one transaction per actor, with its descendants, which go also when they do not match the filter. A
+  descendant that went with its ancestor is not counted. The call stops after 5 seconds, once it deleted one. It reads
+  the filter once, at its start. When the store fails, the detail of the problem names the actor at which the call stopped
+  and how many went.
+- `more` says that a repeat finds more.
+
 ### How the runtime maps to tokio
 
 Each claimed turn is a task. It checks the claim limit first (a message at the limit is committed `failed` and only

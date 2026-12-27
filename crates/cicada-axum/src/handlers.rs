@@ -13,12 +13,12 @@ use cicada::api::leases::{
     RenewTurnRequest, RenewTurnResponse,
 };
 use cicada::api::{
-    ActorView, BulkFailuresRequest, BulkRequest, BulkResponse, CallerView, CreateActorRequest, CreateActorResponse,
-    HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView, NodeView,
-    OutcomeView, PageView, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView, PurgeResponse,
-    RegisterTypeRequest, RemoveProjectionResponse, ReplaceStateRequest, RequestError, RunningTurnView, SendRequest,
-    SendResponse, ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest, WatchView,
-    WorkerDetailView, WorkerListView, WorkerView, problem_types,
+    ActorView, BulkActorsRequest, BulkFailuresRequest, BulkRequest, BulkResponse, CallerView, CreateActorRequest,
+    CreateActorResponse, HealthView, MailboxMessageView, MessageStatusView, MessageView, NodeDetailView, NodeListView,
+    NodeView, OutcomeView, PageView, ProjectionListView, ProjectionRowsView, ProjectionSchemaView, ProjectionView,
+    PurgeResponse, RegisterTypeRequest, RemoveProjectionResponse, ReplaceStateRequest, RequestError, RunningTurnView,
+    SendRequest, SendResponse, ServingNodeView, StatsView, StoredProjectionView, TypeListView, TypeView, WatchRequest,
+    WatchView, WorkerDetailView, WorkerListView, WorkerView, problem_types,
 };
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
@@ -596,7 +596,7 @@ async fn bulk<B: DeserializeOwned, S>(
 ) -> Outcome {
     let body: B = request::body(req, api.config.max_request_body_bytes)
         .await?
-        .ok_or_else(|| ApiProblem::bad_request("A bulk action needs a JSON body with ids or a filter"))?;
+        .ok_or_else(|| ApiProblem::bad_request("A bulk action needs a JSON body that says what to act on"))?;
     let selection = select(&body).map_err(|e| ApiProblem::bad_request(e.to_string()))?;
     Ok(json(StatusCode::OK, &BulkResponse::from(act(selection).await?)))
 }
@@ -614,6 +614,30 @@ pub(crate) async fn bulk_retry(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         bulk(&api, req, BulkFailuresRequest::selection, async |s| api.system.bulk_retry(s).await).await
+    })
+    .await
+}
+
+pub(crate) async fn bulk_pause_actors(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        bulk(&api, req, BulkActorsRequest::selection, async |s| api.system.bulk_pause_actors(s).await).await
+    })
+    .await
+}
+
+pub(crate) async fn bulk_resume_actors(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        bulk(&api, req, BulkActorsRequest::selection, async |s| api.system.bulk_resume_actors(s).await).await
+    })
+    .await
+}
+
+pub(crate) async fn bulk_delete_actors(State(api): Shared, req: Request) -> Response {
+    let instance = request::instance(&req);
+    run(instance, async move {
+        bulk(&api, req, BulkActorsRequest::selection, async |s| api.system.bulk_delete_actors(s).await).await
     })
     .await
 }

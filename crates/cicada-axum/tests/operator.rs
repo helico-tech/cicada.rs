@@ -343,6 +343,70 @@ async fn bulk_cancel_by_filter_or_ids_answers_affected_and_more() {
     assert!(items(&get_json(&app, "/actors/counter/a/mailbox").await).is_empty());
 }
 
+/// By prefix, labels and address, and the way to remove a type that still has actors.
+#[tokio::test(start_paused = true)]
+async fn many_actors_are_paused_resumed_and_deleted_and_then_their_type_is_removed() {
+    let (system, app) = system_and_app().await;
+    for (key, team) in [("a", "red"), ("b", "blue"), ("c", "red")] {
+        put(&app, &format!("/actors/counter/{key}"), &json!({"state": {}, "labels": {"team": team}}).to_string()).await;
+    }
+    let act = async |action: &str, body: serde_json::Value| {
+        let reply = post(&app, &format!("/actors/bulk-{action}"), &body.to_string()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{action} {body}: {}", reply.text);
+        let answer = reply.json();
+        assert_eq!(answer["more"], false);
+        answer["affected"].as_u64().unwrap()
+    };
+    assert_eq!(act("pause", json!({"prefix": "counter/", "labels": {"team": "red"}})).await, 2);
+    assert_eq!(act("pause", json!({"prefix": "counter/"})).await, 1, "the others were paused");
+    assert_eq!(act("resume", json!({"labels": {"team": "red"}})).await, 2);
+    assert_eq!(act("resume", json!({"addresses": ["counter/b", "counter/a", "counter/none"]})).await, 1);
+    assert_eq!(act("delete", json!({"addresses": ["counter/a", "counter/none"]})).await, 1);
+    assert_problem(&delete(&app, "/types/counter").await, 409, pt::TYPE_IN_USE);
+    assert_eq!(act("delete", json!({"prefix": "counter/"})).await, 2);
+    assert_eq!(delete(&app, "/types/counter").await.status, StatusCode::NO_CONTENT);
+    assert!(system.list_actors("", None, 10).await.unwrap().items.is_empty());
+}
+
+/// Every form of an empty or missing selection: a script that lost a value must not pause or delete everything.
+#[tokio::test(start_paused = true)]
+async fn a_bulk_action_on_actors_refuses_an_empty_or_missing_selection() {
+    let (system, app) = system_and_app().await;
+    put(&app, "/actors/counter/a", r#"{"state": {}}"#).await;
+    let too_many: Vec<String> = (0..1001).map(|i| format!("counter/{i}")).collect();
+    let too_many = json!({"addresses": too_many}).to_string();
+    for action in ["pause", "resume", "delete"] {
+        for bad in [
+            "",
+            "null",
+            "{}",
+            r#"{"prefix": ""}"#,
+            r#"{"prefix": null}"#,
+            r#"{"labels": {}}"#,
+            r#"{"labels": null}"#,
+            r#"{"addresses": []}"#,
+            r#"{"addresses": null}"#,
+            r#"{"prefix": "counter/", "labels": null}"#,
+            r#"{"prefix": null, "labels": {"team": "red"}}"#,
+            r#"{"addresses": ["counter/a"], "labels": null}"#,
+            r#"{"prefix": "", "labels": {"team": "red"}}"#,
+            r#"{"prefix": "counter/", "labels": {}}"#,
+            r#"{"prefix": "counter/", "labels": {"team": ""}}"#,
+            r#"{"addresses": ["counter/a"], "prefix": "counter/"}"#,
+            r#"{"addresses": ["counter/"]}"#,
+            r#"{"addresses": [""]}"#,
+            r#"{"ids": ["counter/a"]}"#,
+            r#"{"prefix": "counter/", "paused": true}"#,
+            too_many.as_str(),
+        ] {
+            let reply = post(&app, &format!("/actors/bulk-{action}"), bad).await;
+            assert_problem(&reply, 400, pt::BAD_REQUEST);
+        }
+    }
+    let kept = system.get_actor(&"counter/a".parse().unwrap()).await.unwrap().expect("not deleted");
+    assert!(!kept.paused);
+}
+
 #[tokio::test(start_paused = true)]
 async fn bulk_bodies_need_exactly_ids_or_a_filter() {
     let (_, app) = system_and_app().await;

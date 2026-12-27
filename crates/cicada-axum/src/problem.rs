@@ -97,8 +97,19 @@ impl ApiError {
     /// Renders the failure: `400` for an invalid request (also data the store refuses), `503` when the store is
     /// unavailable, `500` for corrupt stored data and a node that cannot initialize.
     pub fn render(self, instance: &str) -> Response {
-        let problem = match self {
+        self.problem(instance).render(instance)
+    }
+
+    fn problem(self, instance: &str) -> ApiProblem {
+        match self {
             ApiError::Problem(p) => p,
+            // As the failure of the store itself, with where the call stopped.
+            ApiError::Op(OpError::DeleteStopped { address, deleted, source }) => {
+                let mut problem = ApiError::Op(OpError::Store(source)).problem(instance);
+                problem.detail =
+                    format!("Actors deleted: {deleted}. The delete of {address} then failed: {}", problem.detail);
+                problem
+            }
             ApiError::Op(OpError::Invalid(detail)) | ApiError::Op(OpError::Store(StoreError::Invalid(detail))) => {
                 ApiProblem::bad_request(detail)
             }
@@ -111,8 +122,7 @@ impl ApiError {
                         problem_types::CLAIM_UNDER_WAY,
                         "Paused, but a claim is still under way",
                         claim.to_string(),
-                    )
-                    .render(instance);
+                    );
                 }
                 ApiProblem::new(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -125,8 +135,7 @@ impl ApiError {
                 tracing::error!("Actor API {instance} failed unexpectedly: {e}");
                 ApiProblem::internal()
             }
-        };
-        problem.render(instance)
+        }
     }
 }
 
@@ -180,6 +189,32 @@ pub(crate) mod tests {
             assert_eq!(actual.as_u16(), status);
             assert_eq!(problem.problem_type, problem_type);
             assert_eq!(problem.instance.as_deref(), Some("/actors/counter/x"));
+        }
+    }
+
+    /// The status is that of the store's failure, whose own text stays in the log, and the detail says where it stopped.
+    #[tokio::test]
+    async fn a_bulk_delete_that_stopped_names_the_actor_and_how_many_went() {
+        for (source, status, problem_type, why) in [
+            (
+                StoreError::unavailable("a secret of the store"),
+                503,
+                problem_types::STORE_UNAVAILABLE,
+                "The actor store could not complete the request",
+            ),
+            (
+                StoreError::Corrupt("a secret of the store".into()),
+                500,
+                problem_types::INTERNAL_ERROR,
+                "The node failed to complete the request",
+            ),
+        ] {
+            let stopped = OpError::DeleteStopped { address: "counter/x".parse().unwrap(), deleted: 312, source };
+            let (actual, problem) = problem_of(ApiError::Op(stopped).render("/actors/bulk-delete")).await;
+            assert_eq!(actual.as_u16(), status);
+            assert_eq!(problem.problem_type, problem_type);
+            let detail = format!("Actors deleted: 312. The delete of counter/x then failed: {why}");
+            assert_eq!(problem.detail, Some(detail));
         }
     }
 }

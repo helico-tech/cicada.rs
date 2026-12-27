@@ -161,6 +161,24 @@ test("a state is replaced at the version that was read, and not after it", live,
   assert.equal((await cicada.state<Counter>(counter))?.count, 42, "the next turn starts from it");
 });
 
+test("many actors are paused, resumed and deleted in one call, and an empty selection is refused", live, async t => {
+  const { cicada, counter, address } = await setUp(t);
+  const twin = { type: "e2e.counter", key: `${counter.key}-twin` };
+  const labels = { run: randomUUID() };
+  await cicada.create(twin, { count: 0 }, { labels });
+  const both = { prefix: address };
+  assert.deepEqual(await cicada.bulkPauseActors(both), { affected: 2, more: false });
+  assert.deepEqual(await cicada.bulkPauseActors(both), { affected: 0, more: false }, "they are paused already");
+  assert.deepEqual(await cicada.bulkResumeActors({ actors: [counter] }), { affected: 1, more: false });
+  assert.equal((await cicada.get(twin))?.paused, true);
+  assert.deepEqual(await cicada.bulkDeleteActors({ labels }), { affected: 1, more: false });
+  assert.deepEqual(await cicada.bulkDeleteActors(both), { affected: 1, more: false });
+  assert.equal(await cicada.get(counter), null);
+  for (const empty of [{ prefix: "" }, { prefix: address, labels: {} }, { actors: [] }, {} as { prefix: string }]) {
+    await assert.rejects(cicada.bulkDeleteActors(empty), { status: 400 });
+  }
+});
+
 test("the change stream says what to read again", live, async t => {
   const { cicada, counter, address } = await setUp(t);
   const stop = new AbortController();

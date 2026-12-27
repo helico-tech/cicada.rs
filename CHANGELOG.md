@@ -11,6 +11,15 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Pause, resume or delete many actors in
+  one call, by address or by prefix and labels, at most 1000 per call: `cicada pause actors --label tenant=acme`,
+  `resume actors` and `delete actors`, which asks first unless it gets `--yes`. Over HTTP these are
+  `POST /actors/bulk-pause`, `/bulk-resume` and `/bulk-delete`, in Rust `bulk_pause_actors`, `bulk_resume_actors` and
+  `bulk_delete_actors` on `ActorSystem` and `ActorClient`, in TypeScript `cicada.bulkPauseActors`, `.bulkResumeActors`
+  and `.bulkDeleteActors`. A selection that is empty or `null` is refused. It is also the way to empty a type before
+  you remove it. **BREAKING** for code that matches every `OpError`: add `DeleteStopped`, a bulk delete that failed half
+  way ([act on many actors](docs/operations.md#pause-resume-or-delete-many-actors),
+  [ADR 0144](docs/adr/0144-bulk-actions-on-actors.md)).
 - `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Repair the state of an actor that no
   longer decodes, and keep its messages and children: `cicada replace state ADDR --file FILE --expected-version N`,
   `PUT /actors/{type}/{key}/state`, `replace_state` on `ActorSystem` and `ActorClient`, and `cicada.replaceState` in

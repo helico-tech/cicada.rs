@@ -35,11 +35,11 @@ use crate::retention::{Keep, Retention};
 use crate::retry::{Backoff, RetryPolicy};
 use crate::store::sqlite::{SqliteOptions, SqliteStore};
 use crate::store::{
-    ActorCreate, ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, Control,
-    ControlEffect, CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message, MessageFilter,
-    MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, PageCursor,
-    RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RunningTurn, SetWatchResult, StateChange,
-    StoreError, StoreResult, TurnOutcome, TypeDef,
+    ActorCreate, ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, CommitRequest, CommitResult,
+    Control, ControlEffect, CreateResult, DeleteResult, DeliverNowResult, Delivery, EnqueueResult, Message,
+    MessageFilter, MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage,
+    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RunningTurn, SetWatchResult,
+    StateChange, StoreError, StoreResult, TurnOutcome, TypeDef,
 };
 use crate::testing::{InMemoryStore, VirtualClock};
 use crate::time::{self, Timestamp};
@@ -271,6 +271,11 @@ pub enum Op {
         to: usize,
         paused: bool,
     },
+    SetPausedMany {
+        prefix: usize,
+        paused: bool,
+        limit: usize,
+    },
     Purge {
         to: usize,
     },
@@ -350,6 +355,7 @@ impl Op {
             Op::DeliverNow { .. } => "deliver_now",
             Op::Cancel { .. } => "cancel",
             Op::SetPaused { .. } => "set_paused",
+            Op::SetPausedMany { .. } => "set_paused_many",
             Op::Purge { .. } => "purge",
             Op::Dismiss { .. } => "dismiss",
             Op::Status { .. } => "status",
@@ -366,7 +372,7 @@ impl Op {
     }
 
     /// The names of every operation the generator can produce.
-    pub const ALL: [&'static str; 37] = [
+    pub const ALL: [&'static str; 38] = [
         "advance",
         "now",
         "register",
@@ -392,6 +398,7 @@ impl Op {
         "deliver_now",
         "cancel",
         "set_paused",
+        "set_paused_many",
         "purge",
         "dismiss",
         "status",
@@ -658,6 +665,9 @@ pub fn op() -> BoxedStrategy<Op> {
         2 => recent().prop_map(|id| Op::DeliverNow { id }),
         2 => recent().prop_map(|id| Op::Cancel { id }),
         2 => (address(), any::<bool>()).prop_map(|(to, paused)| Op::SetPaused { to, paused }),
+        // Mostly a resume, as nothing of a paused actor runs.
+        1 => (0..PREFIXES.len(), prop::bool::weighted(0.15), limit())
+            .prop_map(|(prefix, paused, limit)| Op::SetPausedMany { prefix, paused, limit }),
         1 => address().prop_map(|to| Op::Purge { to }),
         1 => prop::collection::vec(recent(), 1..8).prop_map(|ids| Op::Dismiss { ids }),
         3 => recent().prop_map(|id| Op::Status { id }),
@@ -692,8 +702,8 @@ pub fn op() -> BoxedStrategy<Op> {
         1 => (prop::option::of(0..NODES.len()), prefix(), limit())
             .prop_map(|(node, prefix, limit)| Op::RunningTurns { node, prefix, limit }),
         1 => address().prop_map(|to| Op::RunningTurn { to }),
-        2 => address().prop_map(|to| Op::RequestCancel { to }),
-        13 => commit().prop_map(Op::Commit),
+        3 => address().prop_map(|to| Op::RequestCancel { to }),
+        15 => commit().prop_map(Op::Commit),
         1 => (0..LISTINGS, 0..CURSORS.len(), limit())
             .prop_map(|(listing, cursor, limit)| Op::ProbeCursor { listing, cursor, limit }),
     ]
@@ -1337,6 +1347,10 @@ impl Side {
                 Err(error) => json!({"error": error_kind(&error)}),
             },
             Op::SetPaused { to, paused } => answer(store.set_paused(&address_at(*to), *paused).await, |r| json!(r)),
+            Op::SetPausedMany { prefix, paused, limit } => {
+                let selection = ActorSelection::Matching(PREFIXES[*prefix].into());
+                answer(store.set_paused_many(&selection, *paused, *limit).await, |r| json!(r))
+            }
             Op::Purge { to } => answer(store.purge(&address_at(*to)).await, |r| json!(r)),
             Op::Dismiss { ids } => {
                 let ids: Vec<MessageId> = ids.iter().map(|back| self.failed_id(*back)).collect();

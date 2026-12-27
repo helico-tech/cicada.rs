@@ -14,8 +14,8 @@ use crate::store::postgres::{PostgresOptions, PostgresStore};
 use crate::store::projection::{ProjectionRow, ReadRows, RowsFilter};
 use crate::store::support::{PendingAfter, next_turns_asked};
 use crate::store::{
-    ActorFilter, Backend, MessageFilter, MessageId, NextTurnOf, NodeId, OutcomeStatus, OutcomesQuery, PageCursor,
-    StoreResult,
+    ActorFilter, ActorSelection, Backend, MessageFilter, MessageId, NextTurnOf, NodeId, OutcomeStatus, OutcomesQuery,
+    PageCursor, StoreResult,
 };
 use crate::tests::postgres::common::test_db;
 
@@ -358,6 +358,9 @@ async fn every_listing_and_count_is_planned_with_its_values() {
         "the records of the actors": store.list_records(&ActorFilter::new(), None, 100);
         "the actors with a label": store.list_records(&labels, None, 100);
         "the paused actors": store.list(&ActorFilter::prefix("x/").paused(true), None, 100);
+        "the actors that are paused": store.set_paused_many(&ActorSelection::Matching(labels.clone()), true, 100);
+        "the actors that are resumed": store.set_paused_many(&ActorSelection::Matching("x/".into()), false, 100);
+        "the actors paused by address": store.set_paused_many(&ActorSelection::Addresses(vec![actor.clone()]), true, 100);
         "the children": store.children(&actor, None, 100);
         "the watches": store.watches(Some(&actor), None, None, 100);
         "a mailbox": store.pending(&actor, None, 100);

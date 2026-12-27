@@ -40,6 +40,7 @@ impl From<OpError> for SourceError {
             OpError::Store(e @ (StoreError::Unavailable(_) | StoreError::Corrupt(_))) => {
                 SourceError::Unavailable(e.to_string())
             }
+            e @ OpError::DeleteStopped { .. } => SourceError::Unavailable(e.to_string()),
             OpError::Start(e) => SourceError::Fatal(e.to_string()),
         }
     }

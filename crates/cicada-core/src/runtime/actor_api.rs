@@ -65,6 +65,11 @@ impl From<OpError> for ActorApiError {
             OpError::Invalid(why) | OpError::Store(StoreError::Invalid(why)) => ActorApiError::Invalid(why),
             OpError::Store(e @ StoreError::Unavailable(_)) => ActorApiError::Unavailable(e.to_string()),
             OpError::Store(e @ StoreError::Corrupt(_)) => ActorApiError::Fatal(e.to_string()),
+            ref stopped @ OpError::DeleteStopped { ref source, .. } => match source {
+                StoreError::Invalid(_) => ActorApiError::Invalid(stopped.to_string()),
+                StoreError::Unavailable(_) => ActorApiError::Unavailable(stopped.to_string()),
+                StoreError::Corrupt(_) => ActorApiError::Fatal(stopped.to_string()),
+            },
             OpError::Start(e) => ActorApiError::Fatal(e.to_string()),
         }
     }

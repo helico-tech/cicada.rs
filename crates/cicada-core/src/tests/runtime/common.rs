@@ -15,7 +15,7 @@ use crate::store::projection::{
     Behind, CountRows, Life, ProjectionRow, ProjectionVersion, ReadRows, ReplaceResult, RowsFilter,
 };
 use crate::store::{
-    ActorFilter, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
+    ActorFilter, ActorSelection, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
     DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails, NodeId, NodeRecord,
     OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult,
     ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreResult, StoreStats, TurnOutcome, TypeDef,
@@ -622,6 +622,15 @@ impl ObservedTurn for EndingTurn {
 /// The operations a test can intercept; each default delegates to the real store.
 #[async_trait]
 pub trait Faults: Send + Sync + 'static {
+    async fn delete(
+        &self,
+        inner: &dyn Backend,
+        address: &ActorAddress,
+        event: &MessageId,
+    ) -> StoreResult<DeleteResult> {
+        inner.delete(address, event).await
+    }
+
     async fn now(&self, inner: &dyn Backend) -> StoreResult<Timestamp> {
         inner.now().await
     }
@@ -855,7 +864,7 @@ impl<F: Faults> Backend for Faulty<F> {
     }
 
     async fn delete(&self, address: &ActorAddress, event: &MessageId) -> StoreResult<DeleteResult> {
-        self.inner.delete(address, event).await
+        self.faults.delete(&self.inner, address, event).await
     }
 
     async fn replace_state(
@@ -981,6 +990,15 @@ impl<F: Faults> Backend for Faulty<F> {
 
     async fn set_paused(&self, address: &ActorAddress, paused: bool) -> StoreResult<bool> {
         self.inner.set_paused(address, paused).await
+    }
+
+    async fn set_paused_many(
+        &self,
+        selection: &ActorSelection,
+        paused: bool,
+        limit: usize,
+    ) -> StoreResult<(u64, bool)> {
+        self.inner.set_paused_many(selection, paused, limit).await
     }
 
     async fn purge(&self, address: &ActorAddress) -> StoreResult<Option<u64>> {

@@ -13,6 +13,7 @@ Amended by [ADR 0135](0135-dismiss-failures-and-retry-by-the-list.md): a bulk re
 and skips dismissed failures too, and `POST /messages/bulk-dismiss` dismisses them.
 Extended by [ADR 0140](0140-pause-a-type.md): a whole type can be paused too.
 Extended by [ADR 0143](0143-an-operator-replaces-a-state.md): an operator can replace the state of an actor.
+Extended by [ADR 0144](0144-bulk-actions-on-actors.md): one call pauses, resumes or deletes many actors.
 
 ## Context
 

@@ -25,9 +25,9 @@ use serde_json::Value;
 
 pub use handle::Store;
 pub use model::{
-    ActorCreate, ActorFilter, ActorRecord, Control, ControlEffect, Delivery, IdError, Message, MessageFilter,
-    MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor, RunningTurn,
-    StoreStats, TurnOutcome, TypeDef, TypeStats,
+    ActorCreate, ActorFilter, ActorRecord, ActorSelection, Control, ControlEffect, Delivery, IdError, Message,
+    MessageFilter, MessageId, MessageStatus, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, Page, PageCursor,
+    RunningTurn, StoreStats, TurnOutcome, TypeDef, TypeStats,
 };
 pub(crate) use model::{
     Claim, CommitRequest, NodeDetails, NodeRecord, OutgoingMessage, RetryUnless, StateChange, WorkerRecord,
@@ -387,6 +387,13 @@ pub(crate) trait Backend: Send + Sync + 'static {
     /// Pauses or resumes the mailbox of `address`: paused, messages still queue up, but no new turn is claimed; a
     /// running turn finishes. False when the instance is absent.
     async fn set_paused(&self, address: &ActorAddress, paused: bool) -> StoreResult<bool>;
+
+    /// [`Self::set_paused`] for the first `limit` instances of `selection`, in address order, that exist and are not
+    /// `paused` yet, or not resumed yet, in one transaction. Returns how many it changed, and whether it left one for
+    /// `limit`. An instance that has the wanted flag is not written, counted or reported to the change feed. The
+    /// [`ActorFilter::paused`] of a filter is not used. The caller checked the selection.
+    async fn set_paused_many(&self, selection: &ActorSelection, paused: bool, limit: usize)
+    -> StoreResult<(u64, bool)>;
 
     /// Atomically gives outcome `purged` to every pending message of `address`, except one being handled under a
     /// valid lease; the instance stays. Returns how many were purged, or `None` when the instance is absent. Purging a

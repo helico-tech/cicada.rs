@@ -22,11 +22,11 @@ use super::projection::{
     ReplaceResult, RowsFilter, StoredProjection,
 };
 use super::{
-    ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult, DeleteResult,
-    DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf,
-    NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, StoreResult,
-    StoreStats, TypeDef, WorkerRecord,
+    ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, CommitRequest, CommitResult, CreateResult,
+    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn,
+    NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomesQuery, OutgoingMessage, Page, PageCursor,
+    RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult,
+    StoreResult, StoreStats, TypeDef, WorkerRecord,
 };
 use crate::address::{ActorAddress, TypeName};
 use crate::change::ChangeHub;
@@ -358,6 +358,15 @@ impl Backend for Store {
 
     async fn set_paused(&self, address: &ActorAddress, paused: bool) -> StoreResult<bool> {
         self.backend.set_paused(address, paused).await
+    }
+
+    async fn set_paused_many(
+        &self,
+        selection: &ActorSelection,
+        paused: bool,
+        limit: usize,
+    ) -> StoreResult<(u64, bool)> {
+        self.backend.set_paused_many(selection, paused, limit).await
     }
 
     async fn purge(&self, address: &ActorAddress) -> StoreResult<Option<u64>> {

@@ -18,12 +18,12 @@ use crate::store::projection::{
 use crate::store::sqlite::listing::{self, OutcomePage, PendingPage};
 use crate::store::support::{self, Notice, PendingAfter, Ran, Removal, check_limit};
 use crate::store::{
-    ActorFilter, ActorRecord, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn,
-    NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page,
-    PageCursor, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn,
-    SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef, TypeStats,
-    WorkerRecord,
+    ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, Clock, CommitRequest, CommitResult,
+    CreateResult, DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
+    NextTurn, NextTurnOf, NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery,
+    OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless,
+    RunningTurn, SetWatchResult, StateChange, StoreError, StoreResult, StoreStats, SystemClock, TurnOutcome, TypeDef,
+    TypeStats, WorkerRecord,
 };
 use crate::time::{self, DEFAULT_RETENTION, Timestamp};
 use crate::watch::{self, FailureCause, Watch, WatchTarget};
@@ -2616,6 +2616,40 @@ impl Backend for SqliteStore {
         if let Ok(true) = result {
             changes.add(address);
         }
+        tx.end(result).await
+    }
+
+    async fn set_paused_many(
+        &self,
+        selection: &ActorSelection,
+        paused: bool,
+        limit: usize,
+    ) -> StoreResult<(u64, bool)> {
+        check_limit(limit)?;
+        let mut select = match selection {
+            ActorSelection::Matching(filter) => actors_page("address", &filter.clone().paused(!paused), None, limit),
+            ActorSelection::Addresses(addresses) => {
+                let mut q =
+                    QueryBuilder::new("SELECT address FROM actors WHERE address IN (SELECT value FROM json_each(");
+                q.push_bind(json_list(addresses.iter().map(ActorAddress::as_str)));
+                q.push(")) AND paused = ").push_bind(i64::from(!paused));
+                q.push(" ORDER BY address LIMIT ").push_bind(limit as i64 + 1);
+                q
+            }
+        };
+        let mut tx = self.write().await?;
+        let result = async {
+            let (c, changes) = tx.parts();
+            let mut found = fetch_all(c, select.build(), |row| rows::address(&col::<String>(row, "address")?)).await?;
+            let more = found.len() > limit;
+            found.truncate(limit);
+            let update = "UPDATE actors SET paused = ? WHERE address IN (SELECT value FROM json_each(?))";
+            let addresses = json_list(found.iter().map(ActorAddress::as_str));
+            let updated = execute(c, sqlx::query(update).bind(i64::from(paused)).bind(addresses)).await?;
+            changes.add_all(&found);
+            Ok((updated, more))
+        }
+        .await;
         tx.end(result).await
     }
 

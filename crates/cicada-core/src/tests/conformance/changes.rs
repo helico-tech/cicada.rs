@@ -11,8 +11,9 @@ use serde_json::json;
 use crate::address::{ActorAddress, TypeName};
 use crate::change::{ActorChange, ActorChanges};
 use crate::store::{
-    ActorCreate, CommitRequest, CommitResult, Control, ControlEffect, CreateResult, DeleteResult, Delivery, MessageId,
-    OutgoingMessage, ReplaceStateResult, SetWatchResult, StateChange, StoreError, TurnOutcome,
+    ActorCreate, ActorFilter, ActorSelection, CommitRequest, CommitResult, Control, ControlEffect, CreateResult,
+    DeleteResult, Delivery, MessageId, OutgoingMessage, ReplaceStateResult, SetWatchResult, StateChange, StoreError,
+    TurnOutcome,
 };
 use crate::watch::{WatchChange, WatchTarget};
 
@@ -104,6 +105,41 @@ pub async fn changes_a_replaced_state_is_reported_after_it_commits_and_a_refused
         assert_eq!(refused, ReplaceStateResult::VersionChanged(1));
         assert_eq!(store.replace_state(&at("b"), json!({}), 0).await.unwrap(), ReplaceStateResult::NoSuchInstance);
         assert_eq!(until_marker(t, &mut changes).await, vec![], "refused");
+    })
+    .await
+}
+
+pub async fn changes_a_bulk_pause_reports_the_actors_it_changed_or_one_resync<B: FixtureFactory>(backend: &B) {
+    store_test(backend, async |t| {
+        let mut changes = subscribe(t).await;
+        let store = t.store();
+        let many = ActorSelection::Matching(ActorFilter::prefix("conformance/m-"));
+        for key in ["m-1", "m-2", "m-3", "n"] {
+            create_seen(t, &mut changes, &at(key)).await;
+        }
+        assert!(store.set_paused(&at("m-2"), true).await.unwrap());
+        assert_eq!(next(&mut changes).await, Some(changed(&at("m-2"))));
+        assert_eq!(store.set_paused_many(&many, true, 1000).await.unwrap(), (2, false));
+        assert_eq!(next(&mut changes).await, Some(changed(&at("m-1"))));
+        assert_eq!(next(&mut changes).await, Some(changed(&at("m-3"))));
+        assert!(store.get(&at("m-3")).await.unwrap().unwrap().paused, "committed before the hint");
+        assert_eq!(store.set_paused_many(&many, true, 1000).await.unwrap(), (0, false));
+        assert_eq!(until_marker(t, &mut changes).await, vec![], "a pause of paused ones");
+
+        let claim = turn_of(t, &at("n")).await;
+        let mut commit = done(&claim);
+        commit.creates = (0..98).map(|i| child(&at(&format!("m-4{i:02}")))).collect();
+        committed(store.commit(commit).await.unwrap());
+        for _ in 0..98 {
+            assert!(matches!(next(&mut changes).await, Some(ActorChange::Changed { .. })));
+        }
+        assert_eq!(store.set_paused_many(&many, false, 1000).await.unwrap(), (3, false));
+        for key in ["m-1", "m-2", "m-3"] {
+            assert_eq!(next(&mut changes).await, Some(changed(&at(key))));
+        }
+        assert_eq!(store.set_paused_many(&many, true, 1000).await.unwrap(), (101, false));
+        assert_eq!(next(&mut changes).await, Some(ActorChange::Resync), "101 pauses");
+        assert_eq!(until_marker(t, &mut changes).await, vec![]);
     })
     .await
 }

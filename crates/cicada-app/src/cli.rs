@@ -7,10 +7,12 @@ use std::path::PathBuf;
 use cicada::address::TypeName;
 use cicada::api::containers::ContainerJobStatus;
 use cicada::api::flows::FlowRunStatus;
+use cicada::runtime::BULK_LIMIT;
 use cicada::runtime::limits::{MAX_LABEL_VALUE_LENGTH, MAX_LABELS};
 use cicada::store::{MessageId, NodeId, OutcomeStatus};
 use cicada::time::{Timestamp, parse_duration, parse_instant};
 use cicada::{ActorAddress, WatchTarget};
+use clap::builder::NonEmptyStringValueParser;
 use clap::error::ErrorKind;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 
@@ -50,7 +52,7 @@ pub enum Command {
     /// Create an actor or a watch.
     #[command(subcommand)]
     Create(Create),
-    /// Delete an actor, a type registration, a projection or a watch.
+    /// Delete an actor, many actors, a type registration, a projection or a watch.
     #[command(subcommand)]
     Delete(Delete),
     /// Send a message to an actor.
@@ -127,9 +129,9 @@ pub enum Command {
         #[arg(value_parser = message_id)]
         id: MessageId,
     },
-    /// Pause an actor's mailbox, or a whole type: messages queue up, no turn starts.
+    /// Pause an actor's mailbox, those of many actors, or a whole type: messages queue up, no turn starts.
     Pause(Paused),
-    /// Resume a paused actor, or a paused type.
+    /// Resume a paused actor, many paused actors, or a paused type.
     Resume(Paused),
     /// Replace the state of an actor, to repair it.
     #[command(subcommand)]
@@ -609,7 +611,21 @@ pub enum Delete {
         #[arg(value_parser = address)]
         actor: ActorAddress,
     },
-    /// Remove a type's registration; refused while actors of the type exist.
+    /// Delete many actors, each with every descendant, and purge their mailboxes: at most 1000 per call and for at most 5
+    /// seconds.
+    ///
+    /// It says how many it takes and asks first; a yes deletes those, and no actor that was created since. `--yes` skips
+    /// the question. Descendants go too when they do not pass the filter, and the question does not count those. Run it again as long as it says that more remain. `get actors` with
+    /// the same filter lists them. To empty a type before `delete type NAME`, take the prefix `NAME/`.
+    Actors {
+        /// Which ones.
+        #[command(flatten)]
+        which: Actors,
+        /// Delete them without a question. Needed where no terminal can answer, as in a script.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Remove a type's registration; refused while actors of the type exist, which `delete actors` removes.
     Type {
         /// The type name.
         #[arg(value_parser = type_name)]
@@ -725,6 +741,23 @@ pub struct Failures {
     pub until: Option<Timestamp>,
 }
 
+/// Which actors `pause actors`, `resume actors` and `delete actors` take: addresses, or a filter.
+#[derive(Debug, Args)]
+#[group(skip)]
+#[command(group(ArgGroup::new("which").args(["actors", "prefix", "labels"]).required(true).multiple(true)))]
+pub struct Actors {
+    /// An actor, `type/key`; repeatable, at most 1000. One that does not exist is skipped.
+    #[arg(long = "actor", value_name = "ACTOR", value_parser = address, conflicts_with_all = ["prefix", "labels"])]
+    pub actors: Vec<ActorAddress>,
+    /// Address prefix: `order/` is one type, and `order/7` is also `order/71`. An empty one is refused.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub prefix: Option<String>,
+    /// Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at
+    /// most 16 and each name once.
+    #[arg(long = "label", value_name = "NAME=VALUE", value_parser = label)]
+    pub labels: Vec<(String, String)>,
+}
+
 /// Which flow runs `cancel runs` takes: addresses, or a filter.
 #[derive(Debug, Args)]
 #[group(skip)]
@@ -798,21 +831,27 @@ pub enum Dismiss {
     Messages(Failures),
 }
 
-/// `pause` and `resume` targets: an actor, or `type NAME`. An address holds a `/`, so the two cannot be mixed up.
+/// `pause` and `resume` targets: an actor, `actors` with a filter, or `type NAME`. An address holds a `/`, so they cannot
+/// be mixed up.
 #[derive(Debug, Args)]
 #[command(subcommand_negates_reqs = true)]
 pub struct Paused {
     /// The actor, `type/key`.
     #[arg(value_parser = address, required = true)]
     actor: Option<ActorAddress>,
-    /// The whole type.
+    /// Many actors, or the whole type.
     #[command(subcommand)]
-    whole: Option<Whole>,
+    many: Option<Many>,
 }
 
-/// A type in place of one actor.
+/// Many actors, or a type, in place of one actor.
 #[derive(Debug, Subcommand)]
-enum Whole {
+enum Many {
+    /// Many actors, by address or by filter, at most 1000 per call: those that exist now.
+    ///
+    /// Run it again as long as it says that more remain. `get actors` with the same filter, and `--paused` or
+    /// `--paused=false`, lists them. For every actor of a type use `type NAME`.
+    Actors(Actors),
     /// A whole type: every actor of it, also one that is created later.
     ///
     /// `get types` shows which types are paused. An actor that was paused by itself stays paused until it is resumed by
@@ -828,6 +867,8 @@ enum Whole {
 pub enum PauseTarget {
     /// One actor.
     Actor(ActorAddress),
+    /// Many actors.
+    Actors(Actors),
     /// Every actor of a type.
     Type(TypeName),
 }
@@ -835,10 +876,11 @@ pub enum PauseTarget {
 impl Paused {
     /// The target of the command line.
     pub fn target(self) -> PauseTarget {
-        match (self.whole, self.actor) {
-            (Some(Whole::Type { name }), _) => PauseTarget::Type(name),
+        match (self.many, self.actor) {
+            (Some(Many::Actors(which)), _) => PauseTarget::Actors(which),
+            (Some(Many::Type { name }), _) => PauseTarget::Type(name),
             (None, Some(actor)) => PauseTarget::Actor(actor),
-            (None, None) => unreachable!("clap requires one of the two"),
+            (None, None) => unreachable!("clap requires one of them"),
         }
     }
 }
@@ -1009,8 +1051,8 @@ fn labels(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>, String
     Ok(labels)
 }
 
-/// Why a `pause` with an actor and a type is refused.
-const ONE_TARGET: &str = "give an actor or `type NAME`, not both";
+/// Why a `pause` of an actor and of many, or of a type, is refused.
+const ONE_TARGET: &str = "give one of an actor, `actors` with a filter, and `type NAME`";
 
 impl Cli {
     /// Checks what clap cannot see one value at a time: the `--label`s of one command together, at most 16 and each
@@ -1022,6 +1064,16 @@ impl Cli {
             let mut sub = sub.cloned().unwrap_or_else(|| command.clone());
             sub.error(kind, message)
         };
+        let many = match &self.command {
+            Command::Delete(Delete::Actors { which, .. }) => Some((which, "delete")),
+            Command::Pause(Paused { many: Some(Many::Actors(which)), .. }) => Some((which, "pause")),
+            Command::Resume(Paused { many: Some(Many::Actors(which)), .. }) => Some((which, "resume")),
+            _ => None,
+        };
+        if let Some((Actors { actors, .. }, verb)) = many.filter(|(which, _)| which.actors.len() > BULK_LIMIT) {
+            let why = format!("--actor: at most {BULK_LIMIT} per call, got {}", actors.len());
+            return Err(refused(&[verb, "actors"], ErrorKind::TooManyValues, why));
+        }
         let (pairs, path): (_, &[&str]) = match &self.command {
             Command::Create(Create::Actor { labels, .. }) => (labels, &["create", "actor"]),
             Command::Run { labels, .. } => (labels, &["run"]),
@@ -1030,13 +1082,16 @@ impl Cli {
             Command::Get(Get::Containers { labels, .. }) => (labels, &["get", "containers"]),
             Command::Cancel(Cancel::Runs(runs)) => (&runs.labels, &["cancel", "runs"]),
             Command::Retry(Retry::Runs(runs)) => (&runs.labels, &["retry", "runs"]),
+            Command::Delete(Delete::Actors { which, .. }) => (&which.labels, &["delete", "actors"]),
             // Not `args_conflicts_with_subcommands`, which also refuses a global flag before `type`.
-            Command::Pause(Paused { actor: Some(_), whole: Some(_) }) => {
+            Command::Pause(Paused { actor: Some(_), many: Some(_) }) => {
                 return Err(refused(&["pause"], ErrorKind::ArgumentConflict, ONE_TARGET.to_owned()));
             }
-            Command::Resume(Paused { actor: Some(_), whole: Some(_) }) => {
+            Command::Resume(Paused { actor: Some(_), many: Some(_) }) => {
                 return Err(refused(&["resume"], ErrorKind::ArgumentConflict, ONE_TARGET.to_owned()));
             }
+            Command::Pause(Paused { many: Some(Many::Actors(which)), .. }) => (&which.labels, &["pause", "actors"]),
+            Command::Resume(Paused { many: Some(Many::Actors(which)), .. }) => (&which.labels, &["resume", "actors"]),
             _ => return Ok(()),
         };
         labels(pairs).map(drop).map_err(|e| refused(path, ErrorKind::ValueValidation, format!("--label: {e}")))
@@ -1167,8 +1222,16 @@ mod tests {
     fn a_label_name_given_twice_or_too_many_labels_are_usage_errors_for_each_command() {
         let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("l{i}=v")).collect();
         let create = &["cicada", "create", "actor", "a/b", "--state", "{}"][..];
-        let labelled =
-            [["get", "actors"], ["get", "runs"], ["get", "containers"], ["cancel", "runs"], ["retry", "runs"]];
+        let labelled = [
+            ["get", "actors"],
+            ["get", "runs"],
+            ["get", "containers"],
+            ["cancel", "runs"],
+            ["retry", "runs"],
+            ["pause", "actors"],
+            ["resume", "actors"],
+            ["delete", "actors"],
+        ];
         let labelled = labelled.map(|[verb, what]| ["cicada", verb, what]);
         for command in [create].into_iter().chain(labelled.iter().map(|command| &command[..])) {
             let with = |labels: &[&str]| {
@@ -1225,6 +1288,34 @@ mod tests {
             }
             assert!(parsed(&[&filters[1][..], &filters[2], &filters[3], &filters[5]].concat()), "{verb}: several");
             assert!(!parsed(&["--address", "x/a", "--prefix", "x/"]), "{verb}: one actor or a prefix");
+        }
+    }
+
+    /// Addresses, or a filter that says which: an empty prefix, as of a variable that is not set, is a usage error.
+    #[test]
+    fn many_actors_are_taken_by_address_or_by_a_filter_that_is_not_empty() {
+        for verb in ["pause", "resume", "delete"] {
+            let taken = |args: &[&str]| parsed(&[&["cicada", verb, "actors"], args].concat()).is_ok();
+            let filters = [["--prefix", "order/"], ["--label", "team=core"]];
+            for filter in filters {
+                assert!(taken(&filter) && !taken(&[&filter[..], &["--actor", "a/b"]].concat()), "{verb} {filter:?}");
+                assert!(parsed(&[&["cicada", "get", "actors"], &filter[..]].concat()).is_ok(), "the dry run");
+            }
+            assert!(taken(&filters.concat()) && taken(&["--actor", "a/b", "--actor", "a/c"]), "{verb}");
+            for empty in [&[][..], &["--prefix", ""], &["--prefix="], &["--actor", ""], &["--label", ""], &["--yes"]] {
+                assert!(!taken(empty), "{verb} {empty:?}");
+            }
+            assert!(!taken(&["--prefix", "", "--label", "team=core"]), "{verb}");
+            assert_eq!(taken(&["--prefix", "order/", "--yes"]), verb == "delete");
+        }
+        assert!(parsed(&["cicada", "pause", "a/b", "actors", "--prefix", "a/"]).is_err(), "one actor or many");
+        // More than one call takes is refused before `delete actors` asks.
+        let many: Vec<String> = (0..=BULK_LIMIT).map(|i| format!("--actor=a/{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        for verb in ["pause", "resume", "delete"] {
+            assert!(parsed(&[&["cicada", verb, "actors"], &many[1..]].concat()).is_ok());
+            let refused = parsed(&[&["cicada", verb, "actors"], &many[..]].concat()).unwrap_err().to_string();
+            assert!(refused.contains("--actor: at most 1000 per call, got 1001"), "{refused}");
         }
     }
 

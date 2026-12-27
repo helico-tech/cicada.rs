@@ -378,6 +378,43 @@ fn every_problem_type_is_listed_once() {
     assert!(problem_types::ALL.contains(&problem_types::FORBIDDEN));
 }
 
+/// Addresses, a prefix, labels, or the last two together; every empty or missing form selects nothing.
+#[test]
+fn a_bulk_request_for_actors_refuses_every_empty_selection() {
+    let selection = |body: serde_json::Value| {
+        serde_json::from_value::<BulkActorsRequest>(body).map_err(|e| e.to_string())?.selection().map_err(|e| e.0)
+    };
+    let filter = || ActorFilter::prefix("order/");
+    let labelled = |f: ActorFilter| Ok(ActorSelection::Matching(f.label("tenant", "acme")));
+    let labels = json!({"tenant": "acme"});
+    assert_eq!(selection(json!({"prefix": "order/"})), Ok(ActorSelection::Matching(filter())));
+    assert_eq!(selection(json!({"labels": labels})), labelled(ActorFilter::new()));
+    assert_eq!(selection(json!({"prefix": "order/", "labels": labels})), labelled(filter()));
+    let one = ActorSelection::Addresses(vec!["order/7".parse().unwrap()]);
+    assert_eq!(selection(json!({"addresses": ["order/7"]})), Ok(one));
+
+    for (empty, why) in [
+        (json!({}), "either addresses or a filter"),
+        (json!({"prefix": "order/", "labels": null}), "null"),
+        (json!({"prefix": null, "labels": labels}), "null"),
+        (json!({"prefix": "order/", "addresses": null}), "null"),
+        (json!({"addresses": ["order/7"], "prefix": null}), "null"),
+        (json!({"prefix": "order/", "labels": {"tenant": null}}), "null"),
+        (json!({"prefix": ""}), "The prefix is empty"),
+        (json!({"prefix": "", "labels": labels}), "The prefix is empty"),
+        (json!({"labels": {}}), "The labels are empty"),
+        (json!({"prefix": "order/", "labels": {}}), "The labels are empty"),
+        (json!({"addresses": []}), "The addresses are empty"),
+        (json!({"addresses": ["order/7"], "prefix": "order/"}), "not both"),
+        (json!({"addresses": ["order/7"], "labels": {}}), "not both"),
+        (json!({"addresses": ["order/"]}), "order/"),
+        (json!({"prefx": "order/"}), "unknown field"),
+    ] {
+        let refused = selection(empty.clone()).unwrap_err();
+        assert!(refused.contains(why), "{empty}: {refused}");
+    }
+}
+
 /// Any filter alone is a selection; ids with one, and nothing at all, are not.
 #[test]
 fn a_bulk_request_for_failures_takes_ids_or_any_filter() {

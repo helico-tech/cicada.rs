@@ -12,7 +12,7 @@ use crate::runtime::CreateActorResult;
 use crate::runtime::SendReceipt;
 use crate::runtime::{NodeConfig, NodeState, take_pool_warnings};
 use crate::store::postgres::{PostgresOptions, PostgresStore};
-use crate::store::{Backend, MessageStatus, NodeId, OutcomeStatus, RemoveTypeResult, Store};
+use crate::store::{ActorSelection, Backend, MessageStatus, NodeId, OutcomeStatus, RemoveTypeResult, Store};
 use crate::tests::conformance::outcome_record;
 use crate::time;
 use serde::{Deserialize, Serialize};
@@ -357,6 +357,39 @@ async fn the_resume_of_a_type_wakes_another_node_long_before_its_poll_interval()
         outcome_record(&*host_store, &waiting.id).await.is_some()
     })
     .await;
+    cluster.cleanup().await;
+}
+
+/// The resume of many actors on one node wakes the nodes that host their type (ADR 0144).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bulk_resume_wakes_another_node_long_before_its_poll_interval() {
+    let cluster = Cluster::new(test_db!("rt"));
+    let host_store = cluster.store().await;
+    let host = cluster.node_on("host", Duration::from_secs(10), true, host_store.clone());
+    let operator = cluster.node("operator", POLL, false).await;
+    host.start().await.unwrap();
+    operator.start().await.unwrap();
+    eventually(Duration::from_secs(10), "the host listens", || async { host_store.is_listening() }).await;
+
+    let both = || ActorSelection::Matching(format!("{}/held", Player::TYPE).into());
+    let mut waiting = Vec::new();
+    for name in ["held1", "held2"] {
+        operator.create(&player(name), &PlayerState::new(name)).await.unwrap();
+    }
+    assert_eq!(operator.bulk_pause_actors(both()).await.unwrap().affected, 2);
+    for name in ["held1", "held2"] {
+        waiting.push(accepted(operator.send(&player(name), PlayerMsg::Ping).await.unwrap()));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await; // the sends woke the host, which sleeps for 10 s again
+    assert!(outcome_record(&*host_store, &waiting[0].id).await.is_none(), "it is paused");
+
+    assert_eq!(operator.bulk_resume_actors(both()).await.unwrap().affected, 2);
+    for message in &waiting {
+        eventually(Duration::from_secs(2), "the ping is handled", || async {
+            outcome_record(&*host_store, &message.id).await.is_some()
+        })
+        .await;
+    }
     cluster.cleanup().await;
 }
 

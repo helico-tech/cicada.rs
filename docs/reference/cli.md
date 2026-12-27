@@ -20,7 +20,7 @@ Commands:
   get          List or show resources
   describe     Show one resource in full
   create       Create an actor or a watch
-  delete       Delete an actor, a type registration, a projection or a watch
+  delete       Delete an actor, many actors, a type registration, a projection or a watch
   send         Send a message to an actor
   run          Start a flow run; one that exists goes on as it is, and the input is not used
   signal       Send a flow run a signal
@@ -30,8 +30,8 @@ Commands:
   retry        Send failed or cancelled messages again, or run a failed flow run again
   dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
   deliver-now  Make a pending message due now
-  pause        Pause an actor's mailbox, or a whole type: messages queue up, no turn starts
-  resume       Resume a paused actor, or a paused type
+  pause        Pause an actor's mailbox, those of many actors, or a whole type: messages queue up, no turn starts
+  resume       Resume a paused actor, many paused actors, or a paused type
   replace      Replace the state of an actor, to repair it
   purge        Give outcome `purged` to every pending message of an actor
   stats        Count actors, running turns, pending messages and failures under a prefix, per type and in total
@@ -1619,13 +1619,14 @@ Global options:
 ## `cicada delete`
 
 ```text
-Delete an actor, a type registration, a projection or a watch
+Delete an actor, many actors, a type registration, a projection or a watch
 
 Usage: cicada delete [OPTIONS] <COMMAND>
 
 Commands:
   actor       Delete an actor and every descendant (its children, theirs, and so on), and purge their mailboxes
-  type        Remove a type's registration; refused while actors of the type exist
+  actors      Delete many actors, each with every descendant, and purge their mailboxes: at most 1000 per call and for at most 5 seconds
+  type        Remove a type's registration; refused while actors of the type exist, which `delete actors` removes
   projection  Remove every stored version of a projection, with its rows; refused while the server declares it
   watch       Remove a watch
   help        Print this message or the help of the given subcommand(s)
@@ -1695,10 +1696,58 @@ Global options:
           - yaml:  The API's view as YAML
 ```
 
+## `cicada delete actors`
+
+```text
+Delete many actors, each with every descendant, and purge their mailboxes: at most 1000 per call and for at most 5 seconds.
+
+It says how many it takes and asks first; a yes deletes those, and no actor that was created since. `--yes` skips the question. Descendants go too when they do not pass the filter, and the question does not count those. Run it again as long as it says that more remain. `get actors` with the same filter lists them. To empty a type before `delete type NAME`, take the prefix `NAME/`.
+
+Usage: cicada delete actors [OPTIONS] <--actor <ACTOR>|--prefix <PREFIX>|--label <NAME=VALUE>>
+
+Options:
+      --actor <ACTOR>
+          An actor, `type/key`; repeatable, at most 1000. One that does not exist is skipped
+
+      --prefix <PREFIX>
+          Address prefix: `order/` is one type, and `order/7` is also `order/71`. An empty one is refused
+
+      --label <NAME=VALUE>
+          Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
+  -y, --yes
+          Delete them without a question. Needed where no terminal can answer, as in a script
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
 ## `cicada delete type`
 
 ```text
-Remove a type's registration; refused while actors of the type exist
+Remove a type's registration; refused while actors of the type exist, which `delete actors` removes
 
 Usage: cicada delete type [OPTIONS] <NAME>
 
@@ -2765,20 +2814,66 @@ Global options:
 ## `cicada pause`
 
 ```text
-Pause an actor's mailbox, or a whole type: messages queue up, no turn starts
+Pause an actor's mailbox, those of many actors, or a whole type: messages queue up, no turn starts
 
 Usage: cicada pause [OPTIONS] <ACTOR>
        cicada pause [OPTIONS] [ACTOR] <COMMAND>
 
 Commands:
-  type  A whole type: every actor of it, also one that is created later
-  help  Print this message or the help of the given subcommand(s)
+  actors  Many actors, by address or by filter, at most 1000 per call: those that exist now
+  type    A whole type: every actor of it, also one that is created later
+  help    Print this message or the help of the given subcommand(s)
 
 Arguments:
   <ACTOR>
           The actor, `type/key`
 
 Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada pause actors`
+
+```text
+Many actors, by address or by filter, at most 1000 per call: those that exist now.
+
+Run it again as long as it says that more remain. `get actors` with the same filter, and `--paused` or `--paused=false`, lists them. For every actor of a type use `type NAME`.
+
+Usage: cicada pause actors [OPTIONS] <--actor <ACTOR>|--prefix <PREFIX>|--label <NAME=VALUE>>
+
+Options:
+      --actor <ACTOR>
+          An actor, `type/key`; repeatable, at most 1000. One that does not exist is skipped
+
+      --prefix <PREFIX>
+          Address prefix: `order/` is one type, and `order/7` is also `order/71`. An empty one is refused
+
+      --label <NAME=VALUE>
+          Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -2848,20 +2943,66 @@ Global options:
 ## `cicada resume`
 
 ```text
-Resume a paused actor, or a paused type
+Resume a paused actor, many paused actors, or a paused type
 
 Usage: cicada resume [OPTIONS] <ACTOR>
        cicada resume [OPTIONS] [ACTOR] <COMMAND>
 
 Commands:
-  type  A whole type: every actor of it, also one that is created later
-  help  Print this message or the help of the given subcommand(s)
+  actors  Many actors, by address or by filter, at most 1000 per call: those that exist now
+  type    A whole type: every actor of it, also one that is created later
+  help    Print this message or the help of the given subcommand(s)
 
 Arguments:
   <ACTOR>
           The actor, `type/key`
 
 Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada resume actors`
+
+```text
+Many actors, by address or by filter, at most 1000 per call: those that exist now.
+
+Run it again as long as it says that more remain. `get actors` with the same filter, and `--paused` or `--paused=false`, lists them. For every actor of a type use `type NAME`.
+
+Usage: cicada resume actors [OPTIONS] <--actor <ACTOR>|--prefix <PREFIX>|--label <NAME=VALUE>>
+
+Options:
+      --actor <ACTOR>
+          An actor, `type/key`; repeatable, at most 1000. One that does not exist is skipped
+
+      --prefix <PREFIX>
+          Address prefix: `order/` is one type, and `order/7` is also `order/71`. An empty one is refused
+
+      --label <NAME=VALUE>
+          Only actors with the label `name=value`, split at the first `=`; repeat it for more, all of which must match, at most 16 and each name once
+
   -h, --help
           Print help (see a summary with '-h')
 

@@ -651,6 +651,59 @@ async fn a_type_is_paused_and_resumed_beside_its_actors() {
     }
 }
 
+/// `pause actors`, `resume actors` and `delete actors`, by filter and by address.
+#[tokio::test]
+async fn many_actors_are_paused_resumed_and_deleted() {
+    let s = server().await;
+    for (key, tenant) in [("1", "acme"), ("2", "acme"), ("3", "bolt")] {
+        let tenant = format!("tenant={tenant}");
+        cicada(&s, &["create", "actor", &format!("account/{key}"), "--state", "{}", "--label", &tenant]).await;
+    }
+    let acme = ["--prefix", "account/", "--label", "tenant=acme"];
+    assert_eq!(cicada(&s, &[&["pause", "actors"][..], &acme].concat()).await, "2 actors paused\n");
+    assert_eq!(json(&s, &["get", "actors", "--paused"]).await, serde_json::json!(["account/1", "account/2"]));
+    assert_eq!(
+        cicada(&s, &["resume", "actors", "--actor", "account/2", "--actor", "account/9"]).await,
+        "1 actors resumed\n"
+    );
+    let resumed = json(&s, &["resume", "actors", "--label", "tenant=acme"]).await;
+    assert_eq!(resumed, serde_json::json!({"affected": 1, "more": false}));
+
+    assert_eq!(cicada_fails(&s, &["delete", "type", "account"]).await, "type account is in use: actors of it exist");
+    assert_eq!(cicada(&s, &[&["delete", "actors", "--yes"][..], &acme].concat()).await, "2 actors deleted\n");
+    assert_eq!(cicada(&s, &["get", "actors"]).await.lines().count(), 2, "the header and account/3");
+    assert_eq!(cicada(&s, &["delete", "actors", "-y", "--prefix", "account/"]).await, "1 actors deleted\n");
+    assert_eq!(cicada(&s, &["delete", "type", "account"]).await, "type account removed\n");
+    // As `--prefix "$TYPE"` with a variable that is not set.
+    let empty = usage_error(&["delete", "actors", "--yes", "--prefix", ""]).await;
+    assert!(empty.contains("--prefix"), "{empty}");
+}
+
+/// Without a terminal nobody can answer, so `delete actors` needs `--yes` and deletes nothing without it.
+#[tokio::test]
+async fn delete_actors_without_a_terminal_needs_a_yes() {
+    let s = server().await;
+    cicada(&s, &["create", "actor", "account/1", "--state", "{}"]).await;
+    let server = s.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_cicada"))
+            .args(["--server", &server, "delete", "actors", "--prefix", "account/"])
+            .env("CICADA_CONFIG", "/nonexistent/cicada/config.toml")
+            .env_remove("CICADA_CONTEXT")
+            .env_remove("CICADA_TOKEN")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("cicada runs")
+    })
+    .await
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let why = "error: nothing was deleted: there is no terminal to ask on; --yes deletes without a question\n";
+    assert_eq!(stderr, why);
+    assert_eq!(json(&s, &["get", "actors"]).await, serde_json::json!(["account/1"]));
+}
+
 /// `--address` is one actor, and `--prefix` also takes the longer addresses.
 #[tokio::test]
 async fn the_outcomes_of_one_actor_are_listed_by_its_address() {

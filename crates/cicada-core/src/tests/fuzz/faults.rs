@@ -20,11 +20,11 @@ use crate::address::{ActorAddress, TypeName};
 use crate::retry::RetryPolicy;
 use crate::runtime::WorkerAbout;
 use crate::store::{
-    ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect, CreateResult,
-    DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NodeDetails,
-    NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult,
-    RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, StateChange,
-    StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
+    ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, CommitRequest, CommitResult, ControlEffect,
+    CreateResult, DeleteResult, DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus,
+    NodeDetails, NodeId, NodeRecord, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor,
+    RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult,
+    StateChange, StoreError, StoreResult, StoreStats, TurnOutcome, TypeDef, WorkerRecord,
 };
 use crate::time::Timestamp;
 use crate::watch::{Watch, WatchTarget};
@@ -65,6 +65,7 @@ pub enum Method {
     DeliverNow,
     Cancel,
     SetPaused,
+    SetPausedMany,
     Purge,
     Status,
     Outcomes,
@@ -84,7 +85,7 @@ pub enum Method {
 
 impl Method {
     /// Every method.
-    pub const ALL: [Method; 43] = [
+    pub const ALL: [Method; 44] = [
         Method::Now,
         Method::Register,
         Method::ListTypes,
@@ -113,6 +114,7 @@ impl Method {
         Method::DeliverNow,
         Method::Cancel,
         Method::SetPaused,
+        Method::SetPausedMany,
         Method::Purge,
         Method::Status,
         Method::Outcomes,
@@ -847,6 +849,15 @@ impl Backend for FaultStore {
 
     async fn set_paused(&self, address: &ActorAddress, paused: bool) -> StoreResult<bool> {
         self.gate(Method::SetPaused, || self.inner.set_paused(address, paused)).await
+    }
+
+    async fn set_paused_many(
+        &self,
+        selection: &ActorSelection,
+        paused: bool,
+        limit: usize,
+    ) -> StoreResult<(u64, bool)> {
+        self.gate(Method::SetPausedMany, || self.inner.set_paused_many(selection, paused, limit)).await
     }
 
     async fn purge(&self, address: &ActorAddress) -> StoreResult<Option<u64>> {

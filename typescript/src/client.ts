@@ -11,7 +11,7 @@ import { type Change, followChanges } from "./events.ts";
 import { FlowRun, Flows } from "./flows.ts";
 import { type Calls, Containers, Nodes, Projections, Turns, Watches, Workers } from "./groups.ts";
 import { type Answer, type Call, decode, Http, type Query, repeated, search } from "./http.ts";
-import { type CreateOptions, instant, type PayloadAnd, refuseLost, type SendOptions, sendRequest } from "./send.ts";
+import { type CreateOptions, instant, labelPairs, type PayloadAnd, refuseLost, type SendOptions, sendRequest } from "./send.ts";
 import { waitFor } from "./wait.ts";
 import type * as wire from "./wire.ts";
 
@@ -155,6 +155,17 @@ export interface RowsFilter extends PageOptions {
 export type MessageSelection =
   | { ids: readonly string[]; prefix?: never; messageType?: never }
   | { ids?: never; prefix?: string; messageType?: string };
+
+/**
+ * Which actors `bulkPauseActors`, `bulkResumeActors` and `bulkDeleteActors` act on: these, at least one, or those that
+ * match a filter of a prefix, labels or both. Never both, never neither. A prefix that is empty is refused, and so are
+ * labels without a label. A field that is unknown, `undefined` or `null` is a `TypeError`: a value that got lost must not
+ * select more actors than you meant.
+ */
+export type ActorSelection =
+  | { actors: readonly (ActorRef | string)[]; prefix?: never; labels?: never }
+  | { actors?: never; prefix: string; labels?: Record<string, string> }
+  | { actors?: never; prefix?: string; labels: Record<string, string> };
 
 /** Those filters of {@link OutcomeFilter} that a bulk call on failures takes. They mean the same. */
 export type FailureFilter = Pick<
@@ -313,6 +324,35 @@ export class Cicada {
   /** Resumes a paused actor. False when it does not exist. */
   async resume(actor: ActorRef | string): Promise<boolean> {
     return this.#act("POST", `${actorPath(actor)}/mailbox/resume`, "no-such-instance");
+  }
+
+  /**
+   * Pauses the actors that `selection` names, at most 1000 per call and in one transaction. Actors that are paused
+   * already or do not exist are skipped and not counted: call again while `more` is true. It holds the actors that exist
+   * now; {@link pauseType} also holds those that are created later.
+   *
+   * ```ts
+   * const tenant = { prefix: "order/", labels: { tenant: "acme" } };
+   * while ((await cicada.bulkPauseActors(tenant)).more);
+   * ```
+   */
+  async bulkPauseActors(selection: ActorSelection): Promise<wire.BulkResponse> {
+    return this.#bulkActors("bulkPauseActors", "/actors/bulk-pause", selection);
+  }
+
+  /** Resumes paused actors, at most 1000 per call and in one transaction: call again while `more` is true. */
+  async bulkResumeActors(selection: ActorSelection): Promise<wire.BulkResponse> {
+    return this.#bulkActors("bulkResumeActors", "/actors/bulk-resume", selection);
+  }
+
+  /**
+   * Deletes the actors that `selection` names, each with everything below it and their messages, at most 1000 per call
+   * and for at most 5 seconds: call again while `more` is true. What goes with an actor above it is not counted, and goes
+   * also when it does not match the filter. Each actor is a transaction of its own, so a call that fails half way keeps
+   * what it did, and its error names the actor at which it stopped. {@link list} with the same filter lists what goes.
+   */
+  async bulkDeleteActors(selection: ActorSelection): Promise<wire.BulkResponse> {
+    return this.#bulkActors("bulkDeleteActors", "/actors/bulk-delete", selection);
   }
 
   /** The addresses of actors, in order. */
@@ -659,6 +699,17 @@ export class Cicada {
 
   async #act(method: string, path: string, absent: string): Promise<boolean> {
     return (await this.#find(method, path, absent, { expect: [204] })) !== null;
+  }
+
+  async #bulkActors(call: string, path: string, selection: ActorSelection): Promise<wire.BulkResponse> {
+    refuseLost(call, selection, ["actors", "prefix", "labels"]);
+    const { actors, prefix, labels } = selection;
+    const body = {
+      addresses: actors?.map(addressOf),
+      prefix,
+      labels: labels && Object.fromEntries(labelPairs(call, labels)),
+    };
+    return decode(await this.#http.request("POST", path, { body }));
   }
 
   #listActors<T>(path: string, { prefix, labels, paused, limit }: ActorFilter): Listing<T> {

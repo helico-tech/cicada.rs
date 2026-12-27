@@ -41,11 +41,11 @@ use crate::projection::{
 use crate::schema::SchemaCheck;
 use crate::store::projection::RemoveResult;
 use crate::store::{
-    ActorFilter, ActorRecord, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult, DeliverNowResult,
-    EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf, NodeDetails, NodeId,
-    OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor, RegisterResult, RemoveTypeResult,
-    RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, Store, StoreError, StoreStats,
-    TurnOutcome, TypeDef, WorkerRecord, support as store_support,
+    ActorFilter, ActorRecord, ActorSelection, Backend, CancelResult, Claim, CommitResult, CreateResult, DeleteResult,
+    DeliverNowResult, EnqueueResult, Message, MessageFilter, MessageId, MessageStatus, NextTurn, NextTurnOf,
+    NodeDetails, NodeId, OutcomeRecord, OutcomeStatus, OutcomesQuery, OutgoingMessage, Page, PageCursor,
+    RegisterResult, RemoveTypeResult, RenewResult, ReplaceStateResult, RetryUnless, RunningTurn, SetWatchResult, Store,
+    StoreError, StoreStats, TurnOutcome, TypeDef, WorkerRecord, support as store_support,
 };
 use crate::time::{self, Timestamp};
 use crate::turn::{CreateOptions, SendOptions};
@@ -145,7 +145,7 @@ pub(crate) fn take_pool_warnings() -> Vec<String> {
     POOL_WARNINGS.with(std::cell::RefCell::take)
 }
 
-/// The most messages one bulk call acts on, and the most ids it takes.
+/// The most messages or actors one bulk call acts on, and the most ids or addresses it takes.
 pub const BULK_LIMIT: usize = 1000;
 
 /// How long a bulk retry by filter works before it stops at the next match and answers that more is left: well within
@@ -2052,6 +2052,105 @@ impl ActorSystem {
         Ok(found)
     }
 
+    /// Pauses at most [`BULK_LIMIT`] actors (`POST /actors/bulk-pause`, ADR 0144), each as [`Self::pause_mailbox`] does,
+    /// in one transaction. Ones that are paused already or do not exist are skipped and not counted, so call again until
+    /// [`more`](BulkResult::more) is false. [`OpError::Invalid`] for a selection that is empty or beyond its bounds.
+    ///
+    /// It holds the actors that exist now. For every actor of a type, also one that is created later, use
+    /// [`Self::pause_type`], which costs one write.
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem) -> Result<(), cicada::OpError> {
+    /// use cicada::{ActorFilter, ActorSelection};
+    ///
+    /// let tenant = ActorSelection::Matching(ActorFilter::prefix("order/").label("tenant", "acme"));
+    /// while system.bulk_pause_actors(tenant.clone()).await?.more {}
+    /// // ... and later
+    /// while system.bulk_resume_actors(tenant.clone()).await?.more {}
+    /// # Ok(()) }
+    /// ```
+    pub async fn bulk_pause_actors(&self, selection: ActorSelection) -> Result<BulkResult, OpError> {
+        self.bulk_set_paused(selection, true).await
+    }
+
+    /// Resumes at most [`BULK_LIMIT`] paused actors (`POST /actors/bulk-resume`) in one transaction, as
+    /// [`Self::bulk_pause_actors`] pauses them, and wakes the dispatch loop.
+    pub async fn bulk_resume_actors(&self, selection: ActorSelection) -> Result<BulkResult, OpError> {
+        let resumed = self.bulk_set_paused(selection, false).await?;
+        if resumed.affected > 0 {
+            self.wake_up();
+        }
+        Ok(resumed)
+    }
+
+    async fn bulk_set_paused(&self, selection: ActorSelection, paused: bool) -> Result<BulkResult, OpError> {
+        let selection = checked_selection(selection)?;
+        // The store asks for the actors without the wanted flag, so a filter for those with it finds none.
+        if matches!(&selection, ActorSelection::Matching(filter) if filter.paused == Some(paused)) {
+            return Ok(BulkResult { affected: 0, more: false });
+        }
+        let (affected, more) = self.inner.store.set_paused_many(&selection, paused, BULK_LIMIT).await?;
+        Ok(BulkResult { affected, more })
+    }
+
+    /// Deletes at most [`BULK_LIMIT`] actors (`POST /actors/bulk-delete`, ADR 0144), each as [`Self::delete_actor`]
+    /// does: with every descendant, also one that does not pass the filter. A descendant that went with its ancestor is
+    /// not counted. After [`BULK_TIME`] it stops, once it has deleted one, with `more`. Call again until
+    /// [`more`](BulkResult::more) is false; an actor created meanwhile can still be missed.
+    ///
+    /// Each actor is a transaction of its own: a store failure half way is [`OpError::DeleteStopped`], which names the
+    /// actor and how many went before it. [`OpError::Invalid`] for a selection that is empty or beyond its bounds, with
+    /// nothing deleted.
+    ///
+    /// The filter is read once, at the start of the call. So an actor that somebody deletes and creates again under its
+    /// address before the call comes to it goes too, as it does with addresses.
+    ///
+    /// ```no_run
+    /// # async fn example(system: cicada::ActorSystem) -> Result<(), cicada::OpError> {
+    /// use cicada::ActorSelection;
+    ///
+    /// // A type can only be removed once it has no actors.
+    /// let every_sync = ActorSelection::Matching("sync/".into());
+    /// while system.bulk_delete_actors(every_sync.clone()).await?.more {}
+    /// system.remove_type(&"sync".parse().expect("a type name")).await?;
+    /// # Ok(()) }
+    /// ```
+    pub async fn bulk_delete_actors(&self, selection: ActorSelection) -> Result<BulkResult, OpError> {
+        self.bulk_delete_for(selection, BULK_TIME).await
+    }
+
+    /// Deletes the actors of `selection` for at most `time`.
+    pub(crate) async fn bulk_delete_for(
+        &self,
+        selection: ActorSelection,
+        time: Duration,
+    ) -> Result<BulkResult, OpError> {
+        let stop = tokio::time::Instant::now() + time;
+        let (addresses, more) = match checked_selection(selection)? {
+            ActorSelection::Addresses(addresses) => (addresses, false),
+            ActorSelection::Matching(filter) => {
+                let page = self.inner.store.list(&filter, None, BULK_LIMIT).await?;
+                (page.items, page.next.is_some())
+            }
+        };
+        let mut affected = 0;
+        for address in &addresses {
+            // Each call deletes at least one, so that repeating it comes to an end.
+            if affected > 0 && tokio::time::Instant::now() >= stop {
+                return Ok(BulkResult { affected, more: true });
+            }
+            match self.delete_actor(address).await {
+                Ok(DeleteResult::Deleted { .. }) => affected += 1,
+                Ok(_) => {}
+                Err(OpError::Store(source)) => {
+                    return Err(OpError::DeleteStopped { address: address.clone(), deleted: affected, source });
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(BulkResult { affected, more })
+    }
+
     /// Gives outcome `purged` to every pending message of `address` except one being handled, and keeps the instance
     /// (`POST /actors/{type}/{key}/mailbox/purge`). `None` when the instance is absent.
     pub async fn purge_mailbox(&self, address: &ActorAddress) -> Result<Option<u64>, OpError> {
@@ -2778,6 +2877,24 @@ fn check_bulk_ids(ids: &[MessageId]) -> Result<(), OpError> {
         return Err(OpError::Invalid(format!("At most {BULK_LIMIT} ids per call, got {}", ids.len())));
     }
     Ok(())
+}
+
+/// `selection` when it is within its bounds and selects something: an empty filter would take every actor.
+fn checked_selection(selection: ActorSelection) -> Result<ActorSelection, OpError> {
+    let invalid = |why: String| Err(OpError::Invalid(why));
+    match selection {
+        ActorSelection::Addresses(addresses) if addresses.is_empty() => {
+            invalid("Give at least one address, or a filter".to_owned())
+        }
+        ActorSelection::Addresses(addresses) if addresses.len() > BULK_LIMIT => {
+            invalid(format!("At most {BULK_LIMIT} addresses per call, got {}", addresses.len()))
+        }
+        ActorSelection::Matching(filter) if filter.prefix.is_empty() && filter.labels.is_empty() => {
+            invalid("Give a prefix that is not empty, or a label: this filter would select every actor".to_owned())
+        }
+        ActorSelection::Matching(filter) => checked(filter).map(ActorSelection::Matching),
+        addresses => Ok(addresses),
+    }
 }
 
 /// The query of the open failures that `query` takes, from the oldest on, a whole bulk call at a time.

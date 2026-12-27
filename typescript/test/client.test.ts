@@ -362,6 +362,30 @@ const calls: {
     gives: [{ id: "m2", status: "pending", message: envelope }],
   },
   {
+    name: "bulkPauseActors by filter",
+    call: c => c.bulkPauseActors({ prefix: "counter/", labels: { team: "core" } }),
+    request: "POST /actors/bulk-pause",
+    body: { prefix: "counter/", labels: { team: "core" } },
+    reply: json({ affected: 1000, more: true }),
+    gives: { affected: 1000, more: true },
+  },
+  {
+    name: "bulkResumeActors by labels",
+    call: c => c.bulkResumeActors({ labels: { team: "core" } }),
+    request: "POST /actors/bulk-resume",
+    body: { labels: { team: "core" } },
+    reply: json({ affected: 1, more: false }),
+    gives: { affected: 1, more: false },
+  },
+  {
+    name: "bulkDeleteActors by addresses",
+    call: c => c.bulkDeleteActors({ actors: [counter, "counter/b"] }),
+    request: "POST /actors/bulk-delete",
+    body: { addresses: ["counter/a", "counter/b"] },
+    reply: json({ affected: 2, more: false }),
+    gives: { affected: 2, more: false },
+  },
+  {
     name: "bulkCancel by ids",
     call: c => c.bulkCancel({ ids: ["m1", "m2"] }),
     request: "POST /messages/bulk-cancel",
@@ -644,7 +668,8 @@ test("a bulk call refuses a filter that it would lose, before it sends anything"
     [{ prefix: "order/", messageType: () => "Pay" }, "messageType"],
   ];
   // Each selection is a variable, as in a program: `any` stands for one that comes from outside.
-  const refuses = async (method: "bulkRetry" | "bulkDismiss" | "bulkCancel", selection: any, field: string) =>
+  type Bulk = "bulkRetry" | "bulkDismiss" | "bulkCancel" | "bulkPauseActors" | "bulkResumeActors" | "bulkDeleteActors";
+  const refuses = async (method: Bulk, selection: any, field: string) =>
     assert.rejects(
       cicada[method](selection),
       (e: unknown) => e instanceof TypeError && e.message.includes(`${method}: `) && e.message.includes(`"${field}"`),
@@ -653,6 +678,15 @@ test("a bulk call refuses a filter that it would lose, before it sends anything"
   for (const [selection, field] of failures) {
     await refuses("bulkRetry", selection, field);
     await refuses("bulkDismiss", selection, field);
+  }
+  for (const method of ["bulkPauseActors", "bulkResumeActors", "bulkDeleteActors"] as const) {
+    await refuses(method, { prefix: undefined, labels: { tenant: "acme" } }, "prefix");
+    await refuses(method, { prefix: "order/", labels: undefined }, "labels");
+    await refuses(method, { prefix: "order/", labels: { tenant: undefined } }, "tenant");
+    await refuses(method, { prefix: "order/", labels: new Map([["tenant", "acme"]]) }, "labels");
+    await refuses(method, { prefix: "order/", paused: true }, "paused");
+    await refuses(method, { addresses: ["order/7"] }, "addresses");
+    await refuses(method, { actors: null }, "actors");
   }
   await refuses("bulkCancel", { prefix: "order/", messageType: undefined }, "messageType");
   await refuses("bulkCancel", { prefix: "order/", messageType: null }, "messageType");
