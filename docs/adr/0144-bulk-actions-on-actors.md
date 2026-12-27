@@ -38,8 +38,9 @@ type cannot be removed while it has actors, and nothing emptied it.
   `OpError::DeleteStopped`.
 - **A resume wakes the nodes at once**, as the resume of one actor does.
 - **`cicada delete actors` asks first**, with the filter, the number of actors and the server. A yes deletes the actors
-  that it counted, by their addresses, and none that was created since. `--yes` skips the question and sends the filter.
-  Without a terminal and without `--yes` it deletes nothing and fails.
+  that it counted, by their addresses. An actor that was created since stays, unless it is a descendant of a counted one
+  or was created again under a counted address. `--yes` skips the question and sends the filter. Without a terminal and
+  without `--yes` it deletes nothing and fails.
 
 ## Consequences
 

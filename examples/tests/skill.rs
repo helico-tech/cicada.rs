@@ -335,6 +335,7 @@ fn required_paths(root: &Path) -> Vec<String> {
         "examples/examples/quickstart.rs",
         "examples/tests/",
         "sample-service/",
+        "typescript/examples/dashboard/README.md",
         "typescript/examples/quickstart/README.md",
     ]
     .map(str::to_owned)
@@ -362,7 +363,7 @@ fn required_paths(root: &Path) -> Vec<String> {
 
 /// The sections that decisions of a consumer depend on: actor design, external effects, timers, flows, testing, HTTP
 /// and its authentication, workers, telemetry, deploys, contract changes and upgrades, and adding a release.
-const REQUIRED_ROUTES: [&str; 25] = [
+const REQUIRED_ROUTES: [&str; 26] = [
     "README.md#using-a-release-in-another-project",
     "docs/guide/design.md#from-problem-to-design",
     "docs/guide/design.md#choose-actors-and-identities",
@@ -382,6 +383,7 @@ const REQUIRED_ROUTES: [&str; 25] = [
     "docs/guide/core.md#run-actors-in-a-worker",
     "docs/guide/core.md#opentelemetry",
     "docs/guide/actors.md#flows",
+    "docs/guide/http.md#build-a-ui-or-a-script",
     "docs/guide/http.md#run-it-in-an-axum-service",
     "docs/operations.md#deploying",
     "docs/operations.md#changing-a-contract",

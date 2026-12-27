@@ -22,6 +22,7 @@ If the dependency tree lacks these docs, use that version’s Rust source/rustdo
 | Review an actor design or implementation | `actor-design` review mode checks the same guide; [common mistakes](guide/design.md#recognize-design-mistakes) | Your resolved source and the consumer files read; a review is not proof of correctness |
 | Design keys/state/turns | [Actor design](guide/core.md#design-an-actor) | [Turn](../crates/cicada-core/src/turn.rs) |
 | Integrate an HTTP service/client | [HTTP](guide/http.md) | [OpenAPI](openapi.json), [client](../crates/cicada-client/src/lib.rs) |
+| Build a UI or a script on the HTTP API | [Build a UI or a script](guide/http.md#build-a-ui-or-a-script) | [Dashboard example](../typescript/examples/dashboard/dashboard.ts) |
 | Run App or a remote worker | [App](guide/app.md) | [CLI reference](reference/cli.md), [remote worker example](../examples/src/remote_worker.rs) |
 | Run a node without writing Rust | [The stock server](guide/server.md) | [Its reference](reference/server.md), [source](../crates/cicada-server/src/main.rs) |
 | Choose a ready-made actor | [Pattern chooser](guide/actors.md) | [Contracts](reference/contracts/) |

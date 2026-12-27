@@ -228,6 +228,10 @@ for await (const hint of cicada.projections.changes("code-findings")) {
 }
 ```
 
+[The dashboard example](../../typescript/examples/dashboard/README.md) puts these calls together in one script: runs,
+open failures, workers and the log of a container, with a `read` token.
+[Build a UI or a script](http.md#build-a-ui-or-a-script) says which data has hints and what to poll.
+
 For a call that does not exist, use `fetch` with the types in `wire`, which are generated from
 [openapi.json](../openapi.json): `wire.paths` has every route.
 

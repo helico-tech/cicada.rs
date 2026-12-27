@@ -561,8 +561,9 @@ Delete the first 1000 actors of more with the prefix sync/ on http://localhost:8
 1000 actors deleted; more remain, run it again
 ```
 
-A yes deletes the actors that the question counted, and none that was created since. `--yes` skips the question. A script
-needs it, as nobody can answer there:
+A yes deletes the actors that the question counted, by their addresses. One that was created since stays, but for two
+cases: a new child of a counted actor goes with it, and so does an actor that was created again under a counted address.
+`--yes` skips the question. A script needs it, as nobody can answer there:
 
 ```sh
 while [ "$(cicada delete actors --prefix sync/ --yes -o json | jq .more)" = true ]; do :; done

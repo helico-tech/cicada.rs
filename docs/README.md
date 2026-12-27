@@ -31,6 +31,7 @@ The guides assume you know Rust, serde and async functions.
 | Run containers from actors or host code | [Containers](guide/containers.md) |
 | Run an agent or a command in a container on one task, with a checked spec and result | [Agents](guide/agents.md) |
 | Wait durably for another actor or a human decision | [Flow requests and replies](guide/actors.md#requests-and-reply-waits) |
+| Build a UI or a script that watches a node | [Build a UI or a script](guide/http.md#build-a-ui-or-a-script), [the dashboard example](../typescript/examples/dashboard/README.md) |
 | Build a live view of actor state | [Change hints](guide/http.md#follow-changes-over-http) |
 | Deploy, diagnose or tune a node | [Operations](operations.md) |
 | Upgrade a version or contract | [Upgrade](how-to/upgrading.md), [change a type](guide/core.md#change-a-type), [contract changes](operations.md#changing-a-contract) |

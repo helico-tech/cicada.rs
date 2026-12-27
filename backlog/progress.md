@@ -886,3 +886,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, M17. Pause, resume and delete many actors in one call, by address or by prefix and labels, at most
   1000: `POST /actors/bulk-pause`, `/bulk-resume` and `/bulk-delete`, `cicada pause|resume|delete actors`, both
   clients (ADR 0144). An empty selection is refused, and a yes deletes what was shown. Two review rounds.
+- 2026-12-27, M23. The management API as a whole: one section of the HTTP guide for who builds a UI or a script, and
+  `typescript/examples/dashboard/`, a script that shows runs, open failures, workers and the log of a running
+  container with a `read` token. All 71 operations of the design that are not held are served. Two review rounds.

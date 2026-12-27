@@ -814,7 +814,8 @@ fn actors(Actors { actors, prefix, labels }: Actors) -> BulkActorsRequest {
 }
 
 /// `delete actors` with a question: lists what `request` takes on `server`, asks `answer` whether to delete that, and on
-/// a yes deletes those that it listed, so not one that was created since.
+/// a yes deletes those that it listed, by their addresses. One that was created since goes only below one of these, or
+/// under the address of one.
 async fn delete_asked(
     client: &ActorClient,
     request: BulkActorsRequest,

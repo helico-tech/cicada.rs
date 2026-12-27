@@ -1,9 +1,9 @@
 // The TypeScript worker of the E2E class TypeScriptFlowDockerTest (e2e/tests/suite/typescript_flows.rs): flows that run
-// a container and keep its files, start a flow that Rust hosts, and are started by one. The class starts it with `node`
-// against the stock server, `CICADA_SERVER=<url> node e2e/typescript/worker.ts`; it needs no packages, as Node 26 runs
-// the sources.
+// a container and keep its files, start a flow that Rust hosts, and are started by one, and an actor that fails. The
+// class starts it with `node` against the stock server, `CICADA_SERVER=<url> CICADA_TOKEN=<worker token> node
+// e2e/typescript/worker.ts`; it needs no packages, as Node 26 runs the sources.
 import { defineFlow, succeeded, type FlowInterface } from "../../typescript/src/flow/index.ts";
-import { t, Worker } from "../../typescript/src/worker/index.ts";
+import { defineActor, PermanentFailure, t, Worker } from "../../typescript/src/worker/index.ts";
 
 const BUSYBOX = "busybox:1.37.0";
 
@@ -42,6 +42,29 @@ const sleeper = defineFlow({
   },
 });
 
+/** Runs a container that prints a line each second for 20 seconds, each with a sequence that clears a terminal. */
+const talker = defineFlow({
+  type: "ts.talker",
+  input: t.object({}),
+  output: t.object({ code: t.nullable(t.int()) }),
+  async run(step) {
+    const script = "for i in $(seq 1 20); do printf 'talk %s \\033[2J\\n' $i; sleep 1; done";
+    const end = await step.container("talk", { image: BUSYBOX, cmd: ["sh", "-c", script], timeout: "2m" });
+    return { code: end.code };
+  },
+});
+
+/** Fails every message, with an error that clears a terminal, and leaves an open failure. */
+const refuser = defineActor({
+  type: "ts.refuser",
+  state: t.object({}),
+  createOnSend: {},
+  messages: { Refuse: t.object({}) },
+  handle() {
+    throw new PermanentFailure("refused \u001b[2J\u202e");
+  },
+});
+
 /** A flow of Rust, `e2e.rust-child`, as TypeScript asks for it: its type name and the codecs of its input and output. */
 const rustChild: FlowInterface<number, number> = { type: "e2e.rust-child", input: t.int(), output: t.int() };
 
@@ -68,14 +91,16 @@ const child = defineFlow({
   },
 });
 
-const { CICADA_SERVER: server } = process.env;
+const { CICADA_SERVER: server, CICADA_TOKEN: token } = process.env;
 if (!server) throw new Error("CICADA_SERVER names the node");
 const stop = new AbortController();
 process.on("SIGTERM", () => stop.abort());
 const worker = new Worker({
   server,
+  token,
   owner: "e2e-ts-worker",
-  flows: [scan, report, sleeper, parent, child],
+  actors: [refuser],
+  flows: [scan, report, sleeper, talker, parent, child],
   pollIntervalMs: 100,
   log: (text, error) => console.error(text, error ?? ""),
 });

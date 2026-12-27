@@ -1,17 +1,18 @@
 //! Flows across languages and containers (T07): the stock server of `images/server` under a compose project of its own,
-//! with its Docker socket, a TypeScript worker (`e2e/typescript/worker.ts`, run by the host's `node`) and a Rust worker in
-//! this process, both over HTTP. A TypeScript flow runs a container through `cicada.container`, and one whose log and
-//! file are read over HTTP when the container is gone; a TypeScript parent
-//! awaits a Rust child, and a Rust parent a TypeScript child; a run cancelled while its container works leaves none.
-//! The quickstart of `typescript/examples/quickstart` runs as its README says, with the packed package, against the
-//! same server.
+//! with its Docker socket and with tokens, a TypeScript worker (`e2e/typescript/worker.ts`, run by the host's `node`)
+//! and a Rust worker in this process, both over HTTP. A TypeScript flow runs a container through `cicada.container`,
+//! and one whose log and file are read over HTTP when the container is gone; a TypeScript parent awaits a Rust child,
+//! and a Rust parent a TypeScript child; a run cancelled while its container works leaves none. The quickstart of
+//! `typescript/examples/quickstart` runs as its README says, with the packed package, against the same server. The
+//! dashboard of `typescript/examples/dashboard` runs beside a flow that runs a container, with a token that only reads.
 
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use cicada::Worker;
-use cicada::api::containers::ContainerLogSource;
+use cicada::api::containers::{ContainerJobStatus, ContainerLogSource};
+use cicada::{ActorAddress, SendOptions, TypeName, Worker};
 use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowState, Step, Target};
 use cicada_client::{ContainerLogQuery, ContainersQuery};
 use cicada_e2e::cluster::{Node, eventually, run_id};
@@ -95,6 +96,14 @@ typescript_flow!(TsScan, "ts.scan");
 typescript_flow!(TsReport, "ts.report");
 typescript_flow!(TsSleeper, "ts.sleeper");
 typescript_flow!(TsParent, "ts.parent");
+typescript_flow!(TsTalker, "ts.talker");
+
+/// The tokens of the server: `OPERATOR` for this process, and what a user gives to each program. The one of the
+/// quickstart's client is in the variables for reading and for a worker, which gives it both scopes.
+const OPERATOR: &str = "e2e-flows-operator-token-0123456789abcdef";
+const WORKER: &str = "e2e-flows-worker-token-0123456789abcdef";
+const READER: &str = "e2e-flows-read-token-0123456789abcdef";
+const CLIENT: &str = "e2e-flows-client-token-0123456789abcdef";
 
 pub fn class() -> Class {
     Class {
@@ -108,6 +117,7 @@ pub fn class() -> Class {
                 step!(a_typescript_parent_awaits_a_rust_child),
                 step!(a_rust_parent_awaits_a_typescript_child),
                 step!(a_cancel_while_the_container_runs_leaves_no_container),
+                step!(the_dashboard_shows_the_node_with_a_read_token),
                 step!(the_quickstart_runs_as_its_readme_says),
             ],
         )
@@ -129,11 +139,18 @@ fn parts() -> &'static Parts {
 
 async fn start() {
     let up = ["up", "-d", "--no-build", "--wait"];
-    stock::FLOWS.compose(&stock::FILES, &[], &up).await.unwrap();
+    let (workers, readers) = (format!("worker:{WORKER},client:{CLIENT}"), format!("reader:{READER},client:{CLIENT}"));
+    let env = [
+        ("CICADA_NO_AUTH", "false"),
+        ("CICADA_OPERATOR_TOKEN", OPERATOR),
+        ("CICADA_WORKER_TOKEN", &workers),
+        ("CICADA_READ_TOKEN", &readers),
+    ];
+    stock::FLOWS.compose(&stock::FILES, &env, &up).await.unwrap();
     let address = stock::FLOWS.compose(&stock::FILES, &[], &["port", "cicada", "8080"]).await.unwrap().text;
     let port =
         address.trim().strip_prefix("127.0.0.1:").unwrap_or_else(|| panic!("open to this machine only: {address}"));
-    let node = Node::new("flows-server", port.parse().unwrap(), true, None);
+    let node = Node::new("flows-server", port.parse().unwrap(), true, Some(OPERATOR));
 
     // The TypeScript worker first, so that its types are there when the Rust flows ask for them.
     let log = std::fs::File::create(logs_dir().join("typescript-worker.log")).or_else(|_| {
@@ -145,6 +162,7 @@ async fn start() {
         .arg("e2e/typescript/worker.ts")
         .current_dir(root())
         .env("CICADA_SERVER", format!("http://127.0.0.1:{port}"))
+        .env("CICADA_TOKEN", WORKER)
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log)
@@ -158,7 +176,7 @@ async fn start() {
     eventually("the TypeScript flows are registered", secs(60), async || {
         let types = node.client.types().await?;
         let have = |name: &str| types.iter().any(|t| t.name.as_str() == name);
-        Ok(["ts.scan", "ts.report", "ts.sleeper", "ts.parent", "ts.child", "e2e.rust-child"]
+        Ok(["ts.scan", "ts.report", "ts.sleeper", "ts.talker", "ts.parent", "ts.child", "ts.refuser", "e2e.rust-child"]
             .iter()
             .all(|name| have(name))
             .then_some(()))
@@ -272,14 +290,11 @@ async fn a_cancel_while_the_container_runs_leaves_no_container() {
     .await;
 }
 
-/// Runs `program` with `args` in `dir` to its end, with the stock server's address, and gives its output; a failure
-/// panics with what the program printed.
-async fn run_in(dir: &std::path::Path, program: &str, args: &[&str], server: Option<&str>) -> String {
+/// Runs `program` with `args` in `dir` to its end, with the variables `env`, and gives its output; a failure panics
+/// with what the program printed.
+async fn run_in(dir: &Path, program: &str, args: &[&str], env: &[(&str, &str)]) -> String {
     let mut command = tokio::process::Command::new(program);
-    command.args(args).current_dir(dir).stdin(Stdio::null());
-    if let Some(server) = server {
-        command.env("CICADA_SERVER", server);
-    }
+    command.args(args).current_dir(dir).stdin(Stdio::null()).envs(env.iter().copied()).kill_on_drop(true);
     let output = command.output().await.unwrap_or_else(|e| panic!("`{program}` starts: {e}"));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     assert!(
@@ -303,36 +318,74 @@ impl Drop for Killed {
     }
 }
 
-/// The quickstart as its README gives it: the package packed from a copy of `typescript/` in a folder of its own, so
-/// that the checkout gets no `node_modules` or `dist`, installed in a copy of the example, a worker, and
-/// `node start.ts`, against the stock server and its Docker. The folder goes away also when the test fails.
-async fn the_quickstart_runs_as_its_readme_says() {
-    let node = &parts().node;
-    let server = format!("http://127.0.0.1:{}", node.port);
+/// Copies `files` of `typescript/examples/<example>` to a folder of its own and installs the package there, as the
+/// example's README says: packed from a copy of `typescript/`, so that the checkout gets no `node_modules` or `dist`.
+/// The folder goes away with what this returns, also when the test fails.
+async fn installed(example: &str, files: &[&str]) -> (tempfile::TempDir, PathBuf) {
     let typescript = root().join("typescript");
     let work = tempfile::tempdir().expect("a folder of its own");
     let copy = work.path().join("typescript");
     std::fs::create_dir(&copy).unwrap();
     for entry in ["package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json", "src"] {
-        run_in(work.path(), "cp", &["-R", typescript.join(entry).to_str().unwrap(), copy.to_str().unwrap()], None)
-            .await;
+        run_in(work.path(), "cp", &["-R", typescript.join(entry).to_str().unwrap(), copy.to_str().unwrap()], &[]).await;
     }
-    run_in(&copy, "npm", &["ci", "--no-audit", "--no-fund"], None).await;
+    run_in(&copy, "npm", &["ci", "--no-audit", "--no-fund"], &[]).await;
     let packed =
-        run_in(&copy, "npm", &["pack", "--silent", "--pack-destination", work.path().to_str().unwrap()], None).await;
-    let archive = packed.lines().last().expect("npm pack names the file").trim().to_owned();
-    let project = work.path().join("quickstart");
+        run_in(&copy, "npm", &["pack", "--silent", "--pack-destination", work.path().to_str().unwrap()], &[]).await;
+    let archive = work.path().join(packed.lines().last().expect("npm pack names the file").trim());
+    let project = work.path().join(example);
     std::fs::create_dir(&project).unwrap();
-    for file in ["package.json", "flow.ts", "worker.ts", "start.ts"] {
-        std::fs::copy(typescript.join("examples/quickstart").join(file), project.join(file)).unwrap();
+    for file in files {
+        std::fs::copy(typescript.join("examples").join(example).join(file), project.join(file)).unwrap();
     }
-    run_in(
-        &project,
-        "npm",
-        &["install", "--no-audit", "--no-fund", work.path().join(&archive).to_str().unwrap()],
-        None,
-    )
+    run_in(&project, "npm", &["install", "--no-audit", "--no-fund", archive.to_str().unwrap()], &[]).await;
+    (work, project)
+}
+
+/// The dashboard as its README gives it, with a token that only reads, while a flow of the TypeScript worker runs a
+/// container: it shows the run, an open failure, both workers and the log to its end. The key of the failed actor, its
+/// error and the lines of the container hold sequences that clear a terminal, and none comes through.
+async fn the_dashboard_shows_the_node_with_a_read_token() {
+    let node = &parts().node;
+    let (_work, project) = installed("dashboard", &["package.json", "dashboard.ts"]).await;
+    let refuser = ActorAddress::of(&TypeName::parse("ts.refuser").unwrap(), &format!("\u{1b}[2J{}", run_id())).unwrap();
+    let refused = node.client.send_message(&refuser, "Refuse", json!({}), SendOptions::new()).await.unwrap();
+    node.await_finished(&refused.id).await;
+
+    let run = FlowRun::<TsTalker>::named(key("talker")).start(&node.client, json!({})).await.unwrap();
+    let address = format!("ts.talker/{}", key("talker"));
+    let running = ContainersQuery::new().status(ContainerJobStatus::Running);
+    let job = eventually("its container runs", secs(60), async || {
+        Ok(node.client.list_containers(&running).await?.items.pop().map(|job| job.address.to_string()))
+    })
     .await;
+
+    let server = format!("http://127.0.0.1:{}", node.port);
+    let env = [("CICADA_SERVER", server.as_str()), ("CICADA_TOKEN", READER)];
+    let printed = tokio::time::timeout(secs(60), run_in(&project, "node", &["dashboard.ts"], &env))
+        .await
+        .expect("the dashboard ends with the container");
+    let line = |parts: &[&str]| printed.lines().any(|line| parts.iter().all(|part| line.contains(part)));
+    assert!(line(&[" running, ", " failed", "FLOW RUNS: "]), "{printed}");
+    assert!(line(&["running", &address]), "{printed}");
+    assert!(line(&[refuser.as_str(), "Refuse", r"refused \u{1b}[2J\u{202e}"]), "{printed}");
+    assert!(line(&["e2e-ts-worker", "alive", "node "]), "{printed}");
+    assert!(line(&["LOG OF", &job, "from container"]), "{printed}");
+    assert!(line(&[r"talk 1 \u{1b}[2J"]) && line(&[r"talk 20 \u{1b}[2J"]), "{printed}");
+    assert!(line(&["ended: succeeded"]), "{printed}");
+    let drives = |c: char| (c.is_control() && c != '\n') || c == '\u{202e}';
+    assert!(!printed.contains(drives), "{printed:?}");
+
+    let outcome = run.result(secs(60)).await.unwrap();
+    assert!(matches!(outcome, FlowOutcome::FlowDone { .. }), "{outcome:?}");
+}
+
+/// The quickstart as its README gives it: a worker with a `worker` token, and `node start.ts` with one that also reads,
+/// against the stock server and its Docker.
+async fn the_quickstart_runs_as_its_readme_says() {
+    let node = &parts().node;
+    let server = format!("http://127.0.0.1:{}", node.port);
+    let (_work, project) = installed("quickstart", &["package.json", "flow.ts", "worker.ts", "start.ts"]).await;
 
     let log = std::fs::File::create(logs_dir().join("typescript-quickstart-worker.log")).expect("a log file");
     let _worker = Killed(
@@ -340,6 +393,7 @@ async fn the_quickstart_runs_as_its_readme_says() {
             .arg("worker.ts")
             .current_dir(&project)
             .env("CICADA_SERVER", &server)
+            .env("CICADA_TOKEN", WORKER)
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -353,7 +407,8 @@ async fn the_quickstart_runs_as_its_readme_says() {
             Ok(types.iter().any(|t| t.name.as_str() == "quickstart.welcome").then_some(()))
         })
         .await;
-        run_in(&project, "node", &["start.ts", &name], Some(&server)).await
+        let env = [("CICADA_SERVER", server.as_str()), ("CICADA_TOKEN", CLIENT)];
+        run_in(&project, "node", &["start.ts", &name], &env).await
     })
     .await
     .expect("the quickstart's script ends in time");

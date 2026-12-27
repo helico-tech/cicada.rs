@@ -11,6 +11,11 @@ moves: a correction is a new version.
 
 ### Added
 
+- Documentation — How to build a UI or a script on the HTTP API: which token, what to ask first, the lists and counts,
+  what sends hints and what to poll, how to miss no failure, and logs. A TypeScript example shows a node with a `read`
+  token: its runs, open failures, workers and the log of a running container
+  ([build a UI or a script](docs/guide/http.md#build-a-ui-or-a-script),
+  [the dashboard](typescript/examples/dashboard/README.md)).
 - `cicada`, `cicada-axum`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — Pause, resume or delete many actors in
   one call, by address or by prefix and labels, at most 1000 per call: `cicada pause actors --label tenant=acme`,
   `resume actors` and `delete actors`, which asks first unless it gets `--yes`. Over HTTP these are

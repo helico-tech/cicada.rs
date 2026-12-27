@@ -183,6 +183,93 @@ know:
 Sends retry I/O failures and 503 responses with the **same id** (3 attempts by default). This is distinct from
 [handler retry](core.md#retry). Lease operations have their own rules below.
 
+## Build a UI or a script
+
+A screen for operators, or a script that watches a node, needs the calls below, in this order. The program
+[dashboard.ts](../../typescript/examples/dashboard/dashboard.ts) makes most of them in one short file of TypeScript; its
+[README](../../typescript/examples/dashboard/README.md) says how to run it.
+
+**1. Take a `read` token.** It reaches every `GET` in the node's [OpenAPI document](#http-api) and changes nothing
+([make one](app.md#authentication), [on the stock server](server.md#set-the-tokens)). A route that the host added
+[without a description](#add-your-own-routes-to-the-document) needs `operator`, also for a `GET`. The token opens every
+state, message and log, with the secrets in them, so it is for operators and not for guests. Keep it on your server and
+let your pages ask that: a node sends no CORS headers, and everyone who opens a page can read a token in it. For buttons
+that send a message or start, signal, cancel or retry one flow run, use the scopes `read,worker`; the others need
+`operator`.
+
+**2. Ask `GET /node` once, at the start.** Show a part only when `operations` has the `operationId` of its call, and a
+list of runs or containers only when `projections` has `cicada.flow-runs` or `cicada.container-jobs`. `caller.scopes`
+says what your token may do ([the fields](#ask-a-node-what-it-is)).
+
+**3. Read the lists and the counts.**
+
+| To show | Call |
+| --- | --- |
+| Flow runs, and how many per status | [`GET /flows`, `GET /flows/stats`](#list-and-count-runs) |
+| Runs that will not go on by themselves | [`GET /flows?stuck=true`](actors.md#find-a-stuck-run-and-move-it-on) |
+| Container jobs | [`GET /containers`](containers.md#see-container-jobs-over-http) |
+| Actors, waiting messages and failures, counted per type | [`GET /stats`](#count-what-is-stored) |
+| What waits for a free node | [`GET /messages?overdue=true`](#list-pending-messages) |
+| Nodes and workers, and how full each is | [`GET /nodes`](../operations.md#node-table), [`GET /workers`](../operations.md#worker-list) |
+
+A list that pages has `next`. Go on until `next` is `null`, not until a page is short or empty. `complete: false` on a
+list of runs or containers says that the node still builds it, so some are missing.
+
+**4. Follow what has hints, and poll the rest.** A hint says what to read again, and not what changed:
+
+| To keep up to date | Follow | Read again anyway |
+| --- | --- | --- |
+| Flow runs | `GET /projections/cicada.flow-runs/changes` | Every 10 seconds for `stuck`, `failures` and `lastError`: a turn that fails changes no run, so it sends no hint |
+| Container jobs | `GET /projections/cicada.container-jobs/changes` | Every minute |
+| Actors | [`GET /changes?prefix=…`](#follow-changes-over-http) | Every minute |
+| Open failures | There are no hints | Every 2 to 5 seconds, [as below](#poll-the-open-failures) |
+| Counts, nodes and workers | There are no hints | Every 10 seconds |
+
+Open the stream first and read after it. Each connection starts with a `resync`, which asks for a full read. No hint is
+replayed, and [in rare cases one is missing](#follow-a-projection), so do not leave out the reads of the last column. A
+browser's `EventSource` cannot send a token; read a stream with `fetch`, or with one of the clients.
+
+**5. Show the log of a container** with
+[`GET /containers/{type}/{key}/log/stream`](containers.md#read-the-log-of-a-job). It gives the lines so far and each new
+one until the job ends, so it needs no polling. When no line comes, look at its first event, `source`: with `none` the
+container was not made yet, or runs on a machine out of this node's reach.
+
+**6. Escape what you show.** Keys, errors, labels and lines of a log are text that others wrote. Put them into a page as
+text and never as HTML. On a terminal, replace the control characters and the marks that turn the direction of text, as
+`print` of the example does: a container can print a sequence that clears the screen or changes what is shown.
+
+### Poll the open failures
+
+A failure is open until somebody [retries](../operations.md#retry-after-an-incident) or
+[dismisses](../operations.md#dismiss-a-failure) it. A screen reads the newest page each time, and shows it in place of
+the last one. This is cheap however much is stored:
+
+```sh
+curl 'http://localhost:8080/outcomes?status=failed&handled=false&order=desc&limit=20' -H "authorization: Bearer $TOKEN"
+```
+
+`openFailed` of `GET /stats` says how many there are in all.
+
+A script that reports each failure once needs more care. **Do not list the oldest first and go on from the last
+cursor.** A failure gets its `finishedAt` a moment before it is stored. One that is stored slowly can appear behind the
+place that you have read already, and you would never see it. Read with an overlap:
+
+1. List `status=failed&handled=false` without `since`, up to a `next` of `null`. Keep the largest `finishedAt` that you
+   have seen, and the ids of the failures.
+2. Every few seconds, list the same with `since` 30 seconds before that time, again up to a `next` of `null`.
+3. Skip the ids that you have. Forget those that are older than the overlap.
+
+The overlap of 30 seconds is the longest that a transaction may take by default. A host that sets a longer
+[`socket_timeout`](../reference/stores.md) needs an overlap as long as that.
+
+With `handled=false` you do not see a failure that somebody retried or dismissed between two polls. Leave it out when
+you must report each one.
+
+These are messages that failed. A flow run that failed and a container that exited with an error handled their messages
+well, so they are not here: list them with `GET /flows?status=failed` and `GET /containers?status=failed`. For those of
+today, add `endedSince` for the runs and `createdSince` for the containers. Do not swap the two: `GET /containers`
+ignores `endedSince` and gives the jobs of every day.
+
 ## HTTP API
 
 The [OpenAPI document](../openapi.json) contains the exact request and response schemas.
@@ -1247,6 +1334,9 @@ comment after 15 seconds without output.
 - Not promised: a hint when one commit deletes an actor and creates it again at the same address while the node builds
   beside an older complete version. The served version loses the old life's rows without a `changed` until the next
   `resync`.
+- Not promised with more than one node: the hint of an actor that is deleted within a minute after a new contract made
+  the projection take its type again. Another node may have made its rows already, while this one learns of the type at
+  its next look at all types, at most 60 seconds later. So read the rows again now and then, also without a hint.
 
 From Rust, `ActorClient::projection_changes(name)` gives the same stream as `cicada::client::ProjectionChange` items,
 `None` for the `404`, with the time-outs and errors of [`ActorClient::changes`](#the-client); its rustdoc shows the

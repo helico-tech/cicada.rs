@@ -20,11 +20,11 @@ The routes were built one by one. Nobody has used them together, as a UI does.
 
 ## Done when
 
-- [ ] E2E: the example runs against the stock image with a `read` token, while a TypeScript worker runs flows with a
+- [x] E2E: the example runs against the stock image with a `read` token, while a TypeScript worker runs flows with a
       container.
-- [ ] Each operation of the design's `openapi.json` that is not held is in `docs/openapi.json` with the same
+- [x] Each operation of the design's `openapi.json` that is not held is in `docs/openapi.json` with the same
       `operationId` and the same `security`, or the report says why not.
-- [ ] The checks of the docs and the skill pass.
+- [x] The checks of the docs and the skill pass.
 
 ## Check
 

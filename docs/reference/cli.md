@@ -1701,7 +1701,7 @@ Global options:
 ```text
 Delete many actors, each with every descendant, and purge their mailboxes: at most 1000 per call and for at most 5 seconds.
 
-It says how many it takes and asks first; a yes deletes those, and no actor that was created since. `--yes` skips the question. Descendants go too when they do not pass the filter, and the question does not count those. Run it again as long as it says that more remain. `get actors` with the same filter lists them. To empty a type before `delete type NAME`, take the prefix `NAME/`.
+It says how many it takes and asks first; a yes deletes those. An actor that was created since stays, unless it is below one of them or was created again under the address of one. `--yes` skips the question. Descendants go too when they do not pass the filter, and the question does not count those. Run it again as long as it says that more remain. `get actors` with the same filter lists them. To empty a type before `delete type NAME`, take the prefix `NAME/`.
 
 Usage: cicada delete actors [OPTIONS] <--actor <ACTOR>|--prefix <PREFIX>|--label <NAME=VALUE>>
 

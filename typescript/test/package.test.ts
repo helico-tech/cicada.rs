@@ -143,5 +143,11 @@ console.log(version);
     [tsc, "--module", "nodenext", ...node, ...strict, "--allowImportingTsExtensions", ...quickstart.map(file => `quickstart-${file}`)],
     { cwd: project, stdio: ["ignore", "inherit", "inherit"] },
   );
+  // The dashboard is one file, which imports the package alone.
+  copyFileSync(join(root, "examples/dashboard/dashboard.ts"), join(project, "dashboard.ts"));
+  execFileSync(process.execPath, [tsc, "--module", "nodenext", ...node, ...strict, "dashboard.ts"], {
+    cwd: project,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
   assert.equal(execFileSync(process.execPath, ["use.ts"], { cwd: project, encoding: "utf8" }).trim(), version);
 });
