@@ -506,6 +506,9 @@ Problems seen outside the task at hand that did not become a task.
   `download` needs another name; an `OutputStore` that wraps another passes `open_file` on.
 - 2026-12-27, T17. `types_turn` casts a setting of PostgreSQL to a number and relies on the order in which a `WHERE` is
   worked out; a `CASE` would settle it. A node that froze for over 5 s while it registered has to be started again.
+- 2026-12-27, M16. `cicada get run` (`operator/flow_runs.rs:98`) advises `retry run` also for a run whose state does not
+  decode, which does not help it. `crates/cicada/tests/scopes.rs` fails in the run that rewrites `docs/openapi.json` and
+  passes on the next. For the upgrade section: a host command named `replace` needs another name.
 
 ## Log
 
