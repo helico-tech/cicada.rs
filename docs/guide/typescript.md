@@ -1093,8 +1093,12 @@ const scan = defineFlow({
   The end has `outcome` (`exited`, `failed`, `timedOut` or `stopped`), the exit `code` (`null` when there is none), a
   `reason`, the tail of the output in `logs`, and for a failure its `kind`. `succeeded(end)` is true for an exit with 0.
 - **The run is `ContainerRun`:** `image`, and as you need them `cmd`, `entrypoint`, `env`, `workdir`, `user`,
-  `cpuMillis`, `memoryBytes` and `timeout`. It is saved in the store and shown to whoever may read actors, so **put no
-  secret in it**. A container that needs secrets, mounts or networks is a job of your own in Rust.
+  `cpuMillis`, `memoryBytes`, `timeout` and `outputs`. It is saved in the store and shown to whoever may read actors, so
+  **put no secret in it**. A container that needs secrets, mounts or networks is a job of your own in Rust.
+- **`outputs: "/out"` keeps files.** The files of that folder, or that one file, are stored when the container ends, at
+  most 1,000 files and 64 MiB. `end.outputs` says how many, and
+  [`containers.files`](#download-the-files-of-a-container-job) reads them. The node must [keep logs and
+  files](server.md#keep-logs-and-files).
 - **It runs once,** also when the worker stops meanwhile: the next turn goes on watching the same container.
 - **A cancel stops it.** When the run is cancelled, or fails, while the container works, the container is stopped and
   removed before your `onCancel` starts. You write nothing for it. A run that is deleted runs no cleanup, and leaves its
@@ -1452,7 +1456,8 @@ if (patch?.body) await pipeline(Readable.fromWeb(patch.body), createWriteStream(
 ```
 
 - **The files are stored when the job ends.** `complete` of the list is `false` before that. `stored` is `false` when no
-  files of the job are kept, as on `cicada-server`, which has no output store.
+  files of the job are kept, as on a node without an output store
+  ([`cicada-server` has one](server.md#keep-logs-and-files) in its image).
 - **Reading a file that breaks off throws**, so what you read to the end is whole.
 - **`timeoutMs` of the client** is the time until the file starts. End a download that takes too long with a `signal`.
 - **The files come from the program in the container.** Do not put one into a page as it is.

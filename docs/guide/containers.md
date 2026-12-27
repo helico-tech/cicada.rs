@@ -47,9 +47,34 @@ Host `ContainerActor::generic(runtime, settings)` once. It is the ready-made con
 | `.env("NAME", "value")`, `.workdir("/work")`, `.user("1000:1000")` | As `docker run` has them |
 | `.cpus(1.5)`, `.memory_mib(512)` | Limits; none by default |
 | `.timeout(Duration::from_secs(600))` | Stops the container after that time. It wins over the settings' `timeout` |
+| `.outputs("/out")` | [Keeps the files](#keep-the-files-of-a-run) of that folder, or that one file, at the end |
 
 A `Run` is saved in the store and shown by the API, so **put no secret in it**. For secrets, mounts, networks, input
-files, an output folder or progress, [define a job](#define-a-job) of your own.
+files or progress, [define a job](#define-a-job) of your own.
+
+### Keep the files of a run
+
+With `.outputs("/out")` the files of that folder are stored when the container ends, also when it failed: at most 1,000
+files and 64 MiB. Give the actor a store for them. The whole log of each container then goes there too:
+
+```rust
+use std::sync::Arc;
+
+use cicada::containers::{ContainerActor, ContainerSettings, FolderOutputStore, Run};
+# use cicada::containers::FakeRuntime;
+# let docker = FakeRuntime::new();
+
+let store = Arc::new(FolderOutputStore::new("/var/lib/myapp/outputs"));
+let actor = ContainerActor::generic(docker, ContainerSettings::new("job-")?).with_store(store);
+let run = Run::image("rust:1").cmd(["cargo", "doc", "--target-dir", "/out"]).outputs("/out");
+# let _ = (actor, run);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`outputs` in the end of the run says how many files were stored and what was left out, and [the routes of container
+jobs](#download-the-files-of-a-job) give the files. Without a store no file is kept, and the end has no `outputs`. The
+path must be absolute, without `..`; another one ends the run `notStarted`. Nothing removes the files when the run is
+deleted, so [let the store expire them](#retention).
 
 ### In a flow
 
@@ -721,7 +746,7 @@ first is in no list, so two racing sweeps never both name it.
 ## The container actor
 
 To run an image with a command, use the [one call](#run-a-container-in-one-call). Write a job, an actor type of
-your own, when a container needs secrets, input files, networks, mounts, an output folder or progress.
+your own, when a container needs secrets, input files, networks, mounts or progress.
 
 The container actor reconciles a container toward a goal ([ADR 0057](../adr/0057-a-reconciled-container-actor.md)): a
 message only records the goal, and one armed poll at a time asks the runtime what is true and takes one step. The
@@ -1659,7 +1684,8 @@ curl -OJ 'http://localhost:8080/containers/ci.build/main/files/content?path=/out
 - **The files are stored when the container ends.** Until the job has ended, `complete` is `false` and the list is
   empty or not whole. `mode` is a number: 420 is `0644`.
 - **The job says what to keep, and the host where.** Give the job its [`outputs`](#outputs-at-the-end), and the
-  actor an output store. Without a store `stored` is `false` and the list is empty. `cicada-server` has no output store.
+  actor an output store. Without a store `stored` is `false` and the list is empty. `cicada-server` has one
+  [when `CICADA_OUTPUTS` names it](server.md#keep-logs-and-files), as in its image.
 - **A store that failed half way** keeps what it had by then: the files are in the list, and `stored` is `true`. The
   `end.outputs` of the job says why the rest is missing.
 - **When `stored` is `true` and the list is empty**, the job left no file, or this node reads another store than the one

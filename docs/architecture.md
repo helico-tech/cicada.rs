@@ -1164,8 +1164,8 @@ that ADR 0066 names. A runtime never gets that first cursor: whoever reads on fr
 #### A container in one call
 
 `ContainerActor::generic` hosts the ready-made job `cicada.container` (ADR 0116). Its request is a `Run`: an image, a
-command, plain environment, folder, user, limits and a timeout. It runs any image unless `images` lists the allowed
-ones, checked at the create.
+command, plain environment, folder, user, limits, a timeout and the path of the files to keep (ADR
+0142). It runs any image unless `images` lists the allowed ones, checked at the create.
 
 - `ContainerSteps::container(id, run)` on a flow's `Step` saves the request `{id}`, which creates the actor as the run's
   child under a key with a random part, and the wait `{id}:wait`. The request has `Remove` as its `Target::on_cancel`: a
@@ -1260,8 +1260,17 @@ and the routes' own runtime and store. `AgentRuns::add_containers` names the two
   actor and sets no watch.
 - Its own settings are variables: the images and the name prefix of the containers, and the tokens of each
   scope, with names, which it hashes for `App::tokens_with`. `dev` reads those but the tokens.
+- `CICADA_OUTPUTS` gives the container job, its routes and a `LogArchiver` one output store: a folder, or a bucket that
+  `ObjectOutputStore::check_create_only` passed (ADR 0142). A node that cannot use the store that the user named does
+  not start; when it cannot write to the folder of the image, it warns and keeps nothing new. One task removes what is
+  older than `CICADA_OUTPUTS_KEEP_DAYS`, at the start and then each hour, also when that folder takes nothing new. One
+  address belongs to the nodes on one store. The image names its folder in `CICADA_IMAGE_OUTPUTS`, which counts when
+  `CICADA_OUTPUTS` is unset, so a worker over HTTP can drop that folder without a word and warn about one of the user.
+  Without Docker the archiver waits, and says so once. A panic of the client of S3 is an error of the call that it is
+  in, and does not end the server.
 - Every image may run by default, because a request can ask for no more than a plain container: `Run` has no mount, no
-  network and no privilege, and a member it does not know is ignored. A test of the binary pins that list.
+  network and no privilege, `outputs` is a path in the container, and a member it does not know is ignored. A test of
+  the binary pins that list.
 
 ### `cicada-conformance`
 

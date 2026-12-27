@@ -892,6 +892,7 @@ name = "cicada-server"
 version = "0.42.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "cicada-actors",
  "cicada-app",
@@ -907,6 +908,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

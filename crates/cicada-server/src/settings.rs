@@ -33,6 +33,9 @@ Variables of this server, which have no flag:
                            path (ghcr.io/acme/*), or none [default: every image]
   CICADA_CONTAINER_PREFIX  The start of the containers' names; another one for each server on one Docker
                            [default: cicada-]
+  CICADA_OUTPUTS           Where the logs and files of containers are kept: a folder, s3://bucket/prefix, or none
+                           [default: none; in the image /data/outputs]
+  CICADA_OUTPUTS_KEEP_DAYS How many days they are kept after their last change [default: 30]
   CICADA_OPERATOR_TOKEN    The bearer tokens for every route
   CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
   CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
@@ -40,7 +43,14 @@ Variables of this server, which have no flag:
 A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
 have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
 
-Docker is found as the docker command finds it. dev reads the first two and none of the other CICADA_ variables.";
+An s3:// address takes its settings from AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; a
+role of the machine or the container works too. For another store than that of AWS set AWS_ENDPOINT_URL, and
+AWS_ALLOW_HTTP=true when it has no TLS.
+
+A folder is for one node: give the nodes on one store, and each worker --server of them, one s3:// address. Never give
+that address to another server, as the two would remove each other's logs and files: give it a prefix of its own.
+
+Docker is found as the docker command finds it. dev reads the first four and none of the other CICADA_ variables.";
 
 /// What a node of this server runs with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,10 +72,14 @@ impl Settings {
         Self { prefix: value(env, "CICADA_CONTAINER_PREFIX").map(str::to_owned), images }
     }
 
+    /// The start of the containers' names.
+    pub(crate) fn prefix(&self) -> String {
+        self.prefix.as_deref().unwrap_or(PREFIX).to_owned()
+    }
+
     /// The settings of the container job.
     pub(crate) fn containers(&self) -> Result<ContainerSettings, String> {
-        let prefix = self.prefix.as_deref().unwrap_or(PREFIX);
-        ContainerSettings::new(prefix).map_err(|e| format!("CICADA_CONTAINER_PREFIX: {e}"))
+        ContainerSettings::new(self.prefix()).map_err(|e| format!("CICADA_CONTAINER_PREFIX: {e}"))
     }
 }
 
@@ -149,7 +163,7 @@ fn is_name(text: &str) -> bool {
 }
 
 /// The value of variable `name`, trimmed; `None` when it is unset or blank.
-fn value<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
     env.get(name).map(|v| v.trim()).filter(|v| !v.is_empty())
 }
 

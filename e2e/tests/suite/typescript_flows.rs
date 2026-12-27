@@ -1,6 +1,7 @@
 //! Flows across languages and containers (T07): the stock server of `images/server` under a compose project of its own,
 //! with its Docker socket, a TypeScript worker (`e2e/typescript/worker.ts`, run by the host's `node`) and a Rust worker in
-//! this process, both over HTTP. A TypeScript flow runs a container through `cicada.container`; a TypeScript parent
+//! this process, both over HTTP. A TypeScript flow runs a container through `cicada.container`, and one whose log and
+//! file are read over HTTP when the container is gone; a TypeScript parent
 //! awaits a Rust child, and a Rust parent a TypeScript child; a run cancelled while its container works leaves none.
 //! The quickstart of `typescript/examples/quickstart` runs as its README says, with the packed package, against the
 //! same server.
@@ -10,7 +11,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use cicada::Worker;
+use cicada::api::containers::ContainerLogSource;
 use cicada_actors::{Flow, FlowActor, FlowOutcome, FlowRun, FlowState, Step, Target};
+use cicada_client::{ContainerLogQuery, ContainersQuery};
 use cicada_e2e::cluster::{Node, eventually, run_id};
 use cicada_e2e::docker::{root, stock};
 use cicada_e2e::{Class, logs_dir, save_logs, step};
@@ -89,6 +92,7 @@ macro_rules! typescript_flow {
     };
 }
 typescript_flow!(TsScan, "ts.scan");
+typescript_flow!(TsReport, "ts.report");
 typescript_flow!(TsSleeper, "ts.sleeper");
 typescript_flow!(TsParent, "ts.parent");
 
@@ -100,6 +104,7 @@ pub fn class() -> Class {
             "TypeScriptFlowDockerTest",
             vec![
                 step!(a_typescript_flow_runs_a_container_on_the_node),
+                step!(the_log_and_the_files_of_a_container_are_read_when_it_is_gone),
                 step!(a_typescript_parent_awaits_a_rust_child),
                 step!(a_rust_parent_awaits_a_typescript_child),
                 step!(a_cancel_while_the_container_runs_leaves_no_container),
@@ -153,7 +158,7 @@ async fn start() {
     eventually("the TypeScript flows are registered", secs(60), async || {
         let types = node.client.types().await?;
         let have = |name: &str| types.iter().any(|t| t.name.as_str() == name);
-        Ok(["ts.scan", "ts.sleeper", "ts.parent", "ts.child", "e2e.rust-child"]
+        Ok(["ts.scan", "ts.report", "ts.sleeper", "ts.parent", "ts.child", "e2e.rust-child"]
             .iter()
             .all(|name| have(name))
             .then_some(()))
@@ -203,6 +208,35 @@ async fn a_typescript_flow_runs_a_container_on_the_node() {
         Ok(stock::containers(stock::FLOWS_JOB_PREFIX).is_empty().then_some(()))
     })
     .await;
+}
+
+/// The image keeps logs and files without a setting: after the container is gone its whole log, of more lines than the
+/// end holds, and the file that it left are read over HTTP.
+async fn the_log_and_the_files_of_a_container_are_read_when_it_is_gone() {
+    let client = &parts().node.client;
+    let key = key("report");
+    let run = FlowRun::<TsReport>::named(&key).start(client, json!({})).await.unwrap();
+    let outcome = run.result(secs(120)).await.unwrap();
+    let FlowOutcome::FlowDone { output, .. } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(output, json!({ "code": 0, "stored": 1 }));
+
+    let query = ContainersQuery::new().prefix(format!("cicada.container/{key}-report-"));
+    let job = eventually("the container is removed", secs(30), async || {
+        Ok(client.list_containers(&query).await?.items.pop().filter(|job| job.removed))
+    })
+    .await;
+    let name = job.name.expect("the name of its container");
+    assert!(name.starts_with(stock::FLOWS_JOB_PREFIX) && stock::containers(&name).is_empty(), "{name}");
+
+    let log = client.read_container_log(&job.address, &ContainerLogQuery::new()).await.unwrap().unwrap();
+    assert_eq!((log.source, log.ended, log.cut), (ContainerLogSource::Store, true, false));
+    let lines: Vec<String> = log.items.into_iter().map(|line| line.text).collect();
+    assert_eq!(lines, (1..=300).map(|n| n.to_string()).collect::<Vec<_>>());
+
+    let files = client.list_container_files(&job.address).await.unwrap().unwrap();
+    assert_eq!((files.items.len(), files.items[0].path.as_str()), (1, "/out/report.txt"));
+    let file = client.download_container_file(&job.address, "/out/report.txt").await.unwrap().unwrap();
+    assert_eq!(file.bytes().await.unwrap(), b"all well\n");
 }
 
 async fn a_typescript_parent_awaits_a_rust_child() {

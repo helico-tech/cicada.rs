@@ -612,7 +612,7 @@ pub(crate) fn http_target(args: &WorkerArgs, env: &Env, bin: &str) -> anyhow::Re
 }
 
 /// The value of variable `name`, trimmed; `None` when it is unset or blank.
-fn variable<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
+pub(crate) fn variable<'a>(env: &'a Env, name: &str) -> Option<&'a str> {
     env.get(name).map(|value| value.trim()).filter(|value| !value.is_empty())
 }
 

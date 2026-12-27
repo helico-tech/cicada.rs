@@ -20,14 +20,14 @@ a request cannot ask for files. So the routes of M20 and M21 show little there.
 
 ## Done when
 
-- [ ] E2E on the stock image: a TypeScript flow runs a container that writes a file; after the container is gone its
+- [x] E2E on the stock image: a TypeScript flow runs a container that writes a file; after the container is gone its
       whole log and the file are read over HTTP.
-- [ ] A test in `cicada-server`: what is older than the days to keep is removed at the start, and what is newer stays.
+- [x] A test in `cicada-server`: what is older than the days to keep is removed at the start, and what is newer stays.
       It sets the times of the stored files back.
-- [ ] Tests of each form of the variable, and of the two warnings.
-- [ ] `docs/how-to/upgrading.md` says that the image now uses its volume for logs, how much, and how to turn it off.
-- [ ] `docs/reference/server.md` names the variables, those of `AWS_*` too.
-- [ ] `docs/guide/server.md` says it, with an example.
+- [x] Tests of each form of the variable, and of the two warnings.
+- [x] `docs/how-to/upgrading.md` says that the image now uses its volume for logs, how much, and how to turn it off.
+- [x] `docs/reference/server.md` names the variables, those of `AWS_*` too.
+- [x] `docs/guide/server.md` says it, with an example.
 
 ## Check
 

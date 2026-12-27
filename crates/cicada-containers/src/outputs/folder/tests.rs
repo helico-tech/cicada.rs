@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use tempfile::TempDir;
 
 use super::*;
@@ -332,6 +330,27 @@ async fn expire_removes_folders_past_the_retention() {
     assert!(!store.folder("old").unwrap().exists());
     assert_eq!(store.files("fresh").await.unwrap().len(), 1);
     assert_eq!(fs::read_dir(root.path().join("containers")).unwrap().count(), 1);
+}
+
+/// A runtime waits for its blocking threads, so a node that stops would wait for the whole removal.
+#[test]
+fn a_dropped_expire_stops_after_the_container_it_is_at() {
+    let (root, store) = store();
+    let store = store.with_retention_days(days(1));
+    let containers = root.path().join("containers");
+    for i in 0..5 {
+        let folder = store.folder(&format!("old-{i}")).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        age(&folder, 2);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    // The removal waits for the lock of its first folder, so it cannot be done before the future is dropped.
+    let locks: Vec<_> = LOCKS.iter().map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner)).collect();
+    let expired = runtime.block_on(async { tokio::time::timeout(Duration::from_millis(50), store.expire()).await });
+    assert!(expired.is_err());
+    drop(locks);
+    drop(runtime);
+    assert!(fs::read_dir(containers).unwrap().count() >= 4);
 }
 
 #[cfg(unix)]

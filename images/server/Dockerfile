@@ -30,10 +30,13 @@ WORKDIR /data
 
 # CICADA_LISTEN opens the API to every network of the container; `serve` starts only with a token
 # (CICADA_OPERATOR_TOKEN, CICADA_WORKER_TOKEN, CICADA_READ_TOKEN) or with CICADA_NO_AUTH=true.
+# CICADA_IMAGE_OUTPUTS is where the logs and files of containers go unless CICADA_OUTPUTS says otherwise; a user sets
+# only the second one, so that a worker over HTTP can tell the two apart.
 # CICADA_SHUTDOWN_GRACE_PERIOD fits in the 10 s that `docker stop` waits before it kills the process: for longer turns
 # raise both.
 ENV CICADA_LISTEN=0.0.0.0:8080 \
     CICADA_STORE=/data/cicada.db \
+    CICADA_IMAGE_OUTPUTS=/data/outputs \
     CICADA_SHUTDOWN_GRACE_PERIOD=3s \
     RUST_LOG=info,sqlx=warn
 EXPOSE 8080

@@ -15,7 +15,7 @@ use cicada_actors::{Flow, FlowActor, FlowHandle, FlowOutcome, FlowRun, FlowState
 use cicada_axum::assert_state_sample;
 use cicada_containers::{
     Call, Container, ContainerActor, ContainerEnd, ContainerRuntime, ContainerSettings, ContainerState,
-    ContainerStatus, ContainerSteps, Containers, ErrorKind, FailureKind, FakeRuntime, GenericJob, Label,
+    ContainerStatus, ContainerSteps, Containers, CopyFile, ErrorKind, FailureKind, FakeRuntime, GenericJob, Label,
     MemoryOutputStore, Method, Outcome, OutputStore, PREFIX_LABEL, Phase, Run,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, claim_and_abandon, describe_changes, version_problem};
@@ -204,6 +204,39 @@ async fn the_end_of_a_run_says_that_its_stored_log_was_cut() {
         assert_eq!(outputs.error.is_some(), down, "{outputs:?}");
         assert_eq!(fake.inspect(&name).await.unwrap() == ContainerStatus::Missing, !down, "removed when collected");
     }
+}
+
+/// The files of the folder that the request names are in the store when the container is gone, also of a program that
+/// failed; without a store the end is the same and keeps none. A path that cannot be one starts nothing.
+#[tokio::test(start_paused = true)]
+async fn the_outputs_of_a_run_are_kept_at_its_end() {
+    for stores in [true, false] {
+        let fake = FakeRuntime::new();
+        let store = MemoryOutputStore::new();
+        let mut actor = actor(&fake);
+        if stores {
+            actor = actor.with_store(Arc::new(store.clone()));
+        }
+        let test = node(actor).await;
+        let run = scan(&test, "r1", echo().outputs("/work/out")).await;
+        let name = only(&fake).await;
+        fake.put_file(&name, CopyFile::new("/work/out/report.txt", "all well"));
+        fake.put_file(&name, CopyFile::new("/work/other.txt", "not asked for"));
+        fake.exit_with(&name, ContainerStatus::Exited { code: 1 });
+        test.advance_time_by(10 * SECOND).await;
+        let end = output(&run).await;
+        assert_eq!(end.code, Some(1));
+        assert_eq!(end.outputs.map(|outputs| (outputs.stored, outputs.bytes)), stores.then_some((1, 8)));
+        assert!(names(&fake).await.is_empty(), "the container is removed");
+        let kept: Vec<String> = store.files(&name).await.unwrap().into_iter().map(|file| file.path).collect();
+        assert_eq!(kept, if stores { vec!["/work/out/report.txt"] } else { vec![] });
+    }
+
+    let fake = FakeRuntime::new();
+    let test = node(actor(&fake)).await;
+    let end = output(&scan(&test, "bad", echo().outputs("out")).await).await;
+    assert_eq!((end.kind, made(&fake)), (Some(FailureKind::NotStarted), (0, 0)));
+    assert_eq!(end.reason, "outputs: \"out\" is a relative path");
 }
 
 #[tokio::test(start_paused = true)]
@@ -453,7 +486,7 @@ fn sorted(value: &Value) -> Value {
 fn the_contract_of_the_ready_made_job_matches_its_reference() {
     let contract = contract_of::<ContainerActor<GenericJob>>().unwrap();
     assert_eq!(contract.type_name().as_str(), "cicada.container");
-    assert_eq!((contract.version(), contract.base_version()), (1, cicada_containers::CONTAINER_VERSION));
+    assert_eq!((contract.version(), contract.base_version()), (2, cicada_containers::CONTAINER_VERSION));
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/contracts/cicada.container.json");
     let current = serde_json::to_string_pretty(&sorted(&contract.to_json())).unwrap() + "\n";
     let recorded = std::fs::read_to_string(&file).ok();
@@ -490,6 +523,7 @@ fn a_run_passes_its_samples() {
     type State = ContainerState<Run>;
     assert_state_sample::<State>(&json!({"request": {"image": "alpine:3"}}));
     let full = echo().entrypoint(["sh"]).env("A", "1").workdir("/w").user("1").cpus(0.5).memory_mib(1).timeout(SECOND);
+    let full = full.outputs("/out");
     assert_state_sample::<State>(&serde_json::to_value(ContainerState::new(full)).unwrap());
     assert_eq!(FlowState::<Run, ContainerEnd>::new(echo()).input, echo());
 }

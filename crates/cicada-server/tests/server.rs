@@ -7,17 +7,18 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use cicada::ActorAddress;
 use cicada::api::containers::{ContainerJobStatus, ContainerLogSource};
 use cicada_client::{ActorClient, ContainersQuery};
 use cicada_conformance::app::{Probe, ProbeMsg, ProbeRef, ProbeState, start};
+use cicada_containers::{CopyFile, FolderOutputStore, LogLine, LogPage, LogStream, OutputStore};
 use serde_json::{Value, json};
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -67,6 +68,34 @@ impl Process {
     }
 }
 
+/// Starts `cicada-server <args>` and waits for a line of its output with the text `mark`: the process, what it prints,
+/// and the rest of that line.
+fn start_until(
+    folder: &Path,
+    env: &[(&str, &str)],
+    args: &[&str],
+    mark: &str,
+) -> (Process, Arc<Mutex<String>>, String) {
+    let mut command = command(env!("CARGO_BIN_EXE_cicada-server"), folder, env);
+    let mut process = Process(command.args(args).stdout(Stdio::piped()).spawn().unwrap());
+    let lines = BufReader::new(process.0.stdout.take().unwrap()).lines();
+    let output = Arc::new(Mutex::new(String::new()));
+    let (found, rest) = std::sync::mpsc::channel();
+    let (written, wanted) = (output.clone(), mark.to_owned());
+    std::thread::spawn(move || {
+        for line in lines.map_while(Result::ok) {
+            if let Some((_, rest)) = line.split_once(&wanted) {
+                let _ = found.send(rest.to_owned());
+            }
+            written.lock().unwrap().push_str(&(line + "\n"));
+        }
+    });
+    match rest.recv_timeout(PATIENCE) {
+        Ok(rest) => (process, output, rest),
+        Err(e) => panic!("no line with {mark:?}: {e}\n{}", output.lock().unwrap()),
+    }
+}
+
 /// A node of the binary.
 struct Node {
     process: Process,
@@ -77,25 +106,9 @@ struct Node {
 impl Node {
     /// Starts `cicada-server <args> --listen 127.0.0.1:0` and reads its address from the line `Listening on <url>`.
     fn start(folder: &Path, env: &[(&str, &str)], args: &[&str]) -> Self {
-        let mut command = command(env!("CARGO_BIN_EXE_cicada-server"), folder, env);
-        command.args(args).args(["--listen", "127.0.0.1:0"]).stdout(Stdio::piped());
-        let mut process = Process(command.spawn().unwrap());
-        let lines = BufReader::new(process.0.stdout.take().unwrap()).lines();
-        let output = Arc::new(Mutex::new(String::new()));
-        let (found, address) = std::sync::mpsc::channel();
-        let written = output.clone();
-        std::thread::spawn(move || {
-            for line in lines.map_while(Result::ok) {
-                if let Some(base) = line.strip_prefix("Listening on ") {
-                    let _ = found.send(base.to_owned());
-                }
-                written.lock().unwrap().push_str(&(line + "\n"));
-            }
-        });
-        match address.recv_timeout(PATIENCE) {
-            Ok(base) => Self { process, base, output },
-            Err(e) => panic!("the node did not listen: {e}\n{}", output.lock().unwrap()),
-        }
+        let args = [args, &["--listen", "127.0.0.1:0"]].concat();
+        let (process, output, base) = start_until(folder, env, &args, "Listening on ");
+        Self { process, base, output }
     }
 
     fn client(&self) -> ActorClient {
@@ -374,6 +387,8 @@ async fn a_container_job_is_in_the_list_and_can_be_read_without_its_environment(
 /// server can set it. If it gives more than a plain container (a mount, a network, a privilege), the server must not
 /// take it by default: change that, or the default of `CICADA_CONTAINER_IMAGES`, and `docs/guide/server.md`, before
 /// you change this list.
+///
+/// `outputs` is a path in the container itself, whose files the server copies out with a limit, and follows no link.
 #[tokio::test]
 async fn a_request_cannot_ask_for_more_than_a_plain_container() {
     let asked = Asked::default();
@@ -394,7 +409,7 @@ async fn a_request_cannot_ask_for_more_than_a_plain_container() {
         .collect();
     assert_eq!(
         members,
-        ["image", "entrypoint", "cmd", "env", "workdir", "user", "cpuMillis", "memoryBytes", "timeout"],
+        ["image", "entrypoint", "cmd", "env", "workdir", "user", "cpuMillis", "memoryBytes", "timeout", "outputs"],
         "read the comment of this test"
     );
 
@@ -422,4 +437,221 @@ async fn a_request_cannot_ask_for_more_than_a_plain_container() {
     assert_eq!(body("plain")["Cmd"], json!(["id"]), "{asked:?}");
     assert_eq!(body("more"), body("plain"), "a member that is not in the list is ignored");
     assert_eq!(node.process.stop(), 0);
+}
+
+/// Stores a log line and a file of the container `name` in the folder `root`, last changed `days` ago.
+async fn store_old(root: &Path, name: &str, days: u64) {
+    let store = FolderOutputStore::new(root);
+    let line = LogLine::new(cicada::time::from_micros(0), LogStream::Out, "hello");
+    store.append_logs(name, None, &LogPage::new(vec![line], "0:1".parse().unwrap())).await.unwrap();
+    store.put_file(name, &CopyFile::new("/out/a.txt", "a")).await.unwrap();
+    let time = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+    for file in ["logs.ndjson", "files.json"] {
+        let path = store.folder(name).unwrap().join(file);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    }
+}
+
+/// What is older than the days to keep goes at the start, 30 by default; what is newer stays.
+#[tokio::test]
+async fn old_logs_and_files_of_containers_are_removed_at_the_start() {
+    for (days, set) in [(30, None), (3, Some("3"))] {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("kept");
+        store_old(&root, "cicada-old", days + 1).await;
+        store_old(&root, "cicada-new", days - 1).await;
+        let env = [("CICADA_OUTPUTS", "kept"), ("CICADA_OUTPUTS_KEEP_DAYS", set.unwrap_or_default())];
+        let node = Node::start(folder.path(), &env, &["dev"]);
+        let store = FolderOutputStore::new(&root);
+        eventually("the old outputs are gone", &node, async || {
+            (!store.folder("cicada-old").unwrap().exists()).then_some(())
+        })
+        .await;
+        let line = format!("Removed old logs and files of containers removed=1 days={days}");
+        eventually("the log says so", &node, async || node.output().contains(&line).then_some(())).await;
+        assert_eq!(store.read_logs("cicada-new", 0, 10).await.unwrap().len(), 1);
+        // The routes read the same folder.
+        let files = node.get("/containers/cicada.container/new/files").await;
+        assert_eq!(files["items"][0]["path"], "/out/a.txt", "{files}");
+        assert_eq!(node.process.stop(), 0);
+        assert_eq!(std::fs::read_dir(root.join("containers")).unwrap().count(), 1, "the check left nothing");
+    }
+}
+
+/// A worker over HTTP keeps nothing in a folder, as no server could read it, and says so when the user named one.
+#[tokio::test]
+async fn a_worker_over_http_warns_about_a_folder_of_the_user() {
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[], &["dev"]);
+    let args = ["worker", "--server", &node.base, "--types", "cicada.container"];
+    for (variable, warns) in [("CICADA_OUTPUTS", true), ("CICADA_IMAGE_OUTPUTS", false)] {
+        let mark = "No logs and files of containers are kept";
+        let (worker, output, _) = start_until(folder.path(), &[(variable, "kept")], &args, mark);
+        let output = output.lock().unwrap().clone();
+        assert_eq!(
+            output.contains("CICADA_OUTPUTS is a folder, which a worker over HTTP does not use"),
+            warns,
+            "{output}"
+        );
+        assert_eq!(worker.stop(), 0);
+    }
+    assert!(!folder.path().join("kept").exists());
+    assert_eq!(node.process.stop(), 0);
+}
+
+/// The requests that an S3 store got, and whether it keeps `If-None-Match`.
+type Bucket = (Arc<Mutex<Vec<String>>>, bool);
+
+async fn fake_s3(State((asked, keeps)): State<Bucket>, method: Method, uri: Uri, headers: HeaderMap) -> Response {
+    let mut asked = asked.lock().unwrap();
+    let again = asked.contains(&format!("PUT {}", uri.path()));
+    asked.push(format!("{method} {}", uri.path()));
+    let signed = headers["authorization"].to_str().unwrap().contains("Credential=key-1/");
+    match method {
+        _ if !signed => StatusCode::FORBIDDEN.into_response(),
+        Method::PUT if again && keeps && headers.contains_key("if-none-match") => {
+            StatusCode::PRECONDITION_FAILED.into_response()
+        }
+        Method::PUT => [("etag", "\"1\"")].into_response(),
+        Method::POST => "<DeleteResult><Deleted><Key>probe</Key></Deleted></DeleteResult>".into_response(),
+        _ => "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>".into_response(),
+    }
+}
+
+/// A bucket that overwrites what must be created only once would lose lines of a log: the server does not start on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_s3_address_is_checked_at_the_start() {
+    for keeps in [true, false] {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let s3 = Router::new().fallback(fake_s3).with_state((asked.clone(), keeps));
+        tokio::spawn(async move { axum::serve(listener, s3).await.unwrap() });
+        let env = [
+            ("CICADA_OUTPUTS", "s3://logs/cicada"),
+            ("AWS_ENDPOINT_URL", &endpoint),
+            ("AWS_ALLOW_HTTP", "true"),
+            ("AWS_ACCESS_KEY_ID", "key-1"),
+            ("AWS_SECRET_ACCESS_KEY", "s3cret"),
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        if keeps {
+            let node = Node::start(folder.path(), &env, &["dev"]);
+            assert_eq!(node.process.stop(), 0);
+        } else {
+            let (text, code) = run(folder.path(), &env, &["dev", "--listen", "127.0.0.1:0"]);
+            assert!(code == 1 && text.contains("error: CICADA_OUTPUTS: s3://logs/cicada cannot be used"), "{text}");
+            assert!(text.contains("overwrote an object") && !text.contains("s3cret"), "{text}");
+        }
+        assert!(asked.lock().unwrap()[0].starts_with("PUT /logs/cicada/probes/"), "{asked:?}");
+    }
+}
+
+/// Serves `router` on a free port of this machine and gives its address.
+async fn serve_here(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+/// The client of S3 panics on more settings than can be listed here. Each is an error that says where to look, without
+/// the text of the panic, which can hold a value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_of_the_client_of_s3_at_the_start_is_an_error() {
+    let s3 = serve_here(Router::new().fallback(fake_s3).with_state((Arc::default(), true))).await;
+    let folder = tempfile::tempdir().unwrap();
+    let token = folder.path().join("token");
+    std::fs::write(&token, "s3cret\n").unwrap();
+    let at = [("CICADA_OUTPUTS", "s3://logs"), ("AWS_ENDPOINT_URL", &s3), ("AWS_ALLOW_HTTP", "true")];
+    let keys = [("AWS_ACCESS_KEY_ID", "key-1"), ("AWS_SECRET_ACCESS_KEY", "s3cret")];
+    let from_file = [
+        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", s3.as_str()),
+        ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", token.to_str().unwrap()),
+    ];
+    let cases: [&[(&str, &str)]; 3] = [
+        &from_file,
+        &[keys[0], keys[1], ("AWS_READ_TIMEOUT", "500000000000 years")],
+        &[keys[0], keys[1], ("AWS_HTTP2_ONLY", "true"), ("AWS_HTTP2_MAX_FRAME_SIZE", "1")],
+    ];
+    for case in cases {
+        let env = [&at[..], case].concat();
+        let (text, code) = run(folder.path(), &env, &["dev", "--listen", "127.0.0.1:0"]);
+        assert!(code == 1 || code == 2, "{case:?}: {code}: {text}");
+        assert!(text.contains("error: ") && text.contains("AWS_"), "{case:?}: {text}");
+        assert!(!text.contains("panicked at") && !text.contains("s3cret"), "{case:?}: {text}");
+    }
+}
+
+/// The token of the machine's role changes while the server runs. One that makes the client of S3 panic fails the call
+/// and not the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_panic_of_the_client_of_s3_does_not_end_the_server() {
+    let folder = tempfile::tempdir().unwrap();
+    let token = folder.path().join("token");
+    std::fs::write(&token, "good").unwrap();
+    let broken = token.clone();
+    // The delete of the probe ends the check at the start. The keys are read again for the next call.
+    let s3 = Router::new()
+        .route(
+            "/keys",
+            axum::routing::get(async || {
+                let soon = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap() + Duration::from_secs(60);
+                let soon = cicada::time::format_instant(cicada::time::from_micros(soon.as_micros() as i64));
+                let keys =
+                    [("AccessKeyId", "key-1"), ("SecretAccessKey", "s3cret"), ("Token", "t"), ("Expiration", &soon)];
+                axum::Json(std::collections::BTreeMap::from(keys.map(|(name, value)| (name, value.to_owned()))))
+            }),
+        )
+        .fallback(async move |state: State<Bucket>, method: Method, uri: Uri, headers: HeaderMap| {
+            if method == Method::POST {
+                std::fs::write(&broken, "s3cret\n").unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            fake_s3(state, method, uri, headers).await
+        })
+        .with_state((Arc::default(), true));
+    let s3 = serve_here(s3).await;
+    let keys = format!("{s3}/keys");
+    let env = [
+        ("CICADA_OUTPUTS", "s3://logs"),
+        ("AWS_ENDPOINT_URL", &s3),
+        ("AWS_ALLOW_HTTP", "true"),
+        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &keys),
+        ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", token.to_str().unwrap()),
+    ];
+    let node = Node::start(folder.path(), &env, &["dev"]);
+    let line = "Old logs and files of containers were not all removed";
+    eventually("the removal failed", &node, async || node.output().contains(line).then_some(())).await;
+    let job = "/containers/cicada.container/a/files";
+    let (status, _) = node.ask(Method::GET, job, None, Value::Null).await;
+    assert!(status.is_client_error() || status.is_server_error(), "{status}");
+    node.get("/node").await;
+    let output = node.output();
+    assert!(!output.contains("panicked at") && !output.contains("s3cret"), "{output}");
+    assert_eq!(node.process.stop(), 0);
+}
+
+/// The user did not choose the folder of the image. The volume can be read-only, or root's after a start with the
+/// Docker socket, and a server that runs no containers must start all the same.
+#[tokio::test]
+async fn a_folder_of_the_image_that_cannot_be_written_is_a_warning() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("kept"), "a file").unwrap();
+    let node = Node::start(folder.path(), &[("CICADA_IMAGE_OUTPUTS", "kept")], &["dev"]);
+    assert!(node.output().contains("No logs and files of containers are kept: this server cannot write to /"));
+    assert_eq!(node.process.stop(), 0);
+}
+
+#[test]
+fn a_folder_that_cannot_be_written_stops_the_start() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("kept"), "a file").unwrap();
+    let (text, code) = run(folder.path(), &[("CICADA_OUTPUTS", "kept")], &["dev", "--listen", "127.0.0.1:0"]);
+    assert!(code == 2 && text.contains("error: CICADA_OUTPUTS: this server cannot write to /"), "{code}: {text}");
+    let (text, code) = run(folder.path(), &[("CICADA_OUTPUTS", "ftp://kept")], &["dev"]);
+    assert!(code == 2 && text.contains("CICADA_OUTPUTS: takes a folder, s3://bucket/prefix or none"), "{code}: {text}");
+    let env = [("CICADA_OUTPUTS", "s3://logs"), ("AWS_ENDPOINT_URL", "minio:9000")];
+    let (text, code) = run(folder.path(), &env, &["dev"]);
+    assert!(code == 2 && text.contains("error: AWS_ENDPOINT_URL: takes an address"), "{code}: {text}");
 }

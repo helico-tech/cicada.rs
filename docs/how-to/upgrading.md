@@ -454,6 +454,28 @@ rename it, as [`cicada download`](../guide/containers.md#download-the-files-of-a
 `read` token can read these files. If you wrap an output store, forward
 [`open_file`](../guide/containers.md#keep-outputs): without that a download holds the whole file in memory.
 
+**The image of the stock server keeps the logs and files of containers now** ([ADR
+0142](../adr/0142-an-output-store-in-the-stock-server.md)). They go to `/data/outputs`, in the volume that had only the
+SQLite store before:
+
+- **How much:** the whole log of every container, at most 64 MiB each, and the files that a request asks for, at most 64
+  MiB each, for 30 days. So a hundred jobs a day with 1 MiB of log take about 3 GB. Look at the room of the volume
+  first: when it is full, the SQLite store on it cannot write either.
+- **To keep less**, set `CICADA_OUTPUTS_KEEP_DAYS=7`. **To turn it off**, set `CICADA_OUTPUTS=none`. That ends the
+  removal too, so delete `/data/outputs` by hand if you kept something there before. To keep it elsewhere, give
+  `CICADA_OUTPUTS` [an S3 bucket](../guide/server.md#keep-logs-and-files).
+- **When the server cannot write there**, it logs a warning, keeps nothing and runs as before. That is so with a
+  read-only `/data`, on a full volume, and after a start as root [with the Docker
+  socket](../guide/server.md#run-containers).
+- **Give each server a place of its own.** Only the nodes on one PostgreSQL store share an S3 address.
+- **Whoever has a `read` token** can read the whole logs, no longer the last lines alone.
+
+The binary outside the image keeps nothing, as before.
+
+**`cicada.container` has version 2**, as a request can name `outputs`. The first new node or worker that hosts it
+replaces its registration, so upgrade all that host it together, as for every container job above. Upgrade them before
+the flows that use `outputs`: an older node drops it and keeps no file.
+
 **A retry keeps the sender of a message now** ([ADR 0134](../adr/0134-a-retry-keeps-the-sender.md)). If a flow still
 waits for a `Reply` that failed and was retried before the upgrade, retry the failed `Reply` once more by its id. If a
 worker over HTTP hosts the dead letters, upgrade the nodes first: an older node refuses the redrive of a new worker.

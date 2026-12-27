@@ -367,7 +367,7 @@ export namespace cicadaContainer {
    * [`ContainerActor::generic`].
    *
    * It is the request of the job, so it is saved in the store and shown to whoever may read actors: **put no secret in
-   * it**. For secrets, mounts, networks, input files and an output folder, write a [`ContainerJob`] of your own.
+   * it**. For secrets, mounts, networks and input files, write a [`ContainerJob`] of your own.
    *
    * ```
    * use std::time::Duration;
@@ -379,10 +379,11 @@ export namespace cicadaContainer {
    *     .workdir("/work")
    *     .cpus(1.5)
    *     .memory_mib(512)
-   *     .timeout(Duration::from_secs(600));
+   *     .timeout(Duration::from_secs(600))
+   *     .outputs("/work/out");
    * assert_eq!(serde_json::to_value(&run)?, serde_json::json!({
    *     "image": "rust:1", "cmd": ["cargo", "test"], "env": {"RUST_BACKTRACE": "1"}, "workdir": "/work",
-   *     "cpuMillis": 1500, "memoryBytes": 536870912, "timeout": "PT10M"}));
+   *     "cpuMillis": 1500, "memoryBytes": 536870912, "timeout": "PT10M", "outputs": "/work/out"}));
    * # Ok::<(), Box<dyn std::error::Error>>(())
    * ```
    */
@@ -399,6 +400,12 @@ export namespace cicadaContainer {
     image: string;
     /** The memory limit in bytes, above 0; absent or null: none. */
     memoryBytes?: number | bigint | null;
+    /**
+     * The absolute path of the folder, or of one file, in the container whose files are kept at the end, in the output
+     * store of the node; absent or null: none. Of a folder at most 1000 files and 64 MiB. A node without an output
+     * store keeps none.
+     */
+    outputs?: string | null;
     /**
      * How long the container may run before it is stopped and ends `timedOut`, as an ISO-8601 duration; absent or
      * null: the settings' `timeout`.

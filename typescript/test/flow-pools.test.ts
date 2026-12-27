@@ -91,7 +91,7 @@ test("a reply that is no end of a container fails the turn for good, and says wh
 test("every field of the run reaches the request, and what is not given is not written", async () => {
   const full: ContainerRun = {
     ...{ image: "rust:1", entrypoint: ["sh"], cmd: ["-c", "true"], env: { A: "1" }, workdir: "/work", user: "1000:1000" },
-    ...{ cpuMillis: 1500, memoryBytes: 536870912, timeout: "10m" },
+    ...{ cpuMillis: 1500, memoryBytes: 536870912, timeout: "10m", outputs: "/work/out" },
   };
   const run = runOf(async step => step.container("full", full));
   await run.start();
@@ -501,7 +501,7 @@ test("what the steps send and read has the fields of the contracts in docs/refer
   assert.deepEqual(keys(rust.containerState.request).filter(key => !(key in (container.state.$defs.Run?.properties ?? {}))), []);
   const run: ContainerRun = {
     ...{ image: "i", entrypoint: ["e"], cmd: ["c"], env: { A: "1" }, workdir: "/", user: "u" },
-    ...{ cpuMillis: 1, memoryBytes: 1, timeout: "1s" },
+    ...{ cpuMillis: 1, memoryBytes: 1, timeout: "1s", outputs: "/out" },
   };
   assert.deepEqual(keys(run), keys(container.state.$defs.Run?.properties ?? {}), "every field of a run can be given");
   const end: Required<ContainerEnd> = {

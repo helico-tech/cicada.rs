@@ -8,14 +8,17 @@ use cicada::prelude::*;
 use cicada::time::serde_duration;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContainerActor, ContainerJob, ContainerRuntime, ContainerSettings, ContainerSpec, InvalidContainer};
+use crate::{
+    ContainerActor, ContainerJob, ContainerRuntime, ContainerSettings, ContainerSpec, InvalidContainer, Outputs,
+    clean_output_path,
+};
 
 /// A container to run in one call, with [`ContainerSteps::container`](crate::ContainerSteps::container) in a flow or
 /// [`Containers::run`](crate::Containers::run) in host code: an image and what a first run needs. The node must host
 /// [`ContainerActor::generic`].
 ///
 /// It is the request of the job, so it is saved in the store and shown to whoever may read actors: **put no secret in
-/// it**. For secrets, mounts, networks, input files and an output folder, write a [`ContainerJob`] of your own.
+/// it**. For secrets, mounts, networks and input files, write a [`ContainerJob`] of your own.
 ///
 /// ```
 /// use std::time::Duration;
@@ -27,10 +30,11 @@ use crate::{ContainerActor, ContainerJob, ContainerRuntime, ContainerSettings, C
 ///     .workdir("/work")
 ///     .cpus(1.5)
 ///     .memory_mib(512)
-///     .timeout(Duration::from_secs(600));
+///     .timeout(Duration::from_secs(600))
+///     .outputs("/work/out");
 /// assert_eq!(serde_json::to_value(&run)?, serde_json::json!({
 ///     "image": "rust:1", "cmd": ["cargo", "test"], "env": {"RUST_BACKTRACE": "1"}, "workdir": "/work",
-///     "cpuMillis": 1500, "memoryBytes": 536870912, "timeout": "PT10M"}));
+///     "cpuMillis": 1500, "memoryBytes": 536870912, "timeout": "PT10M", "outputs": "/work/out"}));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[non_exhaustive]
@@ -68,6 +72,12 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_duration::option")]
     #[schemars(with = "Option<String>")]
     pub timeout: Option<Duration>,
+    /// The absolute path of the folder, or of one file, in the container whose files are kept at the end, in the output
+    /// store of the node; absent or null: none. Of a folder at most 1000 files and 64 MiB. A node without an output
+    /// store keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub outputs: Option<String>,
 }
 
 impl Run {
@@ -83,6 +93,7 @@ impl Run {
             cpu_millis: None,
             memory_bytes: None,
             timeout: None,
+            outputs: None,
         }
     }
 
@@ -137,6 +148,16 @@ impl Run {
         self.timeout = Some(timeout);
         self
     }
+
+    /// Keeps the files of the folder `outputs` of the container, or that one file, when the container ends: at most
+    /// 1000 files and 64 MiB, in the output store of the node ([`ContainerActor::with_store`]). A program that failed
+    /// or was stopped leaves its files too. The end says what was kept in [`outputs`](crate::ContainerEnd::outputs),
+    /// which is none on a node without an output store: it keeps no file. A path that is relative, has a `..` part or
+    /// names no file, such as `/`, ends the container `failed` as `notStarted`.
+    pub fn outputs(mut self, outputs: impl Into<String>) -> Self {
+        self.outputs = Some(outputs.into());
+        self
+    }
 }
 
 /// The ready-made container job (ADR 0116), of the type `cicada.container`: its request is a [`Run`]. Host it with
@@ -149,6 +170,8 @@ pub struct GenericJob {
 
 impl ContainerJob for GenericJob {
     const TYPE: &'static str = "cicada.container";
+    // 2: the request has `outputs`.
+    const VERSION: u32 = 2;
     type Request = Run;
 
     fn spec(&self, name: &str, run: &Run) -> Result<ContainerSpec, String> {
@@ -161,6 +184,10 @@ impl ContainerJob for GenericJob {
         // Docker takes a limit of 0 as no limit.
         if run.cpu_millis == Some(0) || run.memory_bytes == Some(0) {
             return Err("a CPU or memory limit must be above 0".to_owned());
+        }
+        // At the end it would leave the container behind, with its outputs not collected.
+        if let Some(path) = &run.outputs {
+            clean_output_path(path).map_err(|e| format!("outputs: {}", e.message))?;
         }
         let mut spec = ContainerSpec::new(name, &run.image);
         spec.entrypoint = run.entrypoint.clone();
@@ -175,6 +202,10 @@ impl ContainerJob for GenericJob {
 
     fn timeout(&self, run: &Run, settings: Option<Duration>) -> Option<Duration> {
         run.timeout.or(settings)
+    }
+
+    fn outputs(&self, run: &Run) -> Option<Outputs> {
+        run.outputs.as_ref().map(Outputs::new)
     }
 }
 
@@ -269,5 +300,14 @@ mod tests {
         ] {
             assert!(GenericJob::default().spec("j", &run).is_err_and(|e| e.contains("above 0")), "{run:?}");
         }
+    }
+
+    #[test]
+    fn an_outputs_path_that_names_no_file_is_refused() {
+        for bad in ["", "out", "/", "/out/../etc"] {
+            let refused = GenericJob::default().spec("j", &Run::image("a").outputs(bad)).unwrap_err();
+            assert!(refused.starts_with("outputs: "), "{bad}: {refused}");
+        }
+        assert!(GenericJob::default().spec("j", &Run::image("a").outputs("/out/")).is_ok());
     }
 }

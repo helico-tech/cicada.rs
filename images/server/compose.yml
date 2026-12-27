@@ -23,6 +23,10 @@ services:
       CICADA_READ_TOKEN: ${CICADA_READ_TOKEN:-}
       CICADA_CONTAINER_IMAGES: ${CICADA_CONTAINER_IMAGES:-}
       CICADA_CONTAINER_PREFIX: ${CICADA_CONTAINER_PREFIX:-}
+      # The logs and files of containers: /data/outputs, unless this names an s3:// address or none. An address needs
+      # the AWS_ variables here too: docs/guide/server.md.
+      CICADA_OUTPUTS: ${CICADA_OUTPUTS:-}
+      CICADA_OUTPUTS_KEEP_DAYS: ${CICADA_OUTPUTS_KEEP_DAYS:-}
     volumes:
       - data:/data
     restart: unless-stopped

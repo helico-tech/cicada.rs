@@ -6,7 +6,9 @@ Date: 2026-12-24
 
 Accepted (0.41.0). Extends [ADR 0044](0044-flow-requests-waits-and-cancellation.md): the runner's cleanup does work of
 its own before `Flow::on_cancel`. Builds on [ADR 0057](0057-a-reconciled-container-actor.md) and
-[ADR 0085](0085-a-flow-as-the-caller-of-a-container-actor.md). No guarantee changes.
+[ADR 0085](0085-a-flow-as-the-caller-of-a-container-actor.md). No guarantee changes. Amended by
+[ADR 0142](0142-an-output-store-in-the-stock-server.md) (2026-12-27): a `Run` has `outputs`, the files to keep, and
+`cicada.container` is version 2.
 
 ## A container in one call
 

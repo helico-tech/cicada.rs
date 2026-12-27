@@ -196,7 +196,7 @@ async fn an_interrupted_download_leaves_nothing() {
     assert_eq!(parts().count(), 0);
 }
 
-/// As on the stock server, which has no output store.
+/// As on the stock server without `CICADA_OUTPUTS`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_command_says_that_no_files_are_kept() {
     let fake = FakeRuntime::new();

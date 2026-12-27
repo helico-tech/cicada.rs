@@ -1,6 +1,7 @@
 // The TypeScript worker of the E2E class TypeScriptFlowDockerTest (e2e/tests/suite/typescript_flows.rs): flows that run
-// a container, start a flow that Rust hosts, and are started by one. The class starts it with `node` against the stock
-// server, `CICADA_SERVER=<url> node e2e/typescript/worker.ts`; it needs no packages, as Node 26 runs the sources.
+// a container and keep its files, start a flow that Rust hosts, and are started by one. The class starts it with `node`
+// against the stock server, `CICADA_SERVER=<url> node e2e/typescript/worker.ts`; it needs no packages, as Node 26 runs
+// the sources.
 import { defineFlow, succeeded, type FlowInterface } from "../../typescript/src/flow/index.ts";
 import { t, Worker } from "../../typescript/src/worker/index.ts";
 
@@ -14,6 +15,19 @@ const scan = defineFlow({
   async run(step, { word }) {
     const end = await step.container("scan", { image: BUSYBOX, cmd: ["echo", word], timeout: "2m" });
     return { ok: succeeded(end), code: end.code, logs: end.logs };
+  },
+});
+
+/** Runs a container that prints 300 lines and leaves a file, and gives how many files were kept. */
+const report = defineFlow({
+  type: "ts.report",
+  input: t.object({}),
+  output: t.object({ code: t.nullable(t.int()), stored: t.nullable(t.int()) }),
+  async run(step) {
+    const script = "mkdir /out && echo 'all well' > /out/report.txt && seq 1 300";
+    const run = { image: BUSYBOX, cmd: ["sh", "-c", script], timeout: "2m", outputs: "/out" } as const;
+    const end = await step.container("report", run);
+    return { code: end.code, stored: end.outputs?.stored ?? null };
   },
 });
 
@@ -61,7 +75,7 @@ process.on("SIGTERM", () => stop.abort());
 const worker = new Worker({
   server,
   owner: "e2e-ts-worker",
-  flows: [scan, sleeper, parent, child],
+  flows: [scan, report, sleeper, parent, child],
   pollIntervalMs: 100,
   log: (text, error) => console.error(text, error ?? ""),
 });

@@ -360,7 +360,7 @@
         "type": "object"
       },
       "Run": {
-        "description": "A container to run in one call, with [`ContainerSteps::container`](crate::ContainerSteps::container) in a flow or\n[`Containers::run`](crate::Containers::run) in host code: an image and what a first run needs. The node must host\n[`ContainerActor::generic`].\n\nIt is the request of the job, so it is saved in the store and shown to whoever may read actors: **put no secret in\nit**. For secrets, mounts, networks, input files and an output folder, write a [`ContainerJob`] of your own.\n\n```\nuse std::time::Duration;\nuse cicada_containers::Run;\n\nlet run = Run::image(\"rust:1\")\n    .cmd([\"cargo\", \"test\"])\n    .env(\"RUST_BACKTRACE\", \"1\")\n    .workdir(\"/work\")\n    .cpus(1.5)\n    .memory_mib(512)\n    .timeout(Duration::from_secs(600));\nassert_eq!(serde_json::to_value(&run)?, serde_json::json!({\n    \"image\": \"rust:1\", \"cmd\": [\"cargo\", \"test\"], \"env\": {\"RUST_BACKTRACE\": \"1\"}, \"workdir\": \"/work\",\n    \"cpuMillis\": 1500, \"memoryBytes\": 536870912, \"timeout\": \"PT10M\"}));\n# Ok::<(), Box<dyn std::error::Error>>(())\n```",
+        "description": "A container to run in one call, with [`ContainerSteps::container`](crate::ContainerSteps::container) in a flow or\n[`Containers::run`](crate::Containers::run) in host code: an image and what a first run needs. The node must host\n[`ContainerActor::generic`].\n\nIt is the request of the job, so it is saved in the store and shown to whoever may read actors: **put no secret in\nit**. For secrets, mounts, networks and input files, write a [`ContainerJob`] of your own.\n\n```\nuse std::time::Duration;\nuse cicada_containers::Run;\n\nlet run = Run::image(\"rust:1\")\n    .cmd([\"cargo\", \"test\"])\n    .env(\"RUST_BACKTRACE\", \"1\")\n    .workdir(\"/work\")\n    .cpus(1.5)\n    .memory_mib(512)\n    .timeout(Duration::from_secs(600))\n    .outputs(\"/work/out\");\nassert_eq!(serde_json::to_value(&run)?, serde_json::json!({\n    \"image\": \"rust:1\", \"cmd\": [\"cargo\", \"test\"], \"env\": {\"RUST_BACKTRACE\": \"1\"}, \"workdir\": \"/work\",\n    \"cpuMillis\": 1500, \"memoryBytes\": 536870912, \"timeout\": \"PT10M\", \"outputs\": \"/work/out\"}));\n# Ok::<(), Box<dyn std::error::Error>>(())\n```",
         "properties": {
           "cmd": {
             "description": "Replaces the image's command; absent or null: the image's.",
@@ -409,6 +409,14 @@
             "minimum": 1,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "outputs": {
+            "description": "The absolute path of the folder, or of one file, in the container whose files are kept at the end, in the output\nstore of the node; absent or null: none. Of a folder at most 1000 files and 64 MiB. A node without an output\nstore keeps none.",
+            "minLength": 1,
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -634,5 +642,6 @@
     "title": "ContainerState",
     "type": "object"
   },
-  "type": "cicada.container"
+  "type": "cicada.container",
+  "version": 2
 }

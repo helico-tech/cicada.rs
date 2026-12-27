@@ -8,7 +8,7 @@ own.
 [Write your own binary](app.md) when you want one of these:
 
 - actors or flows in Rust that run in the node itself;
-- a container job with secrets, mounts, networks, files or progress ([define a job](containers.md#define-a-job));
+- a container job with secrets, mounts, networks, input files or progress ([define a job](containers.md#define-a-job));
 - [agent runs](agents.md) or [node-down alerts](actors.md#node-down-alerts), which need code of the host;
 - a login of your own, or routes of your own.
 
@@ -142,11 +142,13 @@ The server reads the [variables of every node](app.md#settings), such as `CICADA
 | --- | --- | --- |
 | `CICADA_CONTAINER_IMAGES` | [The images that may run](#who-can-run-what), with commas, or `none` | every image |
 | `CICADA_CONTAINER_PREFIX` | The start of the containers' names; give each server on one Docker its own | `cicada-` |
+| `CICADA_OUTPUTS` | [Where logs and files of containers are kept](#keep-logs-and-files): a folder, `s3://bucket/prefix` or `none` | `/data/outputs` in the image, else `none` |
+| `CICADA_OUTPUTS_KEEP_DAYS` | How many days they are kept | `30` |
 | `CICADA_OPERATOR_TOKEN` | [The tokens](#set-the-tokens) for every route, with commas | none |
 | `CICADA_WORKER_TOKEN` | The tokens for what a worker needs | none |
 | `CICADA_READ_TOKEN` | The tokens for every route that reads | none |
 
-`dev` reads the first two. A blank variable counts as unset, and one that cannot be used stops the start with an error
+`dev` reads the first four. A blank variable counts as unset, and one that cannot be used stops the start with an error
 that names it.
 
 ## List the runs of your flows
@@ -177,8 +179,8 @@ $ cicada-server logs -f cicada.container/build-42
 ```
 
 `logs` prints [the log of a job](containers.md#read-the-log-of-a-job), and with `-f` each new line until the job has
-ended. The server stores no logs: once a container is gone, the last lines are left, at most 200. It stores no
-[files of a job](containers.md#download-the-files-of-a-job) either, so `get files` lists none.
+ended. When a container is gone, its whole log is still there if the server [keeps logs and
+files](#keep-logs-and-files). Else the last lines are left, at most 200.
 
 The binary uses the Docker that your `docker` command uses, and starts without it too. The image needs the Docker socket,
 which a second file gives it:
@@ -200,11 +202,72 @@ socket is root on that machine anyway. The files of the store are then root's: t
 them back with `docker compose -f images/server/compose.yml run --rm --user root --entrypoint chown cicada -R cicada
 /data`.
 
+### Keep logs and files
+
+The image keeps the log of every container, and the files that a request asks for, in `/data/outputs` of its volume. The
+binary keeps nothing until you name a place:
+
+```sh
+CICADA_OUTPUTS=./outputs cicada-server dev
+```
+
+Ask for files with `outputs`, the path of a folder or of one file in the container. In a
+[TypeScript flow](typescript.md#run-a-container):
+
+```ts
+const end = await step.container("report", {
+  image: "alpine:3",
+  cmd: ["sh", "-c", "mkdir /out && echo 'all well' > /out/report.txt"],
+  outputs: "/out",
+});
+```
+
+They are stored when the container ends, also when it failed. Then read them, and the log, when the container is gone:
+
+```console
+$ cicada-server get containers
+$ cicada-server logs cicada.container/build-42
+$ cicada-server get files cicada.container/build-42
+$ cicada-server download cicada.container/build-42 /out/report.txt
+```
+
+- **A job keeps at most** 64 MiB of files in 1,000 files, and 64 MiB of log in 100,000 lines. What does not fit is left
+  out, and [the end of the job](containers.md#outputs-at-the-end) says so.
+- **After 30 days they are removed**, or after `CICADA_OUTPUTS_KEEP_DAYS`. The server looks at its start and then each
+  hour. Deleting a job does not remove them earlier.
+- **`CICADA_OUTPUTS=none`** keeps nothing, and removes nothing either. Delete the folder yourself when you no longer
+  need what is in it.
+- **A `read` token opens all of it**, with the secrets that a program printed.
+- **The server checks the place at its start**, and stops with an error when it cannot write to the one you set. When it
+  cannot write to `/data/outputs` of the image, it logs a warning and keeps nothing new. It still removes what is old,
+  so a volume that was full can have room at the next start.
+
+**With more than one node, use an S3 bucket.** A folder is of one node: another node cannot show what is in it. On
+PostgreSQL the server warns about a folder. Set the same on every node:
+
+```sh
+CICADA_OUTPUTS=s3://acme-cicada/prod
+AWS_REGION=eu-west-1
+AWS_ACCESS_KEY_ID=…
+AWS_SECRET_ACCESS_KEY=…
+```
+
+**Never give two separate servers one address.** The nodes on one PostgreSQL store, with their workers, are one server
+and share it. Another server, such as that of your tests, gets a prefix of its own: `s3://acme-cicada/test`. Two servers
+on one address remove each other's outputs: a job with the same key empties what the other one stored, and the shortest
+`CICADA_OUTPUTS_KEEP_DAYS` counts for both. The same holds for a folder.
+
+A role of the machine works in place of the keys. For another store than that of AWS, such as MinIO, add
+`AWS_ENDPOINT_URL`, and `AWS_ALLOW_HTTP=true` when it has no TLS. It must refuse to overwrite an object that is there
+when it is asked to (`If-None-Match: *`): the check at the start tries that. The compose file passes `CICADA_OUTPUTS`
+on; add the `AWS_…` variables to its `environment` yourself.
+
 ### Who can run what
 
 **Who holds an operator or a worker token of this server can run any program in a container on that Docker**, with a
 network. A read token cannot. A request cannot ask for more than a plain container: it has no mounts, no choice of
-network and no privileges, and the server ignores such members. That is why every image may run by default.
+network and no privileges, and the server ignores such members. Its `outputs` name a path in the container, never one on
+the machine. That is why every image may run by default.
 
 To allow fewer images, name them:
 
@@ -225,6 +288,10 @@ cicada-server worker --server https://cicada.internal --types cicada.container  
 ```
 
 On the node, give `serve` the [`--types`](app.md#commands) it hosts, without `cicada.container`.
+
+To [keep logs and files](#keep-logs-and-files), give the worker and the node the same `s3://` address in
+`CICADA_OUTPUTS`: the worker writes there, and the node reads. A worker with `--server` does not use a folder, as the
+node could not read it, and warns when you set one.
 
 ## The actors it hosts
 

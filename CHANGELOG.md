@@ -153,10 +153,20 @@ moves: a correction is a new version.
   `cicada download ci.build/main /out/report.html` saves one. In TypeScript there are `cicada.containers.files` and
   `.download`, in Rust `ActorClient::list_container_files` and `download_container_file`, over
   `GET /containers/{type}/{key}/files` and `/files/content?path=`. A browser saves such a file and never opens it. They
-  need a `read` token and a host with an output store, which `cicada-server` does not have. **BREAKING** for an app with
-  a command of its own named `download`: rename it
+  need a `read` token and a host with an output store. **BREAKING** for an app with a command of its own named
+  `download`: rename it
   ([download the files of a job](docs/guide/containers.md#download-the-files-of-a-job),
   [ADR 0141](docs/adr/0141-the-stored-files-of-a-container-job.md)).
+- `cicada-server` — The logs and files of containers are kept when the containers are gone. `CICADA_OUTPUTS` says where:
+  a folder, `s3://bucket/prefix` with the `AWS_…` variables, or `none`. They are removed after
+  `CICADA_OUTPUTS_KEEP_DAYS`, 30 by default. The image keeps them in `/data/outputs`
+  ([keep logs and files](docs/guide/server.md#keep-logs-and-files),
+  [ADR 0142](docs/adr/0142-an-output-store-in-the-stock-server.md)).
+- `cicada-containers`, `@helico-tech/cicada` — A container in one call can keep files: `Run::outputs("/out")` in Rust,
+  `outputs: "/out"` in `step.container` of TypeScript. The node needs an output store
+  ([keep the files of a run](docs/guide/containers.md#keep-the-files-of-a-run)).
+- `cicada-app` — `node_store(args, env)` says whether a command runs on SQLite, on PostgreSQL or over HTTP, for a host
+  that sets itself up by that.
 - `cicada-containers` — `OutputStore::open_file` gives a stored file with its size and a stream of its contents. It has
   a default that reads the whole file, so a store of your own compiles as it is; forward it when you wrap one ([keep
   outputs](docs/guide/containers.md#keep-outputs)).
@@ -178,6 +188,13 @@ moves: a correction is a new version.
 
 ### Changed
 
+- `cicada-containers` — `FolderOutputStore::expire` stops between two containers when its future is dropped, so a node
+  that stops no longer waits for the whole removal.
+- **BREAKING** `cicada-server` — The image writes the logs of containers to `/data/outputs` in its volume, at most 64
+  MiB for each container and for 30 days. Set `CICADA_OUTPUTS=none` to turn it off
+  ([upgrading](docs/how-to/upgrading.md#upgrade-to-0420)).
+- **BREAKING** `cicada-containers` — `cicada.container` has version 2, for the new `outputs`. Upgrade every node and
+  worker that hosts it together, and before the flows that use `outputs`.
 - **BREAKING** `cicada` — `TypeView` has the field `paused`: if you build one yourself, add `paused: false`. In place of
   `TypeView::from(&registered)` write `TypeView::of(&registered, paused)`.
 - `cicada-app` — The table of `cicada get types` has the column `PAUSED`, before `MESSAGES`.

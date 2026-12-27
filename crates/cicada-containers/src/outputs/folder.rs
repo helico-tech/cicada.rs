@@ -6,8 +6,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -128,11 +128,17 @@ impl FolderOutputStore {
     /// or is gone. Call it from an `App::task` in the process that writes the root, such as hourly. A running
     /// container whose log and files stay quiet for the retention's days loses its stored outputs, so choose days
     /// longer than the longest quiet run.
+    ///
+    /// Drop the future to stop it, such as when the node stops: the container folder it is at goes whole, and the rest
+    /// stays for the next call.
     pub async fn expire(&self) -> Result<u64, OutputError> {
         let Some(days) = self.retention else { return Ok(0) };
         let containers = self.root.join(CONTAINERS);
         let max_age = Duration::from_secs(u64::from(days.get()) * 24 * 60 * 60);
-        joined(tokio::task::spawn_blocking(move || expire_in(&containers, max_age)).await, "expire")
+        // A dropped future does not end its blocking thread, for which a runtime waits at its end.
+        let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+        let stopped = Arc::clone(&stop.0);
+        joined(tokio::task::spawn_blocking(move || expire_in(&containers, max_age, &stopped)).await, "expire")
     }
 
     /// Runs `call` with the container's folder and name on a blocking thread, holding the folder's lock.
@@ -520,8 +526,17 @@ fn remove_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes the old container folders in `containers`: see [`FolderOutputStore::expire`].
-fn expire_in(containers: &Path, max_age: Duration) -> Result<u64, OutputError> {
+/// Sets its flag when it is dropped.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Removes the old container folders in `containers`, until `stopped` is set: see [`FolderOutputStore::expire`].
+fn expire_in(containers: &Path, max_age: Duration, stopped: &AtomicBool) -> Result<u64, OutputError> {
     let failed = |what: String, error: io::Error| {
         OutputError::new(OutputErrorKind::Unavailable, format!("expire: {what}: {error}"))
     };
@@ -533,6 +548,9 @@ fn expire_in(containers: &Path, max_age: Duration) -> Result<u64, OutputError> {
     let mut removed = 0;
     let mut first_error = None;
     for entry in entries {
+        if stopped.load(Ordering::Relaxed) {
+            break;
+        }
         let expired = (|| {
             let entry = entry.map_err(|e| failed("listing the container folders".to_owned(), e))?;
             let file_name = entry.file_name();

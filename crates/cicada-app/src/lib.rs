@@ -825,6 +825,50 @@ pub fn node_command(args: &[OsString]) -> bool {
     matches!(command::parse(args, true, Extras::default()), Ok(Parsed::Dev(_) | Parsed::Serve(_) | Parsed::Worker(_)))
 }
 
+/// What a node command runs on, from [`node_store`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeStore {
+    /// A SQLite file, as always for `dev`: the command is the only node.
+    Sqlite,
+    /// PostgreSQL, which other nodes can share.
+    Postgres,
+    /// No store: a `worker` that runs through the HTTP API of a server.
+    Server,
+}
+
+/// What `dev`, `serve` or `worker` of `args` (the name of the program first) and the variables `env` runs on, read as
+/// [`App`] reads them; `None` for any other command, and for a command line or a store that cannot be used, which `App`
+/// refuses with a reason. A host asks it before it builds what depends on it, such as a folder that a worker on
+/// another machine cannot share.
+///
+/// ```
+/// use cicada_app::{Env, NodeStore, node_store};
+///
+/// let args = |line: &str| line.split(' ').map(Into::into).collect::<Vec<_>>();
+/// let env = Env::from([("CICADA_STORE".into(), "postgres://db/app".into())]);
+/// assert_eq!(node_store(&args("myapp serve"), &env), Some(NodeStore::Postgres));
+/// assert_eq!(node_store(&args("myapp worker --server http://node:8080"), &env), Some(NodeStore::Server));
+/// assert_eq!(node_store(&args("myapp dev"), &env), Some(NodeStore::Sqlite));
+/// assert_eq!(node_store(&args("myapp get actors"), &env), None);
+/// ```
+pub fn node_store(args: &[OsString], env: &Env) -> Option<NodeStore> {
+    let flag = match command::parse(args, true, Extras::default()) {
+        Ok(Parsed::Dev(_)) => return Some(NodeStore::Sqlite),
+        Ok(Parsed::Serve(args)) => args.node.store,
+        Ok(Parsed::Worker(args)) => match settings::worker_mode(&args, env).ok()? {
+            WorkerMode::Http => return Some(NodeStore::Server),
+            WorkerMode::Store => args.node.store,
+        },
+        _ => return None,
+    };
+    let store = flag.as_deref().or_else(|| settings::variable(env, "CICADA_STORE"))?;
+    Some(match settings::StoreSpec::parse(store).ok()?.backend() {
+        settings::Backend::Sqlite => NodeStore::Sqlite,
+        settings::Backend::Postgres => NodeStore::Postgres,
+    })
+}
+
 /// Why a command did not succeed.
 #[derive(Debug)]
 pub enum AppError {

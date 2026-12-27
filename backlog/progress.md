@@ -868,3 +868,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   children and parent: `PUT /actors/{type}/{key}/state` with the version that was read, `cicada replace state`, both
   clients, with a recipe in the operations guide (ADR 0143). One review round of three lenses; the last fixes were
   text, read by the loop.
+- 2026-12-27, M22. The stock server keeps the logs and files of containers: in its volume in the image, or in a
+  folder or an S3 bucket with `CICADA_OUTPUTS`, for 30 days. A request to `cicada.container`, also from a TypeScript
+  flow, names the folder whose files are kept (ADR 0142). Three review rounds.

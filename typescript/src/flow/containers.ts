@@ -35,6 +35,11 @@ export interface ContainerRun {
   memoryBytes?: number;
   /** How long the container may run before it is stopped and ends `timedOut`; the node's own setting where absent. */
   timeout?: Duration;
+  /**
+   * The absolute path of a folder, or of one file, in the container whose files are kept when it ends, also when it
+   * failed: at most 1000 files and 64 MiB. A node without an output store keeps none.
+   */
+  outputs?: string;
 }
 
 /** How a container ended. */
@@ -106,7 +111,7 @@ export const containerEnd: Codec<ContainerEnd> = {
 
 /** `run` as the job reads it: what is not given is not written. */
 export function requestOf(run: ContainerRun): Record<string, unknown> {
-  const { image, entrypoint, cmd, env, workdir, user, cpuMillis, memoryBytes, timeout } = run;
+  const { image, entrypoint, cmd, env, workdir, user, cpuMillis, memoryBytes, timeout, outputs } = run;
   return {
     image,
     ...(entrypoint !== undefined && { entrypoint }),
@@ -117,6 +122,7 @@ export function requestOf(run: ContainerRun): Record<string, unknown> {
     ...(cpuMillis !== undefined && { cpuMillis }),
     ...(memoryBytes !== undefined && { memoryBytes }),
     ...(timeout !== undefined && { timeout: isoDuration(timeout) }),
+    ...(outputs !== undefined && { outputs }),
   };
 }
 

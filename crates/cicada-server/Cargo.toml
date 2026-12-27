@@ -10,12 +10,18 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
 cicada.workspace = true
 cicada-actors = { workspace = true, features = ["http"] }
 cicada-app = { workspace = true, features = ["sqlite", "postgres", "tui"] }
-cicada-containers = { path = "../cicada-containers", features = ["docker", "http"] }
+cicada-containers = { path = "../cicada-containers", features = ["docker", "http", "objects-aws"] }
+futures.workspace = true
 sha2.workspace = true
+# The tasks next to the output store.
+tokio.workspace = true
 tracing.workspace = true
+# The check of the endpoints in the AWS_ variables, on which the client of S3 panics.
+url.workspace = true
 
 [dev-dependencies]
 # The in-memory store of the node that the test of a container's log runs itself.
@@ -28,11 +34,10 @@ cicada-client.workspace = true
 cicada-containers = { path = "../cicada-containers", features = ["testing"] }
 # The conformance app, which the tests host in a worker of another process.
 cicada-conformance = { path = "../cicada-conformance" }
-futures.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
