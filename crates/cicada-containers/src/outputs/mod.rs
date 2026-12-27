@@ -98,8 +98,9 @@ pub trait OutputStore: Send + Sync + 'static {
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError>;
 
     /// The stored file at `path` as [`read_file`](Self::read_file) finds it, opened: its size, and its contents part by
-    /// part, so that a large file need not be in memory whole. The download of a file over HTTP reads it. The default
-    /// reads the whole file. A store that wraps another one passes the call on, or a download holds the whole file.
+    /// part, so that a large file need not be in memory whole. The download of a file over HTTP and the transcript of an
+    /// ended agent run read it. The default reads the whole file. A store that wraps another one passes the call on, or
+    /// each download and each reader of a transcript holds the whole file.
     async fn open_file(&self, container: &str, path: &str) -> Result<Option<OpenFile>, OutputError> {
         Ok(self.read_file(container, path).await?.map(OpenFile::from))
     }

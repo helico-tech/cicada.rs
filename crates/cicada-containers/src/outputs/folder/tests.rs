@@ -199,6 +199,99 @@ async fn the_end_of_a_long_log_is_read_from_a_bounded_part_of_it() {
     assert_eq!((end.lines, end.bytes), (1 + 99 * 100 + 1, 1000 * (1 + 99 * 100 + 1)));
 }
 
+/// The record of an append of `page` that brings the log to `stored`, as the store writes it.
+fn record(page: &LogPage, stored: Stored) -> Vec<u8> {
+    let record = RecordOut { next: &page.next, stored, cut: page.cut, lines: &page.lines };
+    [serde_json::to_vec(&record).unwrap(), b"\n".to_vec()].concat()
+}
+
+/// A page from anywhere in a long log is the same as one of a reader that counts from the start, and reads only the
+/// records it needs and a few steps to find them.
+#[test]
+fn a_page_of_a_long_log_is_read_from_a_bounded_part_of_it() {
+    let (root, _) = store();
+    let (mut texts, mut log) = (Vec::<String>::new(), Vec::new());
+    // Pages of one short line, of none, of 500 lines, and of one line that is longer than the steps of the search.
+    for i in 1..=3000 {
+        let page_texts: Vec<String> = match i % 50 {
+            7 => (0..500).map(|n| format!("{i}-{n} {}", "x".repeat(200))).collect(),
+            11 => Vec::new(),
+            13 => vec![format!("{i} {}", "y".repeat(200_000))],
+            _ => vec![i.to_string()],
+        };
+        let lines: Vec<&str> = page_texts.iter().map(String::as_str).collect();
+        let page = page(&lines, &format!("{i}:1"));
+        texts.extend(page_texts);
+        log.extend(record(&page, Stored { lines: texts.len() as u64, bytes: 0 }));
+    }
+    let path = root.path().join("log");
+    fs::write(&path, &log).unwrap();
+    let mut file = Counting(File::open(path).unwrap(), 0);
+    let last = texts.len() as u64;
+    for from in (0..last).step_by(997).chain([1, 499, 500, 501, last - 1, last, last + 1, u64::MAX]) {
+        file.1 = 0;
+        let read = read_lines(&mut file, from, 3).unwrap();
+        let read: Vec<_> = read.iter().map(|stored| (stored.number, stored.line.text.as_str())).collect();
+        let all = texts.iter().enumerate().map(|(number, text)| (number as u64, text.as_str()));
+        assert_eq!(read, all.skip(usize::try_from(from).unwrap_or(usize::MAX)).take(3).collect::<Vec<_>>(), "{from}");
+        assert!(file.1 <= 1_500_000, "from {from}: read {} of {} bytes", file.1, log.len());
+    }
+}
+
+/// The same page comes from a log whose first records do not say what is stored, and that ends in a cut-off record.
+#[tokio::test]
+async fn a_page_of_a_mixed_log_has_the_right_lines() {
+    let (_root, store) = store();
+    let log = store.folder("c").unwrap().join("logs.ndjson");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let text = "x".repeat(1000);
+    let old = |i: u64| {
+        let line = serde_json::to_value(line(&format!("{i} {text}"))).unwrap();
+        format!("{}\n", serde_json::json!({"next": format!("{i}:1"), "lines": [line]})).into_bytes()
+    };
+    let new = |i: u64| {
+        record(&page(&[&format!("{i} {text}")], &format!("{i}:1")), Stored { lines: i + 1, bytes: (i + 1) * 1000 })
+    };
+    let whole: Vec<u8> = (0..200).flat_map(old).chain((200..400).flat_map(new)).collect();
+    let last = whole[..whole.len() - 1].iter().rposition(|byte| *byte == b'\n').unwrap() + 1;
+    for cut in [whole.len(), whole.len() - 1, last + 100, last + 10, last] {
+        fs::write(&log, &whole[..cut]).unwrap();
+        let count = if cut == whole.len() { 400 } else { 399 };
+        for from in (0..=401).step_by(3).chain([199, 200, 201, 398, 399, 400]) {
+            let read = store.read_logs("c", from, 2).await.unwrap();
+            let numbers: Vec<u64> = read.iter().map(|stored| stored.number).collect();
+            assert_eq!(numbers, (from..count.max(from)).take(2).collect::<Vec<_>>(), "from {from}, cut at {cut}");
+            assert!(read.iter().all(|s| s.line.text.starts_with(&format!("{} ", s.number))), "from {from}");
+        }
+    }
+}
+
+/// Readers of one container do not wait for each other; a writer waits for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_goes_on_beside_another_read() {
+    let (_root, store) = store();
+    store.append_logs("c", None, &page(&["a"], "1:1")).await.unwrap();
+    let folder = store.folder("c").unwrap();
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (go, let_go) = std::sync::mpsc::channel::<()>();
+    let reader = std::thread::spawn(move || {
+        let _guard = lock(&folder).read().unwrap();
+        held.send(()).unwrap();
+        let _ = let_go.recv();
+    });
+    is_held.recv().unwrap();
+    let wait = Duration::from_secs(30);
+    assert_eq!(tokio::time::timeout(wait, store.read_logs("c", 0, 10)).await.unwrap().unwrap().len(), 1);
+    assert_eq!(tokio::time::timeout(wait, store.log_end("c")).await.unwrap().unwrap().lines, 1);
+    let (after, more) = (cursor("1:1"), page(&["b"], "2:1"));
+    let append = store.append_logs("c", Some(&after), &more);
+    tokio::pin!(append);
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut append).await.is_err(), "the append waits");
+    go.send(()).unwrap();
+    assert_eq!(append.await.unwrap(), 2);
+    reader.join().unwrap();
+}
+
 /// A log of an earlier version, whose records do not say what is stored, is counted once and goes on; `cut` is kept.
 #[tokio::test]
 async fn a_log_without_counts_goes_on_with_them() {
@@ -347,7 +440,7 @@ fn a_dropped_expire_stops_after_the_container_it_is_at() {
     }
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     // The removal waits for the lock of its first folder, so it cannot be done before the future is dropped.
-    let locks: Vec<_> = LOCKS.iter().map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner)).collect();
+    let locks: Vec<_> = LOCKS.iter().map(|lock| lock.write().unwrap_or_else(PoisonError::into_inner)).collect();
     let expired = runtime.block_on(async { tokio::time::timeout(Duration::from_millis(50), store.expire()).await });
     assert!(expired.is_err());
     drop(locks);

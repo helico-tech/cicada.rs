@@ -1773,7 +1773,7 @@ as a database table, follows the rules of [one write](#one-write-for-lines-and-c
 | `put_file(container, file)` | Stores a `CopyFile`, as `copy_out` gives them, replacing one at the same path |
 | `files(container)` | The path, size and mode of each stored file, in path order |
 | `read_file(container, path)` | The file, or none |
-| `open_file(container, path)` | The file as `read_file` finds it, with its size and a stream of its contents, for [a download](#download-the-files-of-a-job). The default reads the whole file first, so write your own when files are large. A store that wraps another passes the call on |
+| `open_file(container, path)` | The file as `read_file` finds it, with its size and a stream of its contents, for [a download](#download-the-files-of-a-job) and for the [transcript of an agent run](agents.md#reading-a-transcript). The default reads the whole file first, so write your own when files are large. A store that wraps another passes the call on |
 | `remove(container)` | Deletes lines, cursor and files; afterwards the cursor is `None` again. Nothing stored is `Ok` |
 
 This follows a container's log into the in-memory store of the tests, `MemoryOutputStore`, and checks the store's
@@ -1849,7 +1849,9 @@ case-insensitive file system. The layout is stable, as later versions keep readi
   `tmp/` and renamed into place. A replaced file's old blob stays until the container's folder goes.
 - **Long logs.** An append and `log_end` read only the last record, whatever the length of the log. When a
   crash cut that record off, or an earlier version of Cicada wrote it, they read the whole log until the next append.
-  `read_logs` reads from the start of the log to the last line it gives.
+  `read_logs` finds its first line without reading what comes before it, so a page costs the same anywhere in the log,
+  and the readers of a container do not wait for each other. Only a log that an earlier version of Cicada began, without
+  `stored`, can still be read from its start for each page.
 - **The folder is the store's.** `remove` and [`expire`](#retention) delete a container's folder whole: keep nothing of
   your own in it.
 - **One process writes the outputs of a container.** The locks are shared within the process, not between processes. So

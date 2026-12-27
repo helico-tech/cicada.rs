@@ -561,6 +561,7 @@ dependencies = [
  "futures",
  "http-body-util",
  "jsonschema",
+ "peak_alloc",
  "proptest",
  "schemars",
  "serde",

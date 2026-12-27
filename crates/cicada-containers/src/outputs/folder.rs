@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -28,11 +28,15 @@ const BLOBS: &str = "blobs";
 const TMP: &str = "tmp";
 /// The first step of a read of the log's last record from its end; each next step is twice as long.
 const TAIL_READ: u64 = 64 * 1024;
+/// The part of the log in which a read looks for its first line from record to record; it halves a longer log.
+const SEARCH_READ: u64 = 64 * 1024;
+/// More bytes than a record has before its lines.
+const HEAD_READ: u64 = 512;
 /// The largest part of a file that `open_file` reads at once.
 const FILE_READ: u64 = 64 * 1024;
 
-/// The process-wide locks of every store value: one per container folder, picked by a hash of its path.
-static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+/// The process-wide locks of every store value: one per container folder, picked by a hash of its path. Reads share it.
+static LOCKS: [RwLock<()>; 64] = [const { RwLock::new(()) }; 64];
 /// Makes the names of temp files unique within the process.
 static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 
@@ -77,8 +81,10 @@ static TEMP_FILES: AtomicU64 = AtomicU64::new(0);
 ///
 /// [`log_end`](OutputStore::log_end) and [`append_logs`](OutputStore::append_logs) read the last record of the log
 /// alone, whatever its length. When a crash cut that record off or an earlier version wrote it, they read the whole
-/// log, one record in memory at a time, until the next append. [`read_logs`](OutputStore::read_logs) reads the log from
-/// its start to the last line it gives.
+/// log, one record in memory at a time, until the next append. [`read_logs`](OutputStore::read_logs) finds its first
+/// line by the `stored` of a few records and reads on from there, so a page costs the same anywhere in the log. A log
+/// that starts with records of an earlier version, without `stored`, can be read from its start for each page. The
+/// readers of a container do not wait for each other.
 ///
 /// ```
 /// use cicada_containers::{CopyFile, FolderOutputStore, OutputStore, check_output_store};
@@ -166,27 +172,40 @@ impl FolderOutputStore {
         joined(tokio::task::spawn_blocking(move || expire_in(&containers, max_age, &spared, &stopped)).await, "expire")
     }
 
-    /// Runs `call` with the container's folder and name on a blocking thread, holding the folder's lock.
-    async fn run<T: Send + 'static>(
+    /// Runs the write `call` with the container's folder and name on a blocking thread, holding the folder's lock alone.
+    async fn write<T: Send + 'static>(
         &self,
         container: &str,
         call: impl FnOnce(&Path, &str) -> Result<T, OutputError> + Send + 'static,
     ) -> Result<T, OutputError> {
-        let folder = self.folder(container)?;
-        let name = container.to_owned();
+        let (folder, name) = (self.folder(container)?, container.to_owned());
         let result = tokio::task::spawn_blocking(move || {
-            let _guard = lock(&folder);
+            // A panic under the lock leaves whole files only: every write is renamed or synced into place.
+            let _guard = lock(&folder).write().unwrap_or_else(PoisonError::into_inner);
             call(&folder, &name)
-        })
-        .await;
-        joined(result, &format!("outputs of {container}"))
+        });
+        joined(result.await, &format!("outputs of {container}"))
+    }
+
+    /// As [`write`](Self::write) for the read `call`, which shares the lock with other reads.
+    async fn read<T: Send + 'static>(
+        &self,
+        container: &str,
+        call: impl FnOnce(&Path, &str) -> Result<T, OutputError> + Send + 'static,
+    ) -> Result<T, OutputError> {
+        let (folder, name) = (self.folder(container)?, container.to_owned());
+        let result = tokio::task::spawn_blocking(move || {
+            let _guard = lock(&folder).read().unwrap_or_else(PoisonError::into_inner);
+            call(&folder, &name)
+        });
+        joined(result.await, &format!("outputs of {container}"))
     }
 }
 
 #[async_trait]
 impl OutputStore for FolderOutputStore {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
-        self.run(container, |folder, name| Ok(log_tail(folder, name)?.end)).await
+        self.read(container, |folder, name| Ok(log_tail(folder, name)?.end)).await
     }
 
     async fn append_logs(
@@ -197,22 +216,26 @@ impl OutputStore for FolderOutputStore {
     ) -> Result<u64, OutputError> {
         let after = after.copied();
         let page = page.clone();
-        self.run(container, move |folder, name| append(folder, name, after, &page)).await
+        self.write(container, move |folder, name| append(folder, name, after, &page)).await
     }
 
     async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
-        self.run(container, move |folder, name| read_lines(folder, name, from, limit as usize)).await
+        self.read(container, move |folder, name| {
+            let Some(mut log) = open_log(folder, name)? else { return Ok(Vec::new()) };
+            read_lines(&mut log, from, limit as usize).map_err(|error| unavailable(name, "reading the log", &error))
+        })
+        .await
     }
 
     async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
         check_container_name(container)?;
         let path = clean_output_path(&file.path)?;
         let file = file.clone();
-        self.run(container, move |folder, name| put(folder, name, path, &file)).await
+        self.write(container, move |folder, name| put(folder, name, path, &file)).await
     }
 
     async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
-        self.run(container, |folder, name| {
+        self.read(container, |folder, name| {
             let index = read_index(folder, name)?;
             Ok(index.into_iter().map(|(path, entry)| StoredFile::new(path, entry.size, entry.mode)).collect())
         })
@@ -222,7 +245,7 @@ impl OutputStore for FolderOutputStore {
     async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
         check_container_name(container)?;
         let path = clean_output_path(path)?;
-        self.run(container, move |folder, name| {
+        self.read(container, move |folder, name| {
             let Some((mut blob, entry)) = open_blob(folder, name, &path)? else { return Ok(None) };
             let mut contents = Vec::new();
             blob.read_to_end(&mut contents).map_err(|error| unavailable(name, &format!("reading {path}"), &error))?;
@@ -235,7 +258,7 @@ impl OutputStore for FolderOutputStore {
         check_container_name(container)?;
         let path = clean_output_path(path)?;
         let (name, wanted) = (container.to_owned(), path.clone());
-        let opened = self.run(container, move |folder, name| open_blob(folder, name, &wanted)).await?;
+        let opened = self.read(container, move |folder, name| open_blob(folder, name, &wanted)).await?;
         let Some((blob, entry)) = opened else { return Ok(None) };
         // Without the folder's lock: a blob is never written again, and one that is deleted stays readable while open.
         let what = format!("reading {path}");
@@ -261,7 +284,7 @@ impl OutputStore for FolderOutputStore {
     }
 
     async fn remove(&self, container: &str) -> Result<(), OutputError> {
-        self.run(container, |folder, name| remove_folder(folder).map_err(|e| unavailable(name, "removing", &e))).await
+        self.write(container, |folder, name| remove_folder(folder).map_err(|e| unavailable(name, "removing", &e))).await
     }
 }
 
@@ -285,6 +308,13 @@ struct RecordOut<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
     lines: &'a [LogLine],
+}
+
+/// What a [`Record`] says before its lines.
+#[derive(Deserialize)]
+struct RecordHead {
+    #[serde(default)]
+    stored: Option<Stored>,
 }
 
 /// What the log holds up to and with a record.
@@ -338,7 +368,8 @@ fn log_tail(folder: &Path, name: &str) -> Result<Tail, OutputError> {
     }
     file.seek(SeekFrom::Start(0)).map_err(io)?;
     let (mut tail, mut stored) = (Tail::default(), Stored::default());
-    each_record(file, |record, length| {
+    each_line(file, |line, length| {
+        let Ok(record) = serde_json::from_slice::<Record>(line) else { return false };
         stored.lines += record.lines.len() as u64;
         stored.bytes += record.lines.iter().map(|line| line.text.len() as u64).sum::<u64>();
         tail = Tail::new(&record, stored, length);
@@ -369,28 +400,34 @@ fn last_record(log: &mut (impl Read + Seek)) -> io::Result<Option<Tail>> {
     }
 }
 
-/// Gives each record of the log and the byte length up to and with it, one in memory at a time, until `each` returns
-/// false or at the first line that is not a whole record: a crash cut it off.
-fn each_record(log: impl Read, mut each: impl FnMut(Record, u64) -> bool) -> io::Result<()> {
+/// Gives each whole line of the log, without its newline, and the byte length up to and with it, one in memory at a
+/// time, until `each` returns false, as for a line that is no record.
+fn each_line(log: impl Read, mut each: impl FnMut(&[u8], u64) -> bool) -> io::Result<()> {
     let mut log = BufReader::new(log);
     let (mut line, mut length) = (Vec::new(), 0);
     loop {
         line.clear();
         length += log.read_until(b'\n', &mut line)? as u64;
         let Some(b'\n') = line.pop() else { return Ok(()) };
-        let Ok(record) = serde_json::from_slice(&line) else { return Ok(()) };
-        if !each(record, length) {
+        if !each(&line, length) {
             return Ok(());
         }
     }
 }
 
-/// Up to `limit` stored lines from line number `from`.
-fn read_lines(folder: &Path, name: &str, from: u64, limit: usize) -> Result<Vec<StoredLine>, OutputError> {
-    let mut lines = Vec::new();
-    let Some(file) = open_log(folder, name)? else { return Ok(lines) };
-    let mut number = 0;
-    let read = each_record(file, |record, _| {
+/// Up to `limit` stored lines from line number `from`, to the first line of the log that is not a whole record: a crash
+/// cut it off.
+fn read_lines(log: &mut (impl Read + Seek), from: u64, limit: usize) -> io::Result<Vec<StoredLine>> {
+    let start = if from == 0 { 0 } else { find_record(log, from)? };
+    log.seek(SeekFrom::Start(start))?;
+    let (mut lines, mut number) = (Vec::new(), 0);
+    each_line(log, |line, _| {
+        // A record with only lines before `from` needs no parsing. The first one after a `start` is such a record.
+        if let Some(stored) = stored_with(line).flatten().filter(|stored| stored.lines <= from) {
+            number = stored.lines;
+            return true;
+        }
+        let Ok(record) = serde_json::from_slice::<Record>(line) else { return false };
         for line in record.lines {
             if number >= from && lines.len() < limit {
                 lines.push(StoredLine::new(number, line));
@@ -398,9 +435,45 @@ fn read_lines(folder: &Path, name: &str, from: u64, limit: usize) -> Result<Vec<
             number += 1;
         }
         lines.len() < limit
-    });
-    read.map_err(|error| unavailable(name, "reading the log", &error))?;
+    })?;
     Ok(lines)
+}
+
+/// Where to read the log from to come to the line `from` soon: 0, or the start of a record that says what is stored,
+/// with only lines before `from`. It halves the log until a small part is left, and reads the start of one record each
+/// time. A record without that count, of an earlier version, can only be counted from the log's start.
+fn find_record(log: &mut (impl Read + Seek), from: u64) -> io::Result<u64> {
+    let (mut low, mut high) = (0, log.seek(SeekFrom::End(0))?);
+    while high - low > SEARCH_READ {
+        let middle = low + (high - low) / 2;
+        log.seek(SeekFrom::Start(middle))?;
+        let mut part = BufReader::new(&mut *log);
+        let start = middle + part.skip_until(b'\n')? as u64;
+        let mut head = Vec::new();
+        if start < high {
+            part.take(HEAD_READ).read_to_end(&mut head)?;
+        }
+        match stored_with(&head) {
+            Some(None) => return Ok(0),
+            Some(Some(stored)) if stored.lines <= from => low = start,
+            // Past the line, or not a whole record, which is only the last one.
+            _ => high = middle,
+        }
+    }
+    Ok(low)
+}
+
+/// What the record that starts with `line` says is stored, read without its lines, which come last; `Some(None)` for a
+/// record that does not say it, and `None` when the start is not that of a record.
+fn stored_with(line: &[u8]) -> Option<Option<Stored>> {
+    const LINES: &[u8] = br#""lines":["#;
+    let line = &line[..line.len().min(HEAD_READ as usize)];
+    let mut head = line[..line.windows(LINES.len()).position(|part| part == LINES)?].to_vec();
+    if head.last() == Some(&b',') {
+        head.pop();
+    }
+    head.push(b'}');
+    serde_json::from_slice::<RecordHead>(&head).ok().map(|head| head.stored)
 }
 
 /// The guarded append: cuts a cut-off record, writes the page as one line and syncs it.
@@ -597,7 +670,7 @@ fn expire_in(
             if !is_old(&folder, max_age).map_err(|e| failed(what(), e))? {
                 return Ok(false);
             }
-            let _guard = lock(&folder);
+            let _guard = lock(&folder).write().unwrap_or_else(PoisonError::into_inner);
             if !is_old(&folder, max_age).map_err(|e| failed(what(), e))? {
                 return Ok(false);
             }
@@ -631,11 +704,10 @@ fn is_old(folder: &Path, max_age: Duration) -> io::Result<bool> {
 }
 
 /// The lock of a container folder, shared by every store value in the process.
-fn lock(folder: &Path) -> MutexGuard<'static, ()> {
+fn lock(folder: &Path) -> &'static RwLock<()> {
     let mut hasher = DefaultHasher::new();
     folder.hash(&mut hasher);
-    // A panic under the lock leaves whole files only: every write is renamed or synced into place.
-    LOCKS[(hasher.finish() % LOCKS.len() as u64) as usize].lock().unwrap_or_else(PoisonError::into_inner)
+    &LOCKS[(hasher.finish() % LOCKS.len() as u64) as usize]
 }
 
 /// The result of a blocking call; its panic goes on in the caller.

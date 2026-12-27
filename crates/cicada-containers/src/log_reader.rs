@@ -38,7 +38,7 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest wait after errors.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The errors in a row that end a stream: the sixth is its last item.
-const MAX_ERRORS: u32 = 6;
+pub const MAX_ERRORS: u32 = 6;
 
 /// A place in a job's log, after a line: opaque on the wire. `5.100:2` has the number that the next line has in the
 /// output store, and a cursor of the runtime. A read of the container goes on from the cursor, and a read of the store
@@ -776,7 +776,7 @@ impl LogReader {
 }
 
 /// The wait after `errors` errors in a row: 1 second, doubling, at most 30.
-fn backoff(errors: u32) -> Duration {
+pub fn backoff(errors: u32) -> Duration {
     1u32.checked_shl(errors.saturating_sub(1))
         .and_then(|factor| FIRST_BACKOFF.checked_mul(factor))
         .map_or(MAX_BACKOFF, |wait| wait.min(MAX_BACKOFF))

@@ -1504,7 +1504,9 @@ comes only from a trusted end, `lost` when the store lacks the patch, and the co
 `LogArchiver`), and `transcript()` reads a run's events from a `seq` (ADR 0103):
 
 - After the end, from `/out/transcript.jsonl` (over 32 MiB from the stored log instead, which
-  `Transcript::oversized_file` and the route's `notice` event say).
+  `Transcript::oversized_file` and the route's `notice` event say). The reader takes the file part by part from
+  `OutputStore::open_file`. When that breaks off with `Unavailable`, it opens the file again and drops the events up to
+  the last `seq` it gave.
 - While it runs, from the store and, on a node whose runtime has the container, a follow of it, at most 32 per
   `AgentRuns`. A viewer past them asks the container for new lines every interval, and one on another node the store.
   The reader is that of the container log routes (ADR 0138), but where the run is pinned to this node or to none, a

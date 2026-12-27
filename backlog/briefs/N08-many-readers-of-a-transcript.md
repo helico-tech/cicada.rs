@@ -15,10 +15,10 @@ Source: the review of N04; A09 recorded the limits before.
 
 ## Done when
 
-- [ ] 100 readers of a transcript of 31 MiB that stop reading take less than 100 MB together.
-- [ ] 100 readers of 90000 events catch up in a few seconds, and are at most 5 seconds late afterwards.
-- [ ] The checks of an output store of a user's own (`check_output_store`) hold without a change of that store.
-- [ ] The tests of the transcript and of the container logs pass unchanged.
+- [x] 100 readers of a transcript of 31 MiB that stop reading take less than 100 MB together.
+- [x] 100 readers of 90000 events catch up in a few seconds, and are at most 5 seconds late afterwards.
+- [x] The checks of an output store of a user's own (`check_output_store`) hold without a change of that store.
+- [x] The tests of the transcript and of the container logs pass unchanged.
 
 ## Check
 

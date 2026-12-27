@@ -1328,7 +1328,13 @@ A viewer that connects again passes the last `seq` it got plus one.
 - `delta` events are never stored: only a live viewer on a node that has the container sees them. An older stored log
   can hold them, and stderr lines; the reader never gives those from the store.
 - A line on stdout may be cut (`cut: true`, the runner's 15 KiB line cap). A live viewer gets it cut; only a reader that
-  starts after the end gets the whole event from `/out/transcript.jsonl`, which it holds in memory while it reads.
+  starts after the end gets the whole event from `/out/transcript.jsonl`.
+- That file is read part by part, so many readers of it take little memory, also those that stop reading. An output store
+  of your own has to give the file in parts for this, with [`open_file`](containers.md#keep-outputs): its default holds
+  the whole file for each reader. A read that breaks off starts again, and no event comes twice.
+- Each reader of an ended run keeps a file open while it reads, or a connection to the object store. Set the node's
+  limit of open files (`ulimit -n`) above the number of readers you expect, with room for the rest of the node. On an
+  object store, a viewer that takes minutes makes the node read parts of the file again.
 - The reader looks only at the `seq` and `kind` of a line. The rest is as the agent wrote it, at any size and depth
   within the file's cap: a viewer that parses a line handles one that does not parse.
 - At most 32 follows at once per `AgentRuns` (`MAX_FOLLOWS`): a viewer past them asks the container for new lines

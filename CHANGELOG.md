@@ -106,6 +106,13 @@ moves: a correction is a new version.
   hosts](docs/guide/containers.md#rules-for-hosts)).
 - `cicada-agents` — a run that was stopped ends `stopped` when its door failed by itself, such as when the pull of the
   door's image failed. It ended `failed` with the reason `door`.
+- `cicada-agents` — Many viewers can read the transcript of an ended run at once. Each held the whole file, up to
+  32 MiB, until it left: 100 viewers took 3 GB. Now 100 take some 7 MB together. An output store of your own has to give
+  the file in parts for this, with `open_file` ([reading a
+  transcript](docs/guide/agents.md#reading-a-transcript)).
+- `cicada-containers` — `FolderOutputStore` finds a line of a stored log without reading what comes before it, and
+  readers of one log do not wait for each other. 100 readers catch up on 90,000 lines in 3 seconds, where they took 160,
+  and are then as late as one reader is ([long logs](docs/guide/containers.md#keep-outputs-in-a-folder)).
 - `cicada-agents` — an agent run survives a kill while its door starts: the door is made again and the agent, which
   waits for it, goes on.
 - `images/server`, `images/agent`, `sample-service` — an image holds only the code of its own build context. The

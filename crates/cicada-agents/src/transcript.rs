@@ -16,19 +16,18 @@ use cicada::prelude::*;
 use cicada::runtime::{ActorSystem, OpError};
 use cicada_actors::{FlowState, FlowStatus};
 use cicada_containers::log_reader::{
-    self, JobLog, LogError, LogEvent, LogJob, LogPlaces, LogReader, Look, Position, ReadLine, ReadText,
+    self, JobLog, LogError, LogEvent, LogJob, LogPlaces, LogReader, Look, MAX_ERRORS, Position, ReadLine, ReadText,
 };
 use cicada_containers::{
-    ContainerError, ContainerRuntime, CopyFile, LineRule, LogCursor, LogEnd, LogLine, LogPage, LogStream, OpenFile,
-    OutputError, OutputStore, StoredFile, StoredLine,
+    ContainerError, ContainerRuntime, CopyFile, FileContents, LineRule, LogCursor, LogEnd, LogLine, LogPage, LogStream,
+    OpenFile, OutputError, OutputStore, StoredFile, StoredLine,
 };
 use cicada_sandbox::AgentEvent;
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use crate::end::{Stored, read_capped};
 use crate::run::{Runs, SETUP, START, Setup};
 
 /// The most follows of containers' logs one [`AgentRuns`](crate::AgentRuns) holds at once for its transcript readers:
@@ -301,6 +300,7 @@ pub(crate) async fn read(
         oversized: false,
         ready: VecDeque::new(),
         done: false,
+        errors: 0,
     };
     let stream = futures::stream::unfold(reader, |mut reader| async move {
         let item = reader.next().await?;
@@ -327,6 +327,53 @@ struct Reader {
     ready: VecDeque<Result<Item, TranscriptError>>,
     /// The log was read to its end.
     done: bool,
+    /// The failed reads of the transcript file since the last event given.
+    errors: u32,
+}
+
+/// The transcript file of an ended run, read part by part: a reader holds what is left of a part and the line it is at.
+struct EventFile {
+    parts: FileContents,
+    /// What was read and not yet dropped.
+    read: Vec<u8>,
+    /// How many bytes of `read` were given.
+    given: usize,
+}
+
+impl EventFile {
+    fn new(parts: FileContents) -> Self {
+        Self { parts, read: Vec::new(), given: 0 }
+    }
+
+    /// The next line, without its newline; `None` at the end of the file.
+    async fn line(&mut self) -> Result<Option<Vec<u8>>, OutputError> {
+        let mut searched = self.given;
+        loop {
+            if let Some(at) = self.read[searched..].iter().position(|byte| *byte == b'\n') {
+                let line = self.read[self.given..searched + at].to_vec();
+                self.given = searched + at + 1;
+                // Once this is most of it, so that dropping costs no more than reading did and a long line does not stay.
+                if self.given * 2 > self.read.len() {
+                    self.drop_given();
+                }
+                return Ok(Some(line));
+            }
+            self.drop_given();
+            searched = self.read.len();
+            match self.parts.next().await {
+                Some(part) => self.read.extend_from_slice(&part?),
+                None => return Ok(Some(std::mem::take(&mut self.read)).filter(|line| !line.is_empty())),
+            }
+        }
+    }
+
+    /// Moves what is left to a buffer of its own size.
+    fn drop_given(&mut self) {
+        if self.given > 0 {
+            self.read = self.read.split_off(self.given);
+            self.given = 0;
+        }
+    }
 }
 
 /// The run whose transcript is read, as the reader of its container's log looks at it.
@@ -342,8 +389,8 @@ struct Run {
     oversized: Option<u64>,
     /// The ended run left no transcript file that can be read: its outputs were stored before its end.
     no_file: bool,
-    /// The run's transcript file, and how far it was read.
-    file: Option<(Vec<u8>, usize)>,
+    /// The run's transcript file, while it is read.
+    file: Option<EventFile>,
     /// The `seq` of the ended run's last event, when its runner said it.
     last_seq: Option<u64>,
     /// The ended run had a container, and the store has nothing of it any more.
@@ -381,14 +428,13 @@ impl LogJob for Run {
             let listed = self.outputs.files(name).await.map_err(LogError::Outputs)?;
             // The run stores its record before it asks for its container.
             self.removed = ran && listed.is_empty();
-            let file = read_capped(&*self.outputs, name, &listed, TRANSCRIPT_FILE, MAX_TRANSCRIPT_BYTES).await;
-            match file.map_err(LogError::Outputs)? {
-                Stored::Read(contents) => {
-                    self.file = Some((contents, 0));
+            let size = listed.iter().find(|file| file.path == TRANSCRIPT_FILE).map(|file| file.size);
+            self.oversized = size.filter(|size| *size > MAX_TRANSCRIPT_BYTES as u64);
+            if size.is_some() && self.oversized.is_none() {
+                self.file = open(&*self.outputs, name).await.map_err(LogError::Outputs)?;
+                if self.file.is_some() {
                     return Ok(Look::Stop);
                 }
-                Stored::Missing => {}
-                Stored::TooLarge(size) => self.oversized = Some(size),
             }
             self.no_file = true;
         } else if !ended {
@@ -400,6 +446,11 @@ impl LogJob for Run {
         let name = Some((name.clone(), self.prefix.clone()));
         Ok(Look::Read(JobLog { name, in_runtime: !ended, must_answer, in_store: true, ended, ..JobLog::default() }))
     }
+}
+
+/// The transcript file of the container `name`, opened.
+async fn open(outputs: &dyn OutputStore, name: &str) -> Result<Option<EventFile>, OutputError> {
+    Ok(outputs.open_file(name, TRANSCRIPT_FILE).await?.map(|file| EventFile::new(file.contents)))
 }
 
 fn unreadable(why: impl fmt::Display) -> LogError {
@@ -414,7 +465,7 @@ impl Reader {
                 return Some(item);
             }
             if self.done {
-                if self.file().is_none() {
+                if !self.file().await {
                     // The number of the last event decides: past the cap of a log there can be lines of stderr alone.
                     let cut = match self.run.last_seq {
                         Some(last) => self.seen < last,
@@ -447,21 +498,43 @@ impl Reader {
         }
     }
 
-    /// Takes the next event of the transcript file, `None` at its end: one at a time, so the reader holds the file once
-    /// and not every line of it again.
-    fn file(&mut self) -> Option<()> {
-        let (contents, mut at) = self.run.file.take()?;
-        while at < contents.len() && self.ready.is_empty() {
-            let rest = &contents[at..];
-            let end = rest.iter().position(|byte| *byte == b'\n').unwrap_or(rest.len());
-            let line = rest[..end].strip_suffix(b"\r").unwrap_or(&rest[..end]);
-            at += end + 1;
-            self.take(&String::from_utf8_lossy(line), false);
+    /// Takes the next event of the transcript file; false when there is no file, or no more of it. A read that breaks
+    /// off, as that of an object store does when the viewer stops reading for minutes, starts again: `last` drops the
+    /// events that the viewer has.
+    async fn file(&mut self) -> bool {
+        let Some(mut file) = self.run.file.take() else { return false };
+        loop {
+            let error = match file.line().await {
+                Ok(Some(line)) => {
+                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
+                    self.take(&String::from_utf8_lossy(line), false);
+                    if self.ready.is_empty() {
+                        continue;
+                    }
+                    self.errors = 0;
+                    self.run.file = Some(file);
+                    return true;
+                }
+                Ok(None) => return true,
+                Err(error) => error,
+            };
+            self.errors += 1;
+            let name = self.run.container.as_ref().map(|(_, name)| name.as_str());
+            let Some(name) = name.filter(|_| error.is_retryable() && self.errors < MAX_ERRORS) else {
+                self.told = true;
+                self.ready.push_back(Err(TranscriptError::Outputs(error)));
+                return true;
+            };
+            tokio::time::sleep(log_reader::backoff(self.errors)).await;
+            file = match open(&*self.run.outputs, name).await {
+                Ok(Some(file)) => file,
+                Ok(None) => {
+                    self.run.removed = true;
+                    return true;
+                }
+                Err(error) => EventFile::new(Box::pin(futures::stream::iter([Err(error)]))),
+            };
         }
-        if at < contents.len() {
-            self.run.file = Some((contents, at));
-        }
-        Some(())
     }
 
     /// Takes the stdout line `text` when it is an event after the last `seq` given: a `delta` only when `live`.
@@ -497,6 +570,22 @@ mod tests {
         assert_eq!(store.append_logs("agent-1", None, &page).await.unwrap(), 1);
         let end = store.log_end("agent-1").await.unwrap();
         assert_eq!((end.cursor, end.lines, end.bytes, end.cut), (Some(page.next), 1, 4, true));
+    }
+
+    /// Lines that end within a part, at its edge and across several parts, and a last one without a newline.
+    #[tokio::test]
+    async fn the_lines_of_a_file_do_not_depend_on_its_parts() {
+        let long = "x".repeat(1000);
+        let text = format!("one\n\ntwo\r\n{long}\nthree");
+        for size in [1, 2, 3, 4, 5, 7, 100, 2000] {
+            let parts: Vec<_> = text.as_bytes().chunks(size).map(|part| Ok(part.to_vec())).collect();
+            let mut file = EventFile::new(Box::pin(futures::stream::iter(parts)));
+            for expected in ["one", "", "two\r", &long, "three"] {
+                assert_eq!(file.line().await.unwrap().as_deref(), Some(expected.as_bytes()), "parts of {size}");
+                assert!(file.read.capacity() <= 2 * size.max(1000), "no more than a part and a line");
+            }
+            assert_eq!(file.line().await.unwrap(), None);
+        }
     }
 
     #[tokio::test]

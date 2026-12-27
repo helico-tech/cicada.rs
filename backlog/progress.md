@@ -991,3 +991,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   build the agent and door images again.
 - 2026-12-27, N09. An image is built from its own sources: two versions that are built on one machine no longer mix
   in the shared cache.
+- 2026-12-27, N08. Many people can read one transcript or log at once: 100 readers of an ended run take 7 MB instead
+  of 3 GB, and those of a long log catch up in 3 seconds instead of 3 minutes.

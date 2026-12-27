@@ -20,7 +20,7 @@ use cicada_agents::{
 };
 use cicada_containers::{
     ArchiveSettings, Call, ContainerRuntime, ContainerSettings, ContainerStatus, CopyFile, ErrorKind, FakeRuntime,
-    LogCursor, LogEnd, LogLine, LogPage, LogStream, MemoryOutputStore, Method, OutputError, OutputErrorKind,
+    LogCursor, LogEnd, LogLine, LogPage, LogStream, MemoryOutputStore, Method, OpenFile, OutputError, OutputErrorKind,
     OutputStore, StoredFile, StoredLine,
 };
 use cicada_test::TestActors;
@@ -586,6 +586,97 @@ async fn a_deeply_nested_line_is_given_without_building_its_value() {
     let lines: Vec<_> = node.transcript("r1", 1).await.unwrap().map(Result::unwrap).collect().await;
     assert_eq!(lines.iter().map(|line| line.seq).collect::<Vec<_>>(), [1, 2, 4]);
     assert!(lines[1].line == deep, "as the agent wrote it");
+}
+
+/// An output store whose reads of a file break off after so many bytes, with the queued errors first.
+#[derive(Clone)]
+struct Breaking {
+    store: MemoryOutputStore,
+    breaks: Arc<Mutex<VecDeque<(usize, OutputErrorKind)>>>,
+}
+
+#[async_trait]
+impl OutputStore for Breaking {
+    async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        self.store.log_end(container).await
+    }
+
+    async fn append_logs(&self, name: &str, after: Option<&LogCursor>, page: &LogPage) -> Result<u64, OutputError> {
+        self.store.append_logs(name, after, page).await
+    }
+
+    async fn read_logs(&self, container: &str, from: u64, limit: u32) -> Result<Vec<StoredLine>, OutputError> {
+        self.store.read_logs(container, from, limit).await
+    }
+
+    async fn put_file(&self, container: &str, file: &CopyFile) -> Result<(), OutputError> {
+        self.store.put_file(container, file).await
+    }
+
+    async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        self.store.files(container).await
+    }
+
+    async fn read_file(&self, container: &str, path: &str) -> Result<Option<CopyFile>, OutputError> {
+        self.store.read_file(container, path).await
+    }
+
+    async fn open_file(&self, container: &str, path: &str) -> Result<Option<OpenFile>, OutputError> {
+        let Some(file) = self.store.read_file(container, path).await? else { return Ok(None) };
+        let next = self.breaks.lock().unwrap().pop_front();
+        let (length, error) = next.map_or((file.contents.len(), None), |(at, kind)| (at, Some(kind)));
+        let parts: Vec<_> = file.contents[..length].chunks(10).map(|part| Ok(part.to_vec())).collect();
+        let error = error.map(|kind| Err(OutputError::new(kind, "broke off")));
+        let size = file.contents.len() as u64;
+        Ok(Some(OpenFile::new(file.path, size, file.mode, futures::stream::iter(parts.into_iter().chain(error)))))
+    }
+
+    async fn remove(&self, container: &str) -> Result<(), OutputError> {
+        self.store.remove(container).await
+    }
+}
+
+/// A read of the transcript file that breaks off goes on after the last event given, and gives none twice. Six times in
+/// a row without a new event end the stream, and so does an error that no retry cures.
+#[tokio::test(start_paused = true)]
+async fn a_read_of_the_file_that_breaks_off_goes_on() {
+    use OutputErrorKind::{Other, Unavailable};
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    let events: Vec<String> = (1..=4).map(|seq| event(seq, "thought")).collect();
+    let length = events[0].len() + 1;
+    node.finish(&name, Some(&events)).await;
+    let breaking = Breaking { store: node.store.store.clone(), breaks: Arc::default() };
+    let settings = ContainerSettings::new(PREFIX).unwrap();
+    let store = Arc::new(breaking.clone());
+    let runs = AgentRuns::<TestRuns>::new(catalog(), Arc::new(FakeRuntime::new()), settings, store);
+    let cases = [
+        (vec![(length + 5, Unavailable), (0, Unavailable), (3 * length - 1, Unavailable)], vec![1, 2, 3, 4], None),
+        // A new event starts the count again.
+        ([vec![(0, Unavailable); 5], vec![(length, Unavailable); 5]].concat(), vec![1, 2, 3, 4], None),
+        (vec![(2 * length, Unavailable); 5], vec![1, 2, 3, 4], None),
+        (vec![(2 * length, Unavailable); 6], vec![1, 2], Some(Unavailable)),
+        (vec![(length, Other)], vec![1], Some(Other)),
+    ];
+    for (breaks, expected, kind) in cases {
+        breaking.breaks.lock().unwrap().extend(breaks.clone());
+        let (seqs, error) = read_all(runs.transcript(node.test.system(), "r1", 1).await.unwrap().unwrap()).await;
+        let error = error.map(|error| match error {
+            TranscriptError::Outputs(error) => error.kind,
+            other => panic!("{other}"),
+        });
+        assert_eq!((seqs, error), (expected, kind), "{breaks:?}");
+        assert!(breaking.breaks.lock().unwrap().is_empty(), "{breaks:?}");
+    }
+
+    // Removed while it is read: the end says that events are missing.
+    breaking.breaks.lock().unwrap().push_back((length, Unavailable));
+    let mut transcript = runs.transcript(node.test.system(), "r1", 1).await.unwrap().unwrap();
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 1);
+    breaking.store.remove(&name).await.unwrap();
+    assert!(transcript.next().await.is_none());
+    assert!(transcript.is_cut());
 }
 
 /// Only a JSON object is an event: an array of a `seq` and a kind is skipped, in the file and in the stored log.
