@@ -270,6 +270,8 @@ Questions, blocked tasks, and what waits for a yes.
   runs over HTTP wait until someone needs them. The owner said yes to the proof on
   2026-12-27; whether it lands is decided on its result. Its case is one Linux machine with SQLite and a folder that both processes share, which a
   worker with `--server` ignores today.
+- 0.43.0 is built and green on `92a0e589`. Waits for a yes: the push of `main` and the release. Not tried: Claude Code with a
+  real key and model, a Linux host outside Docker, a real S3 bucket.
 
 ## Machine
 
@@ -994,3 +996,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, N08. Many people can read one transcript or log at once: 100 readers of an ended run take 7 MB instead
   of 3 GB, and those of a long log catch up in 3 seconds instead of 3 minutes.
 - 2026-12-28, gate with E2E on `803c1de6` (N04 to N07, N09): green, 35 minutes. N08 landed while it ran.
+- 2026-12-28, gate with E2E on `92a0e589`, with all of phase 10: green, 32 minutes. 0.43.0 waits for the owner's yes.
