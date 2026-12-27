@@ -5,17 +5,21 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use cicada::prelude::*;
+use cicada::store::{SqliteOptions, Store};
+use cicada_actors::{Flow, FlowActor, FlowRun, FlowStatus, Step};
 use cicada_containers::{
-    ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
-    DockerRuntime, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogStream, Mount, MountKind,
-    NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, PREFIX_LABEL, PullPolicy, Resource,
-    RuntimeInfo, SECRET_FILES_LOST, Tmpfs, Ulimit, VolumeSpec,
+    Container, ContainerActor, ContainerEnd, ContainerError, ContainerMsg, ContainerRuntime, ContainerSettings,
+    ContainerSpec, ContainerState, ContainerStatus, ContainerSteps, CopyDir, CopyFile, CopyLimits, CopyOut,
+    DockerRuntime, ErrorKind, FollowedLine, GenericJob, Label, LogCursor, LogFollow, LogLine, LogStream, Mount,
+    MountKind, NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, Outcome, PREFIX_LABEL, Phase,
+    PullPolicy, Resource, Run, RuntimeInfo, SECRET_FILES_LOST, Tmpfs, Ulimit, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
-use cicada_e2e::docker::{cli, docker, docker_blocking};
+use cicada_e2e::docker::{cli, docker, docker_blocking, stock};
 use cicada_e2e::{CONTAINER_LABEL, Class, step};
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -78,6 +82,8 @@ pub fn class() -> Class {
                 step!(an_unknown_runtime_fails_create_and_a_malformed_one_makes_nothing),
                 step!(a_public_image_is_pulled_past_a_helper_that_is_not_installed),
                 step!(a_private_image_is_pulled_with_the_login_of_config_json),
+                step!(a_stop_a_remove_and_a_cancel_in_the_pull_start_no_command),
+                step!(a_node_lost_between_the_create_and_the_start_starts_the_container_once),
                 step!(a_hardened_container_gets_its_limits_and_secret),
                 step!(secret_files_reach_a_tmpfs_of_a_hardened_container),
                 step!(start_of_a_container_with_secret_files_runs_it_without_any),
@@ -1189,6 +1195,191 @@ async fn a_private_image_is_pulled_with_the_login_of_config_json() {
     assert!(error.message.ends_with(&format!("(no credentials for {})", registry.host)), "{error}");
     assert!(!error.message.contains(REGISTRY_PASSWORD), "{error}");
     assert_eq!(status(&spec.name).await, ContainerStatus::Missing);
+}
+
+/// The start of the names of the containers of [`Jobs`].
+const JOBS_PREFIX: &str = "cicada-rs-e2e-ctr-job-";
+
+/// A flow whose one step is a container.
+struct InAFlow;
+
+impl Flow for InAFlow {
+    const TYPE: &'static str = "e2e.container-flow";
+    type Input = Run;
+    type Output = ContainerEnd;
+
+    async fn run(&self, step: &mut Step, run: Run) -> Result<ContainerEnd, HandlerError> {
+        step.container("job", run).await
+    }
+}
+
+/// The ready-made container job on `runtime`, and a flow that uses it, for the nodes of one SQLite file. The job cannot
+/// carry the suite's label, so its containers are removed by their names, before the test and when this is dropped.
+struct Jobs {
+    dir: tempfile::TempDir,
+    runtime: Arc<DockerRuntime>,
+}
+
+impl Jobs {
+    fn new(runtime: DockerRuntime) -> Self {
+        let jobs = Self { dir: tempfile::tempdir().unwrap(), runtime: Arc::new(runtime) };
+        jobs.remove();
+        jobs
+    }
+
+    fn remove(&self) {
+        for container in stock::containers(JOBS_PREFIX) {
+            docker_blocking(&["rm", "-f", "-v", &container]);
+        }
+    }
+
+    /// A node of these jobs, not started.
+    async fn node(&self) -> ActorSystem {
+        let mut settings = ContainerSettings::new(JOBS_PREFIX).unwrap();
+        settings.poll_interval = Duration::from_millis(500);
+        let store = Store::sqlite(self.dir.path().join("actors.db"), SqliteOptions::default()).await.unwrap();
+        ActorSystem::builder(store)
+            .host(ContainerActor::generic(self.runtime.clone() as Arc<dyn ContainerRuntime>, settings))
+            .host(FlowActor::new(InAFlow))
+            .build()
+    }
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+/// The job `key` that runs `run`, created and asked to start.
+async fn started_job(node: &ActorSystem, key: &str, run: Run) -> Container<GenericJob> {
+    let job = Container::<GenericJob>::named(key);
+    assert!(node.create(&job, &ContainerState::new(run)).await.unwrap());
+    // No one reads the end but the test, from the state: the target is a type that this node does not have.
+    let start = ContainerMsg::start(&Container::<GenericJob>::named("no-one"), "Ended").unwrap();
+    node.send(&job, start).await.unwrap();
+    job
+}
+
+async fn job_state(node: &ActorSystem, job: &Container<GenericJob>) -> ContainerState<Run> {
+    let job = node.get_actor(&job.address().unwrap()).await.unwrap().expect("the job");
+    serde_json::from_value(job.state).unwrap()
+}
+
+/// The state of `job` once its container is removed.
+async fn removed_job(node: &ActorSystem, job: &Container<GenericJob>) -> ContainerState<Run> {
+    eventually("the job is over", secs(60), async || {
+        let state = job_state(node, job).await;
+        Ok((state.phase == Phase::Removed).then_some(state))
+    })
+    .await
+}
+
+/// The time of the Docker daemon, whose clock can differ from the one here.
+async fn docker_time() -> String {
+    let time = docker(&["info", "--format", "{{.SystemTime}}"], secs(60), true).await.unwrap();
+    time.text.trim().to_owned()
+}
+
+/// What Docker did with the containers of [`Jobs`] since `since`: `create`, `start`, `die`, `destroy` and so on.
+async fn job_events(since: &str) -> Vec<String> {
+    tokio::time::sleep(secs(1)).await; // Docker sends an event a moment after it
+    let until = docker_time().await;
+    let format = "{{.Action}} {{.Actor.Attributes.name}}";
+    let args = ["events", "--since", since, "--until", &until, "--filter", "type=container", "--format", format];
+    let events = docker(&args, secs(60), true).await.unwrap().text;
+    let of_jobs = events.lines().filter_map(|line| line.trim().split_once(' '));
+    of_jobs.filter(|(_, name)| name.starts_with(JOBS_PREFIX)).map(|(action, _)| action.to_owned()).collect()
+}
+
+/// Scenario: A stop, a remove and a cancel while the image is pulled, from a registry that stops answering in the
+/// middle. The command never starts and no container is left.
+async fn a_stop_a_remove_and_a_cancel_in_the_pull_start_no_command() {
+    let registry = PrivateRegistry::start().await;
+    registry.login_and_push().await;
+    let jobs = Jobs::new(reading(&registry.folder("login")));
+    let node = jobs.node().await;
+    node.start().await.unwrap();
+    let run = Run::image(&registry.image).cmd(["true"]);
+
+    for how in ["stop", "remove", "cancel"] {
+        docker(&["image", "rm", "-f", &registry.image], secs(60), false).await.unwrap();
+        assert!(docker_inspect("{{.Id}}", &registry.image).await.is_none(), "{how}: to be pulled");
+        let since = docker_time().await;
+        docker(&["pause", &registry.container], secs(60), true).await.unwrap();
+        if how == "cancel" {
+            let flow = FlowRun::<InAFlow>::named("cancel").start(&node, run.clone()).await.unwrap();
+            tokio::time::sleep(secs(2)).await;
+            flow.cancel().await.unwrap();
+            tokio::time::sleep(secs(1)).await;
+            docker(&["unpause", &registry.container], secs(60), true).await.unwrap();
+            eventually("the flow is cancelled", secs(60), async || {
+                Ok((flow.status().await? == FlowStatus::Cancelled).then_some(()))
+            })
+            .await;
+        } else {
+            let job = started_job(&node, how, run.clone()).await;
+            tokio::time::sleep(secs(2)).await;
+            node.send(&job, if how == "stop" { ContainerMsg::Stop } else { ContainerMsg::Remove }).await.unwrap();
+            tokio::time::sleep(secs(1)).await;
+            assert_eq!(job_state(&node, &job).await.goal, Some(cicada_containers::Goal::Run), "{how}: still pulls");
+            docker(&["unpause", &registry.container], secs(60), true).await.unwrap();
+            let state = removed_job(&node, &job).await;
+            let end = state.end.unwrap();
+            assert_eq!((end.outcome, end.reason.as_str()), (Outcome::Stopped, "stopped before its start"), "{how}");
+            assert_eq!(state.started_at, None, "{how}");
+        }
+        eventually("the container is gone", secs(30), async || {
+            Ok(stock::containers(JOBS_PREFIX).is_empty().then_some(()))
+        })
+        .await;
+        assert!(docker_inspect("{{.Id}}", &registry.image).await.is_some(), "{how}: pulled");
+        assert_eq!(job_events(&since).await, ["create", "destroy"], "{how}: made and never started");
+    }
+    node.stop().await;
+    docker(&["image", "rm", "-f", &registry.image], secs(60), false).await.unwrap();
+}
+
+/// Scenario: A node that is gone after a pull, between the create and the start. The next node starts the container
+/// that is there, once. When the job was stopped before that node came, it removes the container instead.
+async fn a_node_lost_between_the_create_and_the_start_starts_the_container_once() {
+    let registry = PrivateRegistry::start().await;
+    registry.login_and_push().await;
+    for stopped in [false, true] {
+        docker(&["image", "rm", "-f", &registry.image], secs(60), false).await.unwrap();
+        let jobs = Jobs::new(reading(&registry.folder("login")));
+        let since = docker_time().await;
+        let first = jobs.node().await;
+        let job = started_job(&first, "lost", Run::image(&registry.image).cmd(["echo", "ran"])).await;
+        assert_eq!(first.run_due_turns(1).await.unwrap(), 1, "the start message");
+        docker(&["pause", &registry.container], secs(60), true).await.unwrap();
+        let answers = async {
+            tokio::time::sleep(secs(2)).await;
+            docker(&["unpause", &registry.container], secs(60), true).await.unwrap();
+        };
+        let (turns, ()) = tokio::join!(first.run_due_turns(1), answers);
+        assert_eq!(turns.unwrap(), 1, "the create step");
+        assert_eq!(status(&format!("{JOBS_PREFIX}lost")).await, ContainerStatus::Created);
+        if stopped {
+            first.send(&job, ContainerMsg::Stop).await.unwrap();
+        }
+        drop(first);
+        tokio::time::sleep(secs(2)).await;
+
+        let second = jobs.node().await;
+        second.start().await.unwrap();
+        let end = removed_job(&second, &job).await.end.unwrap();
+        let events = job_events(&since).await;
+        if stopped {
+            assert_eq!((end.outcome, end.logs.as_str()), (Outcome::Stopped, ""));
+            assert_eq!(events, ["create", "destroy"]);
+        } else {
+            assert_eq!((end.outcome, end.code, end.logs.as_str()), (Outcome::Exited, Some(0), "ran\n"));
+            assert_eq!(events, ["create", "start", "die", "destroy"]);
+        }
+        second.stop().await;
+    }
+    docker(&["image", "rm", "-f", &registry.image], secs(60), false).await.unwrap();
 }
 
 async fn a_hardened_container_gets_its_limits_and_secret() {

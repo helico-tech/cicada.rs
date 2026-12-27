@@ -13,6 +13,7 @@ use async_trait::async_trait;
 
 use cicada::OutcomesQuery;
 use cicada::actor::contract_of;
+use cicada::address::TypeName;
 use cicada::contract::Contract;
 use cicada::prelude::*;
 use cicada::runtime::NodeConfig;
@@ -26,7 +27,7 @@ use cicada_containers::{
     Method, NetworkAttachment, NetworkRemoval, NetworkSpec, Networking, OUT_OF_MEMORY, Outcome, OutputStore,
     OutputsReport, PREFIX_LABEL, Phase, SECRET_FILES_LOST, Swept, Tmpfs, VolumeSpec,
 };
-use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
+use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, claim_and_abandon, describe_changes, version_problem};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -3266,6 +3267,30 @@ wrapper!(Registry {
     async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
         self.fake.inspect(name).await
     }
+    async fn make_dirs(&self, name: &str, dirs: &[CopyDir]) -> Result<(), ContainerError> {
+        self.fake.make_dirs(name, dirs).await
+    }
+    async fn start_with_files(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+        self.fake.start_with_files(name, files).await
+    }
+});
+
+/// The fake whose create takes a minute and whose start with secret files never returns.
+struct NoStart {
+    fake: FakeRuntime,
+}
+
+wrapper!(NoStart {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        tokio::time::sleep(60 * SECOND).await;
+        self.fake.create(spec).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.fake.inspect(name).await
+    }
+    async fn start_with_files(&self, _: &str, _: &[CopyFile]) -> Result<(), ContainerError> {
+        std::future::pending().await
+    }
 });
 
 /// Scenario: The first run of a large image: a job without a `MAX_TURN` pulls for 50 minutes on a node whose turns may
@@ -3293,6 +3318,347 @@ async fn a_pull_longer_than_the_nodes_turn_limit_is_made_once_without_a_setting(
     assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
     assert_eq!(registry.pulls.load(Ordering::SeqCst), 1, "one pull");
     assert!(test.failures().await.is_empty(), "no turn fails");
+}
+
+/// A node with the job `j1`, its network and, when `stored`, an output store, on a runtime that pulls for a minute; the
+/// job is sent its start.
+async fn pulling(fake: &FakeRuntime, stored: bool, inputs: Inputs) -> (TestActors, Container<TestJob>) {
+    let runtime = Arc::new(Registry { fake: fake.clone(), pull: 60 * SECOND, pulls: AtomicUsize::new(0) });
+    let job = TestJob { networks: vec![run_network()], ..with(Ok(inputs)) };
+    let actor = ContainerActor::new(job, runtime, defaults());
+    let actor = if stored { actor.with_store(Arc::new(MemoryOutputStore::new())) } else { actor };
+    let config = NodeConfig { concurrency: 1, ..NodeConfig::default() };
+    let test = TestActors::builder()
+        .with(move |node| node.host(actor).host(WatcherActor).config(config))
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &Ends::default()).await;
+    let job = container(&test, "j1", SECRETS_IMAGE).await;
+    test.send(&job, start()).await;
+    (test, job)
+}
+
+/// As [`pulling`], after the create step, whose container waits for the start step.
+async fn pulled(fake: &FakeRuntime, inputs: Inputs) -> (TestActors, Container<TestJob>) {
+    let (test, job) = pulling(fake, false, inputs).await;
+    for what in ["the start message", "the create step"] {
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "{what}");
+    }
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created);
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::New);
+    (test, job)
+}
+
+/// How often the fake was asked to start a container.
+fn starts(fake: &FakeRuntime) -> usize {
+    methods(fake).into_iter().filter(|method| method.starts_with("start")).count()
+}
+
+/// Checks that `job` was stopped before its start, without a container left.
+async fn assert_never_started(test: &TestActors, fake: &FakeRuntime, job: &Container<TestJob>, case: &str) {
+    let state: State = test.state(job).await;
+    let end = state.end.unwrap();
+    assert_eq!((state.phase, end.outcome), (Phase::Removed, Outcome::Stopped), "{case}");
+    assert_eq!(end.reason, "stopped before its start", "{case}");
+    assert_eq!(fake.inspect(&format!("app-{}", job.key)).await.unwrap(), ContainerStatus::Missing, "{case}");
+    assert!(test.failures().await.is_empty(), "{case}");
+}
+
+/// Scenario: A `Stop` or a `Remove` while the image is pulled. The command never starts, the job ends as one that was
+/// stopped, and neither the container nor its network is left.
+#[tokio::test(start_paused = true)]
+async fn a_stop_in_the_pull_starts_no_command_and_leaves_no_container() {
+    for (message, stored) in
+        [ContainerMsg::Stop, ContainerMsg::Remove].into_iter().flat_map(|m| [(m.clone(), false), (m, true)])
+    {
+        let case = format!("{message:?}, stored: {stored}");
+        let fake = FakeRuntime::new();
+        let (test, job) = pulling(&fake, stored, secret_at("/run/secrets/key")).await;
+        let stop = async {
+            tokio::time::sleep(30 * SECOND).await;
+            test.send(&job, message).await;
+        };
+        tokio::join!(test.advance_time_by(120 * SECOND), stop);
+
+        assert_eq!(made(&fake), ["create", "remove"], "{case}");
+        assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing, "{case}");
+        assert!(!has_network(&fake).await, "{case}");
+        let state: State = test.state(&job).await;
+        assert_eq!((state.phase, state.started_at, state.armed), (Phase::Removed, None, None), "{case}");
+        let ends = ends(&test).await;
+        assert_eq!(ends.len(), 1, "{case}");
+        let end = &ends[0].end;
+        assert_eq!((end.outcome, end.code, end.kind), (Outcome::Stopped, None, None), "{case}");
+        assert_eq!((end.reason.as_str(), end.logs.as_str()), ("stopped before its start", ""), "{case}");
+        assert_eq!(end.outputs, None, "nothing ran: {case}");
+        assert!(test.failures().await.is_empty(), "{case}");
+    }
+}
+
+/// Scenario: A job that nobody stops, whose image is pulled: one turn makes the container, one starts it, at once and
+/// without making anything a second time.
+#[tokio::test(start_paused = true)]
+async fn the_start_takes_one_turn_more_and_no_time() {
+    let fake = FakeRuntime::new();
+    let mut inputs = secret_at("/run/secrets/key");
+    inputs.files.push(CopyFile::new("/in/config.json", "{}"));
+    let (test, job) = pulling(&fake, false, inputs).await;
+    let asked = test.now();
+    assert_eq!(test.run_until_idle().await, 3, "the start message, the create step and the start step");
+    assert_eq!(
+        methods(&fake),
+        ["inspect", "ensure_network", "create", "copy_in", "inspect", "list", "start_with_files"]
+    );
+    let state: State = test.state(&job).await;
+    assert_eq!((state.phase, state.errors), (Phase::Started, 0));
+    assert_eq!(state.started_at, Some(time::add(asked, 60 * SECOND).unwrap()), "only the pull took time");
+}
+
+/// Scenario: A job whose container is made in less than a second, as with an image that is there: the turn that makes
+/// it starts it too, also when it waited long for that turn.
+#[tokio::test(start_paused = true)]
+async fn a_container_made_within_a_second_starts_in_the_same_turn() {
+    let fake = FakeRuntime::new();
+    let test = harness(&fake, settings()).await;
+    let job = container(&test, "j1", "alpine:3").await;
+    test.send(&job, start()).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the start message");
+    tokio::time::sleep(60 * SECOND).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the create step");
+    assert_eq!(methods(&fake), ["inspect", "create", "start"]);
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+}
+
+/// Scenario: A node killed between the create and the start, before and after the create step was saved. The next node
+/// starts the container that is there, once, with its secret files.
+#[tokio::test(start_paused = true)]
+async fn a_node_killed_between_the_create_and_the_start_costs_no_container() {
+    for saved in [false, true] {
+        let fake = FakeRuntime::new();
+        let secret = secret_at("/run/secrets/key");
+        let (test, job) = if saved { pulled(&fake, secret).await } else { killed_in_the_create(&fake, secret).await };
+        if saved {
+            let lost = claim_and_abandon(test.store(), &test.system().hosted_types(), 30 * SECOND, 1).await.unwrap();
+            assert_eq!(lost.len(), 1, "the start step was claimed by the node that died");
+        }
+        test.advance_time_by(120 * SECOND).await;
+        assert_eq!(starts(&fake), 1, "saved: {saved}");
+        assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+        assert_eq!(fake.secret_files("app-j1").len(), 1);
+        assert_eq!(fake.list(&Label::new(PREFIX_LABEL, "app-")).await.unwrap().len(), 1);
+        assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+    }
+}
+
+/// The job `j1`, whose node died in the create step after it made the container.
+async fn killed_in_the_create(fake: &FakeRuntime, inputs: Inputs) -> (TestActors, Container<TestJob>) {
+    let test = harness_on(Arc::new(fake.clone()), defaults(), with(Ok(inputs))).await;
+    let job = container(&test, "j1", SECRETS_IMAGE).await;
+    test.send(&job, start()).await;
+    assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the start message");
+    let lost = claim_and_abandon(test.store(), &test.system().hosted_types(), 30 * SECOND, 1).await.unwrap();
+    assert_eq!(lost.len(), 1, "the create step");
+    let mut made = own("app-j1", SECRETS_IMAGE);
+    made.secret_files = true;
+    made.tmpfs.push(Tmpfs::new("/run/secrets"));
+    fake.create(&made).await.unwrap();
+    (test, job)
+}
+
+/// Scenario: A `Stop` while the start step waits in the mailbox, behind which it is: the type is paused for an hour, or
+/// the node that claimed the start died. So does one that came before a node died in the create step, whose next try
+/// finds the image there. The command never starts.
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_the_start_waits_starts_no_command() {
+    for case in ["a paused type", "a lost claim of the start", "a lost claim of the create"] {
+        let fake = FakeRuntime::new();
+        let secret = secret_at("/run/secrets/key");
+        let (test, job) = match case {
+            "a lost claim of the create" => killed_in_the_create(&fake, secret).await,
+            _ => pulled(&fake, secret).await,
+        };
+        let system = test.system();
+        let paused = TypeName::parse(TestJob::TYPE).unwrap();
+        match case {
+            "a paused type" => assert!(system.pause_type(&paused).await.unwrap()),
+            "a lost claim of the start" => {
+                let lost = claim_and_abandon(test.store(), &system.hosted_types(), 30 * SECOND, 1).await.unwrap();
+                assert_eq!(lost.len(), 1);
+            }
+            _ => {}
+        }
+        test.send(&job, ContainerMsg::Stop).await;
+        if case == "a paused type" {
+            test.advance_time_by(3600 * SECOND).await;
+            assert!(system.resume_type(&paused).await.unwrap());
+        }
+        test.advance_time_by(120 * SECOND).await;
+        assert_eq!(starts(&fake), 0, "{case}");
+        assert_never_started(&test, &fake, &job, case).await;
+    }
+}
+
+/// Scenario: A node that runs one turn at a time, with two jobs that both pull for a minute. The start of the first
+/// waits behind the pull of the second, and the first is stopped meanwhile: it never starts. The second starts once.
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_the_start_waits_on_a_full_node_starts_no_command() {
+    let fake = FakeRuntime::new();
+    let (test, first) = pulling(&fake, false, secret_at("/run/secrets/key")).await;
+    let second = container(&test, "j2", SECRETS_IMAGE).await;
+    test.send(&second, start()).await;
+    assert_eq!(test.system().run_due_turns(2).await.unwrap(), 2, "the start messages");
+    test.system().start().await.unwrap();
+    tokio::time::sleep(90 * SECOND).await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created, "it waits for the pull of the second");
+    test.send(&first, ContainerMsg::Stop).await;
+    tokio::time::sleep(60 * SECOND).await;
+    assert_never_started(&test, &fake, &first, "a full node").await;
+    assert_eq!(starts(&fake), 1);
+    assert_eq!(fake.inspect("app-j2").await.unwrap(), ContainerStatus::Running);
+}
+
+/// Scenario: A start that waited an hour and that nobody stopped: it lets what is behind it go first, once, and then
+/// starts the container, also when that takes an hour again.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_waited_long_starts_after_one_turn_more() {
+    let fake = FakeRuntime::new();
+    let (test, job) = pulled(&fake, secret_at("/run/secrets/key")).await;
+    for (started, what) in [(0, "the start step goes to the back"), (1, "the start")] {
+        tokio::time::sleep(3600 * SECOND).await;
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "{what}");
+        assert_eq!(starts(&fake), started, "{what}");
+    }
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started);
+}
+
+/// Scenario: The stops that a start does not see, as no turn sees what is behind it in the mailbox: one that waits
+/// behind the poll that makes the container in less than a second, and one that comes while a start waits for the
+/// second time. The container starts, and the next turn stops it.
+#[tokio::test(start_paused = true)]
+async fn a_stop_behind_a_quick_create_or_a_second_wait_comes_after_the_start() {
+    for quick in [true, false] {
+        let fake = FakeRuntime::new();
+        let (test, job) = if quick {
+            let test = harness(&fake, defaults()).await;
+            let job = container(&test, "j1", "alpine:3").await;
+            test.send(&job, start()).await;
+            (test, job)
+        } else {
+            let (test, job) = pulled(&fake, Inputs::default()).await;
+            tokio::time::sleep(60 * SECOND).await;
+            (test, job)
+        };
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the turn that arms the poll");
+        test.send(&job, ContainerMsg::Stop).await;
+        tokio::time::sleep(60 * SECOND).await;
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the start");
+        assert_eq!(starts(&fake), 1, "quick: {quick}");
+        assert_eq!(test.system().run_due_turns(1).await.unwrap(), 1, "the stop message");
+        test.run_until_idle().await;
+        let end = test.state::<_, State>(&job).await.end.unwrap();
+        assert_eq!(end.outcome, Outcome::Stopped, "quick: {quick}");
+        assert_ne!(end.reason, "stopped before its start", "quick: {quick}");
+    }
+}
+
+/// Scenario: The start step never returns. It is cut off six times, and the reason names it.
+#[tokio::test(start_paused = true)]
+async fn a_start_step_that_never_returns_is_named_in_the_reason() {
+    let fake = FakeRuntime::new();
+    let runtime = Arc::new(NoStart { fake: fake.clone() });
+    let test = harness_on(runtime, defaults(), with(Ok(secret_at("/run/secrets/key")))).await;
+    let job = container(&test, "j1", SECRETS_IMAGE).await;
+    test.send(&job, start()).await;
+    test.advance_time_by(8 * 3600 * SECOND).await;
+    let end = test.state::<_, State>(&job).await.end.unwrap();
+    let reason = "the start of the container failed 6 times; last: timeout, past the job's MAX_TURN of PT1H";
+    assert_eq!((end.kind, end.reason.as_str()), (Some(FailureKind::RuntimeErrors), reason));
+}
+
+/// Scenario: A job that a node of 0.42 left in some phase, with a poll of that version, which says nothing about the
+/// start step. It goes on from there: it runs at most once, sends one end and leaves no container.
+#[tokio::test(start_paused = true)]
+async fn a_job_that_an_older_node_left_goes_on() {
+    let target = json!({"to": "test.watcher/_", "messageType": "Ended"});
+    let end = json!({"outcome": "exited", "code": 0, "kind": null, "reason": "exited with code 0", "logs": ""});
+    let exited = ContainerStatus::Exited { code: 0 };
+    let state =
+        |phase: &str| json!({"request": {"image": "alpine:3"}, "goal": "run", "phase": phase, "target": target});
+    let with_end = |phase: &str, field: &str, goal: &str| {
+        let mut state = state(phase);
+        (state[field], state["goal"]) = (end.clone(), json!(goal));
+        state
+    };
+    // The state, the container that is there, and how often the new node starts one and sends an end.
+    for (state, there, starts, sent) in [
+        (state("new"), ContainerStatus::Missing, 1, 1),
+        (state("new"), ContainerStatus::Created, 1, 1),
+        (state("new"), ContainerStatus::Running, 0, 1),
+        (state("started"), ContainerStatus::Running, 0, 1),
+        (state("started"), exited.clone(), 0, 1),
+        (with_end("collecting", "pending", "run"), exited.clone(), 0, 1),
+        (with_end("ended", "end", "remove"), exited.clone(), 0, 0),
+        (with_end("removed", "end", "remove"), ContainerStatus::Missing, 0, 0),
+    ] {
+        let case = format!("{} with a container that is {there:?}", state["phase"]);
+        let fake = FakeRuntime::new();
+        if there != ContainerStatus::Missing {
+            make(&fake, &own("app-j1", "alpine:3"), &there).await;
+        }
+        let before = methods(&fake).len();
+        let runtime = Arc::new(fake.clone());
+        let test = TestActors::builder()
+            .with(move |node| {
+                let actor = ContainerActor::new(TestJob::plain(), runtime, defaults());
+                node.host(actor.with_store(Arc::new(MemoryOutputStore::new()))).host(WatcherActor)
+            })
+            .build()
+            .await
+            .unwrap();
+        test.create(&Watcher, &Ends::default()).await;
+        let job = Container::<TestJob>::named("j1");
+        test.create(&job, &state).await;
+        test.send(&job, ContainerMsg::Check).await;
+        test.advance_time_by(10 * SECOND).await;
+        let started = methods(&fake)[before..].iter().filter(|method| **method == "start").count();
+        assert_eq!(started, starts, "{case}");
+        if fake.inspect("app-j1").await.unwrap() == ContainerStatus::Running {
+            fake.exit_with("app-j1", exited.clone());
+        }
+        test.advance_time_by(10 * SECOND).await;
+        assert_eq!(ends(&test).await.len(), sent, "{case}");
+        let state: State = test.state(&job).await;
+        assert_eq!((state.phase, state.end.unwrap().outcome), (Phase::Removed, Outcome::Exited), "{case}");
+        assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Missing, "{case}");
+        assert!(test.failures().await.is_empty(), "{case}");
+    }
+}
+
+/// Scenario: Between the create and the start the container is removed from outside, or another job's container takes
+/// its name. A container that is gone is made again with its inputs; another's is never started.
+#[tokio::test(start_paused = true)]
+async fn a_container_that_is_not_there_at_the_start_step_is_not_started() {
+    for taken in [false, true] {
+        let fake = FakeRuntime::new();
+        let (test, job) = pulled(&fake, out_and_config()).await;
+        fake.remove("app-j1").await.unwrap();
+        if taken {
+            fake.create(&labelled("app-j1", "alpine:3", "app-build-")).await.unwrap();
+        }
+        test.advance_time_by(120 * SECOND).await;
+        let state: State = test.state(&job).await;
+        if taken {
+            let end = state.end.unwrap();
+            assert_eq!((end.outcome, end.kind), (Outcome::Failed, Some(FailureKind::NotStarted)));
+            assert!(end.reason.starts_with("the container name app-j1 is taken"), "{}", end.reason);
+            assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Created, "left alone");
+        } else {
+            assert_eq!((state.phase, state.errors), (Phase::Started, 0));
+            let copies = methods(&fake).into_iter().filter(|method| *method == "copy_in").count();
+            assert_eq!(copies, 2, "the new container has its inputs too");
+        }
+    }
 }
 
 /// Scenario: A zero limit is refused at registration.

@@ -33,7 +33,10 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   `registry:2` with basic auth for the private pull, so it needs registry access. One test builds the image
   `cicada-rs-e2e-ctr-bash-sh`, `postgres:18` with bash as its `/bin/sh`, and removes it; another puts a Unix socket of
   its own before Docker's, so `DOCKER_HOST` or the context must name a Unix socket. One closes the connection during
-  starts, as a killed node does, until Docker gives one up. Everything it makes is named
+  starts, as a killed node does, until Docker gives one up. Two host the ready-made container job on a SQLite file: one
+  stops, removes and cancels a job while its registry is paused in the middle of the pull, one loses its node between
+  the create and the start, with and without a stop before the next node comes. Both read Docker's events to see what
+  was started. Everything it makes is named
   `cicada-rs-e2e-ctr-*` and labelled `cicada-rs-e2e=containers`; its hooks sweep that label and the suite's teardown
   removes it. Run only this class with `CICADA_E2E_ONLY=ContainerDockerTest` (the stack still comes up first).
 - `ObjectStoreDockerTest` runs eleventh: `ObjectOutputStore` of `cicada-containers` (features `objects-aws` and

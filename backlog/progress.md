@@ -977,3 +977,5 @@ One line per landed task and per gate run: the date, the id, what users get.
   BREAKING: `AgentRuns::transcript_router` is `AgentRuns::routes`.
 - 2026-12-27, N05. `cicada.agentRun(key)` in the TypeScript package starts an agent run, follows its transcript over
   breaks and restarts, stops it, and lists and downloads its files.
+- 2026-12-27, N07. A stop, a remove or a cancel while the image of a container is pulled starts no command: after a
+  second or more of preparation the start is a turn of its own.

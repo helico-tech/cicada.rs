@@ -92,10 +92,9 @@ const LAST_EVENT_ID: &str = "last-event-id";
 ///
 /// **The stop** sends [`Stop`](cicada_containers::ContainerMsg::Stop) to the run's container. The run then ends on its
 /// usual path, with a [`RunEnd`](crate::RunEnd) whose outcome is `stopped`. While the image of the agent is pulled the
-/// stop waits for the pull. Then the container starts all the same and is stopped right after: a short command can have
-/// done all its work, and the run still ends `stopped`. A run that waits for a permit, a place or a runner has no
-/// container to stop, a `409` `agent-run-not-started`: try again, or cancel it at `POST /flows/{type}/{key}/cancel`,
-/// which ends it `cancelled` without a [`RunEnd`](crate::RunEnd).
+/// stop waits for the pull. The agent then does not start, and the run ends `stopped` without files. A run that waits
+/// for a permit, a place or a runner has no container to stop, a `409` `agent-run-not-started`: try again, or cancel it
+/// at `POST /flows/{type}/{key}/cancel`, which ends it `cancelled` without a [`RunEnd`](crate::RunEnd).
 ///
 /// The errors are the problem documents of `cicada-axum`; the bodies are in [`cicada::api::agents`]. An `App` of
 /// `cicada-app` takes the routes with `App::routes`, behind its token check, and describes them in its
@@ -308,10 +307,9 @@ fn routes() -> ApiRouter<Arc<Served>> {
                     "stopAgentRun",
                     "Stops the agent of a run. The run then ends with the outcome stopped, its files and its costs \
                      included; wait for that at GET /flows/{type}/{key}. While the image of the agent is pulled the \
-                     stop waits for the pull: the container then still starts and is stopped right after, so a short \
-                     command can have done all its work. A run that has ended, or is being cancelled, stays as it is. \
-                     409 agent-run-not-started when the run has not asked for its container yet, as while it waits for \
-                     a permit or for a runner: try again, or cancel it.",
+                     stop waits for the pull, and the agent then does not start. A run that has ended, or is being \
+                     cancelled, stays as it is. 409 agent-run-not-started when the run has not asked for its \
+                     container yet, as while it waits for a permit or for a runner: try again, or cancel it.",
                 )
                 .input::<Path<AgentRunPath>>()
                 .response_with::<204, (), _>(|r| {

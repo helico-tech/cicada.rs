@@ -1202,6 +1202,17 @@ host's `ContainerJob` type name.
   left to collect.
 - A message sets its goal and one armed poll at a time reconciles it. A poll whose attempts are used up, such as at the
   turn limit, ends the job `runtimeErrors` or, in a removal, arms a new one.
+- The create step pulls the image, makes the container, puts its inputs in and starts it, in one turn, when all that
+  before the start took less than a second. After a longer one, or when an earlier claim of the step was lost, the start
+  has a turn of its own, whose poll is due at once. A `Stop` or `Remove` that was accepted before the create step
+  committed is earlier in the mailbox (S6), so the actor never starts that container: it ends `stopped` and removes it.
+- A turn does not see its mailbox, so a start poll that was claimed more than a second after it was due, as on a full
+  node, for a paused type or after a lost claim, starts nothing: it arms the poll once more, behind what came by then,
+  and that one starts the container however late it is. A stop accepted during that second wait comes after the start.
+  So does one that waits behind the poll of a create step that takes less than a second, however long that poll waited.
+- The start poll has the header `cicada-container-start`, `first` or `again`, and only starts a container that is still
+  `Created`; anything else it leaves to a new create step. The state says nothing of it: a poll without the header, such
+  as after a `Check` or from an older node, puts the inputs in again, which is safe.
 - It ensures the job's own networks before the create and removes them after the container, the last container of a
   shared one removing it.
 - When there is no container of its name yet, it removes what its output store has under that name before it makes one,
@@ -1504,9 +1515,9 @@ store, and never act on the runtime.
   of ADR 0141. The path is relative to `/out`; one that leaves it is a `400`, so the run's record beside it is not
   reached.
 - `POST …/stop` sends `Stop` to the container of the run, once the run's journal says that it asked for it, and is a
-  `409` before. A stop during the pull of the agent's image does not keep the container from its start: it is stopped
-  right after. The run then ends on its usual path, with the outcome `stopped`. That end stays when the door failed by
-  itself. A run that is not `running` is left as it is.
+  `409` before. After a stop during the pull of the agent's image the container never starts. The run then ends on its
+  usual path, with the outcome `stopped`. That end stays when the door failed by itself. A run that
+  is not `running` is left as it is.
 - The reads take the scope `read` or `worker`, the stop `worker`. A token that is limited to types needs the type in its
   `calls=`, and does not host it.
 

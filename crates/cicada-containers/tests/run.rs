@@ -14,9 +14,10 @@ use cicada::runtime::{ActorApiError, ActorCalls, SendReceipt};
 use cicada_actors::{Flow, FlowActor, FlowHandle, FlowOutcome, FlowRun, FlowState, FlowStatus, Step};
 use cicada_axum::assert_state_sample;
 use cicada_containers::{
-    Call, Container, ContainerActor, ContainerEnd, ContainerRuntime, ContainerSettings, ContainerState,
-    ContainerStatus, ContainerSteps, Containers, CopyFile, ErrorKind, FailureKind, FakeRuntime, GenericJob, Label,
-    MemoryOutputStore, Method, Outcome, OutputStore, PREFIX_LABEL, Phase, Run,
+    Call, Container, ContainerActor, ContainerEnd, ContainerError, ContainerRuntime, ContainerSettings, ContainerSpec,
+    ContainerState, ContainerStatus, ContainerSteps, ContainerSummary, Containers, CopyFile, ErrorKind, FailureKind,
+    FakeRuntime, GenericJob, Label, MemoryOutputStore, Method, NetworkRemoval, NetworkSpec, Outcome, OutputStore,
+    PREFIX_LABEL, Phase, Run, Swept, VolumeSpec,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, claim_and_abandon, describe_changes, version_problem};
 use serde_json::{Map, Value, json};
@@ -56,6 +57,56 @@ fn echo() -> Run {
 
 fn actor(fake: &FakeRuntime) -> ContainerActor<GenericJob> {
     ContainerActor::generic(fake.clone(), ContainerSettings::new("job-").unwrap())
+}
+
+/// The fake with a registry, whose every create pulls for this long first.
+struct Pulling(FakeRuntime, Duration);
+
+impl From<Pulling> for Arc<dyn ContainerRuntime> {
+    fn from(runtime: Pulling) -> Self {
+        Arc::new(runtime)
+    }
+}
+
+#[async_trait]
+impl ContainerRuntime for Pulling {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        tokio::time::sleep(self.1).await;
+        self.0.create(spec).await
+    }
+    async fn copy_in(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+        self.0.copy_in(name, files).await
+    }
+    async fn start(&self, name: &str) -> Result<(), ContainerError> {
+        self.0.start(name).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.0.inspect(name).await
+    }
+    async fn logs(&self, name: &str, tail_lines: u32) -> Result<String, ContainerError> {
+        self.0.logs(name, tail_lines).await
+    }
+    async fn stop(&self, name: &str, grace: Duration) -> Result<(), ContainerError> {
+        self.0.stop(name, grace).await
+    }
+    async fn remove(&self, name: &str) -> Result<(), ContainerError> {
+        self.0.remove(name).await
+    }
+    async fn list(&self, label: &Label) -> Result<Vec<ContainerSummary>, ContainerError> {
+        self.0.list(label).await
+    }
+    async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
+        self.0.ensure_network(spec).await
+    }
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+        self.0.remove_network(name).await
+    }
+    async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
+        self.0.ensure_volume(spec).await
+    }
+    async fn sweep(&self, label: &Label) -> Result<Swept, ContainerError> {
+        self.0.sweep(label).await
+    }
 }
 
 /// A node with `actor` and the test flows.
@@ -312,6 +363,24 @@ async fn a_cancelled_run_ends_once_its_container_is_stopped_and_leaves_none() {
     assert!(fake.calls().iter().any(|call| matches!(call, Call::Stop { name: stopped, .. } if *stopped == name)));
     assert!(names(&fake).await.is_empty(), "it is stopped and removed");
     assert_eq!(made(&fake), (1, 1));
+}
+
+/// Scenario: A run that is cancelled while the image of its container is pulled: the command never starts, and the run
+/// ends once the container is gone.
+#[tokio::test(start_paused = true)]
+async fn a_run_cancelled_in_the_pull_starts_no_command_and_leaves_no_container() {
+    let fake = FakeRuntime::new();
+    let runtime = Pulling(fake.clone(), 60 * SECOND);
+    let test = node(ContainerActor::generic(runtime, ContainerSettings::new("job-").unwrap())).await;
+    test.system().start().await.unwrap(); // as a node, which runs the turns of the flow during the pull
+    let run = FlowRun::<Scan>::named("r1").start(test.system(), echo()).await.unwrap();
+    tokio::time::sleep(30 * SECOND).await;
+    run.cancel().await.unwrap();
+    tokio::time::sleep(60 * SECOND).await;
+    assert_eq!(run.status().await.unwrap(), FlowStatus::Cancelled);
+    assert_eq!(made(&fake), (1, 0), "created, never started");
+    assert!(names(&fake).await.is_empty(), "no container is left");
+    assert!(test.failures().await.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

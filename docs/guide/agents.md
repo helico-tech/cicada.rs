@@ -1452,9 +1452,9 @@ curl -OJ "http://127.0.0.1:8080/agent-runs/factory.agent-run/scan-42/files/conte
 session. The run then ends as always: `done`, with a `RunEnd` whose outcome is `stopped`, with its files and what it
 cost. The answer is `204` at once; wait for the end at `GET /flows/{type}/{key}?wait=60s`.
 
-- **While the image of the agent is pulled** the stop waits for the pull. **The container then still starts**, and is
-  stopped right after. So a short command can have done all its work, though the run ends `stopped`. A cancel does the
-  same. When the image cannot be pulled, the run ends `notStarted`, as without a stop.
+- **While the image of the agent is pulled** the stop waits for the pull. The agent then does not start, and its
+  container is removed. The run ends `stopped`, without files. A cancel does the same. When the image cannot be pulled,
+  the run ends `notStarted`, as without a stop.
 - **While the image of the door is pulled** the run ends `stopped` too, also when that pull fails.
 - **Before the run has asked for its container** there is nothing to stop: `409` `agent-run-not-started`. The run waits
   for a permit, a place or a runner. Try again, or cancel it.

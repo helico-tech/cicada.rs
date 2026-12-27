@@ -64,6 +64,23 @@ const LOST_STARTS: u32 = 5;
 /// it.
 const START_LABEL: &str = "cicada.container.start";
 
+/// The header of the poll that starts a container which an earlier poll made, with all of its inputs: [`FIRST`] or
+/// [`AGAIN`]. It is on the message and not in the actor's state: any other poll that takes its place, and a node of
+/// before 0.43.0, which does not know it, goes through the create step again, which puts the inputs in again.
+const START_HEADER: &str = "cicada-container-start";
+
+/// The [`START_HEADER`] of the poll that the create step arms.
+const FIRST: &str = "first";
+
+/// The [`START_HEADER`] of the poll that takes the place of a [`FIRST`] one that waited longer than [`UNHEARD`]. It
+/// starts the container however long it waited itself, so that a node that is always full starts it too.
+const AGAIN: &str = "again";
+
+/// How long a `Stop` may go unheard before a start: the create step leaves the start to the next turn when it took this
+/// long, as with a pull, and a start that waited this long for its own turn lets the messages behind it go first. Short
+/// of it a container starts in the turn that made it, as each turn more waits for the other turns of a full node.
+const UNHEARD: Duration = Duration::from_secs(1);
+
 /// The longest wait for a store's answer that only completes a report. The actor cannot see its turn's limit, which may
 /// be the node's; when the wait was too long for it, the try after [`COLLECT_TRIES`] cut-off ones waits so for the last
 /// time, and the one after that not at all.
@@ -153,9 +170,9 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// default. Zero is refused when the type is registered.
     ///
     /// Two turns are long. The create step pulls a missing image, creates the container, makes its folders and copies
-    /// its inputs in, all in one turn, so a `Stop` waits until the pull is done; a stop waits up to the settings'
-    /// [`stop_grace`](ContainerSettings::stop_grace) in one turn. A limit of your own must be above both: a pull that
-    /// is cut off starts again.
+    /// its inputs in, all in one turn, so a `Stop` waits until the pull is done, and the container is then not started;
+    /// a stop waits up to the settings' [`stop_grace`](ContainerSettings::stop_grace) in one turn. A limit of your own
+    /// must be above both: a pull that is cut off starts again.
     ///
     /// With a store ([`ContainerActor::with_store`]), one turn at the end copies the job's
     /// [`outputs`](Self::outputs) folder out and into the store, and each turn before it stores up to 10 000 log
@@ -281,8 +298,10 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// The actor creates the container, makes the folders ([`make_dirs`](ContainerRuntime::make_dirs)), then writes the
     /// files ([`copy_in`](ContainerRuntime::copy_in)), then starts it, so a file can go into a fresh folder. The step
     /// first inspects the container and adopts one past `Created` without building the inputs, so they go in only
-    /// while it is missing or `Created`. One still `Created` gets them again, which is safe: nothing that exists is
-    /// made again, and the same files are written. Without inputs the step calls only `inspect`, `create` and `start`.
+    /// while it is missing or `Created`. A step that runs again on one still `Created` puts them in again, which is
+    /// safe: nothing that exists is made again, and the same files are written. Without inputs the step calls only
+    /// `inspect`, `create` and `start`. When all that took a second or more, as with a pull, the start is a step of its
+    /// own: it builds the inputs once more, for the secret files, and writes no others.
     ///
     /// The container ends `failed` with the kind `notStarted`, before anything is made, for an `Err`, with its text;
     /// for a path that is relative, has a `..` part or names no file; and for a file at a folder's path or above it
@@ -306,8 +325,8 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// Secret files that must never land on disk go into [`Inputs::secret_files`] instead: with any, the actor sets
     /// [`secret_files`](ContainerSpec::secret_files) on the job's spec and starts the container with
     /// [`start_with_files`](ContainerRuntime::start_with_files), which writes them onto a tmpfs of the spec before the
-    /// command runs; a later poll that finds the container still `Created` builds the inputs again and starts it the
-    /// same way, so it never runs without them. The container ends `failed` as `notStarted` when the runtime refuses
+    /// command runs. Every start builds the inputs again for them, as they are never stored, so the container never
+    /// runs without them. The container ends `failed` as `notStarted` when the runtime refuses
     /// them (`InvalidSpec`, such as a file outside every tmpfs) or cannot give them (`Unsupported`).
     ///
     /// A container whose secret files never arrived, as when the node died between the start and the write, is made
@@ -622,7 +641,8 @@ pub struct ContainerSettings {
     ///   for the tail. A log that [`logs`](ContainerRuntime::logs) can never read (`Unsupported`) does not keep the
     ///   container, and of a runtime without [`logs_since`](ContainerRuntime::logs_since) the tail is enough. Without a
     ///   store the tail is all that is kept: the job's outputs folder goes with the container;
-    /// - the container never started (`notStarted`), and the job had got its networks or has none.
+    /// - the container never started, as it could not (`notStarted`) or as the job was stopped after it was made
+    ///   (`stopped`), and the job had got its networks or has none.
     ///
     /// After any other end it stays until `Remove`, with its networks: `runtimeErrors`, where it may still run,
     /// `missing`, outputs that were not all collected, and a log whose tail could not be read and that is not whole in
@@ -744,6 +764,15 @@ async fn log_cut(store: &dyn OutputStore, name: &str, wait: Duration) -> bool {
 /// to the maximum; at the maximum errors in a row a container without an end ends `failed` with the kind
 /// `runtimeErrors`. So does one whose poll failed 6 times, such as at the turn limit
 /// ([`MAX_TURN`](ContainerJob::MAX_TURN)).
+///
+/// When it took a second or more to make the container, as with a pull, the next poll starts it. A `Stop` or `Remove`
+/// that arrived meanwhile is handled before that poll: the container is then never started, and ends `stopped`. On a
+/// full node that poll waits behind all work that was due before it: with a queue of long pulls, containers that are
+/// made can stay unstarted until those pulls are done. A higher concurrency, or an image that is there, avoids it. When
+/// the poll waited longer than a second, the messages that arrived by then go first, and one more poll, at the back of
+/// the queue, starts the container. A turn does not see its mailbox, so the start still comes before
+/// a `Stop` that arrives while that last poll waits, and before one that waits behind the poll that makes the container
+/// in less than a second: that container starts, and is stopped by the next turn.
 ///
 /// Limit: a start refused with another error kind, such as `Other`, counts as an error, and the end comes from a later
 /// inspect, as `runtimeEnded` when the runtime reports the container `Failed`: a status bears no mark of a refused
@@ -946,12 +975,27 @@ fn rearm<J: ContainerJob>(turn: &mut ContainerTurn<J>) -> HandlerResult {
 /// Cancels the armed poll and arms one due at `at`, with the shared retry policy. A `Poll` that ends `done` leaves no
 /// outcome.
 fn arm<J: ContainerJob>(turn: &mut ContainerTurn<J>, at: Timestamp) -> HandlerResult {
+    let options = correlated(turn);
+    arm_with(turn, at, options)
+}
+
+/// Arms a poll at once that finds the container made, with all of its inputs, and only has to start it, with `which` as
+/// its [`START_HEADER`]. Its message comes after every message that was accepted by the time this turn commits, so a
+/// `Stop` that came while the image was pulled is handled before the start.
+fn arm_start<J: ContainerJob>(turn: &mut ContainerTurn<J>, which: &str) -> HandlerResult {
+    let now = turn.current_time();
+    let options = correlated(turn).header(START_HEADER, which);
+    arm_with(turn, now, options)
+}
+
+/// Arms the poll of `options` as [`arm`] says.
+fn arm_with<J: ContainerJob>(turn: &mut ContainerTurn<J>, at: Timestamp, options: SendOptions) -> HandlerResult {
     if let Some(old) = turn.state_mut().armed.take()
         && old != turn.message().id
     {
         turn.cancel(&old)?;
     }
-    let options = correlated(turn).at(at).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE);
+    let options = options.at(at).retry(retry_policy()).retention(Retention::REMOVE_ON_DONE);
     let id = turn.send_self_with(ContainerMsg::Poll, options).map_err(HandlerError::permanent_from)?;
     let state = turn.state_mut();
     state.armed = Some(id);
@@ -1024,6 +1068,26 @@ fn delivered<J: ContainerJob>(turn: &mut ContainerTurn<J>, sent: Result<MessageI
         Err(e) => turn.state_mut().undelivered = Some(text::reason(&e.to_string())),
     }
     Ok(())
+}
+
+/// True for the poll of the start step, which [`arm_start`] armed.
+fn only_starts(message: &Message) -> bool {
+    message.headers.contains_key(START_HEADER)
+}
+
+/// True for the poll of a start step that waited longer than [`UNHEARD`] for its turn, and is not the one that starts
+/// all the same.
+fn waited<J: ContainerJob>(turn: &ContainerTurn<J>) -> bool {
+    let message = turn.message();
+    message.headers.get(START_HEADER).is_some_and(|which| which != AGAIN)
+        && time::between(message.deliver_at, turn.now()) > UNHEARD
+}
+
+/// True when a `Stop` can have gone unheard for [`UNHEARD`] since this step began: the step took that long, or an
+/// earlier claim of its message was lost, with a node that may have pulled the image until then.
+fn long_step<J: ContainerJob>(turn: &ContainerTurn<J>) -> bool {
+    let message = turn.message();
+    message.attempt > message.failures + 1 || time::between(turn.now(), turn.current_time()) >= UNHEARD
 }
 
 /// True for the last attempt of a message under its retry policy: a turn that fails now loses it.
@@ -1115,6 +1179,7 @@ impl<J: ContainerJob> ContainerActor<J> {
                 tracing::warn!(key, what, failures, errors, error, "{message}");
                 return arm_after(turn, self.settings.backoff(errors));
             }
+            (Goal::Run, Phase::New) if only_starts(turn.message()) => "the start of the container",
             (Goal::Run, Phase::New) => "the create step, which pulls the image and starts the container,",
             (Goal::Run, Phase::Started) => "the check of the running container",
             (Goal::Stop | Goal::Remove, Phase::New | Phase::Started) => "the stop",
@@ -1149,11 +1214,19 @@ impl<J: ContainerJob> ContainerActor<J> {
     /// Adopts a container an earlier step started; else removes what the store has under its name when there is no
     /// container yet, builds the spec and the inputs, creates the container, puts the inputs in, starts it and sets the
     /// deadline. One whose secret files never arrived is as none: the runtime's create makes it again.
+    ///
+    /// After a [`long_step`] it arms a poll for the start instead, so that a `Stop` that came meanwhile is seen before
+    /// it. That poll only starts a container that is still `Created`, and leaves everything else to a new create step,
+    /// as its own retry must not take a container without its inputs for a whole one.
     async fn create(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
+        if waited(turn) {
+            return arm_start(turn, AGAIN);
+        }
         let status = match self.runtime.inspect(name).await {
             Ok(status) => status,
             Err(e) => return self.error(turn, e).await,
         };
+        let only_start = only_starts(turn.message());
         let mut lost = 0;
         let missing = if status == ContainerStatus::Missing {
             true
@@ -1162,6 +1235,10 @@ impl<J: ContainerJob> ContainerActor<J> {
                 // Its command never ran.
                 Ok(Some(true)) if status.lost_secret_files() => match self.lost_starts(name).await {
                     Ok(LOST_STARTS..) => return self.start_again(turn, name).await,
+                    Ok(_) if only_start => {
+                        let now = turn.current_time();
+                        return arm(turn, now);
+                    }
                     Ok(starts) => {
                         lost = starts;
                         true
@@ -1170,7 +1247,13 @@ impl<J: ContainerJob> ContainerActor<J> {
                 },
                 // Started by an earlier run of this step, whose commit was lost: its spec and inputs are not built again.
                 Ok(Some(true)) if status != ContainerStatus::Created => return self.started(turn),
-                // Still to be started.
+                Ok(Some(true)) if only_start => {
+                    return match self.secret_files(turn, name) {
+                        Ok(secret_files) => self.start_made(turn, name, &secret_files).await,
+                        Err(reason) => self.refuse(turn, reason, Log::Never).await,
+                    };
+                }
+                // Its inputs may not be in yet.
                 Ok(Some(true)) => false,
                 // Removed since the inspect.
                 Ok(None) => true,
@@ -1178,6 +1261,10 @@ impl<J: ContainerJob> ContainerActor<J> {
                 Err(e) => return self.error(turn, e).await,
             }
         };
+        if missing && only_start {
+            let gone = format!("the container {name} was removed before its start");
+            return self.error(turn, ContainerError::new(ErrorKind::Conflict, gone)).await;
+        }
         if missing && let Err(e) = self.empty_store(name).await {
             return self.count(turn, "the output store", &e).await;
         }
@@ -1248,10 +1335,26 @@ impl<J: ContainerJob> ContainerActor<J> {
         {
             return self.refused(turn, name, e, false).await;
         }
-        if let Err(e) = self.start(name, &inputs.secret_files).await {
-            return self.start_failed(turn, e, !inputs.secret_files.is_empty()).await;
+        if long_step(turn) {
+            return arm_start(turn, FIRST);
+        }
+        self.start_made(turn, name, &inputs.secret_files).await
+    }
+
+    /// Starts the made container `name` with its secret files and sets the deadline.
+    async fn start_made(&self, turn: &mut ContainerTurn<J>, name: &str, secret_files: &[CopyFile]) -> HandlerResult {
+        if let Err(e) = self.start(name, secret_files).await {
+            return self.start_failed(turn, e, !secret_files.is_empty()).await;
         }
         self.started(turn)
+    }
+
+    /// The secret files of the container `name`. They are never stored: built again for each start, so that it never
+    /// runs without them.
+    fn secret_files(&self, turn: &ContainerTurn<J>, name: &str) -> Result<Vec<CopyFile>, String> {
+        let inputs = self.job.inputs(name, &turn.state().request)?;
+        check_inputs(name, &inputs)?;
+        Ok(inputs.secret_files)
     }
 
     /// Goes back to the create step for a container whose secret files never arrived, after the backoff: its command
@@ -1382,14 +1485,8 @@ impl<J: ContainerJob> ContainerActor<J> {
         match status {
             ContainerStatus::Running | ContainerStatus::Created => {
                 if status == ContainerStatus::Created {
-                    // Its secret files are never stored: built again, so the container never runs without them.
-                    let request = &turn.state().request;
-                    let inputs = self.job.inputs(name, request).and_then(|inputs| {
-                        check_inputs(name, &inputs)?;
-                        Ok(inputs)
-                    });
-                    let secret_files = match inputs {
-                        Ok(inputs) => inputs.secret_files,
+                    let secret_files = match self.secret_files(turn, name) {
+                        Ok(files) => files,
                         Err(reason) => return self.refuse(turn, reason, Log::Never).await,
                     };
                     if let Err(e) = self.start(name, &secret_files).await {
@@ -1427,8 +1524,8 @@ impl<J: ContainerJob> ContainerActor<J> {
     }
 
     /// Stops the container and records its end: `stopped`, or `timedOut` past its deadline; `stopped` without logs when
-    /// it is missing, as nothing was made or it is gone; when nothing was made, the store is emptied first, as before a
-    /// create. Another's container of that name is left alone (`taken`).
+    /// it was made and never started, and when it is missing, as nothing was made or it is gone; when nothing was made,
+    /// the store is emptied first, as before a create. Another's container of that name is left alone (`taken`).
     async fn stop(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let status = match self.owns(name).await {
             Ok(Some(true)) => {
@@ -1453,6 +1550,10 @@ impl<J: ContainerJob> ContainerActor<J> {
             let reason = "stopped; no container was found".to_owned();
             let log = Log::unseen(turn.state().phase);
             return self.end(turn, Outcome::Stopped, None, None, reason, log).await;
+        }
+        if status == ContainerStatus::Created {
+            let reason = "stopped before its start".to_owned();
+            return self.end(turn, Outcome::Stopped, None, None, reason, Log::Never).await;
         }
         let Some(log) = self.logs(turn, name).await? else { return Ok(()) };
         self.last_progress(turn, name).await?;

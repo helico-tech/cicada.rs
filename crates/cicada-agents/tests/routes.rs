@@ -17,7 +17,7 @@ use cicada_agents::{
     ToolCall, ToolDef, ToolError, ToolProvider,
 };
 use cicada_containers::{
-    ArchiveSettings, ContainerError, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerStatus,
+    ArchiveSettings, Call, ContainerError, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerStatus,
     ContainerSummary, CopyFile, CopyLimits, CopyOut, ErrorKind, FakeRuntime, Label, LogCursor, LogFollow, LogLine,
     LogPage, LogStream, MemoryOutputStore, NetworkRemoval, NetworkSpec, OutputStore, Swept, VolumeSpec,
 };
@@ -379,6 +379,43 @@ async fn a_stop_while_the_image_of_the_agent_is_pulled_ends_the_run_stopped() {
         let pulls = Pulls::from([(AGENT_IMAGE, (secs(120), fails))]);
         let end = stopped_after(secs(30), pulls, json!({})).await;
         assert_eq!(end.outcome, outcome, "{end:?}");
+    }
+}
+
+/// Scenario: A stop, and a cancel, while the image of the agent is pulled. The agent never starts and leaves no
+/// container and no network; a stopped run has its end, and a transcript in which nothing is missing.
+#[tokio::test(start_paused = true)]
+async fn a_stop_or_a_cancel_in_the_pull_of_the_agent_starts_no_agent() {
+    for cancel in [false, true] {
+        let node = Node::start(Pulls::from([(AGENT_IMAGE, (secs(120), false))])).await;
+        node.run("r1", json!({})).await;
+        tokio::time::sleep(secs(30)).await;
+        if cancel {
+            node.test.send(&FlowRun::<Run>::named("r1"), FlowMsg::Cancel).await;
+        } else {
+            node.stop("r1").await;
+        }
+        tokio::time::sleep(secs(120)).await;
+        let state = node.state("r1").await;
+        assert_eq!(state.status, if cancel { FlowStatus::Cancelled } else { FlowStatus::Done });
+        let started = |call: &Call| matches!(call, Call::Start(_) | Call::StartWithFiles { .. });
+        assert!(!node.fake.calls().iter().any(started), "cancel: {cancel}");
+        let networks = node.fake.calls().into_iter().filter_map(|call| match call {
+            Call::EnsureNetwork(network) => Some(network.name),
+            _ => None,
+        });
+        for network in networks.collect::<Vec<_>>() {
+            assert_eq!(node.fake.inspect_network(&network).await.unwrap(), None, "{network}, cancel: {cancel}");
+        }
+        let left = node.fake.list(&Label::new(cicada_containers::PREFIX_LABEL, PREFIX)).await.unwrap();
+        assert!(left.is_empty(), "{left:?}, cancel: {cancel}");
+        if !cancel {
+            let end = state.output.unwrap();
+            assert_eq!((end.outcome, end.reason), (RunOutcome::Stopped, None));
+            let (_, _, body) = ask(&node.routes, Method::GET, &path("r1", "transcript")).await;
+            assert_eq!(body, b"event: end\ndata: {}\n\n");
+            assert_eq!(read(&node.routes, &path("r1", "files")).await, json!({"items": [], "complete": true}));
+        }
     }
 }
 

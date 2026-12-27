@@ -1191,7 +1191,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stops the agent of a run. The run then ends with the outcome stopped, its files and its costs included; wait for that at GET /flows/{type}/{key}. While the image of the agent is pulled the stop waits for the pull: the container then still starts and is stopped right after, so a short command can have done all its work. A run that has ended, or is being cancelled, stays as it is. 409 agent-run-not-started when the run has not asked for its container yet, as while it waits for a permit or for a runner: try again, or cancel it. */
+        /** Stops the agent of a run. The run then ends with the outcome stopped, its files and its costs included; wait for that at GET /flows/{type}/{key}. While the image of the agent is pulled the stop waits for the pull, and the agent then does not start. A run that has ended, or is being cancelled, stays as it is. 409 agent-run-not-started when the run has not asked for its container yet, as while it waits for a permit or for a runner: try again, or cancel it. */
         post: operations["stopAgentRun"];
         delete?: never;
         options?: never;

@@ -19,12 +19,15 @@ agent run.
 
 ## Done when
 
-- [ ] With a pull that takes long, on `FakeRuntime` and on Docker: a stop, a remove and a cancel in the pull start no
+- [x] With a pull that takes long, on `FakeRuntime` and on Docker: a stop, a remove and a cancel in the pull start no
       command and leave no container.
-- [ ] A kill between the create and the start gives one start; the secret files of N02 and a start that was cut off (N03)
+- [x] A kill between the create and the start gives one start; the secret files of N02 and a start that was cut off (N03)
       behave as before.
-- [ ] A container job without a stop takes no measurable time more, and at most one turn more.
-- [ ] A job that a node of 0.42 left in any phase goes on.
+- [x] A container job without a stop whose container is made in less than a second, as with an image that is there,
+      starts in the same turn as before. After a longer create step the start takes one turn more, and a second one when
+      it waited longer than a second for its turn; on a full node it waits for a free turn each time. (Decided in the
+      review: an extra turn for every job made starts wait behind the pulls of others on a full node.)
+- [x] A job that a node of 0.42 left in any phase goes on.
 
 ## Check
 

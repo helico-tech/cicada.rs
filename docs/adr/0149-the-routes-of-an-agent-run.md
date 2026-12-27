@@ -61,9 +61,10 @@ place that both can read.
 - A token reads and stops every run of a type that it calls and whose key it knows, those of another app included.
 - A node and a runner that do not share the output store give an empty transcript and no files. The `end` of the
   transcript then says that events are missing, and not that the store is the cause.
-- A stop during the pull of the agent's image waits for that pull. The container then starts all the same and is
-  stopped right after, as its actor makes and starts it in one turn. A short command can so do all its work, while the
-  run ends `stopped`. A cancel sends the same `Stop`, so it is no way around this.
+- A stop during the pull of the agent's image waits for that pull, as its actor pulls the image in one turn. The
+  container is then made, but never started: after a pull the start has a turn of its own, which comes after the stop
+  (task N07).
+  The run ends `stopped` without files. A cancel does the same.
 - The end of a transcript is not always the end of the run's events: without the transcript file the stored log can
   have reached its cap, or be removed. When the container of a run was lost, `end` does not show that its last event is
   missing; the `RunEnd` says `failed` with the reason `container`.

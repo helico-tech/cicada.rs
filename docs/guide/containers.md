@@ -91,7 +91,8 @@ the container is then removed. Your flow's `on_cancel` has nothing to do for it.
   connection is refused, and longer when Docker hangs, as each try then first waits up to 2 minutes for its answer. The
   run then ends, but **its container may still run**. The actor keeps trying to remove it, and does so once Docker is
   back.
-- **The image is still being pulled.** The cancel waits until that turn is done, which may take up to an hour.
+- **The image is still being pulled.** The cancel waits until that turn is done, which may take up to an hour. The
+  command does not start then.
 
 A run that you **delete** cleans up nothing: its container runs on, and the [orphan
 watch](#find-containers-without-their-actor) finds it. So cancel a run before you delete it.
@@ -803,9 +804,10 @@ A `ContainerJob` names the actor type, as a flow does, and builds the spec from 
   `CICADA_MAX_TURN`, so an operator cannot lower it, and zero is refused at registration. It is not part of the
   contract. [A step that takes too long](#a-step-that-takes-too-long) is tried 6 times, then the job ends.
 
-`spec` and `inputs` are sync and run at each create; their results are never stored. **Put secrets there, never in the
-request**: the request is in the state. Put secret `files` on the container's own file system, not on a volume, as
-they go with the container while a named volume outlives it; for a hardened container, use `secret_files`.
+`spec` and `inputs` are sync and run at each create; their results are never stored. After a pull `inputs` runs once
+more, right before the start, for the secret files. **Put secrets there, never in the request**: the request is in the
+state. Put secret `files` on the container's own file system, not on a volume, as they go with the container while a
+named volume outlives it; for a hardened container, use `secret_files`.
 
 A job that runs a commit's tests and gives the program a writable `/out` and the commit as a file:
 
@@ -1061,7 +1063,8 @@ job's networks, and its phase becomes `removed`. It does so after two kinds of e
   log that `logs` can never read (`Unsupported`). A runtime without `logs_since` puts no log in the store, and the tail
   in the end is then all that is kept. **Without a store, a job's outputs folder goes with the container**: only the
   tail of the log is kept, and the actor warns once in the log when such a job starts.
-- **The container never started** (`notStarted`), and the job had got its networks or has none.
+- **The container never started**, and the job had got its networks or has none. It could not start (`notStarted`), or
+  the job was [stopped during the pull](#rules-for-hosts) of its image.
 
 After any other end the container stays until `Remove`, as it may hold the only copy of its log and files. These are
 `runtimeErrors`, `missing`, an `outputs.error`, and a log that could not be read (`(no logs: …)` after `max_errors`
@@ -1442,8 +1445,19 @@ Its costs and limits are under [share outputs between nodes](#share-outputs-betw
   child actor with it and leaves the Docker container behind: give a flow a keep of some minutes, not zero. The [orphan
   watch](#find-containers-without-their-actor) finds such containers.
 - **An image pull and the stop grace run inside one turn**, which may take one hour. For a pull that takes longer, raise
-  the job's `MAX_TURN`, or the job [ends `failed`](#a-step-that-takes-too-long). A `Stop` waits until the pull is done,
-  and the pull keeps one of the node's turns busy.
+  the job's `MAX_TURN`, or the job [ends `failed`](#a-step-that-takes-too-long). The pull keeps one of the node's turns
+  busy.
+- **A stop during the pull runs nothing.** A `Stop` or a `Remove` waits until the pull is done. The command then does
+  not start, the container is removed as at [any other end](#removal-at-the-end), and the job ends `stopped` with the
+  reason "stopped before its start".
+- **After a long pull on a full node, the start waits behind all work that was due before it.** When it took a second or
+  more to make the container, the start is a turn of its own. With a queue of long pulls, containers that are made can
+  stay unstarted until those pulls are done. A higher `--concurrency`, or an image that is there already, avoids it.
+  When the start waited longer than a second, it goes to the back of the queue once more, so that a `Stop` that came
+  meanwhile goes first and the command does not run.
+- **A stop can still come too late for the start.** The command then starts, and gets SIGTERM in the next turn. This is
+  so in two cases: the image is there already, and the job still waited for its turn when you stopped it, as on a full
+  node or while its type is paused; or the stop came while the start waited for the second time.
 - **Every node that can claim the actors must reach the same Docker.** See
   [Operations](../operations.md#containers-and-docker-placement).
 - **Stop before start creates nothing.** A `Stop` before any `Start` makes the container `stopped`; a later `Start`

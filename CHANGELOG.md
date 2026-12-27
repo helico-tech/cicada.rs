@@ -80,6 +80,14 @@ moves: a correction is a new version.
   [the guide](docs/guide/containers.md#a-start-without-its-secret-files)).
 - `cicada-containers` — a node that was killed while Docker started a container lost the job: it ended `failed` with
   "context canceled". `DockerRuntime` now reports such a container as `Created`, and the next node starts it.
+- `cicada-containers`, `cicada-agents` — a `Stop`, a `Remove` or a cancel that came while the image was pulled did not
+  keep the command from its start: a short one did all its work, and the job ended `stopped`. Now the command does not
+  start, the container is removed, and the job ends `stopped` with the reason "stopped before its start". The same holds
+  for an agent run. For this, when it took a second or more to make the container, the start is a turn of its own, and
+  a job's `inputs` is built once more right before it. On a full node the start then waits behind all work that was due
+  before it: with a queue of long pulls, containers that are made can stay unstarted until those pulls are done. A
+  higher concurrency, or an image that is there, avoids it ([rules for
+  hosts](docs/guide/containers.md#rules-for-hosts)).
 - `cicada-agents` — a run that was stopped ends `stopped` when its door failed by itself, such as when the pull of the
   door's image failed. It ended `failed` with the reason `door`.
 - `cicada-agents` — an agent run survives a kill while its door starts: the door is made again and the agent, which
