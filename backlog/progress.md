@@ -29,6 +29,9 @@ The owner's standing decisions. Only the owner's word changes this section.
   second rebases, writes the wire types again and runs its checks again.
 - Pushing `main`: no standing yes. Commit locally; ask before a push.
 - A release, a tag, publishing a package or an image: no standing yes.
+- **0.42.0 may go out** (the owner, 2026-12-27): once M23 and T18 have landed and the gate with E2E is green, push `main`
+  and publish the release 0.42.0 on GitHub with `python3 scripts/gate.py release v0.42.0`. This yes is for this release
+  alone: not for npm, and not for a later push or release.
 
 ## Decisions
 
