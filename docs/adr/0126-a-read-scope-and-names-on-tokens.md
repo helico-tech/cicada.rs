@@ -7,7 +7,9 @@ Date: 2026-12-26
 Accepted (2026-12-26, task M04). Amends [ADR 0087](0087-scoped-bearer-tokens-for-serve.md): its two scopes, its lines
 and its rule for `HEAD`. Amends [ADR 0125](0125-one-openapi-document-per-node.md): a route may name two scopes, and
 `GET /openapi.json` no longer needs `operator`. Amends [ADR 0122](0122-routes-for-flow-runs.md): a `read` token reads a
-run too. No guarantee, stored format or schema changes.
+run too. No guarantee, stored format or schema changes. Amended by
+[ADR 0146](0146-a-worker-token-limited-to-actor-types.md) (2026-12-27): a `worker` line may limit its token to actor
+types, and a token in a variable of the stock server has no space.
 
 ## Context
 

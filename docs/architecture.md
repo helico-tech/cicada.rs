@@ -1274,7 +1274,8 @@ and the routes' own runtime and store. `AgentRuns::add_containers` names the two
   the routes of flow runs and of container jobs and keeps their lists, `FlowRuns` and `ContainerJobs`. It creates no
   actor and sets no watch.
 - Its own settings are variables: the images and the name prefix of the containers, and the tokens of each
-  scope, with names, which it hashes for `App::tokens_with`. `dev` reads those but the tokens.
+  scope, with names and the words that limit one, which it hashes for `App::tokens_with`. `dev` reads those but the
+  tokens.
 - `CICADA_OUTPUTS` gives the container job, its routes and a `LogArchiver` one output store: a folder, or a bucket that
   `ObjectOutputStore::check_create_only` passed (ADR 0142). A node that cannot use the store that the user named does
   not start; when it cannot write to the folder of the image, it warns and keeps nothing new. One task removes what is
@@ -1502,6 +1503,15 @@ that the token check refuses has a line too; one that the check for web pages or
 has none. A request that ends without an answer, as its client went away or the handler panicked, has the status
 `unanswered`, as it may have taken effect. The path is the one the client asked for, percent-encoded outside printable
 ASCII and cut after 1 KiB.
+
+**A limited token (ADR 0146).** A `worker` line may have the words `hosts=TYPE`, `hosts=PREFIX.*` and `calls=TYPE`. The
+token then registers, leases and completes only types that it hosts, and creates, sends to and watches only those and
+the types that it calls. A create of a flow run or a container job that it does not host holds the input or the request
+and nothing that a turn saves; the results of steps need that it hosts the flow; the routes of one container job serve
+only types that others host. `cicada-axum` has one table with the rule of each route, and a route that is not in it is
+closed to a limited token. The token check applies the rule of a path, a handler that of a body. A refused request is
+`403`. The report of a turn is checked before the store sees it: with a forbidden effect it is `rejected`, cause
+`commit`, not retryable, and nothing of it applies. `ActorSystem` and the store know no limit.
 
 **What a node is (ADR 0127).** `GET /node` is the node that answers. It reads no store, so it answers during a store
 outage too. `operations` holds the ids of every operation in the node's document. `settings` are those the node writes

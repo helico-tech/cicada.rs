@@ -310,7 +310,8 @@ When others run your binary, tell them how to give it a token: `App::auth_help("
 `serve` then says this when it has no auth, in place of the methods of `App`.
 
 **Tokens.** `App::tokens` takes the lines from the host's own config: a variable, a secret, or a file the host reads.
-Each line is `<scopes> sha256:<64 hex digits> [name]`; blank lines and lines starting with `#` are skipped:
+Each line is `<scopes> sha256:<64 hex digits> [name] [hosts=…] [calls=…]`; blank lines and lines starting with `#` are
+skipped:
 
 ```text
 operator     sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  arjan
@@ -322,6 +323,8 @@ read,worker  sha256:fd61a03af4f77d870fc21e05e7e80678095c92d808cfb3b5c279ee04c74a
   not include each other. A program that sends a message and waits for its outcome needs both.
 - **The name** is for [the log](#who-changed-what): 1 to 64 letters, digits, `.`, `_`, `-` and `@`, but not `unknown`,
   `unnamed`, `none` or `host`, in capitals or not, which the log uses itself. You may leave it out.
+- **`hosts=` and `calls=`** [limit a `worker` token to types](#limit-a-worker-token-to-types). Without them it reaches
+  every type.
 
 Make a random token of at least 32 characters and put the line with its hash in that config (on macOS,
 `shasum -a 256` instead of `sha256sum`):
@@ -376,24 +379,24 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   every message, with the secrets in them**, the output of every flow run, and the log and [the stored
   files](containers.md#download-the-files-of-a-job) of every container job. Give it to a dashboard or a colleague,
   not to a guest.
-- **What a worker token can do.** Workers have trusted write authority
-  ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any registered type,
-  reading their state and messages, registers contracts, and creates and sends to any type, the ready-made actors
-  included, so on a server that hosts the container actor it starts containers. A send alone creates an actor too, when
-  its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin
-  routes (delete, cancel, purge) and off the listings and `/changes`, not off the data.
-  The routes of flow runs stay within that. With the routes above it can already create a run, send it any message
-  and lease its turns with their state. So it may also read the input, the steps and their results of a run whose key it
-  knows, and why the run is stuck, with the error of its last turn. A retry sends again only a message to that run.
-  Other messages and their outcomes, and `GET /actors/{type}/{key}`, need `read`.
+- **What a worker token can do**, unless its line [limits it to types](#limit-a-worker-token-to-types). Workers have
+  trusted write authority ([ADR 0040](../adr/0040-remote-turns-over-http.md)): a worker token leases turns of any
+  registered type, reading their state and messages, registers contracts, and creates and sends to any type, the
+  ready-made actors included, so on a server that hosts the container actor it starts containers. A send alone creates
+  an actor too, when its type has a [first state](core.md#create-an-actor). The scope keeps workers off the admin routes
+  (delete, cancel, purge) and off the listings and `/changes`, not off the data. The routes of flow runs stay within
+  that. With the routes above it can already create a run, send it any message and lease its turns with their state. So
+  it may also read the input, the steps and their results of a run whose key it knows, and why the run is stuck, with
+  the error of its last turn. A retry sends again only a message to that run. Other messages and their outcomes, and
+  `GET /actors/{type}/{key}`, need `read`.
 - **Refusals.** No token, a scheme other than `Bearer`, a token under 32 characters or an unknown token is `401`
   (`urn:cicada:problem:unauthorized`); a token without a scope of the route is `403` (`urn:cicada:problem:forbidden`),
   and the detail names the scopes that are enough. Neither answer nor any log line holds the token.
 - **The lines.** `serve` parses them once, before it opens the store: a line that does not parse, a hash given twice
   or lines without a token fail it with exit code 2, naming `App::tokens` and the line number, never quoting the line.
   The last call of `App::tokens` or `App::tokens_with` wins. The lines hold unsalted SHA-256 hashes, which are safe
-  for random tokens only. The start log says how the API is protected: the token check with its counts, the host, or
-  the `--no-auth` warning.
+  for random tokens only. The start log says how the API is protected: the token check with its counts, also of the
+  tokens that are limited to types, the host, or the `--no-auth` warning.
 - **No tokens file.** `--tokens-file` is an unknown flag, and a non-blank `CICADA_TOKENS_FILE` fails
   `serve` with exit code 2. Move the lines into the host's config, or read the file in the host as above.
 - **Rotation.** There is no reload and no expiry. List both hashes, with the same name if you like, restart the servers,
@@ -414,6 +417,77 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
   the host's job. With `App::host_auth()` and `App::tokens` both checks run, the host's layer first, so a request must
   pass both. A request carries one `Authorization` header, so a host layer that also reads it rarely fits next to the
   token check.
+
+#### Limit a worker token to types
+
+A `worker` token reaches every type. When the programs on one node should not have the same rights, name the types on
+the line of the token:
+
+```text
+worker  sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  runner
+worker  sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752  shop    hosts=shop.*  calls=jobs.build
+```
+
+The program with the token `shop` runs its own types below `shop.`, and starts runs of the flow `jobs.build`, which
+`runner` hosts. It reaches nothing else.
+
+| Word | Takes | Gives |
+| --- | --- | --- |
+| `hosts=` | a type, or `shop.*` for the types below `shop.`, without `shop` itself | Register the type, run its turns, and pause, resume, purge and delete its actors from a turn. And what `calls=` gives |
+| `calls=` | a type by its whole name, without `*` | Create an actor, send to it and watch it; start, read, signal, cancel and retry a flow run; read a container job and its log |
+
+- **Repeat a word for more types.** One word is enough to limit the token: `calls=` alone fits a program that only
+  starts work. A limit goes with the scope `worker` alone. With `read` or `operator` on the line, or a word that does
+  not parse, `serve` does not start.
+- **It counts for what a turn does too.** When a turn sends to, creates or watches an actor beyond the line, nothing of
+  that turn is applied. The message ends `failed` with the reason, and a run whose own step did that is stuck with it:
+  `the token shop may not call crm.report; its line has hosts=shop.* calls=jobs.build`. Correct the line, start the node
+  again and [retry the message](../operations.md#retry-after-an-incident).
+- **What it only calls starts new.** A create of a flow run has its input, and one of a container job its request. The
+  client, `request_flow` and the steps of a flow do that by themselves. The type must be registered first.
+- **The results of the steps of a run** (`include=results`) need `hosts=`. The output, the input and the steps without
+  their results do not.
+- **The routes of one container job** serve a limited token a type that it calls and that another program hosts. For the
+  jobs of a type that it hosts itself, read them with a `read` token.
+- **A watch** names one actor, or a prefix inside your `hosts=….*`. `*` is refused.
+- **A route of your own** that needs a token is closed to a limited one, whatever its description says. So are the routes
+  of flow runs and of container jobs when you put them [under a prefix](http.md#add-your-own-routes-to-the-document) in
+  `App::routes`. The whole API under a prefix, in `App::http`, changes nothing.
+
+**A flow needs `calls=` for each ready-made type that its steps use**: `cicada.container` for a container step,
+`cicada.permits` for a permit and `cicada.placement` for a place. Each of these gives the token more than the step does:
+[see below](#what-a-limit-is-not).
+
+**Who hosts what others ask needs `calls=` for the types that ask**, as an answer is a message to them. So the token of
+`runner`, if you limit it, needs one for each type of `shop.` that starts a build in a flow or an actor and waits for
+its end. Without it the run is `done`, the one that asked goes on waiting, and neither shows as stuck. The turn that
+sends the end is among the [failed messages](../operations.md#retry-after-an-incident), a `Continue` of the run, with
+the reason. Correct the line, start the node again and retry that message.
+
+##### What a limit is not
+
+**A type in `calls=` acts with the rights of its host.** So a token that calls one of these ready-made types reaches
+more types than its line names:
+
+| In `calls=` | What it does for whoever calls it |
+| --- | --- |
+| `cicada.topic`, `cicada.scheduler`, `cicada.rate-limiter`, `cicada.debouncer`, `cicada.batcher`, `cicada.job-graph`, `cicada.heartbeat-watch` | Sends a message that you write to any actor |
+| `cicada.dead-letters` | Sends any message again |
+| `cicada.supervisor` | Creates actors of any type and sends to them |
+| `cicada.event` | Starts a run of any flow |
+| `cicada.permits`, `cicada.placement` | Sends its answer to any actor, as a message of a type that you name |
+| `cicada.container` | The same with the end of a container, and starts containers with [every image that the host allows](server.md#who-can-run-what) |
+
+**A flow that it calls sends its end to the actor that the caller names**, as `FlowDone`, `FlowFailed` or
+`FlowCancelled`, or as the `Reply` to a flow.
+
+- **What it removes goes with its children.** When an actor that it hosts stops, or one of its turns deletes it, the
+  actors that it created as children go too, and theirs, of every type.
+- **It is per type and not per key.** Two programs that call `jobs.build` can read and cancel each other's runs when
+  they know the key.
+- **What a caller writes in an input is what it says.** The flow must allow only what every caller may ask for.
+- **It protects the HTTP API alone.** On one machine, run the programs as different users of the system: who can read
+  the store file, the Docker socket or the environment of another process needs no token.
 
 #### Who changed what
 

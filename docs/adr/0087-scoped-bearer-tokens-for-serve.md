@@ -10,7 +10,8 @@ authentication must cover `/leases`; `serve` can now give it). No guarantee chan
 `cicada::api::problem_types`. Amended by [ADR 0125](0125-one-openapi-document-per-node.md) (2026-12-26): each route
 states its scope next to its description and the check reads it from there, so the public route table is gone.
 Amended by [ADR 0126](0126-a-read-scope-and-names-on-tokens.md) (2026-12-26): a third scope, `read`, several scopes and
-a name on a token, and `HEAD` needs what `GET` needs.
+a name on a token, and `HEAD` needs what `GET` needs. Amended by
+[ADR 0146](0146-a-worker-token-limited-to-actor-types.md) (2026-12-27): a `worker` token may be limited to actor types.
 
 ## Context
 

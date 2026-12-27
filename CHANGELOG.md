@@ -11,7 +11,20 @@ moves: a correction is a new version.
 
 ### Added
 
+- `cicada-app`, `cicada-server` — Limit a `worker` token to actor types, for programs on one node that should not have
+  the same rights. Write `hosts=` for the types that a program runs and `calls=` for those it only starts and sends to:
+  `worker sha256:… shop hosts=shop.* calls=jobs.build` in `App::tokens`, or the same words after a token in
+  `CICADA_WORKER_TOKEN`. A request beyond them is a `403`, and a turn that goes beyond them ends its message `failed`
+  with the reason. The clients and the workers need no change, and the command line shows the server's reason
+  ([limit a worker token](docs/guide/app.md#limit-a-worker-token-to-types),
+  [a node, a runner and an app](docs/guide/server.md#a-node-a-runner-and-an-app),
+  [ADR 0146](docs/adr/0146-a-worker-token-limited-to-actor-types.md)).
+
 ### Changed
+
+- **BREAKING** `cicada-server` — A token in `CICADA_OPERATOR_TOKEN`, `CICADA_WORKER_TOKEN` or `CICADA_READ_TOKEN` cannot
+  have a space any more: what follows a space is a word that limits it to types. The server does not start with one and
+  names the variable. Replace such a token; those of `openssl rand` have no space.
 
 ### Fixed
 

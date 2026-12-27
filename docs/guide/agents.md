@@ -500,6 +500,12 @@ the input rules and not also one of `inputs`. Either harness may use them.
 
 ## Running a run
 
+**A program that only starts runs needs no more than that.** On a node with tokens, give it a `worker` token that is
+[limited to types](app.md#limit-a-worker-token-to-types), with `calls=factory.agent-run`: it starts a run, waits for it
+and cancels it, and reaches neither the containers nor the door. The program that hosts the three types keeps Docker and
+the key. The `author` of a `RunRequest` and the stored inputs are what the caller says, so let the catalog allow only
+what every caller may do.
+
 A host names its runs with a type of its own that implements `Runs`. It builds `AgentRuns` from its policy, its
 container runtime, the containers' settings (whose prefix starts each container's name) and its output store (where
 each run's `/out` is kept), and hosts three actor types: `runs.flow()`, the run, `runs.containers()`, its agent
@@ -1163,6 +1169,8 @@ within the limit is the tool error `no answer came within 30 seconds` (the limit
 
 - Without `.host(ActorTools::inbox())` every call is a tool error (`could not create its inbox`), with the cause in the
   node's log.
+- A target in a program of its own, a worker with a token [limited to types](app.md#limit-a-worker-token-to-types),
+  needs `calls=cicada.tool-inbox` to answer.
 - The inbox keeps its first reply, ignores later ones, and stops itself at `expire`. A reply after that is a send to an
   absent actor, which fails the replying turn: a target whose reply may come that late, or whose work must stand when
   the reply fails, commits its work and replies from a turn of its own (a message to itself).

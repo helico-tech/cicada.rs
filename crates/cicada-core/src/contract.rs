@@ -116,6 +116,24 @@ impl Contract {
         self.message_schemas.contains_key(message_type)
     }
 
+    /// Whether this is a flow's: it takes a `Continue`, and its state has an input and a journal. For the crates of
+    /// this workspace: the flow routes and the limit of a token ask it.
+    #[doc(hidden)]
+    pub fn is_flow(&self) -> bool {
+        let fields = &self.state_schema["properties"];
+        self.accepts("Continue") && !fields["input"].is_null() && fields["journal"].is_object()
+    }
+
+    /// Whether this is a container job's. For the crates of this workspace: the list and the routes of container jobs
+    /// and the limit of a token ask it.
+    #[doc(hidden)]
+    pub fn is_container_job(&self) -> bool {
+        let fields = &self.state_schema["properties"];
+        ["Start", "Stop", "Remove", "Poll"].iter().all(|message| self.accepts(message))
+            && !fields["request"].is_null()
+            && !fields["phase"].is_null()
+    }
+
     /// The type's version ([`Actor::VERSION`](crate::Actor::VERSION)): a registration with a higher one replaces the
     /// registered contract (ADR 0100).
     pub fn version(&self) -> u32 {

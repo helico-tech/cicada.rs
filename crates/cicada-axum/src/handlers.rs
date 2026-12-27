@@ -23,15 +23,19 @@ use cicada::api::{
 use cicada::contract::Contract;
 use cicada::projection::{DeclaredProjection, RemoveProjectionResult, RowsError};
 use cicada::runtime::{
-    BulkResult, RegisterContractResult, RegisteredType, ReplaceActorStateResult, RetryResult, TurnReport, WatchResult,
+    BulkResult, CompleteTurnResult, RegisterContractResult, RegisteredType, ReplaceActorStateResult, RetryResult,
+    TurnFailure, TurnReport, WatchResult,
 };
 use cicada::store::{CancelResult, DeleteResult, DeliverNowResult, MessageId, NodeId, RemoveTypeResult};
-use cicada::{ActorAddress, ActorSystem, CreateActorResult, CreateOptions, OpError, SendOptions, SendResult};
+use cicada::{
+    ActorAddress, ActorSystem, CreateActorResult, CreateOptions, FailureCause, OpError, SendOptions, SendResult,
+};
 use futures::FutureExt;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::Api;
+use crate::limits::{NotNew, TypeLimit, forbidden};
 use crate::problem::{ApiError, ApiProblem, json, panicked};
 use crate::request::{self, Params};
 use crate::schema_check;
@@ -141,10 +145,18 @@ pub(crate) async fn put_actor(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
         let address = request::address(req.uri(), "/actors/")?;
+        let limit = TypeLimit::of(&req);
         let body: CreateActorRequest =
             request::body(req, api.config.max_request_body_bytes).await?.ok_or_else(|| {
                 ApiProblem::bad_request(r#"A create needs a body with the initial state: {"state": ...}"#)
             })?;
+        if let Some(limit) = limit {
+            match limit.may_create(&api.system, &address, &body.state).await? {
+                Ok(()) => {}
+                Err(NotNew::NoSuchType) => return Err(no_such_type(&address).into()),
+                Err(NotNew::Refused(why)) => return Err(forbidden(why).into()),
+            }
+        }
         let mut options = CreateOptions::new();
         options.pinned_to = body.pinned_to;
         options.labels = body.labels;
@@ -667,9 +679,13 @@ pub(crate) async fn list_watches(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn put_watch(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
+        let limit = TypeLimit::of(&req);
         let body: WatchRequest = request::body(req, api.config.max_request_body_bytes)
             .await?
             .ok_or_else(|| ApiProblem::bad_request(r#"A watch needs a body: {"target": ..., "watcher": ...}"#))?;
+        if let Some(limit) = limit {
+            limit.may_watch(&body.target, &body.watcher)?;
+        }
         let view = WatchView { target: body.target.clone(), watcher: body.watcher.clone() };
         match api.system.set_watch(&body.target, &body.watcher).await? {
             WatchResult::Created => Ok(json(StatusCode::CREATED, &view)),
@@ -965,6 +981,9 @@ pub(crate) async fn register_type(State(api): Shared, Path(name): Path<String>, 
     let instance = request::instance(&req);
     run(instance, async move {
         let type_name = TypeName::parse(&name).map_err(|e| ApiProblem::bad_request(e.to_string()))?;
+        if let Some(limit) = TypeLimit::of(&req) {
+            limit.may_host(&type_name)?;
+        }
         let body: RegisterTypeRequest = request::body(req, api.config.max_request_body_bytes).await?.ok_or_else(|| {
             ApiProblem::bad_request(
                 r#"A registration needs a body with the schemas: {"state": ..., "messages": {...}}"#,
@@ -1033,7 +1052,11 @@ pub(crate) async fn remove_type(State(api): Shared, Path(name): Path<String>, re
 pub(crate) async fn lease_turns(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
+        let limit = TypeLimit::of(&req);
         let body: LeaseTurnsRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
+        if let Some(limit) = limit {
+            body.types.keys().try_for_each(|name| limit.may_host(name))?;
+        }
         let result = api.system.lease_turns_about(&body.owner, &body.types, body.limit, body.about.as_ref()).await?;
         Ok(json(StatusCode::OK, &LeaseTurnsResponse::from(result)))
     })
@@ -1043,7 +1066,11 @@ pub(crate) async fn lease_turns(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn renew_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
+        let limit = TypeLimit::of(&req);
         let body: RenewTurnRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
+        if let Some(limit) = &limit {
+            limit.may_host(body.actor.type_name())?;
+        }
         let result = api.system.renew_turn(&body.actor, body.epoch).await?;
         Ok(json(StatusCode::OK, &RenewTurnResponse::from(result)))
     })
@@ -1053,7 +1080,11 @@ pub(crate) async fn renew_turn(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn release_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
+        let limit = TypeLimit::of(&req);
         let body: ReleaseTurnRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
+        if let Some(limit) = &limit {
+            limit.may_host(body.actor.type_name())?;
+        }
         api.system.release_turn(&body.actor, body.epoch).await?;
         Ok(StatusCode::NO_CONTENT.into_response())
     })
@@ -1064,8 +1095,20 @@ pub(crate) async fn release_turn(State(api): Shared, req: Request) -> Response {
 pub(crate) async fn complete_turn(State(api): Shared, req: Request) -> Response {
     let instance = request::instance(&req);
     run(instance, async move {
+        let limit = TypeLimit::of(&req);
         let body: CompleteTurnRequest = request::unique_body(req, api.config.max_request_body_bytes).await?;
+        if let Some(limit) = &limit {
+            limit.may_host(body.actor.type_name())?;
+        }
         let report = TurnReport::try_from(body.report).map_err(|e| ApiProblem::bad_request(e.to_string()))?;
+        if let (Some(limit), TurnReport::Returned { effects, .. }) = (&limit, &report)
+            && let Some(reason) = limit.refuses(&api.system, effects).await?
+        {
+            // The worker reports this failure next, as after a commit that the store refused.
+            let failure = TurnFailure { cause: FailureCause::Commit, retryable: false, reason, default_retry: None };
+            let rejected = CompleteTurnResult::Rejected(failure);
+            return Ok(json(StatusCode::OK, &CompleteTurnResponse::from(rejected)));
+        }
         let result = api.system.complete_turn(&body.actor, body.epoch, &body.message_id, report).await?;
         Ok(json(StatusCode::OK, &CompleteTurnResponse::from(result)))
     })

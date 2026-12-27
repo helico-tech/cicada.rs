@@ -57,7 +57,8 @@ impl Drop for Process {
 }
 
 impl Process {
-    /// Stops it with SIGTERM; its exit code.
+    /// Stops it with SIGTERM; its exit code. It blocks its thread, so a test that serves the process something, such as
+    /// a fake Docker, needs `flavor = "multi_thread"`: a stop waits for the requests that are open.
     fn stop(mut self) -> i32 {
         let killed = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status().unwrap();
         assert!(killed.success());
@@ -292,6 +293,28 @@ async fn the_guide_lists_the_types_that_the_binary_registers() {
     assert_eq!(node.process.stop(), 0);
 }
 
+/// The guide says of each type what a token gets that only calls it. A new type goes into its table, or here when it
+/// sends to no actor that its caller names.
+#[tokio::test]
+async fn the_guide_places_every_hosted_type_for_a_limited_token() {
+    const SENDS_NOWHERE: [&str; 0] = [];
+    let folder = tempfile::tempdir().unwrap();
+    let node = Node::start(folder.path(), &[], &["dev"]);
+    let types = node.get("/types").await;
+    let mut hosted: Vec<&str> =
+        types["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    hosted.sort_unstable();
+    let guide = include_str!("../../../docs/guide/app.md");
+    let (_, section) = guide.split_once("\n##### What a limit is not\n").unwrap();
+    let section = section.split("\n#").next().unwrap();
+    let rows = section.lines().filter_map(|line| line.strip_prefix("| `")?.split(" | ").next());
+    let listed = rows.flat_map(|cell| cell.split(", ")).map(|name| name.trim_matches('`'));
+    let mut placed: Vec<&str> = listed.chain(SENDS_NOWHERE).collect();
+    placed.sort_unstable();
+    assert_eq!(placed, hosted, "the table of `What a limit is not` in docs/guide/app.md, and SENDS_NOWHERE");
+    assert_eq!(node.process.stop(), 0);
+}
+
 #[tokio::test]
 async fn serve_checks_the_token_of_each_scope() {
     let folder = tempfile::tempdir().unwrap();
@@ -370,7 +393,7 @@ async fn fake_docker(State(asked): State<Asked>, method: Method, uri: Uri, body:
 }
 
 /// The list of container jobs, one job, and both over the client and the commands.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_container_job_is_in_the_list_and_can_be_read_without_its_environment() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let docker = format!("tcp://{}", listener.local_addr().unwrap());
@@ -427,7 +450,7 @@ async fn a_container_job_is_in_the_list_and_can_be_read_without_its_environment(
 /// you change this list.
 ///
 /// `outputs` is a path in the container itself, whose files the server copies out with a limit, and follows no link.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_cannot_ask_for_more_than_a_plain_container() {
     let asked = Asked::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

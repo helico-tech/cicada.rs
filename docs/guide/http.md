@@ -174,7 +174,8 @@ know:
   the timeout comes first.
 - **Tokens.** The reads need the [scope `read`](app.md#authentication) and a send needs `worker`, so give the program a
   token with both, `read,worker`. With `worker` alone `wait_outcome` and `wait_state` are `Fatal` with the server's
-  `403`, and so is `send_and_wait`, after it sent the message.
+  `403`, and so is `send_and_wait`, after it sent the message. A token with `read` cannot be
+  [limited to types](app.md#limit-a-worker-token-to-types); such a program starts flow runs and waits for those.
 - **Load.** Each read is a `GET /messages/{id}`, or for `wait_state` a `GET /actors/{path}`, at most one a second after
   the first few.
 
@@ -546,7 +547,9 @@ To find runs, [list and count them](#list-and-count-runs). To act on many at onc
   `flow-run-conflict`, with the reason in `detail`. So is a retry of a run that is neither failed nor stuck, or that
   [cannot be retried](actors.md#retry-a-failed-run).
 - **Tokens.** With `App::tokens` these routes take a [`worker` token](app.md#authentication), and the read a `read`
-  token too. **Either token reads the input, the steps and their results** of a run whose key it knows.
+  token too. **Either token reads the input, the steps and their results** of a run whose key it knows. A `worker` token
+  that is [limited to types](app.md#limit-a-worker-token-to-types) reaches the runs of the flows on its line, and reads
+  the results of steps only of a flow that it hosts.
 - **The body** of a request is at most 1 MiB, also when `--max-body` is higher.
 
 `GET` with `include=steps` adds what the run did, in order:
@@ -751,6 +754,8 @@ fn main() -> std::process::ExitCode {
 - **`security` is the token that the route needs**, and the token check reads it there: `[{"bearer": ["read"]}]` for one
   that only reads, `[{"bearer": ["worker"]}]`, `[{"bearer": ["operator"]}]`, or `[]` for a route that everyone may call
   without a token. `[{"bearer": ["read"]}, {"bearer": ["worker"]}]` takes either. Without `security` it is `operator`.
+  A `worker` token that is [limited to types](app.md#limit-a-worker-token-to-types) reaches none of your own routes
+  that need a token.
 - **Describe every route of that router.** The check finds a route by its method and the end of its path, so a route that
   you left out and that ends as a described one, such as `/tenants/reports/latest`, would get the scope of that one.
 - **Give each `ApiRoutes` a call of its own**: `.routes(|_| my_router()).routes(cicada::actors::flow_routes)`. Merged or
@@ -929,7 +934,7 @@ Errors are RFC 9457 `application/problem+json`, with `type: urn:cicada:problem:<
 | 422 | Schema/decoder refused the payload, state, address or contract |
 | 503 | Store unavailable; operations may be retried according to their idempotency rules |
 | 500 | Unexpected server failure, including unreadable stored data |
-| 401/403 | `urn:cicada:problem:unauthorized` (401) and `urn:cicada:problem:forbidden` (403) from the token check of `serve` ([`App::tokens`](app.md#authentication)); a node without auth answers the 403 to a request that may come from a [web page](app.md#web-pages-and-a-node-without-auth), and the detail names the header; a host's own layer may answer without these types |
+| 401/403 | `urn:cicada:problem:unauthorized` (401) and `urn:cicada:problem:forbidden` (403) from the token check of `serve` ([`App::tokens`](app.md#authentication)); a node without auth answers the 403 to a request that may come from a [web page](app.md#web-pages-and-a-node-without-auth), and the detail names the header; a host's own layer may answer without these types. A token that is [limited to types](app.md#limit-a-worker-token-to-types) gets the 403 beyond them |
 
 Ids and message type names are at most 200 characters; messages have at most 64 headers.
 `pinnedTo` must be a non-blank string of at most 200 characters with no NUL, or null; invalid pins are `400`.
@@ -1049,11 +1054,12 @@ Lost leases, contract mismatches and rejected commits are **200 tagged results**
 whose type a [newer version](core.md#change-a-type) replaced gets `contractMismatch` and leases nothing until it
 restarts with the new code.
 A completion whose answer was lost may have applied; `leaseLost` after a repeat does not settle it.
-After `rejected`, submit only the returned failure. Never rerun a finished handler or release its lease.
+After `rejected`, submit only the returned failure. Never rerun a finished handler or release its lease. A turn whose
+effects go beyond the types of a [limited token](app.md#limit-a-worker-token-to-types) is `rejected` too.
 
 Protect the type-registration and all lease routes with authentication; a `worker` token of
-`serve` with [`App::tokens`](app.md#authentication) covers exactly the routes a worker needs. Epochs are fencing
-tokens, not secrets.
+`serve` with [`App::tokens`](app.md#authentication) covers exactly the routes a worker needs. It covers every type,
+unless you [limit it](app.md#limit-a-worker-token-to-types). Epochs are fencing tokens, not secrets.
 Workers need type reads as well as writes. No sticky session is required, but every selected server must support the
 protocol. Size proxy/server body limits for a whole completion report, not one outgoing message:
 repeated 413 responses can exhaust the [claim limit](core.md#claim-limit). `serve` takes `--max-body`

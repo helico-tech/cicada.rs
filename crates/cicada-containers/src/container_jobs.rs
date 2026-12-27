@@ -48,7 +48,7 @@ impl Projection for ContainerJobs {
     }
 
     fn takes(&self, contract: &Contract) -> bool {
-        is_container_job(contract)
+        contract.is_container_job()
     }
 
     async fn rows(&self, job: &SourceActor) -> Result<Rows<ContainerSummaryView>, HandlerError> {
@@ -64,14 +64,6 @@ impl Projection for ContainerJobs {
         row.labels = job.labels.clone();
         Ok(Rows::new().row("job", job.created_at.timestamp_millis(), row))
     }
-}
-
-/// Whether `contract` is a container job's.
-pub(crate) fn is_container_job(contract: &Contract) -> bool {
-    let fields = &contract.state_schema()["properties"];
-    ["Start", "Stop", "Remove", "Poll"].iter().all(|message| contract.accepts(message))
-        && !fields["request"].is_null()
-        && !fields["phase"].is_null()
 }
 
 /// What the list and the view of one job have of `state`, without the parent and the labels.

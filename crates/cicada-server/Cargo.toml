@@ -14,6 +14,7 @@ async-trait.workspace = true
 cicada.workspace = true
 cicada-actors = { workspace = true, features = ["http"] }
 cicada-app = { workspace = true, features = ["sqlite", "postgres", "tui"] }
+cicada-axum.workspace = true
 cicada-containers = { path = "../cicada-containers", features = ["docker", "http", "objects-aws"] }
 futures.workspace = true
 sha2.workspace = true
@@ -28,7 +29,6 @@ url.workspace = true
 cicada = { workspace = true, features = ["testing"] }
 # The fake Docker daemon of the test that no member of a request reaches Docker unseen.
 axum.workspace = true
-cicada-axum.workspace = true
 cicada-client.workspace = true
 # The fake runtime and the in-memory output store, for the log of a container over the client and the commands.
 cicada-containers = { path = "../cicada-containers", features = ["testing"] }

@@ -324,6 +324,16 @@ the send itself is refused.
 The old node logs once, at its first create or send of the type after the change, that the registered contract is
 another one than its own ([ADR 0121](../adr/0121-a-replaced-host-checks-like-a-node-without-the-type.md)).
 
+## Upgrade to 0.43.0
+
+**Replace a token of the stock server that has a space in it**, before you start the new server. What follows a space in
+`CICADA_OPERATOR_TOKEN`, `CICADA_WORKER_TOKEN` or `CICADA_READ_TOKEN` is now read as a word that limits the token, so
+the server does not start and names the variable. Tokens of `openssl rand` have no space.
+
+**[Limit a worker token to types](../guide/app.md#limit-a-worker-token-to-types) once every node runs 0.43.0.** An older
+node of your own does not start on such a line, and an older stock server answers that token with a `401`. The lines
+that you have stay as they are.
+
 ## Upgrade to 0.42.0
 
 Do these steps in this order. Nodes of 0.41.0 can keep running while you upgrade, but **you cannot go back**: once the

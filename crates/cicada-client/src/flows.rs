@@ -178,6 +178,15 @@ impl ActorClient {
         existing(self.call(Method::GET, self.url(&path(run, ""), &[])?, None).await?)
     }
 
+    /// Whether a `403` of the route of one run is about that run: the server has the flow routes at this client's
+    /// address, as `GET /flows/types`, which every `read` and `worker` token may ask, answers. A token check says `403`
+    /// for a path without a route too. For [`ActorCalls::flow_run`](cicada::ActorCalls::flow_run) and the command line.
+    #[doc(hidden)]
+    pub async fn flow_routes_refuse(&self) -> bool {
+        let Ok(url) = self.url("/flows/types", &[]) else { return false };
+        self.call(Method::GET, url, None).await.is_ok_and(|answer| answer.status == StatusCode::OK)
+    }
+
     /// As [`Self::get_run`], with the parts that `include` names: its input, its steps, or its steps with their
     /// results.
     ///

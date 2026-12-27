@@ -188,6 +188,30 @@ async fn with_the_flow_routes_a_worker_token_reads_and_retries_a_run() {
     assert!(matches!(missing, ActorApiError::NoSuchInstance(_)), "{missing}");
 }
 
+/// A `403` for a run is about that run when the flow routes are at this address: the handle gives its reason. Else no
+/// route is there, and the handle reads the state of the actor.
+#[tokio::test]
+async fn a_refusal_of_a_run_is_not_taken_for_a_missing_route() {
+    for (closed, refused) in [("/flows/count/", true), ("/flows/", false)] {
+        let system = node_with(|node| node.host(FlowActor::new(Count))).await;
+        FlowRun::<Count>::named("r1").start(&system, "ask".to_owned()).await.unwrap();
+        let app = actor_api(system.clone()).merge(flow_routes(system));
+        let app = app.layer(middleware::from_fn(move |request: Request, next: Next| async move {
+            if request.uri().path().starts_with(closed) {
+                return (StatusCode::FORBIDDEN, "not this run").into_response();
+            }
+            next.run(request).await
+        }));
+        let client = ActorClient::new(serve(app).await);
+        let status = FlowRun::<Count>::named("r1").handle(&client).status().await;
+        if refused {
+            assert!(matches!(&status, Err(ActorApiError::Fatal(why)) if why.contains("not this run")), "{status:?}");
+        } else {
+            assert_eq!(status.unwrap(), FlowStatus::Running);
+        }
+    }
+}
+
 /// A node that hosts nothing, and a worker over HTTP that hosts the flow: every route works by the registered contract.
 #[tokio::test]
 async fn a_flow_that_only_a_worker_over_http_hosts_has_the_five_routes() {

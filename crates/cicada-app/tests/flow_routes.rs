@@ -490,6 +490,57 @@ async fn a_worker_token_on_a_server_without_the_routes_gets_the_hint_too() {
     node.stop().await.unwrap();
 }
 
+/// A token that is limited to other types: the refusal is the server's own, for each of the calls and for the handle.
+#[tokio::test]
+async fn a_limited_token_is_told_its_line_and_not_of_missing_routes() {
+    let db = TempDb::new();
+    let line = sha256_line("worker", WORKER_TOKEN).trim_end().to_owned() + " shop hosts=shop.*";
+    let (node, base) = Running::serve(app().tokens(line), &db.env(), &OPEN[..4]).await;
+    let why = "the token shop may not call flows.onboarding; its line has hosts=shop.*";
+    let run = "flows.onboarding/u1";
+    for args in [
+        &["run", run, "--input", QUICK][..],
+        &["get", "run", run],
+        &["signal", "run", run, "approval"],
+        &["cancel", "run", run],
+        &["retry", "run", run],
+    ] {
+        let args = [&["--token", WORKER_TOKEN], args].concat();
+        let error = myapp(&base, &args).await.unwrap_err();
+        assert!(error.contains(why) && !error.contains("App::routes"), "{args:?}: {error}");
+    }
+    let bearer = format!("Bearer {WORKER_TOKEN}").parse().unwrap();
+    let http =
+        reqwest::Client::builder().default_headers([("authorization".parse().unwrap(), bearer)].into_iter().collect());
+    let client = cicada_client::ActorClient::with_client(&base, http.build().unwrap());
+    let error = FlowRun::<Onboarding>::named("u1").handle(&client).status().await.unwrap_err();
+    assert!(matches!(&error, cicada::ActorApiError::Fatal(text) if text.contains(why)), "{error}");
+    node.stop().await.unwrap();
+}
+
+/// Under a prefix the routes are not at the address of the command line: a `worker` token is told so, limited or not. At
+/// the address with the prefix a limited one is told its line, as a route under a prefix of the host has no rule.
+#[tokio::test]
+async fn the_routes_under_a_prefix_are_told_as_missing_without_it() {
+    for (words, refused) in [("", false), (" shop hosts=shop.*", true)] {
+        let db = TempDb::new();
+        let line = sha256_line("worker", WORKER_TOKEN).trim_end().to_owned() + words;
+        let app = App::new().host(FlowActor::new(Onboarding)).routes(|system| flow_routes(system).nest("/v1"));
+        let (node, base) = Running::serve(app.tokens(line), &db.env(), &OPEN[..4]).await;
+        for args in [&["get", "run", "flows.onboarding/u1"][..], &["cancel", "run", "flows.onboarding/u1"]] {
+            let args = [&["--token", WORKER_TOKEN], args].concat();
+            let error = myapp(&base, &args).await.unwrap_err();
+            assert!(error.contains("App::routes(cicada::actors::flow_routes)"), "{words:?} {args:?}: {error}");
+        }
+        if refused {
+            let args = ["--token", WORKER_TOKEN, "get", "run", "flows.onboarding/u1"];
+            let error = myapp(&format!("{base}/v1"), &args).await.unwrap_err();
+            assert!(error.contains("the token shop may not use this route; its line has hosts=shop.*"), "{error}");
+        }
+        node.stop().await.unwrap();
+    }
+}
+
 /// A `read` token on a node with the routes: the refusal of a write is the token's, and no route is missing.
 #[tokio::test]
 async fn a_write_that_a_read_token_may_not_do_is_not_told_as_missing_routes() {

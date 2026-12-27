@@ -60,7 +60,10 @@ async fn the_start_log_says_how_the_api_is_protected_and_no_log_line_holds_a_tok
     }
     node.stop().await.unwrap();
     let text = log.text();
-    assert!(text.contains("API token check on: 0 read, 1 worker, 1 operator tokens"), "{text}");
+    assert!(
+        text.contains("API token check on: 0 read, 1 worker, 1 operator tokens; 0 of 1 worker tokens limited to types"),
+        "{text}"
+    );
     assert!(
         text.contains("refused") && text.contains("needs the read or operator scope"),
         "the refusals are logged: {text}"

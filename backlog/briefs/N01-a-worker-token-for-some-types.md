@@ -38,14 +38,14 @@ The clients and the wire do not change.
 
 ## Done when
 
-- [ ] `crates/cicada/tests/scopes.rs` tries a limited token on every described route with a hosted, a called and another
+- [x] `crates/cicada/tests/scopes.rs` tries a limited token on every described route with a hosted, a called and another
       type, and fails for a route without a rule.
-- [ ] One test per effect: `rejected`, nothing applied, and the message ends `failed` with the reason.
-- [ ] A TypeScript worker with `hosts=shop.* calls=…` runs a flow that starts, waits for and cancels a run of a type
+- [x] One test per effect: `rejected`, nothing applied, and the message ends `failed` with the reason.
+- [x] A TypeScript worker with `hosts=shop.* calls=…` runs a flow that starts, waits for and cancels a run of a type
       that a second worker hosts.
-- [ ] Tests for the parsing in the file and in the variable, for a path with an encoded type, and for an API under a
+- [x] Tests for the parsing in the file and in the variable, for a path with an encoded type, and for an API under a
       prefix.
-- [ ] The guides (`app.md`, `server.md` with the three processes, `http.md`, `agents.md`), `docs/reference/server.md`,
+- [x] The guides (`app.md`, `server.md` with the three processes, `http.md`, `agents.md`), `docs/reference/server.md`,
       `docs/architecture.md` and an ADR that amends 0087 and 0126. The guide says that a called type acts with the rights
       of its host, that a limit is per type and not per key, and that a token in a variable can no longer hold a space.
 

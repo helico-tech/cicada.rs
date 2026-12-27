@@ -93,8 +93,13 @@ Variables of this server, which have no flag:
   CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
   CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
 
-A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
-have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
+A token has at least 32 characters, without a space, a comma or a colon. One variable takes several with commas, and
+each may have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads
+these.
+
+A token for a worker may be limited to types of actors, with words after it: hosts=TYPE for a type that it runs, or
+hosts=shop.* for those below shop, and calls=TYPE for one that it only starts and sends to. Repeat a word for more:
+shop:TOKEN hosts=shop.* calls=crm.report. Without a word it reaches every type. Such a token is in no other variable.
 
 An s3:// address takes its settings from AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; a
 role of the machine or the container works too. For another store than that of AWS set AWS_ENDPOINT_URL, and
@@ -163,8 +168,13 @@ Variables of this server, which have no flag:
   CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
   CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
 
-A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
-have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
+A token has at least 32 characters, without a space, a comma or a colon. One variable takes several with commas, and
+each may have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads
+these.
+
+A token for a worker may be limited to types of actors, with words after it: hosts=TYPE for a type that it runs, or
+hosts=shop.* for those below shop, and calls=TYPE for one that it only starts and sends to. Repeat a word for more:
+shop:TOKEN hosts=shop.* calls=crm.report. Without a word it reaches every type. Such a token is in no other variable.
 
 An s3:// address takes its settings from AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; a
 role of the machine or the container works too. For another store than that of AWS set AWS_ENDPOINT_URL, and
@@ -242,8 +252,13 @@ Variables of this server, which have no flag:
   CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
   CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
 
-A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
-have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
+A token has at least 32 characters, without a space, a comma or a colon. One variable takes several with commas, and
+each may have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads
+these.
+
+A token for a worker may be limited to types of actors, with words after it: hosts=TYPE for a type that it runs, or
+hosts=shop.* for those below shop, and calls=TYPE for one that it only starts and sends to. Repeat a word for more:
+shop:TOKEN hosts=shop.* calls=crm.report. Without a word it reaches every type. Such a token is in no other variable.
 
 An s3:// address takes its settings from AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; a
 role of the machine or the container works too. For another store than that of AWS set AWS_ENDPOINT_URL, and

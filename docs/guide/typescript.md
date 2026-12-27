@@ -300,7 +300,7 @@ else that goes wrong, throws. Every error is a `CicadaError`:
 | `NotFoundError` | 404, for example a send to an absent actor of a type without a first state, or a wrong URL |
 | `ConflictError` | 409, for example an id that another message has |
 | `InvalidError` | 400, 413 or 422: the node refused the request |
-| `UnauthorizedError` | 401 or 403: the token is absent, unknown or lacks the scope |
+| `UnauthorizedError` | 401 or 403: the token is absent, unknown, lacks the scope or is limited to other types |
 | `UnavailableError` | 408, 429, 502, 503 or 504: the node cannot answer now |
 | `ApiError` | Any other status. The five above are kinds of it |
 | `ConnectionError` | No whole answer came, or not in time. What you asked for may have happened |
@@ -522,7 +522,8 @@ A stored state that does not fit the new schema fails its turn: make a new field
 [`t.optional`](#describe-the-state-and-the-messages), or start the node with `dev --reset`. Raise the
 [`version`](#change-the-state-or-the-messages) before the change goes to a node that runs with `serve`.
 
-The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. A worker has a random id.
+The token needs the [scope](app.md#authentication) `worker`; an `operator` token works too. It may be
+[limited to the types](app.md#limit-a-worker-token-to-types) that your worker runs and calls. A worker has a random id.
 Set `owner` when you [pin](core.md#pin-an-actor-to-an-executor) actors to it: an id that stays the same when the worker
 starts again, and that no other worker has. To see which workers are up and what they run, use
 [`cicada-server get workers`](../operations.md#worker-list), or ask from code. The worker tells the node its host name,

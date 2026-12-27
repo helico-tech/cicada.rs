@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::look::Standing;
-use super::{FlowMsg, FlowState, bulk, is_flow, list, look, timeline};
+use super::{FlowMsg, FlowState, bulk, list, look, timeline};
 use crate::flow_runs::FlowRuns;
 
 /// The path before `{type}/{key}`.
@@ -322,7 +322,7 @@ async fn flow_run(system: &ActorSystem, uri: &Uri) -> Result<ActorAddress, ApiEr
     let registered = system.types().await?.into_iter().find(|t| t.name() == name);
     let why = match registered {
         None => format!("No registered type {name}"),
-        Some(found) if is_flow(&found.contract) => return Ok(address),
+        Some(found) if found.contract.is_flow() => return Ok(address),
         Some(_) => format!("The type {name} is no flow"),
     };
     Err(ApiProblem::new(StatusCode::NOT_FOUND, problem_types::NO_SUCH_TYPE, "No such flow", why).into())

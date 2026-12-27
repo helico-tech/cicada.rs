@@ -44,7 +44,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::actor::{lost_name, name_of, name_taken};
-use crate::container_jobs::{is_container_job, summary};
+use crate::container_jobs::summary;
 use crate::log_reader::{
     JobLog, LogError, LogEvent, LogJob, LogPlaces, LogReader, Look, MAX_FOLLOWS, Position, ReadLine, ReadText, Stored,
     WAIT, is_here,
@@ -486,7 +486,7 @@ async fn container_job(system: &ActorSystem, uri: &Uri) -> Result<ActorAddress, 
     let registered = system.types().await?.into_iter().find(|t| t.name() == name);
     let why = match registered {
         None => format!("No registered type {name}"),
-        Some(found) if is_container_job(&found.contract) => return Ok(address),
+        Some(found) if found.contract.is_container_job() => return Ok(address),
         Some(_) => format!("The type {name} is no container job"),
     };
     Err(ApiProblem::new(StatusCode::NOT_FOUND, problem_types::NO_SUCH_TYPE, "No such container job", why).into())

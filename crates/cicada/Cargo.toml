@@ -57,5 +57,9 @@ required-features = ["containers", "axum", "test"]
 name = "scopes"
 required-features = ["containers", "app", "sqlite", "test"]
 
+[[test]]
+name = "limits"
+required-features = ["containers", "app", "sqlite", "test"]
+
 [lints]
 workspace = true

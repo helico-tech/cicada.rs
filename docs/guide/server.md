@@ -109,8 +109,8 @@ export CICADA_OPERATOR_TOKEN="arjan:$(openssl rand -hex 32),deploy:$(openssl ran
 **A client gets one token, without its name**: the part after the colon, up to the comma. So keep each token apart too,
 as the whole variable is no token any more. The name shows in the log: [who changed what](app.md#who-changed-what).
 A token that is in the variables for reading and for a worker has both scopes, which is what a program needs that sends
-a message and waits for its outcome. **So a token cannot have a comma or a colon**; those of `openssl rand` have
-neither.
+a message and waits for its outcome. **So a token cannot have a comma, a colon or a space**; those of `openssl rand`
+have none of them.
 
 **To replace a token** without a break, give both for a while:
 
@@ -118,6 +118,47 @@ neither.
    one; [every node must run 0.42.0 for it](../how-to/upgrading.md#after-the-last-node-of-0420).
 2. Give the clients the new token.
 3. Start the server again with the new one alone.
+
+### A node, a runner and an app
+
+A worker token reaches every type, also the containers. To give a program less, write after its token which types it
+runs and which it only starts. Three processes, for example:
+
+| Process | It runs | Its token |
+| --- | --- | --- |
+| The node, `cicada-server serve` | the ready-made actors and the containers | none: it checks those of the others |
+| The runner, a worker of yours | the flow `jobs.build`, whose steps run containers | no words: it is trusted and reaches every type |
+| The app, a worker of yours | its own flows and actors, which start builds and wait for them | `hosts=shop.* calls=jobs.build` |
+
+```sh
+export RUNNER=$(openssl rand -hex 32) SHOP=$(openssl rand -hex 32)
+export CICADA_OPERATOR_TOKEN=$(openssl rand -hex 32)
+export CICADA_WORKER_TOKEN="runner:$RUNNER, shop:$SHOP hosts=shop.* calls=jobs.build"
+cicada-server serve --store cicada.db
+```
+
+**Write the quotes.** Without them the shell cuts the text at the first space: the server does not start with the line
+above, but it does with a limited token that comes first or alone, and then without its limit. The log of the start
+counts the limited tokens: `1 of 2 worker tokens limited to types`.
+
+Give the runner `$RUNNER` and the app `$SHOP` as their `CICADA_TOKEN`, without the words. The app starts a build, waits
+for it and cancels it, with [`step.requestFlow`](typescript.md#ask-an-actor-or-another-flow) in a flow or
+[`cicada.flow`](typescript.md#run-a-flow-from-a-client) in other code. It cannot start a container of its own, run a
+turn of a build or read what each step of a build gave.
+
+- **`hosts=`** takes a type, or `shop.*` for those below `shop.`. **`calls=`** takes whole names only. Repeat a word for
+  more types. A token without words is not limited.
+- Such a token is in `CICADA_WORKER_TOKEN` alone. The server does not start with a word that it does not know, or with a
+  word that has no token before it, as when `$SHOP` is empty.
+- **To limit the runner too**, give it `calls=` for each type that asks for a build, such as `shop.checkout`, as the end
+  of a build goes to the one that asked. Without it the build is `done` and the one that asked goes on waiting. The turn
+  that sends the end is then among the [failed messages](../operations.md#retry-after-an-incident): correct the words,
+  start the server again and retry that message. It also needs `hosts=jobs.build` and `calls=cicada.container`.
+- **A type in `calls=` acts with the rights of its host, and a limit is per type and not per key.** Every ready-made
+  actor of this server can send to actors of other types for you. Read
+  [what a limit is not](app.md#what-a-limit-is-not) before you name one.
+- Run the three as different users of the machine. The app must not read the store, the Docker socket or the environment
+  of the others.
 
 ### Without Compose
 
@@ -268,9 +309,10 @@ on; add the `AWS_…` variables to its `environment` yourself.
 ### Who can run what
 
 **Who holds an operator or a worker token of this server can run any program in a container on that Docker**, with a
-network. A read token cannot. A request cannot ask for more than a plain container: it has no mounts, no choice of
-network and no privileges, and the server ignores such members. Its `outputs` name a path in the container, never one on
-the machine. That is why every image may run by default.
+network. A read token cannot, nor a worker token that is [limited](#a-node-a-runner-and-an-app) to other types. A
+request cannot ask for more than a plain container: it has no mounts, no choice of network and no privileges, and the
+server ignores such members. Its `outputs` name a path in the container, never one on the machine. That is why every
+image may run by default.
 
 To allow fewer images, name them:
 

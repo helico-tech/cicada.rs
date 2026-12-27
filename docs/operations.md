@@ -42,8 +42,9 @@ Use `serve` and `worker`. No flag or variable gives them any of this but `--no-a
 2. Set the same retention and claim limit on every node sharing the store.
 3. Protect the HTTP API: `serve` requires auth. The host gives scoped tokens with `App::tokens`, or calls
    `App::host_auth()` for a layer of its own ([App](guide/app.md#authentication)). Give a dashboard a `read` token, and
-   each token a name: the log then says [who changed what](guide/app.md#who-changed-what). Use `--no-auth` only on a
-   network you trust, never where others can reach the node: it refuses [web
+   each token a name: the log then says [who changed what](guide/app.md#who-changed-what). A worker that should not
+   reach every type gets a token [limited to types](guide/app.md#limit-a-worker-token-to-types). Use `--no-auth` only on
+   a network you trust, never where others can reach the node: it refuses [web
    pages](guide/app.md#web-pages-and-a-node-without-auth) and lets every program pass. Never deploy
    [`dev`](#dev-is-not-for-production).
 4. Configure readiness, process liveness and a sufficient stop timeout.

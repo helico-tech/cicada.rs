@@ -2,6 +2,7 @@
 
 use anyhow::{anyhow, ensure};
 use cicada_app::Env;
+use cicada_axum::support::TypeLimit;
 use cicada_containers::ContainerSettings;
 use sha2::{Digest, Sha256};
 
@@ -40,8 +41,13 @@ Variables of this server, which have no flag:
   CICADA_WORKER_TOKEN      The bearer tokens for what a worker, or a program that starts work, needs
   CICADA_READ_TOKEN        The bearer tokens for every route that reads, with all states and messages
 
-A token has at least 32 characters, without a comma or a colon. One variable takes several with commas, and each may
-have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads these.
+A token has at least 32 characters, without a space, a comma or a colon. One variable takes several with commas, and
+each may have a name for the log: vm1:TOKEN,vm2:TOKEN. A token for reading and for a worker is in both. Only serve reads
+these.
+
+A token for a worker may be limited to types of actors, with words after it: hosts=TYPE for a type that it runs, or
+hosts=shop.* for those below shop, and calls=TYPE for one that it only starts and sends to. Repeat a word for more:
+shop:TOKEN hosts=shop.* calls=crm.report. Without a word it reaches every type. Such a token is in no other variable.
 
 An s3:// address takes its settings from AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; a
 role of the machine or the container works too. For another store than that of AWS set AWS_ENDPOINT_URL, and
@@ -92,6 +98,8 @@ pub(crate) fn has_tokens(env: &Env) -> bool {
 struct Token<'a> {
     text: &'a str,
     name: Option<&'a str>,
+    /// The words that limit it to types, as its line has them.
+    words: Vec<&'a str>,
     scopes: Vec<&'static str>,
     /// The variable that gave it first.
     variable: &'static str,
@@ -102,13 +110,16 @@ pub(crate) fn tokens(env: &Env) -> anyhow::Result<String> {
     let mut tokens: Vec<Token> = Vec::new();
     for (scope, variable) in TOKENS {
         for entry in value(env, variable).into_iter().flat_map(|entries| entries.split(',')) {
-            let (name, text) = entry_of(entry).map_err(|why| anyhow!("{variable}: {why}"))?;
+            let (name, text, words) = entry_of(entry).map_err(|why| anyhow!("{variable}: {why}"))?;
+            let limited = "hosts= and calls= limit a token of CICADA_WORKER_TOKEN alone";
+            ensure!(words.is_empty() || scope == "worker", "{variable}: {limited}");
             let Some(known) = tokens.iter_mut().find(|token| token.text == text) else {
-                tokens.push(Token { text, name, scopes: vec![scope], variable });
+                tokens.push(Token { text, name, words, scopes: vec![scope], variable });
                 continue;
             };
             ensure!(!known.scopes.contains(&scope), "{variable}: it has the same token twice");
             ensure!(known.scopes != ["operator"], "{} and {variable} must differ", known.variable);
+            ensure!(words.is_empty(), "{limited}, and {} has one of them too", known.variable);
             let one_name = known.name.is_none() || name.is_none() || known.name == name;
             ensure!(one_name, "{} and {variable} give one token two names", known.variable);
             known.name = known.name.or(name);
@@ -118,17 +129,27 @@ pub(crate) fn tokens(env: &Env) -> anyhow::Result<String> {
     let line = |token: &Token| {
         let digest = Sha256::digest(token.text.as_bytes());
         let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        format!("{} sha256:{hash} {}\n", token.scopes.join(","), token.name.unwrap_or_default())
+        let words: String = token.words.iter().map(|word| format!(" {word}")).collect();
+        format!("{} sha256:{hash} {}{words}\n", token.scopes.join(","), token.name.unwrap_or_default())
     };
     Ok(tokens.iter().map(line).collect())
 }
 
-/// The name and the token of one entry, `token` or `name:token`, or why it is none.
-fn entry_of(entry: &str) -> Result<(Option<&str>, &str), String> {
-    let (name, token) = match entry.split_once(':') {
-        Some((name, token)) => (Some(name.trim()), token.trim()),
-        None => (None, entry.trim()),
+/// How a word starts that limits a token to types.
+const LIMITS: [&str; 2] = ["hosts=", "calls="];
+
+/// The name, the token and the words of one entry, `token` or `name:token` with the words that limit it after a space,
+/// or why it is none.
+fn entry_of(entry: &str) -> Result<(Option<&str>, &str, Vec<&str>), String> {
+    let (name, rest) = match entry.split_once(':') {
+        Some((name, rest)) => (Some(name.trim()), rest),
+        None => (None, entry),
     };
+    let mut parts = rest.split_whitespace();
+    let (token, words) = (parts.next().unwrap_or_default(), parts.collect::<Vec<_>>());
+    if LIMITS.iter().any(|limit| token.starts_with(limit)) {
+        return Err("`hosts=` and `calls=` come after a token, and here is none before them".to_owned());
+    }
     if token.contains(':') || !name.is_none_or(is_name) {
         return Err(format!(
             "an entry is a token or name:token, the name 1 to {MAX_NAME_CHARS} letters, digits, `.`, `_`, `-` and `@`; \
@@ -150,10 +171,18 @@ fn entry_of(entry: &str) -> Result<(Option<&str>, &str), String> {
              a comma"
         ));
     }
-    if !token.chars().all(|c| matches!(c, ' '..='~' | '\t')) {
+    if !token.chars().all(|c| c.is_ascii_graphic()) {
         return Err("a token is ASCII text, as no request can send another in its header".to_owned());
     }
-    Ok((name, token))
+    if !words.iter().all(|word| LIMITS.iter().any(|limit| word.starts_with(limit))) {
+        return Err(
+            "after a token and a space come only `hosts=TYPE` or `hosts=PREFIX.*`, and `calls=TYPE`; a token has \
+                    no space in it"
+                .to_owned(),
+        );
+    }
+    TypeLimit::parse(name, &words)?;
+    Ok((name, token, words))
 }
 
 /// Whether a line of `App::tokens` takes `text` as a name.
@@ -292,7 +321,45 @@ mod tests {
             let error = tokens(&env(&[("CICADA_OPERATOR_TOKEN", &unusable)])).unwrap_err().to_string();
             assert!(error.starts_with("CICADA_OPERATOR_TOKEN: ") && !error.contains(&operator), "{error}");
         }
-        let spaced = format!("{operator} {operator}");
-        assert!(tokens(&env(&[("CICADA_OPERATOR_TOKEN", &spaced)])).is_ok(), "a header carries a space");
+    }
+
+    #[test]
+    fn a_token_for_a_worker_takes_the_words_that_limit_it_to_types() {
+        let [runner, shop] = ["r", "s"].map(|c| c.repeat(32));
+        let entries = format!("runner:{runner}, shop:{shop} hosts=shop.*  calls=cicada.agent-run,{runner}x calls=a");
+        let expected = [
+            format!("worker {} runner\n", hash(&runner)),
+            format!("worker {} shop hosts=shop.* calls=cicada.agent-run\n", hash(&shop)),
+            format!("worker {}  calls=a\n", hash(&format!("{runner}x"))),
+        ];
+        assert_eq!(tokens(&env(&[("CICADA_WORKER_TOKEN", &entries)])).unwrap(), expected.concat());
+
+        let error = |pairs: &[(&str, &str)]| {
+            let error = tokens(&env(pairs)).unwrap_err().to_string();
+            assert!(!error.contains("ssss") && !error.contains("s3cret"), "{error}");
+            error
+        };
+        for (words, reason) in [
+            ("s3cret", "after a token and a space come only `hosts="),
+            (&shop, "after a token and a space come only `hosts="),
+            ("read=s3cret", "after a token and a space come only `hosts="),
+            ("calls=s3cret.*", "`calls=` takes one type by its whole name"),
+            ("hosts=*", "`hosts=` takes one type, or"),
+            ("hosts=S3cret", "`hosts=` takes one type, or"),
+        ] {
+            let why = error(&[("CICADA_WORKER_TOKEN", &format!("shop:{shop} hosts=a {words}"))]);
+            assert!(why.starts_with(&format!("CICADA_WORKER_TOKEN: {reason}")), "{why}");
+        }
+        for variable in ["CICADA_OPERATOR_TOKEN", "CICADA_READ_TOKEN"] {
+            let why = error(&[(variable, &format!("{shop} hosts=a"))]);
+            assert_eq!(why, format!("{variable}: hosts= and calls= limit a token of CICADA_WORKER_TOKEN alone"));
+        }
+        let why = error(&[("CICADA_READ_TOKEN", &shop), ("CICADA_WORKER_TOKEN", &format!("{shop} hosts=a"))]);
+        assert!(why.ends_with("CICADA_WORKER_TOKEN alone, and CICADA_READ_TOKEN has one of them too"), "{why}");
+        // A variable that is unset where the shell fills it in leaves words alone, which are long enough for a token.
+        for entry in ["shop: hosts=s3cret.payments.production.eu.*", "calls=s3cret.payments.production.eu"] {
+            let why = error(&[("CICADA_WORKER_TOKEN", entry)]);
+            assert!(why.contains("here is none before them"), "{why}");
+        }
     }
 }

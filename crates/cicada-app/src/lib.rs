@@ -339,14 +339,19 @@ impl App {
     }
 
     /// The bearer tokens that `serve` requires on the API (ADR 0087, ADR 0090), from the host's own config: one
-    /// `<scopes> sha256:<64 hex digits> [name]` per line; blank lines and lines starting with `#` are skipped. The
-    /// scopes are one or more, with commas, of `read` (every route that reads, with all states and messages), `worker`
-    /// (the routes a worker needs) and `operator` (every route); `read` and `worker` do not include each other. The hex
-    /// is of either case. A line holds the SHA-256 of a token, never the token: `printf %s "$TOKEN" | sha256sum`
-    /// computes it. The name, 1 to 64 letters, digits, `.`, `_`, `-` and `@`, says who used the token in the log line
-    /// of each write that needs `operator`, of the target `cicada::audit` (ADR 0126); two lines may have one name, and
-    /// `unknown`, `unnamed`, `none` and `host` are refused in any case of the letters, as the log uses them itself.
+    /// `<scopes> sha256:<64 hex digits> [name] [hosts=…] [calls=…]` per line; blank lines and lines starting with `#`
+    /// are skipped. The scopes are one or more, with commas, of `read` (every route that reads, with all states and
+    /// messages), `worker` (the routes a worker needs) and `operator` (every route); `read` and `worker` do not include
+    /// each other. The hex is of either case. A line holds the SHA-256 of a token, never the token: `printf %s "$TOKEN"
+    /// | sha256sum` computes it. The name, 1 to 64 letters, digits, `.`, `_`, `-` and `@`, says who used the token in
+    /// the log line of each write that needs `operator`, of the target `cicada::audit` (ADR 0126); two lines may have
+    /// one name, and `unknown`, `unnamed`, `none` and `host` are refused in any case of the letters, as the log uses
+    /// them itself.
     /// `GET /health` and `/ready` stay open, and routes the host merges with [`Self::http`] are not checked.
+    ///
+    /// A line with the scope `worker` alone may end with words that limit its token to actor types (ADR 0146):
+    /// `hosts=TYPE`, or `hosts=PREFIX.*` for the types below `PREFIX`, for those whose turns it runs, and `calls=TYPE`
+    /// for those it only starts, sends to and watches. A word may be repeated. A line without them has no limit.
     ///
     /// `serve` parses the lines before it opens the store: a line that does not parse, a hash given twice, or lines
     /// without a token fail it with exit code 2 and an error that names `App::tokens` and the line number, never its

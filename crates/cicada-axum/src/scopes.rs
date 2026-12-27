@@ -6,6 +6,7 @@ use axum::http::Method;
 use serde_json::{Value, json};
 
 use crate::document::operations;
+use crate::limits::Rule;
 
 /// The security scheme of the document, whose scopes are those of [`Scope`].
 pub(crate) const BEARER: &str = "bearer";
@@ -74,6 +75,18 @@ impl RouteScopes {
         };
         let stated = self.0.iter().filter(fits).map(|(.., scopes)| scopes.clone());
         stated.reduce(of_both).unwrap_or_else(|| Some(vec![Scope::Operator]))
+    }
+
+    /// The rule for a token that is limited to types, found as [`needed`](Self::needed) finds the scopes. A route of
+    /// the document has the rule of its whole template, so one that only ends like a known route is closed, and so are
+    /// two templates with other rules.
+    pub(crate) fn rule(&self, method: &Method, matched: Option<&str>) -> Rule {
+        let method = if *method == Method::HEAD { &Method::GET } else { method };
+        let fits = self.0.iter().filter(|(m, template, _)| {
+            m == method && matched.is_some_and(|matched| matched.ends_with(template.as_str()))
+        });
+        let rules = fits.map(|(_, template, _)| Rule::of(method, template));
+        rules.reduce(|a, b| if a == b { a } else { Rule::Closed }).unwrap_or(Rule::Closed)
     }
 }
 

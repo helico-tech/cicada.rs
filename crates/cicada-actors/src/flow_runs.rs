@@ -12,7 +12,7 @@ use cicada::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::flow::{FlowState, FlowStatus, is_flow};
+use crate::flow::{FlowState, FlowStatus};
 
 /// The longest failure a row holds, in characters: a run's own limit.
 const MAX_FAILURE: usize = 1_000;
@@ -68,7 +68,7 @@ impl Projection for FlowRuns {
     }
 
     fn takes(&self, contract: &Contract) -> bool {
-        is_flow(contract)
+        contract.is_flow()
     }
 
     async fn rows(&self, run: &SourceActor) -> Result<Rows<FlowRunRow>, HandlerError> {

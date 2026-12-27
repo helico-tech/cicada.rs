@@ -24,9 +24,8 @@ use cicada_axum::{MAX_PAGE_SIZE, Scope};
 use schemars::JsonSchema;
 use serde_json::Value;
 
-use super::look::Standing;
+use super::look::{self, Standing};
 use super::routes::state;
-use super::{is_flow, look};
 use crate::flow_runs::{FlowRunRow, FlowRuns};
 
 /// What the list holds, and the line of a host that adds it.
@@ -240,7 +239,7 @@ async fn stats(State(system): State<ActorSystem>, req: Request) -> Response {
 async fn types(State(system): State<ActorSystem>, req: Request) -> Response {
     run(support::instance(&req), async move {
         let types = system.types().await?;
-        let flows = types.iter().map(|registered| &*registered.contract).filter(|contract| is_flow(contract));
+        let flows = types.iter().map(|registered| &*registered.contract).filter(|contract| contract.is_flow());
         let items = flows.map(|flow| FlowTypeView {
             flow_type: flow.type_name().to_string(),
             input: property_schema(flow.state_schema(), "input").unwrap_or(Value::Bool(true)),

@@ -24,7 +24,7 @@ use tokio::time::Instant;
 
 use super::list::{Ended, LIST, failed, may_be_stuck, next_turns};
 use super::routes::{MAX_BODY, move_on, send};
-use super::{FlowMsg, FlowStatus, is_flow, look};
+use super::{FlowMsg, FlowStatus, look};
 use crate::flow_runs::FlowRuns;
 
 /// How many runs are read at the same time.
@@ -194,7 +194,7 @@ impl<'a> Call<'a> {
 
     async fn act_on_runs(&mut self, runs: Vec<ActorAddress>) -> Result<(), ApiError> {
         let types = self.system.types().await?;
-        let flows: BTreeSet<_> = types.iter().filter(|t| is_flow(&t.contract)).map(|t| t.name()).collect();
+        let flows: BTreeSet<_> = types.iter().filter(|t| t.contract.is_flow()).map(|t| t.name()).collect();
         let runs: BTreeSet<_> = runs.into_iter().filter(|run| flows.contains(run.type_name())).collect();
         let mut found = Vec::new();
         for some in Vec::from_iter(runs).chunks(STATES) {

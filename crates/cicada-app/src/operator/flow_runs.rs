@@ -301,7 +301,8 @@ async fn explained<T>(client: &ActorClient, run: &ActorAddress, answer: ClientRe
 
 /// Whether `error` comes from a server without the flow routes: the path is not there, or the token check refuses it,
 /// as a path that is not there needs an `operator` token. A `403` can have another cause. With the routes a `read`
-/// token may still read the run, and only what it may not do is refused. The check for web pages (ADR 0112) refuses the
+/// token may still read the run, and only what it may not do is refused; a `worker` token that is limited to types may
+/// do neither (ADR 0146), but it may ask for the types of flows. The check for web pages (ADR 0112) refuses the
 /// whole server, also `GET /health`, which no token check covers.
 async fn routes_missing(client: &ActorClient, run: &ActorAddress, error: &ClientError) -> bool {
     let Some(problem) = error.problem() else { return false };
@@ -312,6 +313,7 @@ async fn routes_missing(client: &ActorClient, run: &ActorAddress, error: &Client
             problem.problem_type == problem_types::FORBIDDEN
                 && client.health().await.is_ok()
                 && client.get_run(run).await.is_err_and(refused)
+                && !client.flow_routes_refuse().await
         }
         _ => false,
     }

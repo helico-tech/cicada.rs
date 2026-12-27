@@ -242,6 +242,7 @@ impl ActorCalls for ActorClient {
             // Another program of the host may answer the path; what it says is no run.
             StatusCode::OK => Ok(answer.decode().ok()),
             StatusCode::NOT_FOUND if is_ours(&answer) => Err(unexpected(&what, &answer)),
+            StatusCode::FORBIDDEN if self.flow_routes_refuse().await => Err(unexpected(&what, &answer)),
             // Without the route: no such path, or a token check that lets only an operator ask for one.
             StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED => Ok(None),
             _ => Err(unexpected(&what, &answer)),

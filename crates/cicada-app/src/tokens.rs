@@ -1,11 +1,12 @@
 //! Scoped bearer tokens for `serve` (ADR 0087, ADR 0090, ADR 0126): the lines of `App::tokens`, parsed once at the
-//! start, and the check that wraps the API. A line is `<scopes> sha256:<64 hex digits> [name]`; a presented token is
-//! hashed with SHA-256 and compared with every stored hash in constant time. A `read` token reaches the routes that
-//! read, a `worker` token those a worker needs, an `operator` token every route, and `GET /health` needs none: each
-//! route states its scopes next to its description, and the check reads them from the OpenAPI document of the routes
-//! ([`RouteScopes`]). A route is matched by its method and its route template, also under a prefix a host nests the API
-//! under; a request that matches no route needs `operator`. The same layer logs each write that only an operator may
-//! do.
+//! start, and the check that wraps the API. A line is `<scopes> sha256:<64 hex digits> [name] [hosts=…] [calls=…]`; a
+//! presented token is hashed with SHA-256 and compared with every stored hash in constant time. A `read` token reaches
+//! the routes that read, a `worker` token those a worker needs, an `operator` token every route, and `GET /health`
+//! needs none: each route states its scopes next to its description, and the check reads them from the OpenAPI document
+//! of the routes ([`RouteScopes`]). A route is matched by its method and its route template, also under a prefix a host
+//! nests the API under; a request that matches no route needs `operator`. A `worker` token with `hosts=` or `calls=`
+//! reaches only what concerns these types ([`TypeLimit`], ADR 0146). The same layer logs each write that only an
+//! operator may do.
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -17,6 +18,7 @@ use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use cicada::api::{CallerAuth, CallerView, Problem, problem_types};
+use cicada_axum::support::TypeLimit;
 use cicada_axum::{ApiRoutes, RouteScopes, Scope};
 use sha2::{Digest, Sha256};
 use subtle::{ConditionallySelectable, ConstantTimeEq};
@@ -82,6 +84,7 @@ struct Token {
     digest: [u8; 32],
     scopes: Vec<Scope>,
     name: Option<String>,
+    limit: Option<Arc<TypeLimit>>,
 }
 
 /// The lines of `App::tokens`: at least one, each with another hash.
@@ -105,10 +108,13 @@ impl Tokens {
                 continue;
             }
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let (scopes, hash, name) = match fields[..] {
-                [scopes, hash] => (scopes, hash, None),
-                [scopes, hash, name] => (scopes, hash, Some(name)),
-                _ => return Err(format!("line {number}: expected `<scopes> sha256:<64 hex digits> [name]`")),
+            let [scopes, hash, rest @ ..] = &fields[..] else {
+                return Err(format!("line {number}: expected `<scopes> sha256:<64 hex digits> [name]`"));
+            };
+            // A name has no `=`, and each word of a limit has one.
+            let (name, words) = match rest {
+                [name, words @ ..] if !name.contains('=') => (Some(*name), words),
+                words => (None, words),
             };
             let scope = |name: &str| Scope::ALL.into_iter().find(|scope| scope.name() == name);
             let scopes = scopes.split(',').map(scope).collect::<Option<Vec<_>>>().ok_or_else(|| {
@@ -131,7 +137,11 @@ impl Tokens {
             if let Some((_, first)) = tokens.iter().find(|(token, _)| token.digest == digest) {
                 return Err(format!("line {number}: the hash of line {first} again"));
             }
-            tokens.push((Token { digest, scopes, name: name.map(str::to_owned) }, number));
+            let limit = TypeLimit::parse(name, words).map_err(|why| format!("line {number}: {why}"))?.map(Arc::new);
+            if limit.is_some() && scopes.iter().any(|scope| *scope != Scope::Worker) {
+                return Err(format!("line {number}: `hosts=` and `calls=` go with the scope `worker` alone"));
+            }
+            tokens.push((Token { digest, scopes, name: name.map(str::to_owned), limit }, number));
         }
         if tokens.is_empty() {
             return Err("it lists no tokens".to_owned());
@@ -143,6 +153,14 @@ impl Tokens {
     fn counts(&self) -> String {
         let count = |scope: Scope| self.0.iter().filter(|token| token.scopes.contains(&scope)).count();
         Scope::ALL.map(|scope| format!("{} {}", count(scope), scope.name())).join(", ")
+    }
+
+    /// How many of the `worker` tokens are limited to types; empty without a `worker` token. A limit that was lost on
+    /// its way here, as by a shell, shows in the log.
+    fn limited(&self) -> String {
+        let workers = self.0.iter().filter(|token| token.scopes.contains(&Scope::Worker)).count();
+        let limited = self.0.iter().filter(|token| token.limit.is_some()).count();
+        if workers == 0 { String::new() } else { format!("; {limited} of {workers} worker tokens limited to types") }
     }
 
     /// The entry of `token`: its SHA-256 compared with every stored hash in constant time, without stopping at a match.
@@ -184,7 +202,7 @@ pub(crate) fn log_start(auth: &Auth, listen: SocketAddr, dev: bool) {
             "Dev mode checks no tokens: every program that reaches {listen}, on other machines too, can use the API"
         ),
         Auth::Tokens(tokens) => {
-            tracing::info!("API token check on: {} tokens", tokens.counts());
+            tracing::info!("API token check on: {} tokens{}", tokens.counts(), tokens.limited());
         }
         Auth::Host => tracing::info!("API token check off: the host authenticates"),
         Auth::Off => tracing::warn!(
@@ -240,9 +258,9 @@ fn bearer_token(request: &Request) -> Result<&str, &'static str> {
     Ok(token)
 }
 
-/// The check: `401` without a known token, `403` for a known token whose scopes lack the route. A request that writes
-/// and that only `operator` reaches gives one line in the log ([`Audited`]). It tells the route who calls, in the
-/// extensions of the request: `GET /node` answers it.
+/// The check: `401` without a known token, `403` for a known token whose scopes lack the route or whose limit does. A
+/// request that writes and that only `operator` reaches gives one line in the log ([`Audited`]). It tells the route who
+/// calls, in the extensions of the request: `GET /node` answers it.
 async fn check(State(guard): State<Arc<Guard>>, mut request: Request, next: Next) -> Response {
     let matched = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
     let Some(needed) = guard.scopes.needed(request.method(), matched) else { return next.run(request).await };
@@ -258,7 +276,15 @@ async fn check(State(guard): State<Arc<Guard>>, mut request: Request, next: Next
                 Err(why) => ("unknown", Some(unauthorized(&request, why))),
                 Ok(token) => {
                     let reaches = needed.iter().any(|scope| token.scopes.contains(scope));
-                    let refusal = (!reaches).then(|| forbidden(&request, &needed));
+                    let refusal = if reaches {
+                        token.limit.as_ref().and_then(|limit| beyond(&request, &guard.scopes, limit))
+                    } else {
+                        Some(forbidden(&request, &needed))
+                    };
+                    // The handlers check what a body names.
+                    if let Some(limit) = &token.limit {
+                        request.extensions_mut().insert(Arc::clone(limit));
+                    }
                     let (scopes, name) = (token.scopes.clone(), token.name.clone());
                     request.extensions_mut().insert(CallerView { auth: CallerAuth::Tokens, scopes, name });
                     (token.name.as_deref().unwrap_or("unnamed"), refusal)
@@ -341,6 +367,16 @@ fn forbidden(request: &Request, needed: &[Scope]) -> Response {
     let why = format!("needs the {} scope", needed.iter().map(|scope| scope.name()).collect::<Vec<_>>().join(" or "));
     tracing::debug!("API token check: {} {} {why}", for_log(request.method().as_str()), for_log(&path));
     problem(StatusCode::FORBIDDEN, problem_types::FORBIDDEN, "Forbidden", &why, path)
+}
+
+/// The refusal of a request that `limit` keeps from its route.
+fn beyond(request: &Request, scopes: &RouteScopes, limit: &TypeLimit) -> Option<Response> {
+    let matched = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+    let refusal = limit.check(scopes, request.method(), matched, request.uri()).err()?;
+    let path = path_of(request);
+    let (method, why) = (for_log(request.method().as_str()), &refusal.detail);
+    tracing::debug!("API token check: {method} {} refused: {why}", for_log(&path));
+    Some(refusal.render(&path))
 }
 
 /// A problem document that a check of `serve` answers with.
@@ -431,6 +467,25 @@ mod tests {
         assert_eq!(entry(&tokens, "4"), Some((&[Scope::Operator][..], Some("jan.b_1@example.com"))));
     }
 
+    /// The name is optional, and the words come in any order and as often as needed.
+    #[test]
+    fn a_worker_line_may_limit_its_token_to_types() {
+        let text = format!(
+            "worker {WORKER_HASH}  shop   hosts=shop.*  calls=cicada.agent-run hosts=crm\nworker {OPERATOR_HASH} calls=a\n\
+             worker {} runner",
+            hash_of("3"),
+        );
+        let tokens = parse(&text).unwrap();
+        let limit = |token: &str| tokens.find(token).unwrap().limit.as_deref().cloned();
+        let words = ["hosts=shop.*", "calls=cicada.agent-run", "hosts=crm"];
+        assert_eq!(limit("test"), TypeLimit::parse(Some("shop"), &words).unwrap());
+        assert_eq!(entry(&tokens, "test"), Some((&[Scope::Worker][..], Some("shop"))));
+        assert_eq!(limit("test2"), TypeLimit::parse(None, &["calls=a"]).unwrap());
+        assert_eq!(limit("3"), None, "no words, no limit");
+        assert_eq!(tokens.limited(), "; 2 of 3 worker tokens limited to types");
+        assert_eq!(parse(&format!("read {WORKER_HASH}")).unwrap().limited(), "");
+    }
+
     #[test]
     fn each_refusal_names_its_line_and_never_its_text() {
         let plain = "a".repeat(64);
@@ -440,6 +495,14 @@ mod tests {
             (format!("worker {}", &WORKER_HASH[..70]), "line 1:"),
             (format!("admin {WORKER_HASH}"), "line 1:"),
             (format!("worker {WORKER_HASH} extra field"), "line 1:"),
+            (format!("worker {WORKER_HASH} shop what"), "line 1: after the name come only"),
+            (format!("worker {WORKER_HASH} hosts=shop what"), "line 1: after the name come only"),
+            (format!("worker {WORKER_HASH} what=shop"), "line 1: after the name come only"),
+            (format!("worker {WORKER_HASH} shop calls=what.*"), "line 1: `calls=` takes"),
+            (format!("worker {WORKER_HASH} shop hosts=*"), "line 1: `hosts=` takes"),
+            (format!("read,worker {WORKER_HASH} shop hosts=what"), "line 1: `hosts=` and `calls=` go with"),
+            (format!("read {WORKER_HASH} calls=what"), "line 1: `hosts=` and `calls=` go with"),
+            (format!("operator {WORKER_HASH} shop calls=what"), "line 1: `hosts=` and `calls=` go with"),
             (format!("worker {WORKER_HASH} what:name"), "line 1: the name"),
             (format!("worker {WORKER_HASH} {}", "n".repeat(MAX_NAME_CHARS + 1)), "line 1: the name"),
             (format!("worker {WORKER_HASH} unknown"), "line 1: the log uses the names"),

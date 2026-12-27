@@ -27,7 +27,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use cicada::contract::Contract;
 use cicada::message::EncodedMessage;
 use cicada::prelude::*;
 use cicada::runtime::{ActorApiError, ActorCalls};
@@ -102,12 +101,6 @@ const MAX_SIGNALS_BYTES: usize = 1024 * 1024;
 /// and the message of [`Target::on_cancel`] in [`JournalEntry::Send`] (ADR 0116). Each raise reads every flow state
 /// saved since 0.17.
 pub const FLOW_VERSION: u32 = 3;
-
-/// Whether `contract` is a flow's: it takes a `Continue`, and its state has an input and a journal.
-pub(crate) fn is_flow(contract: &Contract) -> bool {
-    let fields = &contract.state_schema()["properties"];
-    contract.accepts("Continue") && !fields["input"].is_null() && fields["journal"].is_object()
-}
 
 /// A flow: a host-named actor type whose runs execute [`Flow::run`] one step at a time.
 ///

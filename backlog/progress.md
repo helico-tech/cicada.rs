@@ -935,3 +935,5 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, **0.42.1 released** on the owner's yes: Bun. `main` and `v0.42.1` at `4f8b1dc5`, three assets; the package
   installs and loads on Bun. The guides name it in a commit after it, not pushed yet.
 - 2026-12-27, P05. Version 0.43.0 is open.
+- 2026-12-27, N01. A worker token can be limited to actor types: `hosts=` and `calls=` on its line, in the tokens
+  file and in the variables of the stock server (ADR 0146). BREAKING: a token in such a variable holds no space.
