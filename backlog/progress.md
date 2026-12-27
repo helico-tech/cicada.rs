@@ -993,3 +993,4 @@ One line per landed task and per gate run: the date, the id, what users get.
   in the shared cache.
 - 2026-12-27, N08. Many people can read one transcript or log at once: 100 readers of an ended run take 7 MB instead
   of 3 GB, and those of a long log catch up in 3 seconds instead of 3 minutes.
+- 2026-12-28, gate with E2E on `803c1de6` (N04 to N07, N09): green, 35 minutes. N08 landed while it ran.
