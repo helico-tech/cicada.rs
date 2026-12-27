@@ -226,7 +226,7 @@ canonical address, preserving its percent-encoded key.
 | [Follow a projection](#follow-a-projection) | `GET /projections/{name}/changes` (SSE) |
 | [Remove a projection](#remove-a-projection) (full router only) | `DELETE /projections/{name}` |
 | [Flow runs](#flow-runs-over-http), when the host merges their routes | `PUT`, `GET /flows/{type}/{key}`; `POST …/signals`, `cancel`, `retry`; `GET /flows`, `/flows/stats`, `/flows/types`; `POST /flows/bulk-cancel`, `bulk-retry` |
-| [Container jobs](containers.md#see-container-jobs-over-http), when the host merges their routes | `GET /containers`, `GET /containers/{type}/{key}` |
+| [Container jobs](containers.md#see-container-jobs-over-http), when the host merges their routes | `GET /containers`, `GET /containers/{type}/{key}`, `GET …/log`, `GET …/log/stream` (SSE) |
 | Execute remote turns | `POST /leases`, `/leases/renew`, `/leases/release`, `/leases/complete` |
 | Readiness | `GET /health` |
 

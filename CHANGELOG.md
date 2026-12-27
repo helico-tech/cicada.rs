@@ -119,6 +119,17 @@ moves: a correction is a new version.
   `ContainerRoutes`, and `AgentRuns::add_containers` adds the containers of agent runs
   ([see container jobs over HTTP](docs/guide/containers.md#see-container-jobs-over-http),
   [ADR 0132](docs/adr/0132-container-jobs-over-http.md)).
+- `cicada-containers`, `cicada-client`, `cicada-app`, `cicada-server`, `@helico-tech/cicada` — The log of a container
+  job, live and stored. `cicada logs cicada.container/build-42 -f --tail 10` prints the last lines and each new one
+  until the job has ended. In TypeScript there are `cicada.containers.log` and `.followLog`, in Rust
+  `ActorClient::read_container_log` and `follow_container_log`, over `GET /containers/{type}/{key}/log` and
+  `/log/stream`. The log comes from the container on a node whose Docker has it, and else from the output store or the
+  tail in the job's end; each answer says which. A reader that is cut off goes on after its last line, also at another
+  node ([read the log of a job](docs/guide/containers.md#read-the-log-of-a-job), [ADR
+  0138](docs/adr/0138-the-log-of-a-container.md)).
+- `cicada-containers` — `ContainerRuntime::logs_tail` gives the last lines of a log, each with the cursor to go on from.
+  It has a default, so a runtime of your own compiles as it is; forward it when you wrap one
+  ([write or wrap a runtime](docs/guide/containers.md#write-or-wrap-a-runtime)).
 - `cicada-actors`, `cicada-client`, `cicada-app`, `@helico-tech/cicada` — See why a flow run does not go on, and move it
   on. A run whose turn failed for good still said `running`; it now has `stuck` with the reason, the error and the time.
   `cicada get runs --stuck` or `GET /flows?stuck=true` finds these runs, and `cicada retry run ADDR` or `POST
@@ -147,6 +158,13 @@ moves: a correction is a new version.
 - **BREAKING** `cicada` — The store needs PostgreSQL 12 or later. A node refuses to start on an older server, with both
   versions in the error, and leaves the database as it is. Check `SHOW server_version`, and move to 12 or later before
   the first new node starts ([upgrade to 0.42.0](docs/how-to/upgrading.md#upgrade-to-0420)).
+- **BREAKING** `cicada-app` — `logs` is a command now. A host command of that name fails the start: rename it.
+- **BREAKING** `cicada-containers` — An `OutputStore` of your own that drops lines in `append_logs` must say which, with
+  the new method `keeps`, which gives a closure (`LineRule`); without it a reader can miss lines when it goes from the
+  container to the store. A store that keeps every line needs no change, and one that wraps another passes the call on.
+- `cicada-agents` — The transcript of a run follows the container on every node whose container runtime has it, also
+  when the run is pinned to another node, and no longer tries to follow one that is not there. A viewer past the 32
+  follows asks the container for new lines, so it no longer needs an archiver.
 - **BREAKING** `cicada-containers` — Every container job has base contract version 2: its state also has the container's
   `name`, `startedAt` and `endedAt`. Saved jobs stay as they are, but once a new node or worker that hosts a type has
   started, older ones run no more turns of it: upgrade those together. If you build a `ContainerState` field by field,

@@ -16,8 +16,6 @@ const HEADER_WAIT: Duration = Duration::from_secs(10);
 const IDLE_LIMIT: Duration = Duration::from_secs(45);
 const LIFETIME: Duration = Duration::from_hours(24);
 const REQUEST_LIMIT: Duration = LIFETIME.saturating_add(Duration::from_mins(1));
-const MAX_LINE: usize = 64 * 1024;
-const MAX_EVENT_DATA: usize = 64 * 1024;
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// A best-effort change hint from [`ActorClient::changes`].
@@ -49,40 +47,48 @@ pub enum ProjectionChange {
 /// the HTTP body yields `None`.
 pub type ProjectionChangeStream = Pin<Box<dyn Stream<Item = Result<ProjectionChange, ChangeStreamError>> + Send>>;
 
-/// A hint of a stream of Server-Sent Events: what a `changed` event names, under which key of its data.
-trait Hint: Send + 'static {
-    /// The key of the address in a `changed` event's data.
-    const KEY: &'static str;
-    /// The error of a `changed` event whose data has no valid address.
-    const INVALID: &'static str;
-    fn changed(address: ActorAddress) -> Self;
-    fn resync() -> Self;
+/// What a stream of Server-Sent Events gives.
+pub(crate) trait Hint: Sized + Send + 'static {
+    /// The most bytes of a line, and of the data of an event.
+    const LIMIT: usize = 64 * 1024;
+    /// The error of a line over the limit.
+    const LONG_LINE: &'static str = "line exceeds 64 KiB";
+    /// The error of an event whose data are over the limit.
+    const LONG_DATA: &'static str = "event data exceeds 64 KiB";
+
+    /// Reads the event `kind` with `data`; `None` for one that this client does not know.
+    fn read(kind: &[u8], data: &[u8]) -> Result<Option<Self>, ChangeStreamError>;
 }
 
 impl Hint for Change {
-    const KEY: &'static str = "address";
-    const INVALID: &'static str = "changed event has invalid address data";
-
-    fn changed(address: ActorAddress) -> Self {
-        Change::Changed(address)
-    }
-
-    fn resync() -> Self {
-        Change::Resync
+    fn read(kind: &[u8], data: &[u8]) -> Result<Option<Self>, ChangeStreamError> {
+        Ok(match kind {
+            b"changed" => Some(Change::Changed(changed(data, "address", "changed event has invalid address data")?)),
+            b"resync" => Some(Change::Resync),
+            _ => None,
+        })
     }
 }
 
 impl Hint for ProjectionChange {
-    const KEY: &'static str = "source";
-    const INVALID: &'static str = "changed event has invalid source data";
-
-    fn changed(source: ActorAddress) -> Self {
-        ProjectionChange::Changed { source }
+    fn read(kind: &[u8], data: &[u8]) -> Result<Option<Self>, ChangeStreamError> {
+        Ok(match kind {
+            b"changed" => {
+                let source = changed(data, "source", "changed event has invalid source data")?;
+                Some(ProjectionChange::Changed { source })
+            }
+            b"resync" => Some(ProjectionChange::Resync),
+            _ => None,
+        })
     }
+}
 
-    fn resync() -> Self {
-        ProjectionChange::Resync
-    }
+/// The address under `key` in the `data` of a `changed` event, or the error `invalid`.
+fn changed(data: &[u8], key: &str, invalid: &'static str) -> Result<ActorAddress, ChangeStreamError> {
+    let data = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(data).ok();
+    data.and_then(|mut data| data.remove(key))
+        .and_then(|address| serde_json::from_value(address).ok())
+        .ok_or(ChangeStreamError::Malformed(invalid))
 }
 
 /// The final error of an open [`ChangeStream`]. The stream ends after yielding it once.
@@ -98,7 +104,7 @@ pub enum ChangeStreamError {
     /// Reading the response body failed. The source has no URL and can distinguish read timeouts from other failures.
     #[error("could not read the change stream body: {0}")]
     Transport(#[source] reqwest::Error),
-    /// A line was not UTF-8, a line or an event's combined data exceeded 64 KiB, or a `changed` event had invalid data.
+    /// A line was not UTF-8, a line or an event's combined data exceeded 64 KiB, or an event had invalid data.
     #[error("malformed change stream: {0}")]
     Malformed(&'static str),
 }
@@ -106,7 +112,7 @@ pub enum ChangeStreamError {
 /// A boxed, `Unpin` and `Send` stream of change hints. A clean end of the HTTP body yields `None`.
 pub type ChangeStream = Pin<Box<dyn Stream<Item = Result<Change, ChangeStreamError>> + Send>>;
 
-type HintStream<H> = Pin<Box<dyn Stream<Item = Result<H, ChangeStreamError>> + Send>>;
+pub(crate) type HintStream<H> = Pin<Box<dyn Stream<Item = Result<H, ChangeStreamError>> + Send>>;
 
 impl ActorClient {
     /// Opens `GET /changes?prefix=` for a literal address prefix (empty for all actors).
@@ -191,7 +197,7 @@ impl ActorClient {
     }
 
     /// The open response of `GET url`, a stream of Server-Sent Events.
-    async fn open_events(&self, url: Url) -> ClientResult<Response> {
+    pub(crate) async fn open_events(&self, url: Url) -> ClientResult<Response> {
         let request = self.http.get(url).timeout(REQUEST_LIMIT);
         let open_by = Instant::now() + HEADER_WAIT;
         let response = timeout_at(open_by, request.send())
@@ -218,7 +224,7 @@ impl ActorClient {
     }
 }
 
-fn read_stream<H: Hint>(source: impl ChunkSource + 'static) -> HintStream<H> {
+pub(crate) fn read_stream<H: Hint>(source: impl ChunkSource + 'static) -> HintStream<H> {
     // Read independently of next() so idle measures the body while the caller handles a hint. Backpressure bounds
     // read-ahead to one queued hint, one awaiting delivery and the remainder of one chunk.
     let (changes, received) = mpsc::channel(1);
@@ -246,7 +252,7 @@ impl<H> Stream for IncomingChanges<H> {
     }
 }
 
-trait ChunkSource: Send {
+pub(crate) trait ChunkSource: Send {
     fn next_chunk(
         &mut self,
     ) -> impl Future<Output = Result<Option<impl AsRef<[u8]> + Send + use<Self>>, ChangeStreamError>> + Send;
@@ -306,7 +312,7 @@ struct Parser<H> {
     line: Vec<u8>,
     seen_line: bool,
     after_cr: bool,
-    event: Event,
+    event: Vec<u8>,
     data: Vec<u8>,
     hint: PhantomData<fn() -> H>,
 }
@@ -317,19 +323,11 @@ impl<H> Default for Parser<H> {
             line: Vec::new(),
             seen_line: false,
             after_cr: false,
-            event: Event::default(),
+            event: Vec::new(),
             data: Vec::new(),
             hint: PhantomData,
         }
     }
-}
-
-#[derive(Default)]
-enum Event {
-    #[default]
-    Unknown,
-    Changed,
-    Resync,
 }
 
 impl<H: Hint> Parser<H> {
@@ -343,13 +341,13 @@ impl<H: Hint> Parser<H> {
             let end = bytes.iter().position(|&byte| matches!(byte, b'\r' | b'\n')).unwrap_or(bytes.len());
             let (part, rest) = bytes.split_at(end);
             let bom_allowance = if self.seen_line { 0 } else { BOM.len() };
-            if self.line.len() + part.len() > MAX_LINE + bom_allowance {
-                return Err(ChangeStreamError::Malformed("line exceeds 64 KiB"));
+            if self.line.len() + part.len() > H::LIMIT + bom_allowance {
+                return Err(ChangeStreamError::Malformed(H::LONG_LINE));
             }
             self.line.extend_from_slice(part);
             let line = if self.seen_line { &self.line } else { self.line.strip_prefix(BOM).unwrap_or(&self.line) };
-            if line.len() > MAX_LINE {
-                return Err(ChangeStreamError::Malformed("line exceeds 64 KiB"));
+            if line.len() > H::LIMIT {
+                return Err(ChangeStreamError::Malformed(H::LONG_LINE));
             }
             *bytes = rest;
             let Some((&ending, rest)) = bytes.split_first() else { break };
@@ -370,16 +368,13 @@ impl<H: Hint> Parser<H> {
                 let value = value.strip_prefix(b" ").unwrap_or(value);
                 match field {
                     b"event" => {
-                        self.event = match value {
-                            b"changed" => Event::Changed,
-                            b"resync" => Event::Resync,
-                            _ => Event::Unknown,
-                        };
+                        self.event.clear();
+                        self.event.extend_from_slice(value);
                     }
                     b"data" => {
                         // The trailing newline of the previous data line separates it from this line.
-                        if self.data.len() + value.len() > MAX_EVENT_DATA {
-                            return Err(ChangeStreamError::Malformed("event data exceeds 64 KiB"));
+                        if self.data.len() + value.len() > H::LIMIT {
+                            return Err(ChangeStreamError::Malformed(H::LONG_DATA));
                         }
                         self.data.extend_from_slice(value);
                         self.data.push(b'\n');
@@ -397,20 +392,11 @@ impl<H: Hint> Parser<H> {
     }
 
     fn dispatch(&mut self) -> Result<Option<H>, ChangeStreamError> {
-        let event = std::mem::take(&mut self.event);
-        let change = match (event, self.data.strip_suffix(b"\n")) {
-            (Event::Changed, Some(data)) => {
-                let mut changed: serde_json::Map<String, serde_json::Value> =
-                    serde_json::from_slice(data).map_err(|_| ChangeStreamError::Malformed(H::INVALID))?;
-                let address = changed
-                    .remove(H::KEY)
-                    .and_then(|address| serde_json::from_value::<ActorAddress>(address).ok())
-                    .ok_or(ChangeStreamError::Malformed(H::INVALID))?;
-                Some(H::changed(address))
-            }
-            (Event::Resync, Some(_)) => Some(H::resync()),
-            _ => None,
+        let change = match self.data.strip_suffix(b"\n") {
+            Some(data) => H::read(&self.event, data)?,
+            None => None,
         };
+        self.event.clear();
         self.data.clear();
         Ok(change)
     }

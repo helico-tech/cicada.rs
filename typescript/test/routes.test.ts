@@ -116,6 +116,8 @@ const methods: Record<string, (c: Cicada) => Promise<unknown>> = {
       }),
     ),
   getContainer: c => c.containers.get(counter),
+  readContainerLog: c => c.containers.log(counter, { cursor: "5.100:2", tail: 1, limit: 1 }),
+  streamContainerLog: c => first(c.containers.followLog(counter, { cursor: "5.100:2", tail: 1 })),
   startFlowRun: c => c.flow({ type: "flow" }, "a").start(1),
   getFlowRun: c => c.flow({ type: "flow" }, "a").get({ include: ["input", "steps", "results"] }),
   signalFlowRun: c => c.flow({ type: "flow" }, "a").signal("go", true),
@@ -151,7 +153,9 @@ for (const operation of operations.filter(({ operationId }) => operationId in me
     const success = Object.keys(operation.responses).find(status => /^2/.test(status)) ?? "200";
     const stream = operation.responses[success]?.content?.["text/event-stream"] !== undefined;
     const reply: Reply = stream
-      ? new Response("event: resync\ndata: {}\n\n", { headers: { "content-type": "text/event-stream" } })
+      ? new Response("event: resync\ndata: {}\n\nevent: end\ndata: {}\n\n", {
+          headers: { "content-type": "text/event-stream" },
+        })
       : success === "204"
         ? empty()
         : json({ items: [], types: [], next: null, version: 1, complete: true, id: "m1", status: "pending", message: {}, created: true }, Number(success), { "cicada-label-filter": "applied", "cicada-paused-filter": "applied" });

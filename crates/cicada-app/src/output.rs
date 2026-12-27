@@ -137,6 +137,25 @@ pub(crate) fn escaped_lines(text: &str) -> String {
     escaped_but(text, &['\n', '\t'])
 }
 
+/// [`escaped`] for a line that a program wrote: its tabs and its colours (`ESC [ … m`) stay.
+pub(crate) fn escaped_program(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\u{1b}') {
+        shown.push_str(&escaped_but(&rest[..at], &['\t']));
+        rest = &rest[at..];
+        let inner = rest[1..].strip_prefix('[').unwrap_or_default();
+        let end = inner.find(|c: char| !c.is_ascii_digit() && c != ';' && c != ':');
+        let colour = end.filter(|end| inner[*end..].starts_with('m'));
+        // `ESC [`, the numbers and the `m`; or the ESC alone, escaped.
+        let (sequence, after) = rest.split_at(colour.map_or(1, |end| end + 3));
+        shown.push_str(&if colour.is_some() { sequence.to_owned() } else { escaped(sequence) });
+        rest = after;
+    }
+    shown.push_str(&escaped_but(rest, &['\t']));
+    shown
+}
+
 fn escaped_but(text: &str, kept: &[char]) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
@@ -775,6 +794,24 @@ mod tests {
     fn a_cell_escapes_control_characters_and_keeps_printable_unicode() {
         assert_eq!(escaped("a\nb\rc\td\u{0}e\u{1b}f\u{7f}g"), "a\\nb\\rc\\td\\u{0}e\\u{1b}f\\u{7f}g");
         assert_eq!(escaped("Zürich 東京 🦀 \\n"), "Zürich 東京 🦀 \\n", "a backslash is not a control character");
+    }
+
+    #[test]
+    fn a_line_of_a_program_keeps_its_tabs_and_colours_alone() {
+        let kept = "a\tb \u{1b}[1;32mgreen\u{1b}[0m \u{1b}[38:2:1:2:3mrgb\u{1b}[m Zürich 🦀";
+        assert_eq!(escaped_program(kept), kept);
+        for (text, shown) in [
+            ("\u{1b}[2Jx", "\\u{1b}[2Jx"),
+            ("\u{1b}]0;title\u{7}", "\\u{1b}]0;title\\u{7}"),
+            ("\u{1b}[?25m", "\\u{1b}[?25m"),
+            ("\u{1b}[31\u{1b}[32m", "\\u{1b}[31\u{1b}[32m"),
+            ("\u{1b}[31é", "\\u{1b}[31é"),
+            ("50%\r100%\u{8}\u{9b}2J", "50%\\r100%\\u{8}\\u{9b}2J"),
+            ("end\u{1b}", "end\\u{1b}"),
+            ("end\u{1b}[", "end\\u{1b}["),
+        ] {
+            assert_eq!(escaped_program(text), shown);
+        }
     }
 
     /// `projection-api`, code reviews 1 and 2: the ROW column escapes DEL and the C1 controls, which JSON leaves as

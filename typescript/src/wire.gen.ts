@@ -932,6 +932,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/containers/{type}/{key}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lines of the log of a container job, from its running container, the output store, or the tail kept in its end. The answer says which, and where to go on: a page can have fewer lines than `limit` while `next` is not null. 404 no-such-instance when there is no such job and nothing is stored of it. 503 output-store-unavailable or container-runtime-unavailable when that stopped answering during the read; a node without a container runtime reads the store. */
+        get: operations["readContainerLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/containers/{type}/{key}/log/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The log of a container job as Server-Sent Events: the lines so far, then each new one until the job has ended. It is live on a node that reaches the container, and a few seconds behind on another with the output store. */
+        get: operations["streamContainerLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -970,6 +1004,8 @@ export interface components {
              * @example urn:cicada:problem:not-a-watcher
              * @example urn:cicada:problem:invalid-contract
              * @example urn:cicada:problem:store-unavailable
+             * @example urn:cicada:problem:output-store-unavailable
+             * @example urn:cicada:problem:container-runtime-unavailable
              * @example urn:cicada:problem:unhealthy
              * @example urn:cicada:problem:flow-run-conflict
              */
@@ -3149,6 +3185,44 @@ export interface components {
         };
         /** @description Where a node reads the log of a container from. */
         ContainerLogSource: "container" | "store" | "tail" | "none";
+        /** @description One page of `GET /containers/{type}/{key}/log`, oldest line first. */
+        ContainerLogPage: {
+            /** @description The lines. */
+            items: components["schemas"]["ContainerLogLine"][];
+            /** @description The `cursor` of the next page; null when this node has no more lines now. */
+            next?: string | null;
+            /**
+             * @description Where the log goes on after this page. While `ended` is false, read again from here for newer lines, or open the
+             *     stream from here. Null in the source `tail`, and while a read with `tail` has no log yet to be the last lines
+             *     of.
+             */
+            position?: string | null;
+            /** @description Where the lines come from. */
+            source: components["schemas"]["ContainerLogSource"];
+            /**
+             * @description Whether lines can be missing after the last one: the stored log is cut at its cap, nothing says that it is
+             *     whole, or this node has nothing of what came after the `cursor`, and the container is not here.
+             */
+            cut: boolean;
+            /** @description Whether the job ended and its log is complete here: with a null `next`, no line will follow. */
+            ended: boolean;
+        };
+        /** @description A line of the log of a container. */
+        ContainerLogLine: {
+            /** @description The text, without its line end. A line over 16 KiB comes in parts, each an item. */
+            text: string;
+            /** @description The stream it was written to; null in the source `tail`, which mixes both. */
+            stream?: components["schemas"]["ContainerLogStream"] | null;
+            /**
+             * Format: date-time
+             * @description When the runtime took the line; null in the source `tail`.
+             */
+            time?: string | null;
+            /** @description Where to go on after this line: the `cursor` of a later read, also on another node. Null in the source `tail`. */
+            position?: string | null;
+        };
+        /** @description The stream that a line was written to. */
+        ContainerLogStream: "out" | "err";
     };
     responses: never;
     parameters: never;
@@ -3266,6 +3340,9 @@ export type ContainerOutputsReport = components['schemas']['ContainerOutputsRepo
 export type ContainerSkippedFile = components['schemas']['ContainerSkippedFile'];
 export type ContainerLogInfo = components['schemas']['ContainerLogInfo'];
 export type ContainerLogSource = components['schemas']['ContainerLogSource'];
+export type ContainerLogPage = components['schemas']['ContainerLogPage'];
+export type ContainerLogLine = components['schemas']['ContainerLogLine'];
+export type ContainerLogStream = components['schemas']['ContainerLogStream'];
 export type $defs = Record<string, never>;
 export interface operations {
     listActors: {
@@ -6602,6 +6679,126 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContainerView"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    readContainerLog: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Where to go on: a `next` or `position` of an earlier read or line of this job, also from another node. The first
+                 *     line when absent. Not with `tail`.
+                 */
+                cursor?: string;
+                /** @description Start this many lines before the end instead of at the first line, 1 to 1000. Not with `cursor`. */
+                tail?: number;
+                /** @description Lines per page, 1 to 1000; 1000 by default. Not with `tail`. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The container job type, e.g. `cicada.container`. */
+                type: string;
+                /** @description The job's key: one name, percent-encoded, e.g. `build-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of `GET /containers/{type}/{key}/log`, oldest line first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContainerLogPage"];
+                };
+            };
+            /** @description No known bearer token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error (RFC 9457). */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    streamContainerLog: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Where to go on: a `next` or `position` of an earlier read or line of this job, also from another node. The first
+                 *     line when absent. Not with `tail`.
+                 */
+                cursor?: string;
+                /** @description Start this many lines before the end instead of at the first line, 1 to 1000. Not with `cursor`. */
+                tail?: number;
+            };
+            header?: {
+                /** @description The `id` of the last line read, to go on after it; it wins over `cursor` and `tail`. */
+                "Last-Event-ID"?: string;
+            };
+            path: {
+                /** @description The container job type, e.g. `cicada.container`. */
+                type: string;
+                /** @description The job's key: one name, percent-encoded, e.g. `build-42`. */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-Sent Events, UTF-8, each ending in a blank line. `event: source` with `data: {"source":"container","pinnedTo":null,"position":null}` comes first and again when it changes: where this node reads from (`ContainerLogSource`), and the only node or worker that has the container, if one does. When no line follows at once it has a `position`, which is its `id` too. `event: line` with a `ContainerLogLine` as data and its `position` as `id`, absent in the source `tail`. `event: end` with `data: {"status":"succeeded","cut":false}`: the job has ended and every line was sent; the body ends. The status is null when the job's actor is gone. `event: failed` with `data: {"message":"…"}`: this node could not read on; the body ends, connect again from the last `id`. `: keep-alive` comments follow each 15 seconds without output. A body that ends without `end`, as when the node stops, is not the end of the log. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example event: source
+                     *     data: {"source":"container","pinnedTo":null,"position":null}
+                     *
+                     *     event: line
+                     *     data: {"text":"Compiling app v0.1.0","stream":"err","time":"2025-12-26T07:00:00.120Z","position":"12.1766732400:3"}
+                     *     id: 12.1766732400:3
+                     *
+                     *     : keep-alive
+                     *
+                     *     event: end
+                     *     data: {"status":"succeeded","cut":false}
+                     */
+                    "text/event-stream": string;
                 };
             };
             /** @description No known bearer token. */

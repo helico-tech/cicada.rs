@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn host_commands_that_shadow_a_built_in_one_are_refused() {
         let ok = |_: RunArgs, _| async { Ok(()) };
-        for name in ["serve", "worker", "get", "run", "signal", "config", "tui", "help"] {
+        for name in ["serve", "worker", "get", "run", "logs", "signal", "config", "tui", "help"] {
             let error = check_hosts(&hosts(crate::App::new().command(name, "x", ok))).unwrap_err();
             assert!(error.contains(&format!("host command {name} ")), "{error}");
         }

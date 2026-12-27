@@ -20,6 +20,8 @@ use serde_json::json;
 mod containers;
 mod flow_runs;
 
+use containers::LogPrinter;
+
 use crate::Env;
 use crate::cli::{
     Cancel, Cli, Command, ConfigCommand, Create, Delete, Describe, Dismiss, Failures, Get, Page, Retry, Selection,
@@ -47,15 +49,17 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 
 /// Runs `cli` with the environment `env`, writing results to `out`; `name` is the binary as it was called, for the
-/// hints, and `node` whether it hosts types and so has `dev`. Any error means exit code 1.
+/// hints, `node` whether it hosts types and so has `dev`, and `terminal` whether `out` is a terminal. Any error means
+/// exit code 1.
 pub(crate) async fn run(
     cli: Cli,
     name: &str,
     node: bool,
     env: &Env,
     out: &mut (dyn Write + Send),
+    terminal: bool,
 ) -> anyhow::Result<()> {
-    run_or_at(cli, name, node, env, out, config::LOCAL_NODE).await
+    run_or_at(cli, name, node, env, out, terminal, config::LOCAL_NODE).await
 }
 
 /// [`run`], with `local` as the server when no flag, variable or context gives one.
@@ -65,6 +69,7 @@ async fn run_or_at(
     node: bool,
     env: &Env,
     out: &mut (dyn Write + Send),
+    terminal: bool,
     local: &str,
 ) -> anyhow::Result<()> {
     if let Command::Config(command) = cli.command {
@@ -74,7 +79,7 @@ async fn run_or_at(
     let file = Config::load(&config::path(env)?)?;
     let mut target = config::resolve_or(&flags, env, &file, name, Some(local))?;
     if config::resolve(&flags, env, &file, name).is_ok() {
-        return run_on(target, cli.command, cli.output, name, out).await;
+        return run_on(target, cli.command, cli.output, name, out, terminal).await;
     }
     // Nobody named the local node, and any program can listen there: it gets only a token given for this command.
     target.token = config::trimmed(flags.token.as_deref());
@@ -88,7 +93,7 @@ async fn run_or_at(
         }
         Err(e) => return Err(unnamed(e.into(), local, with_token)),
     }
-    run_on(target, cli.command, cli.output, name, out).await.map_err(|e| unnamed(e, local, with_token))
+    run_on(target, cli.command, cli.output, name, out, terminal).await.map_err(|e| unnamed(e, local, with_token))
 }
 
 /// `error` of a command that went to `local` because nothing named a server. An answer that is not one of Cicada's own
@@ -116,6 +121,7 @@ async fn run_on(
     output: Option<Format>,
     name: &str,
     out: &mut (dyn Write + Send),
+    terminal: bool,
 ) -> anyhow::Result<()> {
     #[cfg(feature = "tui")]
     if let Command::Tui = command {
@@ -173,6 +179,9 @@ async fn run_on(
         }
         Command::Signal(Signal::Run { run, name, value }) => {
             flow_runs::signal(&client, &run, &name, value, format, out).await
+        }
+        Command::Logs { job, follow, tail } => {
+            containers::logs(&client, &job, follow, tail, LogPrinter { format, terminal, out }).await
         }
         Command::Cancel(Cancel::Run { run }) => flow_runs::cancel(&client, &run, format, out).await,
         Command::Retry(Retry::Run { run, wait }) => flow_runs::retry(&client, &run, wait, format, out).await,
@@ -810,7 +819,7 @@ mod tests {
         all.extend(env.iter().map(|(name, value)| (name.to_string(), value.to_string())));
         let cli = Cli::try_parse_from(["myapp"].iter().chain(args)).unwrap();
         let mut out = Vec::new();
-        run_or_at(cli, "myapp", true, &all, &mut out, local).await.map_err(|e| error_text(&e))?;
+        run_or_at(cli, "myapp", true, &all, &mut out, false, local).await.map_err(|e| error_text(&e))?;
         Ok(String::from_utf8(out).unwrap())
     }
 
@@ -898,7 +907,8 @@ mod tests {
         );
         let cli = Cli::try_parse_from(["cicada", "health"]).unwrap();
         let env = Env::from([("CICADA_CONFIG".to_owned(), "/nonexistent/cicada/config.toml".to_owned())]);
-        let plain = run_or_at(cli, "cicada", false, &env, &mut Vec::new(), nobody).await.unwrap_err().to_string();
+        let plain =
+            run_or_at(cli, "cicada", false, &env, &mut Vec::new(), false, nobody).await.unwrap_err().to_string();
         assert!(plain.ends_with("start a node with your app's `dev`, or pass --server"), "{plain}");
 
         for (env, args) in

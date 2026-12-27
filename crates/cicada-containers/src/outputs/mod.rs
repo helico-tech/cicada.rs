@@ -14,6 +14,7 @@ mod memory;
 mod objects;
 
 use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -28,6 +29,10 @@ pub use objects::ObjectOutputStore;
 
 use crate::actor::MAX_NAME_LENGTH;
 use crate::{CopyFile, LogCursor, LogLine, LogPage};
+
+/// The rule of [`OutputStore::keeps`]: false for a line that the store drops. It looks at the line alone, so that it
+/// gives the same answer for it on every node.
+pub type LineRule = Arc<dyn Fn(&LogLine) -> bool + Send + Sync>;
 
 /// Where a host keeps a container's outputs, keyed by the container's name, so one store serves every job. Used as
 /// `Arc<dyn OutputStore>`.
@@ -66,6 +71,15 @@ pub trait OutputStore: Send + Sync + 'static {
     /// [`log_end`](Self::log_end) gives that of the last append.
     async fn append_logs(&self, container: &str, after: Option<&LogCursor>, page: &LogPage)
     -> Result<u64, OutputError>;
+
+    /// The rule by which [`append_logs`](Self::append_logs) keeps a line of a page, for a store that drops some.
+    /// `None`, the default, keeps every line. A reader that follows a container counts by it which number the next line
+    /// has in this store, so that it can go on from here without a lost or repeated line. A store that wraps another
+    /// one passes the call on, and one that drops lines of its own before the other sees them gives a rule that asks
+    /// both.
+    fn keeps(&self) -> Option<LineRule> {
+        None
+    }
 
     /// Up to `limit` stored lines from line number `from` (0-based, in stored order), each with its number; none past
     /// the end.

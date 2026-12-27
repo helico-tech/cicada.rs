@@ -1,6 +1,7 @@
-//! The bodies of the container routes (ADR 0132): `/containers`, the container jobs of every type, and
-//! `/containers/{type}/{key}`, one of them. `cicada-containers` serves them behind its feature `http`; they are here
-//! because `cicada-client` and `cicada-app` speak them and do not depend on that crate.
+//! The bodies of the container routes (ADR 0132): `/containers`, the container jobs of every type,
+//! `/containers/{type}/{key}`, one of them, and its log at `/log` and `/log/stream` (ADR 0138).
+//! `cicada-containers` serves them behind its feature `http`; they are here because `cicada-client` and `cicada-app`
+//! speak them and do not depend on that crate.
 //!
 //! No body has the request of a job, as it can hold tokens in its environment; `GET /actors/{type}/{key}` has it. The
 //! [`reason`](ContainerEndView::reason) of an end can quote a part of it. Only [`ContainerEndView::outputs`] can be
@@ -308,6 +309,83 @@ pub enum ContainerLogSource {
     /// Nothing here yet: the container was not made, or it runs where this node's runtime does not reach and no
     /// archiver stores its log. Ask a node on that host.
     None,
+}
+
+/// One page of `GET /containers/{type}/{key}/log`, oldest line first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContainerLogPage {
+    /// The lines.
+    pub items: Vec<ContainerLogLine>,
+    /// The `cursor` of the next page; null when this node has no more lines now.
+    pub next: Option<String>,
+    /// Where the log goes on after this page. While `ended` is false, read again from here for newer lines, or open the
+    /// stream from here. Null in the source `tail`, and while a read with `tail` has no log yet to be the last lines
+    /// of.
+    pub position: Option<String>,
+    /// Where the lines come from.
+    pub source: ContainerLogSource,
+    /// Whether lines can be missing after the last one: the stored log is cut at its cap, nothing says that it is
+    /// whole, or this node has nothing of what came after the `cursor`, and the container is not here.
+    pub cut: bool,
+    /// Whether the job ended and its log is complete here: with a null `next`, no line will follow.
+    pub ended: bool,
+}
+
+/// A line of the log of a container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContainerLogLine {
+    /// The text, without its line end. A line over 16 KiB comes in parts, each an item.
+    pub text: String,
+    /// The stream it was written to; null in the source `tail`, which mixes both.
+    pub stream: Option<ContainerLogStream>,
+    /// When the runtime took the line; null in the source `tail`.
+    #[schemars(with = "Option<Timestamp>")]
+    #[serde(with = "serde_instant::option")]
+    pub time: Option<Timestamp>,
+    /// Where to go on after this line: the `cursor` of a later read, also on another node. Null in the source `tail`.
+    pub position: Option<String>,
+}
+
+/// The stream that a line was written to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ContainerLogStream {
+    /// Standard output.
+    Out,
+    /// Standard error.
+    Err,
+}
+
+/// The data of the event `source` of `GET /containers/{type}/{key}/log/stream`: the first event, and again when it
+/// changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerLogOrigin {
+    /// Where this node reads the log from.
+    pub source: ContainerLogSource,
+    /// The only node or worker that runs the turns of the job, and so has its container; null when any may.
+    #[schemars(length(max = 200))]
+    pub pinned_to: Option<NodeId>,
+    /// Where the log goes on when no line follows at once, also the `id` of the event: a reader that is cut off before
+    /// its first line connects again from here, and misses none that came meanwhile.
+    pub position: Option<String>,
+}
+
+/// The data of the event `end` of `GET /containers/{type}/{key}/log/stream`: the job has ended, and this node sent
+/// every line that it can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContainerLogEnd {
+    /// How the job ended; null when its actor is gone.
+    pub status: Option<ContainerJobStatus>,
+    /// Whether lines can be missing after the last one, as in [`ContainerLogPage::cut`].
+    pub cut: bool,
+}
+
+/// The data of the event `failed` of `GET /containers/{type}/{key}/log/stream`: this node could not read on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContainerLogFailure {
+    /// What failed, for a person; the node's own log has more.
+    pub message: String,
 }
 
 #[cfg(test)]

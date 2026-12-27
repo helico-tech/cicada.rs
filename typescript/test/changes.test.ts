@@ -3,29 +3,7 @@ import { test } from "node:test";
 import { type Change, ConnectionError, NotFoundError, ResponseError, UnauthorizedError } from "../src/index.ts";
 import type { ProjectionChange } from "../src/events.ts";
 import { readEvents } from "../src/events.ts";
-import { fake, hang, json, problem, refused, type Reply, type Seen, settle } from "./fake.ts";
-
-const bytes = (text: string) => new TextEncoder().encode(text);
-
-/** An event stream that gives `chunks`, then ends, breaks off, or stays open until the request is aborted. */
-function stream(chunks: string[], then: "end" | "break" | "stay" = "end"): Reply {
-  return ({ init }: Seen) => {
-    let cut = () => {};
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
-        cut = () => controller.error(new Error("other side closed"));
-      },
-      pull(controller) {
-        const chunk = chunks.shift();
-        if (chunk !== undefined) controller.enqueue(bytes(chunk));
-        else if (then === "end") controller.close();
-        else if (then === "break") cut();
-      },
-    }, { highWaterMark: 0 });
-    return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
-  };
-}
+import { bytes, fake, hang, json, problem, refused, settle, stream } from "./fake.ts";
 
 /** Reads `count` hints and then breaks out of the loop. */
 async function take<T = Change>(changes: AsyncIterable<T>, count: number): Promise<T[]> {
@@ -173,8 +151,9 @@ test("the parser reads any cut of any line end, and bounds an event", async () =
     assert.deepEqual(await events([whole.slice(0, cut), whole.slice(cut)]), expected, `cut at ${cut}`);
   }
   assert.deepEqual(await events(Array.from(whole, byte => Uint8Array.of(byte))), expected);
-  await assert.rejects(events([bytes(`data: ${"x".repeat(70_000)}`)]), ResponseError);
-  await assert.rejects(events([bytes(`data: ${"x".repeat(40_000)}\n`), bytes(`data: ${"x".repeat(40_000)}\n`)]), ResponseError);
+  await assert.rejects(events([bytes(`data: ${"x".repeat(270_000)}`)]), ResponseError);
+  const half = bytes(`data: ${"x".repeat(140_000)}\n`);
+  await assert.rejects(events([half, half]), ResponseError);
 });
 
 test("the changes of a projection are read from its own stream, by their source, and connect again as those of actors do", async t => {

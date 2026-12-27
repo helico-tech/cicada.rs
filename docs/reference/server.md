@@ -25,6 +25,7 @@ Commands:
   send         Send a message to an actor
   run          Start a flow run; one that exists goes on as it is, and the input is not used
   signal       Send a flow run a signal
+  logs         Print the log of a container job: every line so far, or the last ones, and with `-f` each new one
   cancel       Cancel a message, messages, a running turn, or a flow run
   retry        Send failed or cancelled messages again, or run a failed flow run again
   dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted

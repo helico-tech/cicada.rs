@@ -29,17 +29,17 @@ Operations, as `openapi.json` of the design has them (`operationId`): `readConta
 
 ## Done when
 
-- [ ] Tests with `FakeRuntime`: a log read live, from the store, and across a change from one to the other, without a
+- [x] Tests with `FakeRuntime`: a log read live, from the store, and across a change from one to the other, without a
       lost or repeated line. The example of the review, five lines stored with the cursor 100:2, is one of them.
-- [ ] A test: the log of an agent container with `delta` events, read live and then from the store by its position,
+- [x] A test: the log of an agent container with `delta` events, read live and then from the store by its position,
       loses and repeats no stored line.
-- [ ] A test: `tail` of a running container whose stored log reached its cap gives the last lines.
-- [ ] Tests: a node without a runtime reads the store; a job whose actor is gone still shows its stored log; the 33rd
+- [x] A test: `tail` of a running container whose stored log reached its cap gives the last lines.
+- [x] Tests: a node without a runtime reads the store; a job whose actor is gone still shows its stored log; the 33rd
       reader sees new lines; an open stream does not hold back the stop of a node.
-- [ ] E2E on the stock image: `cicada logs -f` follows a running container to its end.
-- [ ] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
+- [x] E2E on the stock image: `cicada logs -f` follows a running container to its end.
+- [x] The served document, `docs/openapi.json` and the TypeScript wire types hold the change, and their drift tests
       pass.
-- [ ] `docs/guide/containers.md` and `docs/guide/typescript.md` say it, with an example.
+- [x] `docs/guide/containers.md` and `docs/guide/typescript.md` say it, with an example.
 
 ## Check
 

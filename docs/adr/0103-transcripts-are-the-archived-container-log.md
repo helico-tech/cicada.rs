@@ -6,6 +6,8 @@ Date: 2026-12-12
 
 Proposed (`agent-transcripts`). Supersedes the `TranscriptStore` trait and its ready-made store, the follower and the
 hub of [ADR 0097](0097-an-agent-sandbox.md) part 8; the rest of part 8 (the events, their `seq`, `delta` never stored, the stdout line cap) stays.
+Amended by [ADR 0138](0138-the-log-of-a-container.md): the runtime says whether this node has the container, whatever
+its pin, and a viewer past the 32 asks the container for new lines at each interval.
 
 ## Context
 

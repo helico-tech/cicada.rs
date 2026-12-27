@@ -4929,6 +4929,224 @@
           }
         ]
       }
+    },
+    "/containers/{type}/{key}/log": {
+      "get": {
+        "summary": "Lines of the log of a container job, from its running container, the output store, or the tail kept in its end. The answer says which, and where to go on: a page can have fewer lines than `limit` while `next` is not null. 404 no-such-instance when there is no such job and nothing is stored of it. 503 output-store-unavailable or container-runtime-unavailable when that stopped answering during the read; a node without a container runtime reads the store.",
+        "operationId": "readContainerLog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "description": "The container job type, e.g. `cicada.container`.",
+            "required": true,
+            "schema": {
+              "description": "The container job type, e.g. `cicada.container`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+            "required": true,
+            "schema": {
+              "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Where to go on: a `next` or `position` of an earlier read or line of this job, also from another node. The first\nline when absent. Not with `tail`.",
+            "schema": {
+              "description": "Where to go on: a `next` or `position` of an earlier read or line of this job, also from another node. The first\nline when absent. Not with `tail`.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "description": "Start this many lines before the end instead of at the first line, 1 to 1000. Not with `cursor`.",
+            "schema": {
+              "description": "Start this many lines before the end instead of at the first line, 1 to 1000. Not with `cursor`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "description": "Lines per page, 1 to 1000; 1000 by default. Not with `tail`.",
+            "schema": {
+              "description": "Lines per page, 1 to 1000; 1000 by default. Not with `tail`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "One page of `GET /containers/{type}/{key}/log`, oldest line first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContainerLogPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
+              "worker"
+            ]
+          }
+        ]
+      }
+    },
+    "/containers/{type}/{key}/log/stream": {
+      "get": {
+        "summary": "The log of a container job as Server-Sent Events: the lines so far, then each new one until the job has ended. It is live on a node that reaches the container, and a few seconds behind on another with the output store.",
+        "operationId": "streamContainerLog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "type",
+            "description": "The container job type, e.g. `cicada.container`.",
+            "required": true,
+            "schema": {
+              "description": "The container job type, e.g. `cicada.container`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+            "required": true,
+            "schema": {
+              "description": "The job's key: one name, percent-encoded, e.g. `build-42`.",
+              "type": "string"
+            },
+            "style": "simple"
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "description": "Where to go on: a `next` or `position` of an earlier read or line of this job, also from another node. The first\nline when absent. Not with `tail`.",
+            "schema": {
+              "description": "Where to go on: a `next` or `position` of an earlier read or line of this job, also from another node. The first\nline when absent. Not with `tail`.",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "description": "Start this many lines before the end instead of at the first line, 1 to 1000. Not with `cursor`.",
+            "schema": {
+              "description": "Start this many lines before the end instead of at the first line, 1 to 1000. Not with `cursor`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "style": "form"
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "description": "The `id` of the last line read, to go on after it; it wins over `cursor` and `tail`.",
+            "schema": {
+              "description": "The `id` of the last line read, to go on after it; it wins over `cursor` and `tail`.",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "An error (RFC 9457).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Server-Sent Events, UTF-8, each ending in a blank line. `event: source` with `data: {\"source\":\"container\",\"pinnedTo\":null,\"position\":null}` comes first and again when it changes: where this node reads from (`ContainerLogSource`), and the only node or worker that has the container, if one does. When no line follows at once it has a `position`, which is its `id` too. `event: line` with a `ContainerLogLine` as data and its `position` as `id`, absent in the source `tail`. `event: end` with `data: {\"status\":\"succeeded\",\"cut\":false}`: the job has ended and every line was sent; the body ends. The status is null when the job's actor is gone. `event: failed` with `data: {\"message\":\"…\"}`: this node could not read on; the body ends, connect again from the last `id`. `: keep-alive` comments follow each 15 seconds without output. A body that ends without `end`, as when the node stops, is not the end of the log.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "event: source\ndata: {\"source\":\"container\",\"pinnedTo\":null,\"position\":null}\n\nevent: line\ndata: {\"text\":\"Compiling app v0.1.0\",\"stream\":\"err\",\"time\":\"2025-12-26T07:00:00.120Z\",\"position\":\"12.1766732400:3\"}\nid: 12.1766732400:3\n\n: keep-alive\n\nevent: end\ndata: {\"status\":\"succeeded\",\"cut\":false}\n\n"
+              }
+            }
+          },
+          "401": {
+            "description": "No known bearer token.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          },
+          {
+            "bearer": [
+              "worker"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -4971,6 +5189,8 @@
               "urn:cicada:problem:not-a-watcher",
               "urn:cicada:problem:invalid-contract",
               "urn:cicada:problem:store-unavailable",
+              "urn:cicada:problem:output-store-unavailable",
+              "urn:cicada:problem:container-runtime-unavailable",
               "urn:cicada:problem:unhealthy",
               "urn:cicada:problem:flow-run-conflict"
             ]
@@ -9945,6 +10165,109 @@
             "description": "Nothing here yet: the container was not made, or it runs where this node's runtime does not reach and no\narchiver stores its log. Ask a node on that host.",
             "type": "string",
             "const": "none"
+          }
+        ]
+      },
+      "ContainerLogPage": {
+        "description": "One page of `GET /containers/{type}/{key}/log`, oldest line first.",
+        "type": "object",
+        "properties": {
+          "items": {
+            "description": "The lines.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContainerLogLine"
+            }
+          },
+          "next": {
+            "description": "The `cursor` of the next page; null when this node has no more lines now.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "description": "Where the log goes on after this page. While `ended` is false, read again from here for newer lines, or open the\nstream from here. Null in the source `tail`, and while a read with `tail` has no log yet to be the last lines\nof.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Where the lines come from.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContainerLogSource"
+              }
+            ]
+          },
+          "cut": {
+            "description": "Whether lines can be missing after the last one: the stored log is cut at its cap, nothing says that it is\nwhole, or this node has nothing of what came after the `cursor`, and the container is not here.",
+            "type": "boolean"
+          },
+          "ended": {
+            "description": "Whether the job ended and its log is complete here: with a null `next`, no line will follow.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "source",
+          "cut",
+          "ended"
+        ]
+      },
+      "ContainerLogLine": {
+        "description": "A line of the log of a container.",
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "The text, without its line end. A line over 16 KiB comes in parts, each an item.",
+            "type": "string"
+          },
+          "stream": {
+            "description": "The stream it was written to; null in the source `tail`, which mixes both.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContainerLogStream"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "time": {
+            "description": "When the runtime took the line; null in the source `tail`.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "position": {
+            "description": "Where to go on after this line: the `cursor` of a later read, also on another node. Null in the source `tail`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "ContainerLogStream": {
+        "description": "The stream that a line was written to.",
+        "oneOf": [
+          {
+            "description": "Standard output.",
+            "type": "string",
+            "const": "out"
+          },
+          {
+            "description": "Standard error.",
+            "type": "string",
+            "const": "err"
           }
         ]
       }

@@ -33,11 +33,13 @@ export {
   UnavailableError,
   WaitTimeoutError,
 } from "./errors.ts";
-export type { Change, ProjectionChange } from "./events.ts";
+export type { Change, ContainerLogEnd, ProjectionChange } from "./events.ts";
 export type {
   ContainerFilter,
+  ContainerLogOptions,
   Containers,
   ContainersPage,
+  FollowLogOptions,
   Nodes,
   Projections,
   TurnFilter,

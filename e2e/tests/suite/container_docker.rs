@@ -59,6 +59,7 @@ pub fn class() -> Class {
                 step!(log_pages_give_each_line_once_with_its_stream),
                 step!(a_follower_collects_every_line_of_a_running_container_once),
                 step!(a_follow_gives_each_line_as_it_is_written_across_a_pause_and_ends),
+                step!(a_tail_gives_the_last_lines_and_a_cursor_to_go_on_from),
                 step!(a_follow_of_a_removed_container_ends_after_its_lines),
                 step!(a_follow_of_a_missing_container_conflicts_and_of_a_created_one_ends_at_once),
                 step!(log_pages_of_what_has_no_lines_and_bad_page_sizes),
@@ -646,6 +647,37 @@ async fn a_follower_collects_every_line_of_a_running_container_once() {
     }
     let expected: Vec<String> = (1..=10).map(|i| format!("line {i}")).collect();
     assert_eq!(collected, expected);
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// The last lines of a running container, of one second with many lines and across two; each has the cursor that paging
+/// from the start gives, so a page and a follow go on after it.
+async fn a_tail_gives_the_last_lines_and_a_cursor_to_go_on_from() {
+    let script = "seq 300 | sed 's/^/line /'; sleep 1.5; seq 301 305 | sed 's/^/line /'; sleep 6; echo last";
+    let spec = spec("log-tail", script);
+    runtime().create(&spec).await.unwrap();
+    runtime().start(&spec.name).await.unwrap();
+    eventually("305 lines", secs(30), async || {
+        Ok((runtime().logs_since(&spec.name, None, 1000).await?.lines.len() == 305).then_some(()))
+    })
+    .await;
+    let whole = runtime().logs_since(&spec.name, None, 1000).await.unwrap().lines;
+    for last in [1, 5, 8, 305, 1000] {
+        let tail = runtime().logs_tail(&spec.name, last).await.unwrap();
+        let from = whole.len().saturating_sub(last as usize);
+        assert_eq!(tail.iter().map(|f| f.line.clone()).collect::<Vec<_>>(), whole[from..], "the last {last}");
+        for (at, followed) in tail.iter().enumerate().take(3).chain(tail.iter().enumerate().next_back()) {
+            let page = runtime().logs_since(&spec.name, Some(followed.next), 1000).await.unwrap();
+            // The last line of all may be written meanwhile.
+            assert!(page.lines.starts_with(&whole[from + at + 1..]), "after line {at} of the last {last}");
+            assert!(page.lines.len() <= whole.len() - from - at, "after line {at} of the last {last}: {page:?}");
+        }
+    }
+    let end = runtime().logs_tail(&spec.name, 1).await.unwrap()[0].next;
+    let mut follow = runtime().follow_logs(&spec.name, Some(end)).await.unwrap();
+    assert_eq!(next_within(&mut follow, secs(30)).await.expect("a line").unwrap().line.text, "last");
+    assert!(next_within(&mut follow, secs(30)).await.is_none(), "the stream ends after the last line");
+    assert_eq!(kind(runtime().logs_tail(&name("log-tail-missing"), 1).await), ErrorKind::Conflict);
     runtime().remove(&spec.name).await.unwrap();
 }
 

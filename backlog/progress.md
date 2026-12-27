@@ -821,3 +821,6 @@ One line per landed task and per gate run: the date, the id, what users get.
   `out_of_memory_is_failed`. Not from the batch, which changed nothing of containers: Docker says a moment late that a
   container ran out of memory. T16 mends it; the E2E run is started again.
 - 2026-12-27, gate with E2E on `8a939c1b`: green (T14, M12, M09, M13 and T15); the full checks are those of `4d4b4c5b`.
+- 2026-12-27, M20. The log of a container job over HTTP, live and stored, by pages and as a stream that goes on
+  after a lost connection, also on another node: `GET …/log` and `…/log/stream`, `cicada logs [-f] [--tail N]`,
+  `cicada.containers.log` and `.followLog`. The transcript of agent runs uses the same reader. Three review rounds.

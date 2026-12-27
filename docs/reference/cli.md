@@ -24,6 +24,7 @@ Commands:
   send         Send a message to an actor
   run          Start a flow run; one that exists goes on as it is, and the input is not used
   signal       Send a flow run a signal
+  logs         Print the log of a container job: every line so far, or the last ones, and with `-f` each new one
   cancel       Cancel a message, messages, a running turn, or a flow run
   retry        Send failed or cancelled messages again, or run a failed flow run again
   dismiss      Mark failures as seen that nobody will retry, so that they leave the open failures. Nothing is deleted
@@ -1944,6 +1945,52 @@ Options:
           The value as JSON
           
           [default: null]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Global options:
+      --context <CONTEXT>
+          The context of the config file to use
+
+      --server <SERVER>
+          Base URL of the API; wins over CICADA_SERVER and the context. Without any of them the operator commands use http://127.0.0.1:8080, and send it no CICADA_TOKEN
+
+      --token <TOKEN>
+          Bearer token; wins over CICADA_TOKEN and the context
+
+  -o, --output <OUTPUT>
+          Output format (`describe` defaults to yaml)
+
+          Possible values:
+          - table: Aligned columns
+          - wide:  Aligned columns, more of them, and full instants
+          - json:  The API's JSON view, pretty-printed
+          - yaml:  The API's view as YAML
+```
+
+## `cicada logs`
+
+```text
+Print the log of a container job: every line so far, or the last ones, and with `-f` each new one.
+
+The server reads the log from the running container, from its output store, or from the tail kept in the job's end. Lines go to standard output as the container wrote them, stdout and stderr together, `-o wide` puts the time and the stream before each, and `-o json` gives one object per line. On a terminal control characters are escaped, but for tabs and colours. What can be missing is told on standard error.
+
+Usage: cicada logs [OPTIONS] <JOB>
+
+Arguments:
+  <JOB>
+          The job, `type/key`, such as `cicada.container/build-42`
+
+Options:
+  -f, --follow
+          Print each new line until the job has ended. A lost connection is opened again after the last line
+
+      --tail <LINES>
+          Start this many lines before the end, 1 to 1000
 
   -h, --help
           Print help (see a summary with '-h')

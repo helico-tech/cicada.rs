@@ -113,7 +113,7 @@ impl OperationOutput for ProjectionEventStream {
 }
 
 /// A `200` response with a `text/event-stream` body of string events, with `example` and `description`.
-fn event_stream_response(example: &str, description: &str) -> Response {
+pub fn event_stream_response(example: &str, description: &str) -> Response {
     let media = MediaType {
         schema: Some(SchemaObject {
             json_schema: schemars::json_schema!({"type": "string"}),

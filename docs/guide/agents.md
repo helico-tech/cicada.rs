@@ -1229,9 +1229,9 @@ Where the events come from:
   file, so the node does not load one of any size. `transcript.oversized_file()` then gives the file's size in bytes;
   ask at the end of the stream, as it is `None` until the reader came to the file. In the stored log a long event is
   cut. The whole file stays in the output store.
-- **On the run's node** (its container pinned to this node, or not pinned at all, as without placement): the stored
-  lines up to the store's cursor, then a follow of the container from that cursor. An event comes well under a second
-  after the agent writes it, and `delta` events come too.
+- **On a node whose container runtime has the run's container**, whatever node the run is pinned to: the stored lines up
+  to the store's cursor, then a follow of the container from that cursor. An event comes well under a second after the
+  agent writes it, and `delta` events come too.
 - **On another node**: the stored lines, then the store again every interval (the [archiver's](#running-a-run), 2 s by
   default). An event comes within about two intervals: the archiver's, then the reader's.
 - **Before the container exists** (the check, the permit, the place): the reader looks again every interval. A run that
@@ -1239,24 +1239,27 @@ Where the events come from:
 
 A viewer that connects again passes the last `seq` it got plus one.
 
-- `delta` events are never stored: only a live viewer on the run's node sees them. An older stored log can hold them,
-  and stderr lines; the reader never gives those from the store.
+- `delta` events are never stored: only a live viewer on a node that has the container sees them. An older stored log
+  can hold them, and stderr lines; the reader never gives those from the store.
 - A line on stdout may be cut (`cut: true`, the runner's 15 KiB line cap). A live viewer gets it cut; only a reader that
   starts after the end gets the whole event from `/out/transcript.jsonl`, which it holds in memory while it reads.
 - The reader looks only at the `seq` and `kind` of a line. The rest is as the agent wrote it, at any size and depth
   within the file's cap: a viewer that parses a line handles one that does not parse.
-- At most 32 follows at once per `AgentRuns` (`MAX_FOLLOWS`): a viewer past them reads as on another node. Each follow
-  holds a Docker log stream while it watches. A runtime that cannot follow a log (`Unsupported`, such as Docker's log
-  driver `none`) also reads as on another node.
+- At most 32 follows at once per `AgentRuns` (`MAX_FOLLOWS`): a viewer past them asks the container for new lines
+  at each interval, and so does one whose runtime cannot follow a log. Each follow holds a Docker log stream while it
+  watches. A log that the runtime cannot read at all (`Unsupported`, such as Docker's log driver `none`) is read as on
+  another node.
 - An `Unavailable` of the output store, a `DaemonUnavailable` of the runtime, an unavailable actors' store or a broken
   follow is tried again after 1 s, doubling to 30 s. The sixth in a row, and any other error at once, is the stream's
-  last item; the viewer then reads again from its last `seq`. Six in a row counts until a read of the output store or a
-  followed line succeeds, so separate hiccups on a quiet run add up. The call itself fails only when the first read of
-  the run fails or the key is not valid.
+  last item; the viewer then reads again from its last `seq`. The count starts again with a new line, or with a look
+  without an error where the container is not followed, so separate hiccups on a quiet run add up. The call itself fails
+  only when the first read of the run fails or the key is not valid.
+- The runtime has to answer on the node that the run is pinned to, and on every node for a run without a pin. Another
+  node whose runtime does not answer reads the output store.
 - A run that timed out may show `done` before the last of its log is stored. A viewer then gets the stored log without
   its tail, and reads it whole when it connects again.
 - The stored log stops at [its cap](containers.md#the-cap-of-a-stored-log), 100,000 lines or 64 MiB by default. A viewer
-  that reads the store misses the later events. After the end `/out/transcript.jsonl` has them all, unless it is missing
+  on another node misses the later events. After the end `/out/transcript.jsonl` has them all, unless it is missing
   or over its 32 MiB.
 - Do not read the stream inside an actor turn: it waits as long as the run works.
 

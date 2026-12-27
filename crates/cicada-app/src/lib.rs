@@ -122,6 +122,8 @@ pub struct App {
     commands: Vec<HostCommand>,
     node_help: Option<String>,
     log_default: Option<String>,
+    /// Whether the command writes to a terminal.
+    terminal: bool,
 }
 
 type NodeConfigFn = Box<dyn FnOnce(&[&'static str]) -> anyhow::Result<NodeConfig> + Send>;
@@ -189,6 +191,7 @@ impl App {
             commands: Vec::new(),
             node_help: None,
             log_default: None,
+            terminal: false,
         }
     }
 
@@ -600,7 +603,8 @@ impl App {
     }
 
     /// [`Self::run`] on the caller's runtime: for a host whose `main` is async, or whose actors are built with `await`.
-    pub async fn run_async(self) -> ExitCode {
+    pub async fn run_async(mut self) -> ExitCode {
+        self.terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
         let args: Vec<OsString> = std::env::args_os().collect();
         let shutdown: Pin<Box<dyn Future<Output = ()> + Send>> = if !self.types.is_empty() && node_command(&args) {
             logging::init(self.log_default.as_deref());
@@ -639,9 +643,9 @@ impl App {
                         self.version.unwrap_or_else(|| concat!("cicada-app ", env!("CARGO_PKG_VERSION")).into());
                     writeln!(out, "{version}").map_err(|e| AppError::Failed(e.into()))
                 }
-                Parsed::Operator(cli) => {
-                    operator::run(*cli, &name, !names.is_empty(), &env, &mut out).await.map_err(AppError::Failed)
-                }
+                Parsed::Operator(cli) => operator::run(*cli, &name, !names.is_empty(), &env, &mut out, self.terminal)
+                    .await
+                    .map_err(AppError::Failed),
                 Parsed::Host { index, matches, flags } => {
                     let host = self.commands.swap_remove(index);
                     let context = CommandContext::new(name, env, flags);

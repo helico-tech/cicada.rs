@@ -1135,6 +1135,10 @@ pub mod problem_types {
         INVALID_CONTRACT = "urn:cicada:problem:invalid-contract";
         /// 503: the store is unreachable or failed.
         STORE_UNAVAILABLE = "urn:cicada:problem:store-unavailable";
+        /// 503: the store of container outputs does not answer or failed (ADR 0138).
+        OUTPUT_STORE_UNAVAILABLE = "urn:cicada:problem:output-store-unavailable";
+        /// 503: the container runtime that has the container stopped answering (ADR 0138).
+        CONTAINER_RUNTIME_UNAVAILABLE = "urn:cicada:problem:container-runtime-unavailable";
         /// 503: the node is stopping or stopped, or its store is unreachable (`/health`).
         UNHEALTHY = "urn:cicada:problem:unhealthy";
     }

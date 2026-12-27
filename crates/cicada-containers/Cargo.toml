@@ -14,7 +14,7 @@ testing = []
 # `DockerRuntime`, the backend over the Docker Engine API (bollard).
 docker = ["dep:base64", "dep:bollard", "dep:futures", "dep:tar", "dep:tokio-util"]
 # The routes of container jobs over HTTP (`ContainerRoutes`), which a host merges next to the actor API.
-http = ["dep:aide", "dep:axum", "dep:cicada-axum"]
+http = ["dep:aide", "dep:axum", "dep:cicada-axum", "dep:futures"]
 # `ObjectOutputStore`, an `OutputStore` on a host's object store (object_store, re-exported), ADR 0095.
 objects = ["dep:futures", "dep:object_store", "dep:uuid"]
 # The S3 and Azure Blob backends of object_store, on the rustls and aws-lc-rs the workspace already builds.

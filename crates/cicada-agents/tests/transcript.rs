@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -84,6 +85,8 @@ struct Flaky {
     store: MemoryOutputStore,
     files: Failures,
     logs: Failures,
+    /// How often the files of a container were listed.
+    listed: Arc<AtomicUsize>,
     /// A cursor that still counts lines gone by the time the reader asks for them.
     stale_end: Arc<Mutex<Option<LogEnd>>>,
 }
@@ -107,6 +110,7 @@ impl Failures {
 #[async_trait]
 impl OutputStore for Flaky {
     async fn log_end(&self, container: &str) -> Result<LogEnd, OutputError> {
+        self.logs.failure()?;
         if let Some(end) = *self.stale_end.lock().unwrap() {
             return Ok(end);
         }
@@ -132,6 +136,7 @@ impl OutputStore for Flaky {
     }
 
     async fn files(&self, container: &str) -> Result<Vec<StoredFile>, OutputError> {
+        self.listed.fetch_add(1, Ordering::Relaxed);
         self.store.files(container).await
     }
 
@@ -183,6 +188,12 @@ impl Node {
             test.run_until_idle().await;
         }
         Node { test, runs, fake, store }
+    }
+
+    /// The runs of a node on another host: with the same store, and a runtime without their containers.
+    fn elsewhere(&self) -> AgentRuns<TestRuns> {
+        let settings = ContainerSettings::new(PREFIX).unwrap();
+        AgentRuns::new(catalog(), Arc::new(FakeRuntime::new()), settings, Arc::new(self.store.clone()))
     }
 
     /// Runs the archiver of the runs' containers, with its default interval, until the test ends.
@@ -396,6 +407,20 @@ async fn an_ended_run_without_its_transcript_file_reads_the_stored_log() {
     assert_eq!((seqs.len(), error.is_none()), (0, true), "both gone: nothing more");
 }
 
+/// The stored log is read in pages of 1000 lines, and the file that is not there is looked for once.
+#[tokio::test(start_paused = true)]
+async fn a_long_log_looks_for_the_transcript_file_once() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &(1..=5000).map(|seq| event(seq, "thought")).collect::<Vec<_>>());
+    node.finish(&name, None).await;
+    let before = node.store.listed.load(Ordering::Relaxed);
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!((seqs.len(), error.is_none()), (5000, true));
+    assert_eq!(node.store.listed.load(Ordering::Relaxed) - before, 1);
+}
+
 /// A transcript file over the cap, such as one line the agent made huge, is never read: the events come from the stored
 /// log, also for a viewer that followed the run, and the stream says why.
 #[tokio::test(start_paused = true)]
@@ -504,7 +529,8 @@ async fn a_log_stored_by_an_older_node_gives_no_delta_and_no_stderr() {
     assert_eq!(read_all(node.transcript("r1", 1).await.unwrap()).await.0, [1, 4]);
 }
 
-/// Scenario: Another node. The run's container is pinned to the test node; the viewer reads on another.
+/// Scenario: Another node. The run's container is pinned to the test node; the viewer reads on another, whose runtime
+/// does not have it.
 #[tokio::test(start_paused = true)]
 async fn a_viewer_on_another_node_reads_the_store_until_the_end() {
     let mut node = Node::new(true).await;
@@ -513,7 +539,7 @@ async fn a_viewer_on_another_node_reads_the_store_until_the_end() {
     let name = node.name("r1").await;
     let other = ActorSystem::builder(node.test.store().clone()).build();
     assert_ne!(other.node_id(), node.test.system().node_id());
-    let mut viewer = Viewer::new(node.runs.transcript(&other, "r1", 1).await.unwrap().unwrap());
+    let mut viewer = Viewer::new(node.elsewhere().transcript(&other, "r1", 1).await.unwrap().unwrap());
 
     node.write(&name, &[event(1, "thought"), event(2, "delta")]);
     assert!(viewer.seen().await.is_empty(), "nothing before the archiver stores it");
@@ -529,6 +555,26 @@ async fn a_viewer_on_another_node_reads_the_store_until_the_end() {
     assert_eq!(viewer.seen().await, [1, 3, 4]);
     assert!(viewer.ended && viewer.error.is_none());
     assert!(node.follows().is_empty(), "no follow on another node");
+}
+
+/// Where a container is, its runtime says, and not the pin of its actor: a viewer on another node of the same host
+/// follows, and one of a run without a pin on a node of another host reads the store.
+#[tokio::test(start_paused = true)]
+async fn the_runtime_says_whether_a_viewer_follows() {
+    for pooled in [true, false] {
+        let mut node = Node::new(pooled).await;
+        node.archive();
+        node.start("r1", "node-agent").await;
+        let name = node.name("r1").await;
+        let other = ActorSystem::builder(node.test.store().clone()).build();
+        let mut same_host = Viewer::new(node.runs.transcript(&other, "r1", 1).await.unwrap().unwrap());
+        let mut elsewhere = Viewer::new(node.elsewhere().transcript(&other, "r1", 1).await.unwrap().unwrap());
+        node.write(&name, &[event(1, "thought"), event(2, "delta")]);
+        assert_eq!(same_host.seen().await, [1, 2], "live, pinned: {pooled}");
+        assert!(elsewhere.seen().await.is_empty(), "pinned: {pooled}");
+        node.test.advance_time_by(secs(4)).await;
+        assert_eq!(elsewhere.seen().await, [1], "from the store, pinned: {pooled}");
+    }
 }
 
 /// Scenario: A run waiting for its container. The second run waits for the one permit.
@@ -659,8 +705,8 @@ async fn a_follow_that_ends_while_the_container_runs_is_followed_again() {
     assert_eq!(viewer.seen().await, [1, 2]);
     let follows = node.follows();
     assert_eq!(follows.len(), 2);
-    let after_first = node.fake.logs_since(&name, None, 1).await.unwrap().next;
-    assert_eq!(follows[1], Some(after_first), "from the last cursor");
+    let rest = node.fake.logs_since(&name, follows[1], 10).await.unwrap();
+    assert_eq!(rest.lines.iter().map(|line| &line.text).collect::<Vec<_>>(), [&event(2, "thought")], "after the first");
     assert!(viewer.error.is_none());
 }
 
@@ -758,6 +804,30 @@ async fn six_failed_opens_free_the_follow_slot() {
     assert!(transcript.next().await.is_none());
 }
 
+/// The runtime of the run's node does not answer at all: a viewer gets its error after five retries, and what is
+/// stored before that.
+#[tokio::test(start_paused = true)]
+async fn a_runtime_that_does_not_answer_ends_the_stream() {
+    let mut node = Node::new(false).await;
+    node.archive();
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    node.test.advance_time_by(secs(4)).await;
+    node.fake.fail_always(Method::List, ErrorKind::DaemonUnavailable);
+    let started = tokio::time::Instant::now();
+    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+    assert_eq!(seqs, [1]);
+    assert!(matches!(error, Some(TranscriptError::Runtime(e)) if e.kind == ErrorKind::DaemonUnavailable));
+    assert_eq!(started.elapsed(), secs(31));
+
+    // It answers again: the next viewer reads on.
+    node.fake.clear_failures();
+    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+    node.write(&name, &[event(2, "thought")]);
+    assert_eq!(viewer.seen().await, [1, 2]);
+}
+
 /// Even an empty read before a follow and a successful open do not interrupt a series of failures.
 #[tokio::test(start_paused = true)]
 async fn a_follow_that_breaks_before_a_line_can_be_the_sixth_failure() {
@@ -813,6 +883,7 @@ async fn an_empty_stored_only_poll_restarts_the_backoff() {
     node.start("r1", "node-agent").await;
     let name = node.name("r1").await;
     node.fake.fail_next(Method::FollowLogs, ErrorKind::Unsupported);
+    node.fake.fail_next(Method::LogsSince, ErrorKind::Unsupported);
     node.store.logs.fail(OutputErrorKind::Unavailable, 5);
     let mut transcript = node.transcript("r1", 1).await.unwrap();
     assert!(tokio::time::timeout(secs(32), transcript.next()).await.is_err());
@@ -825,11 +896,10 @@ async fn an_empty_stored_only_poll_restarts_the_backoff() {
     assert_eq!(node.follows().len(), 1);
 }
 
-/// Scenario: Too many viewers: past the cap, a viewer reads the store as on another node.
+/// Scenario: Too many viewers: past the cap, a viewer asks the container for its new lines, also without an archiver.
 #[tokio::test(start_paused = true)]
-async fn past_the_cap_a_viewer_reads_the_store() {
-    let mut node = Node::new(false).await;
-    node.archive();
+async fn past_the_cap_a_viewer_asks_the_container() {
+    let node = Node::new(false).await;
     node.start("r1", "node-agent").await;
     let name = node.name("r1").await;
     let mut viewers = Vec::new();
@@ -844,8 +914,8 @@ async fn past_the_cap_a_viewer_reads_the_store() {
         assert_eq!(viewer.seen().await, [1], "live");
     }
     assert!(viewers[MAX_FOLLOWS].seen().await.is_empty());
-    node.test.advance_time_by(secs(4)).await;
-    assert_eq!(viewers[MAX_FOLLOWS].seen().await, [1], "from the store");
+    node.test.advance_time_by(secs(2)).await;
+    assert_eq!(viewers[MAX_FOLLOWS].seen().await, [1], "at the next interval");
     assert_eq!(node.follows().len(), MAX_FOLLOWS);
 }
 

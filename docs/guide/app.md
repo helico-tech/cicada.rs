@@ -366,7 +366,7 @@ lines are checked as those of `App::tokens`, and an error names `App::tokens_wit
 | --- | --- |
 | none | `GET` and `HEAD /health`, `GET` and `HEAD /ready` |
 | `read` | Every `GET` in the [OpenAPI document](http.md#http-api) of the node, that document included |
-| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry`, and with the [container routes](containers.md#see-container-jobs-over-http) `GET /containers/{type}/{key}` |
+| `worker` | `GET /openapi.json`, [`GET /node`](http.md#ask-a-node-what-it-is), `GET /types`, `GET /types/{name}`, `PUT /types/{name}`, `POST /leases`, `POST /leases/renew`, `POST /leases/release`, `POST /leases/complete`, `PUT /actors/{type}/{key}`, `POST /actors/{type}/{key}/messages`, `PUT /watches`; with [`App::routes(cicada::actors::flow_routes)`](http.md#flow-runs-over-http) also `GET /flows/types`, `PUT` and `GET /flows/{type}/{key}` and `POST /flows/{type}/{key}/signals`, `cancel` and `retry`, and with the [container routes](containers.md#see-container-jobs-over-http) `GET /containers/{type}/{key}` and its `log` and `log/stream` |
 | `operator` | Every route, routes added later included, and a request that matches no route. A route of your own in `App::routes` needs it, unless [its description](http.md#add-your-own-routes-to-the-document) states another scope |
 
 `HEAD` needs what `GET` needs.
@@ -738,8 +738,9 @@ Write the value after an `=`: `--wait 5s` reads `5s` as an argument of its own.
 
 Stored text cannot drive your terminal. A message id or an error may hold control characters: tables, the lines a
 command prints and its `error:` line show them as `\n`, `\r`, `\t` or `\u{hex}`, such as `\u{1b}[2J`, and YAML quotes
-them. An `error:` line keeps its line breaks and tabs. `-o json` is for a script: it escapes only what JSON must, so
-U+007F to U+009F stay as they are.
+them. An `error:` line keeps its line breaks and tabs. `cicada logs` escapes the lines of a container on a terminal
+alone, and keeps their tabs and colours; into a pipe or a file, it writes them as they are. `-o json` is for a script:
+it escapes only what JSON must, so U+007F to U+009F stay as they are.
 
 Choose a pin when creating a new instance, for example:
 

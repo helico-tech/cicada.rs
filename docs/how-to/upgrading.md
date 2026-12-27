@@ -430,6 +430,14 @@ every node and worker that hosts a type together. Running containers go on, and 
 upgrade has no times. If you [list the jobs](../guide/containers.md#see-container-jobs-over-http), add
 `.project(ContainerJobs)` and the routes in the same release or later.
 
+**The routes of container jobs give their logs** ([ADR 0138](../adr/0138-the-log-of-a-container.md)). If your app has a
+command of its own named `logs`, rename it, as [`cicada logs`](../guide/containers.md#read-the-log-of-a-job) has that
+name now. If you wrote an output store that drops lines, implement
+[`OutputStore::keeps`](../guide/containers.md#keep-outputs). If you wrap a container runtime,
+[forward `logs_tail`](../guide/containers.md#write-or-wrap-a-runtime). While you update node by node, a node that is
+still on 0.41.0 has no routes for logs: a `cicada logs -f` or a `followLog` that connects again to such a node ends with
+its `404`.
+
 **A retry keeps the sender of a message now** ([ADR 0134](../adr/0134-a-retry-keeps-the-sender.md)). If a flow still
 waits for a `Reply` that failed and was retried before the upgrade, retry the failed `Reply` once more by its id. If a
 worker over HTTP hosts the dead letters, upgrade the nodes first: an older node refuses the redrive of a new worker.

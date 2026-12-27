@@ -75,6 +75,23 @@ pub enum Command {
     /// Send a flow run a signal.
     #[command(subcommand)]
     Signal(Signal),
+    /// Print the log of a container job: every line so far, or the last ones, and with `-f` each new one.
+    ///
+    /// The server reads the log from the running container, from its output store, or from the tail kept in the job's
+    /// end. Lines go to standard output as the container wrote them, stdout and stderr together, `-o wide` puts the
+    /// time and the stream before each, and `-o json` gives one object per line. On a terminal control characters are
+    /// escaped, but for tabs and colours. What can be missing is told on standard error.
+    Logs {
+        /// The job, `type/key`, such as `cicada.container/build-42`.
+        #[arg(value_parser = address)]
+        job: ActorAddress,
+        /// Print each new line until the job has ended. A lost connection is opened again after the last line.
+        #[arg(short, long)]
+        follow: bool,
+        /// Start this many lines before the end, 1 to 1000.
+        #[arg(long, value_name = "LINES", value_parser = clap::value_parser!(u32).range(1..=1000))]
+        tail: Option<u32>,
+    },
     /// Cancel a message, messages, a running turn, or a flow run.
     #[command(subcommand)]
     Cancel(Cancel),

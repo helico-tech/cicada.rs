@@ -30,12 +30,12 @@ use tokio::sync::OnceCell;
 use self::map::{PullStep, Upload, fail, kind_of, message_of, status_code};
 use crate::copy::Collector;
 use crate::dirs::{self, MAKE, Stat, ToMake};
-use crate::logs::{Counter, Pager, check_max_lines};
+use crate::logs::{Counter, Pager, Tail, check_max_lines};
 use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
-    CopyOut, ErrorKind, Label, LogCursor, LogFollow, LogPage, NetworkInfo, NetworkRemoval, NetworkSpec, PREFIX_LABEL,
-    Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
+    CopyOut, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogPage, NetworkInfo, NetworkRemoval,
+    NetworkSpec, PREFIX_LABEL, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
 };
 
 /// The oldest Docker Engine API the backend speaks: Docker 25, which joins several networks in one create.
@@ -86,6 +86,8 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 /// - [`logs_since`](ContainerRuntime::logs_since) reads Docker's log with timestamps from the cursor's second and
 ///   stops once the page is full. [`logs`](ContainerRuntime::logs) and `logs_since` of a container whose log driver
 ///   cannot be read (`none`; Docker's 501) fail with `Unsupported`.
+/// - [`logs_tail`](ContainerRuntime::logs_tail) reads Docker's own tail with timestamps, and then the log from the
+///   first second of that tail on, as its cursors count the lines of that second: two reads, however long the log is.
 /// - [`follow_logs`](ContainerRuntime::follow_logs) reads Docker's log with follow and timestamps from the cursor's
 ///   second, skipping the lines the cursor counts as `logs_since` does, on a client without bollard's request timeout
 ///   (120 s, which covers the wait for Docker's answer), so a quiet container keeps its follow. Docker ends the read
@@ -420,6 +422,29 @@ impl DockerRuntime {
         }
     }
 
+    /// Gives `take` the lines of the log of the container `id` from the second of `from` on, or the last `tail` of
+    /// them.
+    async fn read_lines(
+        docker: &Docker,
+        name: &str,
+        id: &str,
+        tail: &str,
+        from: Option<LogCursor>,
+        mut take: impl FnMut(LogLine) + Send,
+    ) -> Result<(), ContainerError> {
+        let since = map::since(name, from)?;
+        let options = LogsOptionsBuilder::new().follow(false).stdout(true).stderr(true).timestamps(true);
+        let mut stream = docker.logs(id, Some(options.tail(tail).since(since).build()));
+        while let Some(frame) = stream.next().await {
+            match frame {
+                Ok(frame) => take(map::log_line(name, frame)?),
+                Err(e) if status_code(&e) == Some(404) => return Err(conflict("logs of", name)),
+                Err(e) => return Err(map::log_read_failed(name, &e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Removes the container `id`, forced, with its anonymous volumes; gone already or being removed is `Ok`.
     async fn remove_id(docker: &Docker, name: &str, id: &str) -> Result<(), ContainerError> {
         let options = RemoveContainerOptionsBuilder::new().force(true).v(true).build();
@@ -582,6 +607,24 @@ impl ContainerRuntime for DockerRuntime {
             }
         }
         Ok(pager.finish()) // dropping the stream ends the read
+    }
+
+    async fn logs_tail(&self, name: &str, max_lines: u32) -> Result<Vec<FollowedLine>, ContainerError> {
+        check_max_lines(name, max_lines)?;
+        let docker = self.docker().await?;
+        let found = self.find(docker, name).await?.ok_or_else(|| conflict("logs of", name))?;
+        let mut first: Option<i64> = None;
+        Self::read_lines(docker, name, &found.id, &max_lines.to_string(), None, |line| {
+            let second = line.time.timestamp();
+            first = Some(first.map_or(second, |first| first.min(second)));
+        })
+        .await?;
+        let Some(first) = first else { return Ok(Vec::new()) };
+        // Docker's tail does not say how many lines of its first second come before it, which the cursors count.
+        let from = Some(LogCursor::of(first, 0));
+        let mut tail = Tail::new(from, max_lines);
+        Self::read_lines(docker, name, &found.id, "all", from, |line| tail.push(line)).await?;
+        Ok(tail.finish())
     }
 
     async fn follow_logs(&self, name: &str, cursor: Option<LogCursor>) -> Result<LogFollow, ContainerError> {

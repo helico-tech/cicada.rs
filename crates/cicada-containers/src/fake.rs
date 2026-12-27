@@ -13,7 +13,7 @@ use futures_core::Stream;
 
 use crate::copy::{Collector, EntryKind};
 use crate::dirs::{Stat, ToMake, named, walk};
-use crate::logs::{Counter, check_max_lines, page};
+use crate::logs::{Counter, Tail, check_max_lines, page};
 use crate::paths::{MountTarget, Mounted, deepest_mount, path_parts, place, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
@@ -202,6 +202,8 @@ pub enum Method {
     Logs,
     /// [`ContainerRuntime::logs_since`].
     LogsSince,
+    /// [`ContainerRuntime::logs_tail`].
+    LogsTail,
     /// [`ContainerRuntime::follow_logs`]: its call; [`fail_follows`](FakeRuntime::fail_follows) breaks an open follow.
     FollowLogs,
     /// [`ContainerRuntime::copy_out`].
@@ -273,6 +275,13 @@ pub enum Call {
         /// The page size asked for.
         max_lines: u32,
     },
+    /// [`ContainerRuntime::logs_tail`].
+    LogsTail {
+        /// The container.
+        name: String,
+        /// The lines asked for.
+        max_lines: u32,
+    },
     /// [`ContainerRuntime::follow_logs`].
     FollowLogs {
         /// The container.
@@ -325,6 +334,7 @@ impl Call {
             Self::Inspect(_) => Method::Inspect,
             Self::Logs { .. } => Method::Logs,
             Self::LogsSince { .. } => Method::LogsSince,
+            Self::LogsTail { .. } => Method::LogsTail,
             Self::FollowLogs { .. } => Method::FollowLogs,
             Self::CopyOut { .. } => Method::CopyOut,
             Self::Stop { .. } => Method::Stop,
@@ -634,6 +644,15 @@ impl ContainerRuntime for FakeRuntime {
         let container = state.containers.get(name).ok_or_else(|| conflict(format!("no container {name}")))?;
         // Every line: the pager drops those before the cursor's second, as it does for Docker.
         Ok(page(container.logs.iter().cloned(), cursor, max_lines))
+    }
+
+    async fn logs_tail(&self, name: &str, max_lines: u32) -> Result<Vec<FollowedLine>, ContainerError> {
+        let state = self.enter(Call::LogsTail { name: name.into(), max_lines })?;
+        check_max_lines(name, max_lines)?;
+        let container = state.containers.get(name).ok_or_else(|| conflict(format!("no container {name}")))?;
+        let mut tail = Tail::new(None, max_lines);
+        container.logs.iter().cloned().for_each(|line| tail.push(line));
+        Ok(tail.finish())
     }
 
     async fn follow_logs(&self, name: &str, cursor: Option<LogCursor>) -> Result<LogFollow, ContainerError> {

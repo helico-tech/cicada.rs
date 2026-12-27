@@ -3,7 +3,7 @@
 //! Docker does.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
@@ -126,9 +126,24 @@ impl LogCursor {
         self.second < 0
     }
 
+    /// The cursor after the first `skip` lines that are stamped in `second` or after it.
+    pub(crate) fn of(second: i64, skip: u64) -> Self {
+        Self { second, skip }
+    }
+
+    /// How many lines, stamped at its second or after it, come before this cursor.
+    pub(crate) fn skipped(self) -> u64 {
+        self.skip
+    }
+
+    /// This cursor after `line` too, for one that comes next: it still reads from the same second, and skips one line
+    /// more, unless a read from that second does not give `line`.
+    pub(crate) fn counting(self, line: &LogLine) -> Self {
+        Self { skip: self.skip + u64::from(line.time.timestamp() >= self.second), ..self }
+    }
+
     /// The Unix second a read from this cursor starts from: Docker's `since`. 0 for a [`new_start`](Self::new_start),
     /// which a host's own code can still pass on from [`LogEnd::cursor`](crate::LogEnd::cursor).
-    #[cfg(any(test, feature = "docker"))]
     pub(crate) fn second(self) -> i64 {
         self.second.max(0)
     }
@@ -224,9 +239,41 @@ impl Counter {
     }
 
     /// The line `line` with the cursor after it, when it comes after the cursor.
-    #[cfg(any(test, feature = "testing", feature = "docker"))]
     pub(crate) fn follow(&mut self, line: LogLine) -> Option<FollowedLine> {
         self.push(&line).map(|next| FollowedLine::new(line, next))
+    }
+}
+
+/// The place of a reader that also gets lines stamped a little too early, as Docker keeps stdout and stderr apart and
+/// their times can go back. A runtime's cursor starts from the second of its last line, so a line that comes after it
+/// and is stamped in the second before is lost. This one starts from the second before that one in the log, and from
+/// the start of the log until it has two.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Behind {
+    cursor: LogCursor,
+    /// The runtime's cursor of the latest second.
+    newest: LogCursor,
+}
+
+impl Behind {
+    /// The place of `cursor`.
+    pub(crate) fn new(cursor: LogCursor) -> Self {
+        Self { cursor, newest: cursor }
+    }
+
+    /// The cursor to read on from.
+    pub(crate) fn cursor(&self) -> LogCursor {
+        self.cursor
+    }
+
+    /// Moves past the next `line`, after which the runtime's cursor is `next`.
+    pub(crate) fn push(&mut self, line: &LogLine, next: LogCursor) {
+        if next.second <= self.newest.second {
+            (self.cursor, self.newest) = (self.cursor.counting(line), self.newest.counting(line));
+            return;
+        }
+        self.cursor = self.newest.counting(line);
+        self.newest = next;
     }
 }
 
@@ -266,6 +313,35 @@ impl Pager {
     pub(crate) fn finish(self) -> LogPage {
         let next = self.next.unwrap_or_else(|| self.counter.cursor());
         LogPage::new(self.lines, next)
+    }
+}
+
+/// The last lines of a read, each with the cursor after it, as [`Counter`] gives it.
+pub(crate) struct Tail {
+    counter: Counter,
+    max_lines: usize,
+    lines: VecDeque<FollowedLine>,
+}
+
+impl Tail {
+    /// The last `max_lines` lines of a read from `cursor` (the start for `None`).
+    pub(crate) fn new(cursor: Option<LogCursor>, max_lines: u32) -> Self {
+        Self { counter: Counter::new(cursor), max_lines: max_lines as usize, lines: VecDeque::new() }
+    }
+
+    /// Takes the next line of the read.
+    pub(crate) fn push(&mut self, line: LogLine) {
+        if let Some(followed) = self.counter.follow(line) {
+            if self.lines.len() == self.max_lines {
+                self.lines.pop_front();
+            }
+            self.lines.push_back(followed);
+        }
+    }
+
+    /// The last lines, oldest first.
+    pub(crate) fn finish(self) -> Vec<FollowedLine> {
+        self.lines.into()
     }
 }
 
@@ -435,6 +511,44 @@ mod tests {
             }
             let rest = page(log.clone(), from, 1000);
             assert_eq!(followed.iter().map(|f| f.line.clone()).collect::<Vec<_>>(), rest.lines, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn the_tail_has_the_cursors_of_a_follow_from_the_start() {
+        let log = [
+            out(100, "a"),
+            out(100, "b"),
+            at(101, 0, LogStream::Out, "c"),
+            at(100, 900, LogStream::Err, "d"),
+            out(101, "e"),
+        ];
+        let mut counter = Counter::new(None);
+        let all: Vec<FollowedLine> = log.iter().cloned().filter_map(|line| counter.follow(line)).collect();
+        for max_lines in 1..=6 {
+            let mut tail = Tail::new(None, max_lines);
+            log.iter().cloned().for_each(|line| tail.push(line));
+            assert_eq!(tail.finish(), all[5usize.saturating_sub(max_lines as usize)..], "{max_lines}");
+        }
+    }
+
+    /// Lines that are stamped up to one second of the log too early: the place after each line, reached from any
+    /// earlier place, reads on with the next one.
+    #[test]
+    fn a_place_behind_reads_on_with_the_next_line_also_when_times_go_back() {
+        let seconds = [100, 101, 100, 101, 101, 105, 101, 105, 106, 105, 200, 106, 200, 200];
+        let log: Vec<LogLine> = seconds.iter().zip(0..).map(|(second, n)| out(*second, &n.to_string())).collect();
+        let mut places = vec![(0, LogCursor::START)];
+        while let Some((from, cursor)) = places.pop() {
+            let mut counter = Counter::new(Some(cursor));
+            let mut behind = Behind::new(cursor);
+            let rest: Vec<FollowedLine> = log.iter().cloned().filter_map(|line| counter.follow(line)).collect();
+            let expected: Vec<String> = (from..log.len()).map(|n| n.to_string()).collect();
+            assert_eq!(rest.iter().map(|f| f.line.text.clone()).collect::<Vec<_>>(), expected, "{cursor}");
+            for (followed, after) in rest.iter().zip(from + 1..) {
+                behind.push(&followed.line, followed.next);
+                places.push((after, behind.cursor()));
+            }
         }
     }
 

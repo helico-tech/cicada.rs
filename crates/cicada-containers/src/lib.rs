@@ -58,6 +58,8 @@ mod docker;
 mod error;
 #[cfg(any(test, feature = "testing"))]
 mod fake;
+#[doc(hidden)]
+pub mod log_reader;
 // The pager of every runtime; without one of them, nothing calls it yet.
 #[cfg_attr(not(any(test, feature = "testing", feature = "docker")), allow(dead_code))]
 mod logs;
@@ -96,8 +98,8 @@ pub use orphans::{InvalidOrphanWatch, OrphanSettings, OrphanWatch};
 #[cfg(feature = "objects")]
 pub use outputs::ObjectOutputStore;
 pub use outputs::{
-    FolderOutputStore, LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine, check_container_name,
-    clean_output_path,
+    FolderOutputStore, LineRule, LogEnd, OutputError, OutputErrorKind, OutputStore, StoredFile, StoredLine,
+    check_container_name, clean_output_path,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use outputs::{MemoryOutputStore, check_output_store};

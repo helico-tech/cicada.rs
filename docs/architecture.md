@@ -1164,7 +1164,7 @@ by type and status, and the order is the creation. A poll that changes nothing e
 job's gives a warning and no row. `ContainerState` keeps the container's name from the first step on, the time its start
 was seen and the time its end was recorded.
 
-`ContainerRoutes`, behind the feature `http`, gives two routes for `App::routes` (an `ApiRoutes`, ADR 0125), over the
+`ContainerRoutes`, behind the feature `http`, gives four routes for `App::routes` (an `ApiRoutes`, ADR 0125), over the
 bodies of `cicada_core::api::containers`:
 
 - `GET /containers` pages through the list, with the rules of `GET /flows` for versions and cursors.
@@ -1174,6 +1174,23 @@ bodies of `cicada_core::api::containers`:
   in the end, or not at all. How the job ended decides what is asked, as an older job of the key can have left a
   container and a log under the name: neither for a job that is new or never ran, or whose name another job's container
   has; only the runtime for one that ended `runtimeErrors` and has no saved start.
+- `GET /containers/{type}/{key}/log` gives a page of the log, and `…/log/stream` the log as Server-Sent Events until the
+  job has ended (ADR 0138). On a node whose runtime has the container it is the stored lines and then the container from
+  the store's cursor; on another the store; without a stored line the tail in the end. The answer names the source. A
+  position is the number of the next stored line and the runtime's cursor. A reader goes on from the cursor where the
+  container is, and elsewhere from the number, so it loses and repeats no stored line when it changes nodes. The cursor
+  starts one second of the log early, so that a line that is stamped a little too early is not lost; one from a `tail`
+  starts at the earliest second of that tail, and the first one after the stored lines at the store's cursor. A store
+  that drops lines says which with `OutputStore::keeps`, as the number counts only kept lines. A `tail` of a running
+  container comes from the runtime (`logs_tail`), as the store may have stopped at its cap; one from before the
+  container was made gives the log from its first line. The answer is `cut` when lines after its last one can be
+  missing: at the cap, when the end of the job says that its log was not stored whole, or when the job's actor is gone.
+  A page does at most 10 reads of up to 1000 lines, and in a busy second as many to find the place, and says where to go
+  on; only a position from a live `tail` is searched for in the whole stored log. A runtime that does not answer is like
+  one without the container. 32 streams per `ContainerRoutes` follow a container; the others, and those that read the
+  store, look every 2 s. A failed read is tried again, and the sixth failure in a row ends the stream with `failed`. A
+  stream ends without `end` when its node has stopped. The stored log of a job whose actor is gone is served when the
+  host named its type.
 
 No answer has the request of a job, as its environment can hold tokens; the end of one job can quote a part of it, such
 as the image or a path on the host. The host names its types with their prefix,
@@ -1372,8 +1389,10 @@ comes only from a trusted end, `lost` when the store lacks the patch, and the co
 
 - After the end, from `/out/transcript.jsonl` (over 32 MiB from the stored log instead, which
   `Transcript::oversized_file` and the route's `notice` event say).
-- While it runs, from the store and, on the run's node, a follow of the container, at most 32 per `AgentRuns`, else from
-  the store every interval.
+- While it runs, from the store and, on a node whose runtime has the container, a follow of it, at most 32 per
+  `AgentRuns`. A viewer past them asks the container for new lines every interval, and one on another node the store.
+  The reader is that of the container log routes (ADR 0138), but where the run is pinned to this node or to none, a
+  runtime that does not answer is a failure of the stream.
 
 `AgentRuns::transcript_router` is an axum router the host merges, with `GET /agent-runs/{type}/{key}/transcript` serving
 a run's transcript as Server-Sent Events that resume from a `seq`; it has no auth of its own (ADR 0087).

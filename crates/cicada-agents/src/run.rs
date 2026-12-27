@@ -13,6 +13,7 @@ use cicada_actors::{
     Cleanup, Flow, FlowActor, FlowRun, MainReply, PermitNoticeKind, Permits, Placement, PlacementAnswerKind, Request,
     Step, Target, Waited,
 };
+use cicada_containers::log_reader::LogPlaces;
 use cicada_containers::{
     ArchiveSettings, Container, ContainerActor, ContainerEnd, ContainerMsg, ContainerRoutes, ContainerRuntime,
     ContainerSettings, ContainerState, InvalidArchive, LogArchiver, OutputStore, StoredCopy,
@@ -356,12 +357,12 @@ impl<R: Runs> AgentRuns<R> {
     ///   whole and without `delta`; without that file, the events of the stored log; then the end. The agent can write
     ///   that file: one over [`MAX_TRANSCRIPT_BYTES`](crate::MAX_TRANSCRIPT_BYTES) (32 MiB) is not read, the events
     ///   come from the stored log, and [`Transcript::oversized_file`] gives the file's size.
-    /// - **Running on this node** (its container is pinned here, or not pinned): the stored events up to the store's
-    ///   cursor, then a follow of the container from that cursor, `delta`s included, each event within a moment of
-    ///   its line. A follow that ends is followed again from its last cursor while the container runs; a container
-    ///   not yet running (an image still pulling, or created) is looked at again every interval. At most
-    ///   [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) readers of these runs follow at once; one past them, or one whose
-    ///   runtime cannot follow the log, reads as on another node.
+    /// - **Running on this node** (the runtime of these runs has its container, whatever its pin): the stored events up
+    ///   to the store's cursor, then a follow of the container from that cursor, `delta`s included, each event within a
+    ///   moment of its line. A follow that ends is followed again from its last cursor while the container runs; a
+    ///   container not yet running (an image still pulling, or created) is looked at again every interval. At most
+    ///   [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) readers of these runs follow at once; one past them, or one whose runtime
+    ///   cannot follow the log, asks the container for new lines every interval.
     /// - **Running elsewhere:** the stored events, then the store again every interval (the archiver's), so an event
     ///   comes within about two intervals.
     /// - **Not yet running** (in its check, or waiting for a permit or a place): the reader looks again every interval;
@@ -429,8 +430,9 @@ impl<R: Runs> AgentRuns<R> {
     ///
     /// An event's text comes from the agent (tool answers, web pages): a page shows it as plain text. The router shares
     /// the readers' cap of [`MAX_FOLLOWS`](crate::MAX_FOLLOWS) follows with [`transcript`](Self::transcript): a viewer
-    /// past it reads the store. A response that ends, a client that goes away included, drops its reader and frees its
-    /// follow. The router copies the interval of the readers when it is built: call [`archiver`](Self::archiver) first.
+    /// past it asks the container for new lines every interval. A response that ends, a client that goes away included,
+    /// drops its reader and frees its follow. The router copies the interval of the readers when it is built: call
+    /// [`archiver`](Self::archiver) first.
     ///
     /// ```
     /// # use std::sync::Arc;
@@ -551,11 +553,14 @@ impl<R: Runs> AgentRuns<R> {
     /// What the transcript readers share, with the interval of now.
     fn readers(&self) -> Readers {
         Readers {
-            runtime: Arc::clone(&self.runtime),
-            store: Arc::clone(&self.outputs),
+            places: LogPlaces {
+                runtime: Arc::clone(&self.runtime),
+                store: Some(Arc::clone(&self.events)),
+                interval: self.interval,
+                follows: Arc::clone(&self.follows),
+            },
+            outputs: Arc::clone(&self.outputs),
             prefix: self.settings.prefix.clone(),
-            interval: self.interval,
-            follows: Arc::clone(&self.follows),
         }
     }
 }

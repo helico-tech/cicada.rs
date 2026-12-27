@@ -20,9 +20,9 @@
 //!
 //! Refs and messages are the same types the actor types are defined with, and the bodies are those of [`cicada::api`],
 //! so client and server cannot disagree on the format. Request bodies leave absent optional fields out, so a node that
-//! does not know a field yet still accepts a request that does not set it. The [`reqwest::Client`]'s own
-//! configuration (default headers for authentication, timeouts, TLS) applies to every request. Only
-//! [`ActorClient::changes`] overrides the total request timeout, for its long-lived response body.
+//! does not know a field yet still accepts a request that does not set it. The [`reqwest::Client`]'s own configuration
+//! (default headers for authentication, timeouts, TLS) applies to every request. Only the streams, such as
+//! [`ActorClient::changes`], override the total request timeout, for their long-lived response bodies.
 //!
 //! **Results.** Expected alternatives are values: a missing instance or message is `None`, a create reports whether it
 //! [created](CreateActorResponse::created) the instance, a send whether it was a
@@ -72,7 +72,7 @@ use serde_json::Value;
 
 pub use actor_api::HttpActorApi;
 pub use changes::{Change, ChangeStream, ChangeStreamError, ProjectionChange, ProjectionChangeStream};
-pub use containers::ContainersQuery;
+pub use containers::{ContainerLogEvent, ContainerLogFollow, ContainerLogQuery, ContainersQuery};
 pub use flows::FlowRunsQuery;
 pub use projections::RowsQuery;
 

@@ -1,13 +1,26 @@
-//! The container routes, `/containers` and `/containers/{type}/{key}` (ADR 0132): container jobs by address, for a
-//! caller without the job's type.
+//! The container routes, `/containers` and `/containers/{type}/{key}` (ADR 0132) with the log of a job (ADR 0138):
+//! container jobs by address, for a caller without the job's type.
+
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use cicada::ActorAddress;
-use cicada::api::containers::{ContainerJobStatus, ContainerPage, ContainerView};
-use cicada::api::problem_types;
+use cicada::api::containers::{
+    ContainerJobStatus, ContainerLogEnd, ContainerLogFailure, ContainerLogLine, ContainerLogOrigin, ContainerLogPage,
+    ContainerPage, ContainerView,
+};
+use cicada::api::{Problem, problem_types};
 use cicada::time::{Timestamp, format_instant};
+use futures_core::Stream;
 use reqwest::{Method, StatusCode};
+use tokio::sync::mpsc;
 
-use super::{ActorClient, ClientResult};
+use super::{ActorClient, ClientError, ClientResult};
+use crate::changes::{ChangeStreamError, Hint, HintStream, read_stream};
+
+/// The failures in a row that end a [`ContainerLogFollow`], the last without a wait after it.
+const MAX_FAILURES: u32 = 6;
 
 /// The filters, order and page of [`ActorClient::list_containers`]: the container jobs of every type, newest first,
 /// until set otherwise.
@@ -95,6 +108,197 @@ impl ContainersQuery {
     }
 }
 
+/// Where a read of a container job's log starts, and how many lines it gives: from the first line on, until set
+/// otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerLogQuery {
+    cursor: Option<String>,
+    tail: Option<u32>,
+    limit: Option<u32>,
+}
+
+impl ContainerLogQuery {
+    /// The log from its first line.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The lines after `position`: the `next` or `position` of a page, or the `position` of a line, also when another
+    /// node gave it. Not with [`tail`](Self::tail).
+    pub fn after(mut self, position: impl Into<String>) -> Self {
+        self.cursor = Some(position.into());
+        self
+    }
+
+    /// Starts `lines` lines before the end, 1 to 1,000. Not with [`after`](Self::after) or [`limit`](Self::limit).
+    pub fn tail(mut self, lines: u32) -> Self {
+        self.tail = Some(lines);
+        self
+    }
+
+    /// At most `limit` lines in a page, 1 to 1,000; 1,000 when not set. [`ActorClient::follow_container_log`] has no
+    /// pages and leaves it out.
+    pub fn limit(mut self, limit: u32) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    fn query(&self) -> Vec<(&'static str, String)> {
+        let number = |name, number: Option<u32>| number.map(|number| (name, number.to_string()));
+        let cursor = self.cursor.clone().map(|cursor| ("cursor", cursor));
+        cursor.into_iter().chain(number("tail", self.tail)).chain(number("limit", self.limit)).collect()
+    }
+}
+
+/// What [`ActorClient::follow_container_log`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContainerLogEvent {
+    /// Where the lines after this come from: first on each connection, and again when it changes.
+    Source(ContainerLogOrigin),
+    /// The next line.
+    Line(ContainerLogLine),
+    /// The job has ended and every line was given: the last item.
+    End(ContainerLogEnd),
+}
+
+/// An event of the stream, as the node sends it.
+enum LogEvent {
+    Given(ContainerLogEvent),
+    Failed(ContainerLogFailure),
+}
+
+impl Hint for LogEvent {
+    /// A line of a log is at most 16 KiB, and JSON writes a control character in six bytes.
+    const LIMIT: usize = 256 * 1024;
+    const LONG_LINE: &'static str = "line exceeds 256 KiB";
+    const LONG_DATA: &'static str = "event data exceeds 256 KiB";
+
+    fn read(kind: &[u8], data: &[u8]) -> Result<Option<Self>, ChangeStreamError> {
+        let event = match kind {
+            b"source" => serde_json::from_slice(data).map(|origin| Self::Given(ContainerLogEvent::Source(origin))),
+            b"line" => serde_json::from_slice(data).map(|line| Self::Given(ContainerLogEvent::Line(line))),
+            b"end" => serde_json::from_slice(data).map(|end| Self::Given(ContainerLogEvent::End(end))),
+            b"failed" => serde_json::from_slice(data).map(Self::Failed),
+            _ => return Ok(None),
+        };
+        event.map(Some).map_err(|_| ChangeStreamError::Malformed("an event of the log has invalid data"))
+    }
+}
+
+/// A boxed, `Unpin` and `Send` stream of the log of a container job, from
+/// [`follow_container_log`](ActorClient::follow_container_log). It ends after a
+/// [`ContainerLogEvent::End`] or an error.
+pub type ContainerLogFollow = Pin<Box<dyn Stream<Item = ClientResult<ContainerLogEvent>> + Send>>;
+
+/// The reading side of a [`Follower`], which ends when this is dropped.
+struct Follow(mpsc::Receiver<ClientResult<ContainerLogEvent>>);
+
+impl Stream for Follow {
+    type Item = ClientResult<ContainerLogEvent>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx)
+    }
+}
+
+/// Reads the log of `job` over as many connections as it takes.
+struct Follower {
+    client: ActorClient,
+    job: ActorAddress,
+    /// Where the next connection starts: after the last line with a position, or where the node said that the log goes
+    /// on before there was one.
+    query: ContainerLogQuery,
+    /// The lines given without a position, those of the tail in the job's end: the next connection gives them again.
+    tail_lines: usize,
+    failures: u32,
+}
+
+impl Follower {
+    async fn open(&self) -> ClientResult<HintStream<LogEvent>> {
+        let url = self.client.url(&format!("/containers/{}/log/stream", self.job), &self.query.query())?;
+        Ok(read_stream(self.client.open_events(url).await?))
+    }
+
+    async fn run(mut self, mut events: HintStream<LogEvent>, given: mpsc::Sender<ClientResult<ContainerLogEvent>>) {
+        loop {
+            let Err(failure) = self.read(events, &given).await else { return };
+            events = match self.again(failure).await {
+                Ok(events) => events,
+                Err(error) => {
+                    let _ = given.send(Err(error)).await;
+                    return;
+                }
+            };
+        }
+    }
+
+    /// Gives the events of one connection. `Ok` at the end of the log, and when nobody reads on.
+    async fn read(
+        &mut self,
+        mut events: HintStream<LogEvent>,
+        given: &mpsc::Sender<ClientResult<ContainerLogEvent>>,
+    ) -> ClientResult<()> {
+        let (failures, mut seen, mut gave) = (self.failures, 0, false);
+        while let Some(event) = std::future::poll_fn(|cx| events.as_mut().poll_next(cx)).await {
+            let event = match event.map_err(|e| ClientError::Body(format!("the log of {}: {e}", self.job)))? {
+                LogEvent::Given(event) => event,
+                LogEvent::Failed(ContainerLogFailure { message }) => {
+                    // A node that answers and cannot read is no better than one that does not answer.
+                    if !gave {
+                        self.failures = failures;
+                    }
+                    return Err(ClientError::Api(Problem {
+                        problem_type: "about:blank".to_owned(),
+                        title: "The node could not read the log".to_owned(),
+                        status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                        detail: Some(message),
+                        instance: None,
+                    }));
+                }
+            };
+            self.failures = 0;
+            if let ContainerLogEvent::Source(ContainerLogOrigin { position: Some(position), .. }) = &event {
+                self.query = ContainerLogQuery::new().after(position);
+            }
+            if let ContainerLogEvent::Line(line) = &event {
+                match &line.position {
+                    Some(position) => self.query = ContainerLogQuery::new().after(position),
+                    None => {
+                        seen += 1;
+                        if seen <= self.tail_lines {
+                            continue;
+                        }
+                        self.tail_lines = seen;
+                    }
+                }
+                gave = true;
+            }
+            let ended = matches!(event, ContainerLogEvent::End(_));
+            if given.send(Ok(event)).await.is_err() || ended {
+                return Ok(());
+            }
+        }
+        Err(ClientError::Body(format!("the stream of the log of {} ended before the log did", self.job)))
+    }
+
+    /// Connects again after a wait, for as long as a later try may help.
+    async fn again(&mut self, mut failure: ClientError) -> ClientResult<HintStream<LogEvent>> {
+        loop {
+            self.failures += 1;
+            if self.failures >= MAX_FAILURES {
+                return Err(failure);
+            }
+            tokio::time::sleep(Duration::from_secs(1 << (self.failures - 1))).await;
+            match self.open().await {
+                Ok(events) => return Ok(events),
+                Err(error) if error.status().is_some_and(|status| status < 500) => return Err(error),
+                Err(error) => failure = error,
+            }
+        }
+    }
+}
+
 /// Container jobs of any type that the server knows. The server must have the container routes
 /// (`cicada_containers::ContainerRoutes`), or each call is a [`ClientError::Api`](crate::ClientError::Api) with a `404`
 /// whose problem type is `about:blank`.
@@ -116,5 +320,93 @@ impl ActorClient {
             StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_INSTANCE),
             _ => Err(answer.failure()),
         }
+    }
+
+    /// One page of the log of `job` (`GET /containers/{path}/log`), oldest line first; `None` when there is no such job
+    /// and nothing is stored of its log. The page says where its lines come from: the container, the output store, or
+    /// the tail kept in the job's end. A failing store or container runtime of the server is an error with `503`.
+    ///
+    /// ```no_run
+    /// # async fn example(
+    /// #     actors: cicada_client::ActorClient,
+    /// #     job: cicada::ActorAddress,
+    /// # ) -> cicada_client::ClientResult<()> {
+    /// use cicada_client::ContainerLogQuery;
+    ///
+    /// let mut query = ContainerLogQuery::new();
+    /// while let Some(page) = actors.read_container_log(&job, &query).await? {
+    ///     page.items.iter().for_each(|line| println!("{}", line.text));
+    ///     let Some(next) = page.next else { break };
+    ///     query = ContainerLogQuery::new().after(next);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn read_container_log(
+        &self,
+        job: &ActorAddress,
+        query: &ContainerLogQuery,
+    ) -> ClientResult<Option<ContainerLogPage>> {
+        let url = self.url(&format!("/containers/{job}/log"), &query.query())?;
+        let answer = self.call(Method::GET, url, None).await?;
+        match answer.status {
+            StatusCode::OK => answer.decode().map(Some),
+            StatusCode::NOT_FOUND => answer.absent(problem_types::NO_SUCH_INSTANCE),
+            _ => Err(answer.failure()),
+        }
+    }
+
+    /// Follows the log of `job` (`GET /containers/{path}/log/stream`): the lines from where `query` starts, then each
+    /// new one until the job has ended, which the last item says; `None` when there is no such job and nothing is
+    /// stored of its log.
+    ///
+    /// A connection that is lost, or whose server stops, is opened again after the last line, so no line is lost or
+    /// comes twice, also when another node answers. Only a line that Docker stamped more than a second before the lines
+    /// around it is missed then. After a `tail`, and where the stored lines end, a line stamped in an earlier second
+    /// than the first line read there is missed too, also without a new connection. After a failure it waits 1, 2, 4, 8
+    /// and 16 seconds; the sixth in a row is the last item. The stream reads ahead of its caller by a few lines.
+    ///
+    /// ```no_run
+    /// # async fn example(
+    /// #     actors: cicada_client::ActorClient,
+    /// #     job: cicada::ActorAddress,
+    /// # ) -> cicada_client::ClientResult<()> {
+    /// use cicada_client::{ContainerLogEvent, ContainerLogQuery};
+    /// use futures::StreamExt;
+    ///
+    /// let Some(mut log) = actors.follow_container_log(&job, &ContainerLogQuery::new().tail(10)).await? else {
+    ///     return Ok(());
+    /// };
+    /// while let Some(event) = log.next().await {
+    ///     match event? {
+    ///         ContainerLogEvent::Line(line) => println!("{}", line.text),
+    ///         ContainerLogEvent::End(end) => println!("ended: {:?}", end.status),
+    ///         _ => {}
+    ///     }
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub async fn follow_container_log(
+        &self,
+        job: &ActorAddress,
+        query: &ContainerLogQuery,
+    ) -> ClientResult<Option<ContainerLogFollow>> {
+        let query = ContainerLogQuery { limit: None, ..query.clone() };
+        let follower = Follower { client: self.clone(), job: job.clone(), query, tail_lines: 0, failures: 0 };
+        let events = match follower.open().await {
+            Ok(events) => events,
+            Err(ClientError::Api(problem)) if problem.problem_type == problem_types::NO_SUCH_INSTANCE => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let (given, received) = mpsc::channel(16);
+        tokio::spawn(async move {
+            let gone = given.clone();
+            tokio::select! {
+                () = gone.closed() => {}
+                () = follower.run(events, given) => {}
+            }
+        });
+        Ok(Some(Box::pin(Follow(received))))
     }
 }

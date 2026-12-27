@@ -1,7 +1,7 @@
 import { type ActorRef, addressOf, segment, watchTarget } from "./address.ts";
 import type { Listing, Page, PageOptions } from "./client.ts";
 import { ResponseError } from "./errors.ts";
-import { followProjection, type ProjectionChange } from "./events.ts";
+import { type ContainerLogEnd, followLog, followProjection, type ProjectionChange } from "./events.ts";
 import { type Answer, type Call, decode, type Http, type Query, search } from "./http.ts";
 import { instant } from "./send.ts";
 import type * as wire from "./wire.ts";
@@ -54,6 +54,22 @@ export interface ContainerFilter extends PageOptions {
 export interface ContainersPage extends Page<wire.ContainerSummaryView> {
   /** False while the node still builds the list, after an upgrade or its first start, so that jobs may be missing. */
   complete: boolean;
+}
+
+/** Which lines of a log to read. */
+export interface ContainerLogOptions {
+  /** The lines after this position: the `next` or `position` of a page, or the `position` of a line. */
+  cursor?: string;
+  /** Start this many lines before the end, 1 to 1000. Not with `cursor` or `limit`. */
+  tail?: number;
+  /** At most this many lines, 1 to 1000; 1000 by default. */
+  limit?: number;
+}
+
+/** Which lines of a log to follow. */
+export interface FollowLogOptions extends Pick<ContainerLogOptions, "cursor" | "tail"> {
+  /** Ends the reading. */
+  signal?: AbortSignal;
 }
 
 /** The nodes that run actors, as `cicada.nodes`. */
@@ -159,6 +175,40 @@ export class Containers {
   /** One job with its end and where the node reads its log, or null when there is no such job. */
   async get(job: ActorRef | string): Promise<wire.ContainerView | null> {
     return this.#calls.read(`/containers/${addressOf(job)}`, "no-such-instance");
+  }
+
+  /**
+   * One page of the log of a job, oldest line first, or null when there is no such job and nothing is stored of its
+   * log. Its `next` is the `cursor` of the page after it. {@link followLog} gives every line without pages.
+   */
+  async log(job: ActorRef | string, options: ContainerLogOptions = {}): Promise<wire.ContainerLogPage | null> {
+    const { cursor, tail, limit } = options;
+    const query = search({ cursor, tail, limit });
+    const answer = await this.#calls.find("GET", `/containers/${addressOf(job)}/log`, "no-such-instance", { query });
+    return answer && decode<wire.ContainerLogPage>(answer);
+  }
+
+  /**
+   * The lines of the log of a job so far, then each new one until the job has ended. A lost connection is opened again
+   * after the last line, so none is lost or comes twice, also when another node answers. Only a line that Docker
+   * stamped more than a second before the lines around it is missed then. After a `tail`, and where the stored lines
+   * end, a line stamped in an earlier second than the first line read there is missed too, also without a new
+   * connection. The first connection rejects with what is wrong: a `NotFoundError` when there is no such job.
+   *
+   * ```ts
+   * for await (const line of cicada.containers.followLog("cicada.container/build-42", { tail: 100 })) {
+   *   console.log(line.text);
+   * }
+   * ```
+   *
+   * The generator returns how the job ended, which a `for await` leaves out: {@link get} has it too.
+   */
+  followLog(
+    job: ActorRef | string,
+    options: FollowLogOptions = {},
+  ): AsyncGenerator<wire.ContainerLogLine, ContainerLogEnd | undefined, undefined> {
+    const { cursor, tail, signal } = options;
+    return followLog(this.#calls.http, `/containers/${addressOf(job)}/log/stream`, search({ cursor, tail }), signal);
   }
 }
 

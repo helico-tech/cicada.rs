@@ -18,11 +18,17 @@ sha2.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# The in-memory store of the node that the test of a container's log runs itself.
+cicada = { workspace = true, features = ["testing"] }
 # The fake Docker daemon of the test that no member of a request reaches Docker unseen.
 axum.workspace = true
+cicada-axum.workspace = true
 cicada-client.workspace = true
+# The fake runtime and the in-memory output store, for the log of a container over the client and the commands.
+cicada-containers = { path = "../cicada-containers", features = ["testing"] }
 # The conformance app, which the tests host in a worker of another process.
 cicada-conformance = { path = "../cicada-conformance" }
+futures.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

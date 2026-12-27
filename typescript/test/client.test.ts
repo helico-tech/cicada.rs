@@ -308,6 +308,20 @@ const calls: {
     reply: problem(404, "no-such-instance"),
     gives: null,
   },
+  {
+    name: "containers.log",
+    call: c => c.containers.log("ci.build/a", { cursor: "5.100:2", limit: 9 }),
+    request: "GET /containers/ci.build/a/log?cursor=5.100%3A2&limit=9",
+    reply: json({ items: [{ text: "one" }], next: "6.", position: "6.", source: "store", cut: false, ended: false }),
+    gives: { items: [{ text: "one" }], next: "6.", position: "6.", source: "store", cut: false, ended: false },
+  },
+  {
+    name: "containers.log of none",
+    call: c => c.containers.log({ type: "ci.build", key: "a" }, { tail: 5 }),
+    request: "GET /containers/ci.build/a/log?tail=5",
+    reply: problem(404, "no-such-instance"),
+    gives: null,
+  },
   { name: "health", call: c => c.health(), request: "GET /health", reply: json({ status: "up" }), gives: true },
   {
     name: "stats",

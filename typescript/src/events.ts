@@ -1,7 +1,8 @@
-import { ConnectionError, isUnavailable, ResponseError } from "./errors.ts";
+import { ConnectionError, isUnavailable, ResponseError, UnavailableError } from "./errors.ts";
 import type { Http } from "./http.ts";
 import { parseJson } from "./json.ts";
 import { pause } from "./pause.ts";
+import type * as wire from "./wire.ts";
 
 /**
  * A hint of the change stream: it says what to read again, never what changed.
@@ -23,8 +24,8 @@ export type ProjectionChange = { type: "changed"; source: string } | { type: "re
 const IDLE_MS = 45_000;
 const FIRST_PAUSE_MS = 1_000;
 const LONGEST_PAUSE_MS = 30_000;
-/** The longest event read, in characters. */
-const LONGEST_EVENT = 64 * 1024;
+/** The longest event read, in characters: a line of a log has at most 16 KiB, and JSON up to six for each byte. */
+const LONGEST_EVENT = 256 * 1024;
 
 /** One server-sent event. */
 interface ServerEvent {
@@ -38,7 +39,7 @@ export function followChanges(
   query: URLSearchParams,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<Change, void, undefined> {
-  return follow(http, "/changes", query, signal, event => hintOf(event, "address"));
+  return follow(http, "/changes", () => query, signal, event => hintOf(event, "address"));
 }
 
 /** The hints of `GET /projections/{name}/changes`, as {@link followChanges} reads those of `GET /changes`. */
@@ -47,32 +48,98 @@ export function followProjection(
   path: string,
   signal: AbortSignal | undefined,
 ): AsyncGenerator<ProjectionChange, void, undefined> {
-  return follow(http, path, new URLSearchParams(), signal, event => hintOf(event, "source"));
+  return follow(http, path, () => new URLSearchParams(), signal, event => hintOf(event, "source"));
 }
 
-/** The hints of the stream at `path`, over as many connections as it takes; `hint` reads an event. */
-async function* follow<T>(
+/** How the log of a container ended, as `followLog` returns it. */
+export interface ContainerLogEnd {
+  /** How the job ended; null when its actor is gone. */
+  status: wire.ContainerStatus | null;
+  /** Whether lines can be missing after the last one. */
+  cut: boolean;
+}
+
+/** The lines of the log at `path`, to its end or until `signal` aborts, over as many connections as it takes. */
+export async function* followLog(
   http: Http,
   path: string,
   query: URLSearchParams,
   signal: AbortSignal | undefined,
+): AsyncGenerator<wire.ContainerLogLine, ContainerLogEnd | undefined, undefined> {
+  // The lines given without a position, those of the tail in the job's end, which a new connection gives again.
+  let given = 0;
+  let seen = 0;
+  const from = () => {
+    seen = 0;
+    return query;
+  };
+  for await (const [type, data] of follow(http, path, from, signal, logEvent, ([type]) => type === "line")) {
+    if (type === "end") return data;
+    if (type === "source") {
+      // Where the log goes on before its first line: a `tail` that is asked for again drops lines that came meanwhile.
+      if (data.position != null) query = new URLSearchParams({ cursor: data.position });
+      continue;
+    }
+    if (data.position != null) query = new URLSearchParams({ cursor: data.position });
+    else if (++seen <= given) continue;
+    else given = seen;
+    yield data;
+  }
+  return undefined;
+}
+
+type LogEvent = ["source", { position?: string | null }] | ["line", wire.ContainerLogLine] | ["end", ContainerLogEnd];
+
+/** One event of the stream of a log; undefined for an unknown one. Its `failed` is thrown, so it connects again. */
+function logEvent({ type, data }: ServerEvent): LogEvent | undefined {
+  if (type !== "source" && type !== "line" && type !== "end" && type !== "failed") return undefined;
+  let value: unknown;
+  try {
+    value = parseJson(data);
+  } catch {
+    // Reported below.
+  }
+  if (typeof value !== "object" || value === null) {
+    throw new ResponseError(`The log has an event that is no JSON object: ${data.slice(0, 200)}`);
+  }
+  if (type === "failed") {
+    const detail = String((value as { message?: unknown }).message);
+    const title = "The node could not read the log";
+    throw new UnavailableError(503, { type: "about:blank", title, status: 503, detail });
+  }
+  return [type, value] as LogEvent;
+}
+
+/**
+ * The hints of the stream at `path`, over as many connections as it takes, each with the query of then; `hint` reads an
+ * event, and `isNew` says whether it is one that the reader waits for.
+ */
+async function* follow<T>(
+  http: Http,
+  path: string,
+  query: () => URLSearchParams,
+  signal: AbortSignal | undefined,
   hint: (event: ServerEvent) => T | undefined,
+  isNew: (change: T) => boolean = () => true,
 ): AsyncGenerator<T, void, undefined> {
   let connected = false;
   let wait = FIRST_PAUSE_MS;
   while (!signal?.aborted) {
+    const before = wait;
+    let gave = false;
     const connection = new AbortController();
     const ended = signal ? AbortSignal.any([signal, connection.signal]) : connection.signal;
     const giveUpAfter = (ms: number, what: string) =>
       setTimeout(() => connection.abort(new Error(`no ${what} within ${ms} ms`)), ms);
     try {
       const opening = giveUpAfter(http.timeoutMs, "answer");
-      const body = await http.open(path, query, ended).finally(() => clearTimeout(opening));
+      const body = await http.open(path, query(), ended).finally(() => clearTimeout(opening));
       connected = true;
       for await (const event of readEvents(body, () => giveUpAfter(IDLE_MS, "bytes"))) {
         const change = hint(event);
         if (!change) continue;
         wait = FIRST_PAUSE_MS;
+        gave ||= isNew(change);
         yield change;
         if (signal?.aborted) return;
       }
@@ -80,6 +147,8 @@ async function* follow<T>(
       if (signal?.aborted) return;
       // The first connection tells a wrong URL or token at once; after it, a node that restarts is waited for.
       if (!connected || !isUnavailable(error)) throw error;
+      // A node that connects and then says that it cannot go on is no better than one that does not answer.
+      if (error instanceof UnavailableError && !gave) wait = before;
     } finally {
       connection.abort();
     }
@@ -136,7 +205,7 @@ export async function* readEvents(
         size += content.length;
       }
     }
-    if (line.length + size > LONGEST_EVENT) throw new ResponseError("The change stream has an event over 64 KiB");
+    if (line.length + size > LONGEST_EVENT) throw new ResponseError("The change stream has an event over 256 KiB");
   }
 }
 

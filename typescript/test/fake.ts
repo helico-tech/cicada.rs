@@ -76,3 +76,25 @@ export function blockProgram(): void {
 export async function settle(): Promise<void> {
   for (let i = 0; i < 20; i++) await new Promise(setImmediate);
 }
+
+export const bytes = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
+
+/** An event stream that gives `chunks`, then ends, breaks off, or stays open until the request is aborted. */
+export function stream(chunks: string[], then: "end" | "break" | "stay" = "end"): Reply {
+  return ({ init }: Seen) => {
+    let cut = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+        cut = () => controller.error(new Error("other side closed"));
+      },
+      pull(controller) {
+        const chunk = chunks.shift();
+        if (chunk !== undefined) controller.enqueue(bytes(chunk));
+        else if (then === "end") controller.close();
+        else if (then === "break") cut();
+      },
+    }, { highWaterMark: 0 });
+    return new Response(body, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+  };
+}

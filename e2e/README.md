@@ -113,14 +113,14 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   class's hook and the suite's teardown remove the project with its volumes and those containers, and the hook stops
   `node`; the worker's output is in `target/e2e-logs/typescript-worker.log`. Run only this class with
   `CICADA_E2E_ONLY=TypeScriptFlowDockerTest` (the stack still comes up first).
-- `StockServerDockerTest` runs last: the stock server, `cicada-server`, from the image of `images/server/Dockerfile`
-  and with the two compose files next to it as they are, under the compose project `cicada-rs-e2e-server`. The API has
-  the host port that Docker picks, and the image the tag `cicada-rs-e2e-server:e2e`, so a `cicada-server` of your own
-  stays. It starts on SQLite with the Docker socket, runs `busybox:1.37.0` through `cicada.container` over HTTP and
-  finds no container left, stops with exit code 0, and starts again on PostgreSQL without the socket, as the user
-  `cicada` and with a token. The class's hook and the suite's teardown remove the project with its volumes, the
-  containers named `cicada-rs-e2e-server-job-*` and the tag. Run only this class with
-  `CICADA_E2E_ONLY=StockServerDockerTest` (the stack still comes up first).
+- `StockServerDockerTest` runs last: the stock server, `cicada-server`, from the image of `images/server/Dockerfile` and
+  with the two compose files next to it as they are, under the compose project `cicada-rs-e2e-server`. The API has the
+  host port that Docker picks, and the image the tag `cicada-rs-e2e-server:e2e`, so a `cicada-server` of your own stays.
+  It starts on SQLite with the Docker socket, runs `busybox:1.37.0` through `cicada.container` over HTTP and finds no
+  container left, follows a running container to its end with `cicada-server logs -f`, stops with exit code 0, and
+  starts again on PostgreSQL without the socket, as the user `cicada` and with a token. The class's hook and the suite's
+  teardown remove the project with its volumes, the containers named `cicada-rs-e2e-server-job-*` and the tag. Run only
+  this class with `CICADA_E2E_ONLY=StockServerDockerTest` (the stack still comes up first).
 
 ## Run the suite
 

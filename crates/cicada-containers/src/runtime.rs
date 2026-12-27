@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use crate::logs::{Tail, check_max_lines};
+use crate::store_log::LogCap;
 use crate::{
-    ContainerError, ContainerSpec, CopyDir, CopyFile, CopyLimits, CopyOut, ErrorKind, Label, LogCursor, LogFollow,
-    LogPage, NetworkSpec, VolumeSpec,
+    ContainerError, ContainerSpec, CopyDir, CopyFile, CopyLimits, CopyOut, ErrorKind, FollowedLine, LOG_PAGE_MAX,
+    Label, LogCursor, LogFollow, LogPage, NetworkSpec, VolumeSpec,
 };
 
 /// The reason of [`ContainerStatus::Failed`] for a container the runtime killed for lack of memory, exactly; the
@@ -167,6 +169,31 @@ pub trait ContainerRuntime: Send + Sync + 'static {
             ErrorKind::Unsupported,
             format!("logs of {name}: logs_since is not supported by this runtime"),
         ))
+    }
+
+    /// The last `max_lines` log lines of the container `name`, oldest first, each with its time, its stream and
+    /// [`next`](crate::FollowedLine::next), the cursor to read on from after it with [`logs_since`](Self::logs_since)
+    /// or [`follow_logs`](Self::follow_logs). For a reader that wants the end of a long log and then what comes after
+    /// it, such as `cicada logs --tail 10 -f`; [`logs`](Self::logs) gives plain text without a cursor. No lines when
+    /// the log is empty. The errors, the bounds of `max_lines` and the limits are those of `logs_since`.
+    ///
+    /// The default reads the log from its first line with `logs_since`, 1000 lines at a time, and stops after 100,000:
+    /// of a longer log it gives the last lines of those. So a runtime written before this method compiles unchanged;
+    /// implement it where the runtime can read a log from its end. The fake and the Docker backend do.
+    async fn logs_tail(&self, name: &str, max_lines: u32) -> Result<Vec<FollowedLine>, ContainerError> {
+        check_max_lines(name, max_lines)?;
+        let mut tail = Tail::new(None, max_lines);
+        let (mut cursor, mut read) = (None, 0);
+        while read < LogCap::DEFAULT.lines {
+            let page = self.logs_since(name, cursor, LOG_PAGE_MAX).await?;
+            let lines = page.lines.len();
+            page.lines.into_iter().for_each(|line| tail.push(line));
+            (cursor, read) = (Some(page.next), read + lines as u64);
+            if lines < LOG_PAGE_MAX as usize {
+                break;
+            }
+        }
+        Ok(tail.finish())
     }
 
     /// Follows the log of the container `name` after `cursor` (from the first line for `None`): a stream of the lines

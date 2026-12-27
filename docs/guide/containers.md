@@ -360,6 +360,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 | `has_label(name, &label)` | Whether that container carries the label; `None` when it is missing |
 | `logs(name, tail_lines)` | The last lines as one string, for a short report |
 | `logs_since(name, cursor, max_lines)` | One page of timed lines; see [Follow a log](#follow-a-log) |
+| `logs_tail(name, max_lines)` | The last timed lines, each with the cursor after it, to go on from with `logs_since` or `follow_logs` |
 | `follow_logs(name, cursor)` | A stream of timed lines as they are written; see [Stream a log](#stream-a-log) |
 | `copy_out(name, path, limits)` | The files at or below a path; see [Copy files out](#copy-files-out) |
 | `stop(name, grace)` | Stops a running container; a created one stays `Created`, a missing one is `Ok` |
@@ -1409,7 +1410,7 @@ fn main() -> std::process::ExitCode {
     App::new()
         .host(jobs)
         .project(ContainerJobs) // keeps the list
-        .routes(move |system| routes.build(system)) // GET /containers, and the route of one job
+        .routes(move |system| routes.build(system)) // GET /containers, one job, and its log
         .run()
 }
 ```
@@ -1481,12 +1482,12 @@ One job also has its `goal`, its `end` with the exit code, the reason and the la
   actor may not see the container until its end. `end` says what happened.
 - **Docker that does not answer** holds an answer up for two seconds at most; the log then counts as not here. The node
   logs a warning.
-- **Tokens.** The list takes a `read` token; one job a `read` or a `worker` token.
+- **Tokens.** The list takes a `read` token; one job and its log a `read` or a `worker` token.
 
 An [agent run](agents.md) starts containers of two types. Add both with one call:
 `agent_runs.add_containers(ContainerRoutes::new(docker))`.
 
-On the command line there are `get containers` and `get container`, in TypeScript
+On the command line there are `get containers`, `get container` and [`logs`](#read-the-log-of-a-job), in TypeScript
 [`cicada.containers`](typescript.md#list-the-container-jobs), and in Rust:
 
 <!-- doctest
@@ -1511,6 +1512,92 @@ cicada get container cicada.container/build-42 -o yaml
 
 The tests are in [`tests/container_jobs.rs`](../../crates/cicada-containers/tests/container_jobs.rs).
 
+### Read the log of a job
+
+The same routes give the log of a job, while its container runs and after it. This prints the last ten lines, and then
+each new one until the job has ended:
+
+```sh
+cicada logs cicada.container/build-42 -f --tail 10
+```
+
+In TypeScript this is [`cicada.containers.followLog`](typescript.md#follow-the-log-of-a-container-job), and in Rust:
+
+<!-- doctest
+# async fn example(actors: cicada::client::ActorClient, job: cicada::ActorAddress) -> cicada::client::ClientResult<()> {
+@@12
+# Ok(()) }
+-->
+```rust,no_run
+use cicada::client::{ContainerLogEvent, ContainerLogQuery};
+use futures::StreamExt;
+
+let last = ContainerLogQuery::new().tail(10);
+let Some(mut log) = actors.follow_container_log(&job, &last).await? else { return Ok(()) }; // no such job
+while let Some(event) = log.next().await {
+    match event? {
+        ContainerLogEvent::Line(line) => println!("{}", line.text),
+        ContainerLogEvent::End(end) => println!("ended: {:?}, lines missing: {}", end.status, end.cut),
+        _ => {}
+    }
+}
+```
+
+All three connect again after a lost connection, and go on after the last line. They need these two routes:
+
+| Route | It gives |
+| --- | --- |
+| `GET /containers/{type}/{key}/log` | A page of lines, at most `limit` (1 to 1000, 1000 by default) |
+| `GET /containers/{type}/{key}/log/stream` | The lines so far and each new one, as Server-Sent Events |
+
+```sh
+curl 'http://localhost:8080/containers/cicada.container/build-42/log?tail=100'
+curl -N 'http://localhost:8080/containers/cicada.container/build-42/log/stream'
+```
+
+```json
+{"items": [{"text": "error: tests failed", "stream": "err", "time": "2026-01-05T09:01:09.120Z",
+            "position": "57.1767603669:1"}],
+ "next": null, "position": "57.1767603669:1", "source": "store", "cut": false, "ended": true}
+```
+
+- **`source` says where the node read the log**, with the words of the table above. A node whose Docker has the
+  container gives the stored lines first and then the container, up to now. Another node gives the [output
+  store](#keep-outputs), which an [archiver](#archive-the-logs) fills while the container runs: there a line comes about
+  4 seconds later. Without a store there is nothing until the end, and then the tail in it.
+- **To go on**, give the `next` of a page as `cursor`, or the `position` of any line. It holds on every node. While
+  `ended` is `false`, read again from the page's `position` for newer lines. Take a position as it is: its form can
+  change. A line that Docker stamped more than a second before the lines around it is missed by a reader that goes on
+  from a position, also after a new connection ([Follow a log](#follow-a-log)). After a `tail`, and where the stored
+  lines end, a line stamped in an earlier second than the first line read there is missed too, also without a new
+  connection.
+- **A page can have fewer lines than `limit`, or none, while there are more.** One request reads only a part of a long
+  log. Only `next` says whether the log goes on.
+- **`tail`** starts that many lines before the end, 1 to 1000. It does not go with `cursor` or `limit`. A stream from
+  before the container was made gives every line, as there were no last ones then. When the job has ended and only an
+  archiver filled the store, the lines are those in the job's end: at most 200, without a time, also when the store has
+  them all.
+- **`cut` says that lines can be missing after the last one**: the stored log stopped at
+  [its cap](#the-cap-of-a-stored-log) and the container is gone, the container was gone before its log was stored, the
+  store failed at the end of the job, or this node has nothing of what came after your position. Where only an archiver
+  filled the store, `cut` is always `true` after the end, as nothing says how far it came.
+- **`source` is `tail`** when only the last lines are left, from the end of the job. Lines before them can be missing,
+  and none has a position.
+- **The events of the stream** are `source` (first, and when it changes, with the node the job is pinned to), `line`
+  with its position as `id`, `end` with the status of the job, and `failed`. While no line is there yet, `source` has
+  the position to go on from as its `id`. Only `end` is the end of the log. After any
+  other end, connect again with the last `id` in the header `Last-Event-ID`; an `EventSource` in a browser does so by
+  itself, also after `end`, so close it there.
+- **A node whose Docker does not answer reads the output store**, like a node without Docker.
+- **At most 32 streams follow a container at once.** The ones after them see new lines every 2 seconds.
+- **A job that is gone** still has its stored log, when the host named its type. Its `cut` is `true` on the last page
+  and at the end of a stream, and `false` on a page with a `next`: what the job said about its log is gone too, so
+  nothing says that it is whole. A job whose name another job's container took, or that never ran, has none.
+- **A line over 16 KiB** comes in parts, as Docker keeps it.
+- **A log holds what your program printed.** Whoever has a token that reads can read it.
+
+The tests are in [`tests/container_log.rs`](../../crates/cicada-containers/tests/container_log.rs).
+
 ## Keep outputs
 
 A host keeps each container's log lines, log cursor and output files outside the container, in an `OutputStore`, keyed
@@ -1526,6 +1613,7 @@ as a database table, follows the rules of [one write](#one-write-for-lines-and-c
 | --- | --- |
 | `log_end(container)` | The stored cursor (`None` when nothing is stored), the number of stored `lines`, the `bytes` of their texts, and whether the log is `cut`; a writer appends after the cursor and reads the container on from `read_from()` |
 | `append_logs(container, after, page)` | Stores a `LogPage`'s lines, its `next` cursor and its `cut` in one write; see below |
+| `keeps()` | The rule by which it drops lines, for a store that does; `None` by default, as Cicada's stores keep every line. Without it a reader that goes from the container to such a store misses lines. A store that wraps another gives the rule of that one, or a closure that asks both |
 | `read_logs(container, from, limit)` | Up to `limit` `StoredLine`s from line number `from` (0-based, stored order); none past the end |
 | `put_file(container, file)` | Stores a `CopyFile`, as `copy_out` gives them, replacing one at the same path |
 | `files(container)` | The path, size and mode of each stored file, in path order |
@@ -1969,18 +2057,20 @@ limits:
 
 Implement `ContainerRuntime` for another engine. `logs_since`, `follow_logs`, `copy_out`, `make_dirs`, `info` and
 `inspect_network` have defaults that fail with `Unsupported`, so a runtime written for an older version compiles
-unchanged; `start_with_files` has a default that calls `start` when there are no files and fails with `Unsupported`
-otherwise. The container actor ends a container `notStarted` only when `make_dirs` is unsupported, or
+unchanged; `logs_tail` has a default that pages the log from its start, at most 100,000 lines, so implement it when your
+engine reads a log from its end; `start_with_files` has a default that calls `start` when there are no files and fails
+with `Unsupported` otherwise. The container actor ends a container `notStarted` only when `make_dirs` is unsupported, or
 `start_with_files` for a container with secret files. Report a container killed for lack of memory as
 `ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
-`ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the
-flag and create a weaker network. `remove_network` is required, with no default, as one that removes
-nothing would leave a network behind for each container of a job that has one; a test runtime that keeps no networks
-can answer `Ok(NetworkRemoval::Absent)`.
+`ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the flag
+and create a weaker network. `remove_network` is required, with no default, as one that removes nothing would leave a
+network behind for each container of a job that has one; a test runtime that keeps no networks can answer
+`Ok(NetworkRemoval::Absent)`.
 
 **A wrapper must forward every method.** A runtime that wraps `DockerRuntime` to add logging, metrics or a pin must
-forward `info`, `logs_since`, `follow_logs`, `copy_out`, `make_dirs`, `inspect_network` and `start_with_files` too;
-otherwise the trait's defaults answer `Unsupported`. It forwards `remove_network` like the other required methods.
+forward `info`, `logs_since`, `logs_tail`, `follow_logs`, `copy_out`, `make_dirs`, `inspect_network` and
+`start_with_files` too; otherwise the trait's defaults answer `Unsupported`, and `logs_tail` reads a long log whole. It
+forwards `remove_network` like the other required methods.
 
 ## Test with the fake
 

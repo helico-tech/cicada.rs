@@ -1359,12 +1359,47 @@ if (job) console.log(job.end?.reason, job.end?.logs, job.log.source);
 | --- | --- |
 | `containers.list(filter)` | The jobs as a [listing](#the-calls): loop over all, or read one `page()`. The filters are `type`, `status`, `prefix`, `labels`, `createdSince` and `createdUntil`; `type` and `status` take one value or several |
 | `containers.get(job)` | One job with its end and where the node reads its log, or `null` when there is none |
+| `containers.log(job, { cursor, tail, limit })` | One page of [its log](#follow-the-log-of-a-container-job), or `null` when there is no such job and nothing is stored of its log |
+| `containers.followLog(job, { cursor, tail, signal })` | The lines of its log, and each new one until the job has ended |
 
 The guide of containers says what [each status and each source of the log](containers.md#see-container-jobs-over-http)
 means. The request of a job is in neither answer, as its environment can hold tokens. But `end` of one job can quote a
 part of it, such as the image, a program or a path on the host, in the words of Docker or of the job. `complete` of a
 page is `false` while the node still builds the list. A node without the list answers with a `NotFoundError`. `list`
-needs a `read` token; `get` takes a `worker` token too.
+needs a `read` token; `get`, `log` and `followLog` take a `worker` token too.
+
+### Follow the log of a container job
+
+`followLog` gives the lines so far, then each new one, and ends when the job has ended:
+
+```ts
+for await (const line of cicada.containers.followLog("cicada.container/build-42", { tail: 100 })) {
+  console.log(line.time, line.stream, line.text);
+}
+```
+
+- **It connects again by itself**, after the last line that it gave, so no line is lost or comes twice, also when
+  another node answers. The first connection throws what is wrong, such as a `NotFoundError` when there is no such job.
+  After it, a node that is away is waited for: end the reading with a `break` or a `signal`. A line that Docker stamped
+  more than a second before the lines around it is missed after a new connection. After a `tail`, and where the stored
+  lines end, a line stamped in an earlier second than the first line read there is missed too, also without a new
+  connection.
+- **`tail`** starts that many lines before the end, at most 1000. Without it the log comes from its first line.
+- **To go on later**, keep the `position` of the last line and give it as `cursor`. It holds on every node.
+- **`stream`, `time` and `position` are `null`** when only the tail in the job's end is left.
+- How the job ended is what the generator returns, which `for await` leaves out: read `containers.get(job)` after it.
+
+`log` gives one page, for a script that does not wait. Its `next` is the `cursor` of the page after it:
+
+```ts
+let page = await cicada.containers.log("cicada.container/build-42");
+while (page) {
+  for (const line of page.items) console.log(line.text);
+  page = page.next ? await cicada.containers.log("cicada.container/build-42", { cursor: page.next }) : null;
+}
+```
+
+[The guide of containers](containers.md#read-the-log-of-a-job) says where a node reads a log, and what `cut` means.
 
 ## Test a flow, and run a node in a test
 

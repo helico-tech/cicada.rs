@@ -66,7 +66,7 @@ async fn parses_fragmented_event_stream_fields_and_discards_an_incomplete_event(
 async fn a_line_can_be_64_kib_but_one_more_byte_ends_the_stream() {
     let mut line = BOM.to_vec();
     line.push(b':');
-    line.resize(BOM.len() + MAX_LINE, b'x');
+    line.resize(BOM.len() + Change::LIMIT, b'x');
     let complete = b"\r\nevent: resync\ndata: {}\n\n".to_vec();
     let mut events = read_chunks(stream::iter([Ok(line.clone()), Ok(complete)]));
     assert!(matches!(ready(events.next()).await, Some(Ok(Change::Resync))));
@@ -81,7 +81,7 @@ async fn a_line_can_be_64_kib_but_one_more_byte_ends_the_stream() {
 async fn an_events_joined_data_is_limited_to_64_kib_even_without_a_terminating_blank_line() {
     let first_data = r#"{"address":"counter/a""#;
     let first = format!("event: changed\ndata: {first_data}\n");
-    let remaining = MAX_EVENT_DATA - first_data.len() - "\n}".len();
+    let remaining = Change::LIMIT - first_data.len() - "\n}".len();
     let second = format!("data: {}}}\n", " ".repeat(remaining));
     let mut events = read_chunks(stream::iter([Ok(first.clone()), Ok(format!("{second}\n"))]));
     assert!(

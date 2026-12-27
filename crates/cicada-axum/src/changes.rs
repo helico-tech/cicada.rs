@@ -67,7 +67,9 @@ pub(crate) fn projection_event_stream(changes: impl Stream<Item = ProjectionChan
     sse(changes.map(projection_event))
 }
 
-fn sse(events: impl Stream<Item = Result<Event, axum::Error>> + Send + 'static) -> Response {
+/// The `200 text/event-stream` response of `events`, with keep-alive comments and the proxy hint, as [`event_stream`]
+/// has them.
+pub fn sse(events: impl Stream<Item = Result<Event, axum::Error>> + Send + 'static) -> Response {
     let sse = Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("keep-alive"));
     ([(HeaderName::from_static("x-accel-buffering"), HeaderValue::from_static("no"))], sse).into_response()
 }
