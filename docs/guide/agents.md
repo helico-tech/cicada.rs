@@ -666,6 +666,9 @@ Each of the run's MCP servers with a secret adds `/in/mcp-<server>.key`. A `comm
   and the `door` target's entry point, `cicada-sandbox door --in /in --out /out --listen door:8080`.
 - A missing egress network fails the door's create like any runtime error the runtime does not class: it is retried
   until the door ends `failed`. Create the egress network before the first run.
+- A node that dies while the door starts costs the run no more than time. Once another node takes the run over, after
+  the lease of 30 seconds by default, a door that had not got its files yet is
+  [made again](containers.md#a-start-without-its-secret-files). The agent waits for it and goes on.
 
 - The container's name is the prefix and the random id the run saved, never the run's key. So a key used again after a
   delete reads nothing of the old run.

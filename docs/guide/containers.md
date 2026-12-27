@@ -377,7 +377,7 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 
 | Call | What it does |
 | --- | --- |
-| `create(&spec)` | Creates the container `spec.name`, pulling the image as its pull policy says; keeps an existing container of that name without comparing it or pulling, but fails with `Conflict` when the spec carries the [prefix label](#rules-for-hosts) and that container does not carry the same one |
+| `create(&spec)` | Creates the container `spec.name`, pulling the image as its pull policy says; keeps an existing container of that name without comparing it or pulling, except one whose [secret files never arrived](#a-start-without-its-secret-files), which it makes again; fails with `Conflict` when the spec carries the [prefix label](#rules-for-hosts) and that container does not carry the same one |
 | `copy_in(name, files)` | Writes files into a created container; see [Copy files in](#copy-files-in) |
 | `make_dirs(name, dirs)` | Makes missing folders in a created container; see [Make folders](#make-folders) |
 | `start(name)` | Starts a created container; a running or ended one is left as it is, so a container runs at most once |
@@ -398,7 +398,8 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 | `info()` | The machine; see [The runtime's machine](#the-runtimes-machine) |
 
 `ContainerStatus::Exited` is the program's exit; a stopped container is `Exited` too. `Failed` is the runtime's
-failure, such as a dead container or one killed for lack of memory (the reason `OUT_OF_MEMORY`). On Docker, `stop`
+failure, such as a dead container, one killed for lack of memory (the reason `OUT_OF_MEMORY`) or one whose
+[secret files](#secret-files) never arrived (the reason `SECRET_FILES_LOST`). On Docker, `stop`
 sends the image's stop signal as `docker stop` does: exit code 143 after SIGTERM, 130 after SIGINT (`postgres`), 137
 when the grace period runs out. Docker says a moment late that a container ran out of memory. So after an exit with code
 137 of a container with a memory limit, `inspect` and `list` look again for up to a second before they say `Exited`.
@@ -543,14 +544,16 @@ included, to disk. `secret_files` does not set it for you, and no container gets
 can lower its limits but not raise the hard one.
 
 On Docker the entrypoint becomes a fixed `/bin/sh` script that reads the files from the container's stdin, writes them,
-then runs the real command (the spec's or the image's) in its place. The contents travel only over Docker's attach
-stream: never in the config, the command line, the logs or a layer.
+then runs the real command (the spec's or the image's) in its place, through a second `/bin/sh`. The contents travel
+only over Docker's attach stream: never in the config, the command line, the logs or a layer.
 
 - The image needs `/bin/sh`, `dd` and `chmod` (busybox or coreutils). One without `/bin/sh`, such as a distroless
   image, fails the start with `InvalidSpec`; one without `dd` or `chmod` exits 1 with a `cicada:` message in its logs.
-- If the stream breaks (the host dies between start and write) or a file cannot be written, the container exits 1
-  before its command runs, with a `cicada:` message on stderr; the container actor sees that as the command's own
-  exit 1, and the logs tell them apart.
+- If the files never arrive, as when the node dies between the start and the write, the container exits 1 before its
+  command runs. `inspect` then says `Failed` with the reason `SECRET_FILES_LOST`, a repeated `create` makes the
+  container again, and [the container actor starts it again](#a-start-without-its-secret-files).
+- If a file cannot be written, the container exits 1 before its command runs, with a `cicada:` message on stderr. That
+  is an ordinary exit 1, and the log tells it apart.
 - The command keeps the image's umask, and its stdin is at its end, not a terminal or a pipe it can read.
 - `start_with_files` returns once the files are written and stdin is closed; it does not wait for the command.
 - Rotating a secret in a running container, and secret stores, are not covered.
@@ -949,7 +952,7 @@ keeps its first reply.
 
 | `FailureKind` | When |
 | --- | --- |
-| `notStarted` | The key cannot name a container; `spec` or `inputs` gave an `Err`; an input path is bad, or a file is at or above a folder; the runtime refused the spec, image, start or inputs; the runtime has no `make_dirs`; another job's container has the name |
+| `notStarted` | The secret files did not arrive in 5 starts; the key cannot name a container; `spec` or `inputs` gave an `Err`; an input path is bad, or a file is at or above a folder; the runtime refused the spec, image, start or inputs; the runtime has no `make_dirs`; another job's container has the name |
 | `outOfMemory` | The runtime reported `Failed` with the reason `OUT_OF_MEMORY` |
 | `runtimeEnded` | The runtime reported another failure of a started container, such as a dead one |
 | `missing` | A started container was gone, or another job's container has its name now |
@@ -975,6 +978,30 @@ job's](#rules-for-hosts) and ends this one `notStarted`. Without a container of 
 store](#a-new-container-starts-with-an-empty-store) under it first. One past `Created`, started by a step whose commit
 was lost, is adopted with a fresh deadline, without calling `spec`, `inputs`, `create`, the copies or `start`. One still
 `Created` gets its inputs again, which is safe.
+
+### A start without its secret files
+
+A node can die after Docker started a container and before the container got its [secret files](#secret-files). The
+container then ends without having run its command. The actor makes it again, with `spec` and `inputs` built anew and a
+new deadline, and the job goes on. You have nothing to do for it.
+
+**A command that ran is never run again by this.** The actor starts a container again only when the runtime is certain.
+On Docker that is when the container exited 1 and its whole log is the message that the script prints when the files do
+not come, written since its last start. The message holds a random text that the command cannot know. Every other end is
+the end of the job.
+
+- With `spec.init = true` Docker cannot be certain, as the init process shows that random text to the command. Such a
+  job ends `exited` with code 1 and the message in its log. The same goes for a container whose log Docker cannot read
+  back, such as with the log driver `none`. Leave `init` off for a job with secret files when you can.
+- `init` off is then off: a daemon that gives every container an init process (`"init": true` in `daemon.json`) gives
+  none to a container with secret files.
+- Each such start waits longer before the next. After 5 the job ends `failed` (`notStarted`) with the reason "the secret
+  files did not arrive in 5 starts". Look then at what is between the node and Docker, such as a proxy that breaks the
+  stream off. From the second start on, the container has its number in the label `cicada.container.start`. The
+  settings' `max_errors` does not count these starts.
+- When a node starts a container so late that another node has started it already and it has ended, Docker would run it
+  a second time. The late node then kills it before it gets its files, so that its command does not run. If the first
+  end was not saved yet, the job ends `exited` with code 137.
 
 ### A step that takes too long
 
@@ -1245,8 +1272,10 @@ the outputs folder. The node logs a warning when it cuts a log.
 
 The store keeps what a container left under its name, prefix plus key, also after you delete its actor. When you make
 the job again under that key, the actor first removes the old log and files from the store, and then makes the new
-container. So you see only the new lines and files, also when the old log was cut. A job that is stopped, removed or
-refused before it has a container shows nothing of the old one either, but for two cases:
+container. So you see only the new lines and files, also when the old log was cut. After a [start without its
+secret files](#a-start-without-its-secret-files) the two `cicada:` lines of that start can come first, when a
+[log archiver](#archive-the-logs) runs. A job that is stopped, removed or refused before it has a container shows
+nothing of the old one either, but for two cases:
 
 - **Another job's container has the name.** The job ends `notStarted` and leaves the store alone, as what is stored can
   be [the other job's](#rules-for-hosts).
@@ -2171,10 +2200,13 @@ unchanged; `logs_tail` has a default that pages the log from its start, at most 
 engine reads a log from its end; `start_with_files` has a default that calls `start` when there are no files and fails
 with `Unsupported` otherwise. The container actor ends a container `notStarted` only when `make_dirs` is unsupported, or
 `start_with_files` for a container with secret files. Report a container killed for lack of memory as
-`ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Make
-`ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may ignore the flag
-and create a weaker network. `remove_network` is required, with no default, as one that removes nothing would leave a
-network behind for each container of a job that has one; a test runtime that keeps no networks can answer
+`ContainerStatus::Failed` with the reason `OUT_OF_MEMORY` exactly, or the actor cannot report `outOfMemory`. Report a
+container whose secret files never arrived with the reason `SECRET_FILES_LOST`, but only when you are certain that its
+command never ran, as the actor then [starts it again](#a-start-without-its-secret-files); `create` must then
+remove that container and make it again, also from a spec without `secret_files`. Without that certainty, report its own
+exit. Make `ensure_network` honour `NetworkSpec::isolated` or return `Unsupported`: a runtime written before it may
+ignore the flag and create a weaker network. `remove_network` is required, with no default, as one that removes nothing
+would leave a network behind for each container of a job that has one; a test runtime that keeps no networks can answer
 `Ok(NetworkRemoval::Absent)`.
 
 **A wrapper must forward every method.** A runtime that wraps `DockerRuntime` to add logging, metrics or a pin must
@@ -2191,7 +2223,7 @@ sysctls and ulimits as the Docker backend.
 
 | Method | Effect |
 | --- | --- |
-| `exit_with(name, status)` | Ends a container with that status |
+| `exit_with(name, status)` | Ends a container with that status; `Failed` with the reason `SECRET_FILES_LOST` is a start without its secret files |
 | `set_logs(name, text)` | Replaces its log with `Out` lines at the Unix epoch |
 | `push_log(name, LogLine::new(time, stream, text))` | Adds one timed line |
 | `fail_follows(name, kind)` | Breaks the open follows of a container with an error item of `kind` |

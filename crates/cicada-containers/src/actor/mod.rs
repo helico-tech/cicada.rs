@@ -34,7 +34,7 @@ use crate::paths::path_parts;
 use crate::store_log::{Copied, CopyError, LogAmount, LogCap, LogCopy};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, ErrorKind, Label,
-    NetworkSpec, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SkippedFile,
+    NetworkSpec, OUT_OF_MEMORY, OutputError, OutputErrorKind, OutputStore, SECRET_FILES_LOST, SkippedFile,
 };
 
 /// The longest container name, prefix and key together; the output store's name rule too.
@@ -54,6 +54,15 @@ const LOG_PAGE_LINES: u32 = 500;
 
 /// The failed tries of one collecting step, timeouts included, after which the next try sends the end without a copy.
 const COLLECT_TRIES: u32 = 3;
+
+/// The most starts of one container whose secret files did not arrive. A node that dies at that moment costs one start;
+/// a Docker behind a proxy that drops the stream loses every one.
+const LOST_STARTS: u32 = 5;
+
+/// The label with the number of the start, from the second on, of a container that is made again because its secret
+/// files never arrived. The number is on the container and not in the actor's state, so no poll, error or node resets
+/// it.
+const START_LABEL: &str = "cicada.container.start";
 
 /// The longest wait for a store's answer that only completes a report. The actor cannot see its turn's limit, which may
 /// be the node's; when the wait was too long for it, the try after [`COLLECT_TRIES`] cut-off ones waits so for the last
@@ -300,6 +309,12 @@ pub trait ContainerJob: Send + Sync + 'static {
     /// command runs; a later poll that finds the container still `Created` builds the inputs again and starts it the
     /// same way, so it never runs without them. The container ends `failed` as `notStarted` when the runtime refuses
     /// them (`InvalidSpec`, such as a file outside every tmpfs) or cannot give them (`Unsupported`).
+    ///
+    /// A container whose secret files never arrived, as when the node died between the start and the write, is made
+    /// again, with the spec and the inputs built again, a new deadline and nothing in the store: its command never ran.
+    /// That needs a runtime that is certain of it ([`SECRET_FILES_LOST`]); any other end is the container's own. Each
+    /// such start waits longer before the next, and after 5 the container ends `failed` as `notStarted`. The number is
+    /// on the container, in the label `cicada.container.start`.
     fn inputs(&self, name: &str, request: &Self::Request) -> Result<Inputs, String> {
         let _ = (name, request);
         Ok(Inputs::default())
@@ -718,7 +733,8 @@ async fn log_cut(store: &dyn OutputStore, name: &str, wait: Duration) -> bool {
 /// step started it, else built by the job's spec, its job's [`networks`](ContainerJob::networks) ensured, created,
 /// given the job's inputs and started, while a container of that name without the actor's [`PREFIX_LABEL`] is
 /// another's, never adopted, stopped or removed, and ends this one `failed` with the kind `notStarted`; a started one
-/// is inspected until it ends (started again while created, stopped at its deadline); for stop or remove before the
+/// is inspected until it ends (started again while created, made again when its secret files never arrived, stopped at
+/// its deadline); for stop or remove before the
 /// end, it is stopped and inspected, and ends `stopped`, or `timedOut` past its deadline; for remove after the end,
 /// which the settings' [`remove_on_end`](ContainerSettings::remove_on_end) asks for by itself, it is removed, and then
 /// its job's networks. `ImageNotFound` and `InvalidSpec` from `create`, `InvalidSpec` from
@@ -1132,16 +1148,26 @@ impl<J: ContainerJob> ContainerActor<J> {
 
     /// Adopts a container an earlier step started; else removes what the store has under its name when there is no
     /// container yet, builds the spec and the inputs, creates the container, puts the inputs in, starts it and sets the
-    /// deadline.
+    /// deadline. One whose secret files never arrived is as none: the runtime's create makes it again.
     async fn create(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
         let status = match self.runtime.inspect(name).await {
             Ok(status) => status,
             Err(e) => return self.error(turn, e).await,
         };
+        let mut lost = 0;
         let missing = if status == ContainerStatus::Missing {
             true
         } else {
             match self.owns(name).await {
+                // Its command never ran.
+                Ok(Some(true)) if status.lost_secret_files() => match self.lost_starts(name).await {
+                    Ok(LOST_STARTS..) => return self.start_again(turn, name).await,
+                    Ok(starts) => {
+                        lost = starts;
+                        true
+                    }
+                    Err(e) => return self.error(turn, e).await,
+                },
                 // Started by an earlier run of this step, whose commit was lost: its spec and inputs are not built again.
                 Ok(Some(true)) if status != ContainerStatus::Created => return self.started(turn),
                 // Still to be started.
@@ -1179,6 +1205,10 @@ impl<J: ContainerJob> ContainerActor<J> {
         spec.name = name.to_owned();
         // After the job's spec, so a job cannot drop it: the log archiver finds the containers by it.
         spec.labels.insert(PREFIX_LABEL.to_owned(), self.settings.prefix.clone());
+        spec.labels.remove(START_LABEL);
+        if lost > 0 {
+            spec.labels.insert(START_LABEL.to_owned(), (lost + 1).to_string());
+        }
         // After the job's spec too, so the program finds the file the actor reads.
         if progress {
             spec.secret_env.remove(PROGRESS_ENV);
@@ -1222,6 +1252,38 @@ impl<J: ContainerJob> ContainerActor<J> {
             return self.start_failed(turn, e, !inputs.secret_files.is_empty()).await;
         }
         self.started(turn)
+    }
+
+    /// Goes back to the create step for a container whose secret files never arrived, after the backoff: its command
+    /// never ran. At [`LOST_STARTS`] it ends `failed` as `notStarted`.
+    async fn start_again(&self, turn: &mut ContainerTurn<J>, name: &str) -> HandlerResult {
+        let starts = match self.lost_starts(name).await {
+            Ok(starts) => starts,
+            Err(e) => return self.error(turn, e).await,
+        };
+        if starts >= LOST_STARTS {
+            let reason = format!("{SECRET_FILES_LOST} in {starts} starts");
+            log_given_up(turn.self_address(), &reason);
+            return self.refuse(turn, reason, Log::Never).await;
+        }
+        let state = turn.state_mut();
+        state.phase = Phase::New;
+        state.deadline = None;
+        state.started_at = None;
+        state.errors = 0;
+        log_retry(turn.self_address(), starts, "the start of the container", &SECRET_FILES_LOST);
+        arm_after(turn, self.settings.backoff(starts))
+    }
+
+    /// How many starts lost their secret files, the one of the container `name` last: the number in its
+    /// [`START_LABEL`], and 1 without one.
+    async fn lost_starts(&self, name: &str) -> Result<u32, ContainerError> {
+        for starts in 2..=LOST_STARTS {
+            if self.runtime.has_label(name, &Label::new(START_LABEL, starts.to_string())).await? == Some(true) {
+                return Ok(starts);
+            }
+        }
+        Ok(1)
     }
 
     /// The files of `stored`, each read from the store and checked against its size, to be written with mode `0o644`.
@@ -1345,6 +1407,7 @@ impl<J: ContainerJob> ContainerActor<J> {
                 }
                 arm_after(turn, self.settings.poll_interval)
             }
+            ContainerStatus::Failed { .. } if status.lost_secret_files() => self.start_again(turn, name).await,
             ContainerStatus::Exited { code } => {
                 let Some(log) = self.logs(turn, name).await? else { return Ok(()) };
                 self.last_progress(turn, name).await?;

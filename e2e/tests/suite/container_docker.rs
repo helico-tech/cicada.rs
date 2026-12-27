@@ -4,6 +4,7 @@
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -11,12 +12,13 @@ use cicada_containers::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, CopyDir, CopyFile, CopyLimits, CopyOut,
     DockerRuntime, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogStream, Mount, MountKind,
     NetworkAttachment, NetworkInfo, NetworkRemoval, NetworkSpec, Networking, PREFIX_LABEL, PullPolicy, Resource,
-    RuntimeInfo, Tmpfs, Ulimit, VolumeSpec,
+    RuntimeInfo, SECRET_FILES_LOST, Tmpfs, Ulimit, VolumeSpec,
 };
 use cicada_e2e::cluster::eventually;
-use cicada_e2e::docker::{docker, docker_blocking};
+use cicada_e2e::docker::{cli, docker, docker_blocking};
 use cicada_e2e::{CONTAINER_LABEL, Class, step};
 use futures::StreamExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::secs;
 
@@ -82,6 +84,10 @@ pub fn class() -> Class {
                 step!(a_refused_secret_file_leaves_the_container_created),
                 step!(a_tmpfs_the_user_cannot_write_exits_1_before_the_command),
                 step!(a_broken_stream_exits_1_before_the_command),
+                step!(a_container_without_its_secret_files_is_made_again),
+                step!(a_silent_command_beside_a_lost_start_is_not_run_again),
+                step!(a_start_that_comes_too_late_runs_no_command),
+                step!(a_command_that_says_its_files_did_not_arrive_is_not_made_again),
                 step!(long_running_containers_with_secret_files_start_within_10_seconds),
                 step!(ensures_repeat_and_an_internal_flag_conflicts),
                 step!(inspect_network_reads_flags_and_labels_and_creates_nothing),
@@ -1313,6 +1319,158 @@ async fn a_broken_stream_exits_1_before_the_command() {
     assert!(logs.contains("cicada: the secret files did not arrive\n"), "{logs}");
     assert!(!logs.contains("the command ran"), "{logs}");
     runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenario: The stream breaks, without an init process: Docker's record proves that the command never ran, so the
+/// container has the reason of it, and a create makes it again, which gets its files and runs.
+async fn a_container_without_its_secret_files_is_made_again() {
+    let mut spec = secret_spec("secret-lost", 1000, "cat /run/secrets/key");
+    spec.init = false;
+    runtime().create(&spec).await.unwrap();
+    docker(&["start", "-a", "-i", &spec.name], secs(60), false).await.unwrap();
+    let lost = ContainerStatus::Failed { code: Some(1), reason: SECRET_FILES_LOST.into() };
+    assert_eq!(ended(&spec.name).await, lost);
+
+    runtime().create(&spec).await.unwrap();
+    assert_eq!(status(&spec.name).await, ContainerStatus::Created, "made again");
+    let files = [secret_file("/run/secrets/key", "s3cret-key", 0o400)];
+    runtime().start_with_files(&spec.name, &files).await.unwrap();
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 0 });
+    assert_eq!(runtime().logs(&spec.name, 100).await.unwrap().trim(), "s3cret-key");
+    runtime().create(&spec).await.unwrap();
+    assert_eq!(status(&spec.name).await, ContainerStatus::Exited { code: 0 }, "one that ran is kept");
+    runtime().remove(&spec.name).await.unwrap();
+
+    // A spec without secret files replaces a lost container too.
+    let mut plain = secret_spec("secret-lost-plain", 1000, "echo plain");
+    plain.init = false;
+    runtime().create(&plain).await.unwrap();
+    docker(&["start", "-a", "-i", &plain.name], secs(60), false).await.unwrap();
+    assert_eq!(ended(&plain.name).await, lost);
+    plain.secret_files = false;
+    runtime().create(&plain).await.unwrap();
+    runtime().start(&plain.name).await.unwrap();
+    assert_eq!(ended(&plain.name).await, ContainerStatus::Exited { code: 0 });
+    assert_eq!(runtime().logs(&plain.name, 100).await.unwrap().trim(), "plain");
+    runtime().remove(&plain.name).await.unwrap();
+}
+
+/// Runs a container with secret files by hand, as a node of the store would that reads its state too late or dies:
+/// starts it with `stdin`, whatever its state is, and waits for its end.
+async fn start_by_hand(name: &str, stdin: &[u8]) {
+    let mut start = tokio::process::Command::new(cli())
+        .args(["start", "-a", "-i", name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    start.stdin.take().unwrap().write_all(stdin).await.unwrap();
+    tokio::time::timeout(secs(60), start.wait()).await.unwrap().unwrap();
+}
+
+/// What a node writes to the stdin of a container with the one secret file `/run/secrets/key`, `s3cret`.
+const KEY_ON_STDIN: &[u8] = b"400 6 /run/secrets/key\ns3cretend\n";
+
+/// Scenario: Two nodes start one container, and one of the starts loses the files. Docker keeps one log for both, and
+/// the command is silent and exits as a container without its files does. Whichever start ran it, it is not run again.
+async fn a_silent_command_beside_a_lost_start_is_not_run_again() {
+    for (case, starts) in [("lost-first", [&b""[..], KEY_ON_STDIN]), ("lost-last", [KEY_ON_STDIN, &b""[..]])] {
+        let mut spec = secret_spec(&format!("secret-{case}"), 1000, "exit 1");
+        spec.init = false;
+        runtime().create(&spec).await.unwrap();
+        for stdin in starts {
+            start_by_hand(&spec.name, stdin).await;
+        }
+        let logs = runtime().logs(&spec.name, 100).await.unwrap();
+        assert_eq!(logs.lines().count(), 2, "{case}: the log of the lost start alone: {logs}");
+        assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 1 }, "{case}");
+        runtime().create(&spec).await.unwrap();
+        assert_eq!(status(&spec.name).await, ContainerStatus::Exited { code: 1 }, "{case}: kept");
+        runtime().remove(&spec.name).await.unwrap();
+    }
+}
+
+/// Scenario: A start that comes too late. Between the look at the container and its start, another node starts it and
+/// its command runs to its end: the late start runs no command, and leaves no container that waits for its files. The
+/// runtime reaches Docker through a socket of the test, which holds its start back for the other node's.
+async fn a_start_that_comes_too_late_runs_no_command() {
+    let mut spec = secret_spec("secret-late", 1000, "echo the command ran");
+    spec.init = false;
+    runtime().create(&spec).await.unwrap();
+
+    let host = context_host().map(str::to_owned).unwrap_or_else(|| std::env::var("DOCKER_HOST").unwrap());
+    let docker_socket = host.strip_prefix("unix://").expect("a Docker on a Unix socket").to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("late.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let name = spec.name.clone();
+    let proxy = tokio::spawn(async move {
+        loop {
+            let (client, _) = listener.accept().await.unwrap();
+            let daemon = tokio::net::UnixStream::connect(&docker_socket).await.unwrap();
+            let name = name.clone();
+            tokio::spawn(async move {
+                let ((mut asks, mut gets), (mut answers, mut takes)) = (client.into_split(), daemon.into_split());
+                let answers = tokio::spawn(async move { tokio::io::copy(&mut answers, &mut gets).await });
+                let mut bytes = vec![0; 64 * 1024];
+                while let Ok(n @ 1..) = asks.read(&mut bytes).await {
+                    let head = String::from_utf8_lossy(&bytes[..n]);
+                    if head.lines().next().is_some_and(|line| line.contains("/start HTTP/")) {
+                        start_by_hand(&name, KEY_ON_STDIN).await;
+                    }
+                    takes.write_all(&bytes[..n]).await.unwrap();
+                }
+                let _ = takes.shutdown().await;
+                let _ = answers.await;
+            });
+        }
+    });
+    let late = DockerRuntime::connect_to(&format!("unix://{}", socket.display())).unwrap();
+    late.start_with_files(&spec.name, &[secret_file("/run/secrets/key", "s3cret", 0o400)]).await.unwrap();
+    proxy.abort();
+
+    assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 137 }, "killed before it got its files");
+    assert_eq!(runtime().logs(&spec.name, 100).await.unwrap(), "the command ran\n", "once");
+    runtime().remove(&spec.name).await.unwrap();
+}
+
+/// Scenario: A command that reads the command line of its process and prints what a container without its files prints,
+/// and exits with the same code: its end stays its own, and a create keeps the container. The second time it is a
+/// script without `#!` in an image whose `/bin/sh` is bash, which runs such a script in its own process.
+async fn a_command_that_says_its_files_did_not_arrive_is_not_made_again() {
+    let script = "name=$(tr '\\0' '\\n' < /proc/1/cmdline \
+                  | grep -o 'cicada-secret-files-[0-9a-f]\\{32\\}' | tail -n 1); \
+                  echo \"cicada: the command never ran: ${name:-unknown}\" >&2; \
+                  echo 'cicada: the secret files did not arrive' >&2; exit 1";
+    let image = name("bash-sh");
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("liar"), script).unwrap();
+    let dockerfile = format!("FROM {IMAGE}\nCOPY liar /liar\nRUN ln -sf bash /bin/sh && chmod 755 /liar\n");
+    std::fs::write(folder.path().join("Dockerfile"), dockerfile).unwrap();
+    let built = docker_blocking(&["build", "-t", &image, folder.path().to_str().unwrap()]);
+    assert!(built.ok(), "{}", built.text);
+
+    let sh = secret_spec("secret-liar", 1000, script);
+    let mut bash = secret_spec("secret-liar-bash", 1000, script);
+    bash.image = image.clone();
+    bash.pull = PullPolicy::Never;
+    (bash.entrypoint, bash.command) = (Some(vec!["/liar".into()]), None);
+    for mut spec in [sh, bash] {
+        spec.init = false;
+        runtime().create(&spec).await.unwrap();
+        let files = [secret_file("/run/secrets/key", "s3cret-key", 0o400)];
+        runtime().start_with_files(&spec.name, &files).await.unwrap();
+        assert_eq!(ended(&spec.name).await, ContainerStatus::Exited { code: 1 }, "{}", spec.name);
+        let logs = runtime().logs(&spec.name, 100).await.unwrap();
+        let said = "cicada: the command never ran: unknown\ncicada: the secret files did not arrive\n";
+        assert_eq!(logs, said, "{}: nothing to find", spec.name);
+        runtime().create(&spec).await.unwrap();
+        assert_eq!(status(&spec.name).await, ContainerStatus::Exited { code: 1 }, "{}: kept", spec.name);
+        runtime().remove(&spec.name).await.unwrap();
+    }
+    let removed = docker_blocking(&["image", "rm", &image]);
+    assert!(removed.ok(), "{}", removed.text);
 }
 
 /// Scenario: A long-running container. Docker may hold a `StdinOnce` attach open until the container stops, so a

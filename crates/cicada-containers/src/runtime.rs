@@ -16,20 +16,29 @@ use crate::{
 /// container actor reports such an end with the kind [`OutOfMemory`](crate::FailureKind::OutOfMemory).
 pub const OUT_OF_MEMORY: &str = "out of memory";
 
+/// The reason of [`ContainerStatus::Failed`] for a container that ended because its
+/// [`secret_files`](ContainerSpec::secret_files) never arrived, exactly: its command did not run. The container actor
+/// starts such a container again, so a runtime gives this reason only when it is certain, and tells any doubt as the
+/// container's own end.
+pub const SECRET_FILES_LOST: &str = "the secret files did not arrive";
+
 /// A container runtime: Docker, or the fake in tests. Use it as `Arc<dyn ContainerRuntime>` to pick one at run time.
 ///
 /// Every call is safe to repeat: called again with the same arguments, it gives the same end state. Containers,
 /// networks and volumes are found by name. Every method fails only with a [`ContainerError`], whose kind says whether
 /// a retry can help. [`inspect`](Self::inspect) reports a container killed for lack of memory as
 /// [`ContainerStatus::Failed`] with the reason [`OUT_OF_MEMORY`], which the container actor matches exactly: another
-/// runtime must use it too.
+/// runtime must use it too. A runtime that can tell that a container's secret files never arrived says so with
+/// [`SECRET_FILES_LOST`]; one that cannot reports the end as it is, and the container is not started again.
 #[async_trait]
 pub trait ContainerRuntime: Send + Sync + 'static {
     /// Creates the container `spec.name`, pulling its image when the backend has to, as its
     /// [`pull`](ContainerSpec::pull) policy says. An existing container of that name is kept as it is, without
     /// comparing it to `spec` and without a pull, and the call is `Ok`: the name is its identity. One thing is compared:
     /// a `spec` with the [`PREFIX_LABEL`](crate::PREFIX_LABEL), which the container actor sets, fails with `Conflict`
-    /// when that container carries another value of it or none, also one made while this call pulled. Fails with
+    /// when that container carries another value of it or none, also one made while this call pulled. One is not kept:
+    /// a container whose secret files never arrived ([`SECRET_FILES_LOST`]) is removed and made again from `spec`, also
+    /// from one without [`secret_files`](ContainerSpec::secret_files), as its command never ran. Fails with
     /// `InvalidSpec` first, before anything is looked up or made, for a sysctl that
     /// [`sysctls`](ContainerSpec::sysctls) does not allow or a ulimit that [`ulimits`](ContainerSpec::ulimits) does not
     /// allow.
@@ -444,9 +453,17 @@ pub enum ContainerStatus {
     Failed {
         /// The exit code, when the runtime has one.
         code: Option<i64>,
-        /// Why: exactly [`OUT_OF_MEMORY`] for a container killed for lack of memory.
+        /// Why: exactly [`OUT_OF_MEMORY`] for a container killed for lack of memory, and exactly
+        /// [`SECRET_FILES_LOST`] for one whose secret files never arrived.
         reason: String,
     },
+}
+
+impl ContainerStatus {
+    /// Whether the container ended before its command ran, as its secret files never arrived.
+    pub(crate) fn lost_secret_files(&self) -> bool {
+        matches!(self, Self::Failed { reason, .. } if reason == SECRET_FILES_LOST)
+    }
 }
 
 /// A container found by [`list`](ContainerRuntime::list).

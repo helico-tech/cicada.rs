@@ -19,14 +19,27 @@ moves: a correction is a new version.
   ([limit a worker token](docs/guide/app.md#limit-a-worker-token-to-types),
   [a node, a runner and an app](docs/guide/server.md#a-node-a-runner-and-an-app),
   [ADR 0146](docs/adr/0146-a-worker-token-limited-to-actor-types.md)).
+- `cicada-containers` — `SECRET_FILES_LOST`, the reason of a container that ended because its secret files never
+  arrived. A runtime of your own can give it
+  ([write or wrap a runtime](docs/guide/containers.md#write-or-wrap-a-runtime)).
 
 ### Changed
 
 - **BREAKING** `cicada-server` — A token in `CICADA_OPERATOR_TOKEN`, `CICADA_WORKER_TOKEN` or `CICADA_READ_TOKEN` cannot
   have a space any more: what follows a space is a word that limits it to types. The server does not start with one and
   names the variable. Replace such a token; those of `openssl rand` have no space.
+- `cicada-containers` — `DockerRuntime` gives a container with secret files an init process only when its spec asks for
+  one, also when the daemon adds one by default. The command of such a container starts through a second `/bin/sh`.
 
 ### Fixed
+
+- `cicada-containers` — a node that died just after Docker started a container, before the container got its secret
+  files, lost the job: it ended with exit code 1 without having run its command. Now the container is made again, and
+  only when Docker proves that the command never ran
+  ([ADR 0147](docs/adr/0147-a-container-without-its-secret-files.md),
+  [the guide](docs/guide/containers.md#a-start-without-its-secret-files)).
+- `cicada-agents` — an agent run survives a kill while its door starts: the door is made again and the agent, which
+  waits for it, goes on.
 
 ## 0.42.1 — 2026-12-27
 

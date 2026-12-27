@@ -17,13 +17,13 @@ use bollard::errors::Error as DockerError;
 use bollard::models::{ContainerInspectResponse, VolumeCreateRequest};
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder,
-    CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
-    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, RemoveVolumeOptions, StartContainerOptions, StopContainerOptionsBuilder,
-    UploadToContainerOptionsBuilder,
+    CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder, EventsOptionsBuilder, InspectContainerOptions,
+    InspectNetworkOptions, KillContainerOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveVolumeOptions,
+    StartContainerOptions, StopContainerOptionsBuilder, UploadToContainerOptionsBuilder,
 };
 use bollard::{ClientVersion, Docker};
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
@@ -36,7 +36,7 @@ use crate::paths::{MountTarget, secret_paths};
 use crate::{
     ContainerError, ContainerRuntime, ContainerSpec, ContainerStatus, ContainerSummary, CopyDir, CopyFile, CopyLimits,
     CopyOut, ErrorKind, FollowedLine, Label, LogCursor, LogFollow, LogLine, LogPage, NetworkInfo, NetworkRemoval,
-    NetworkSpec, PREFIX_LABEL, Resource, RuntimeInfo, Skipped, Swept, VolumeSpec,
+    NetworkSpec, PREFIX_LABEL, Resource, RuntimeInfo, SECRET_FILES_LOST, Skipped, Swept, VolumeSpec,
 };
 
 /// The oldest Docker Engine API the backend speaks: Docker 25, which joins several networks in one create.
@@ -48,6 +48,10 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 /// How long an end that may be out of memory is looked at again before it is told as it is. Docker 29 sets `OOMKilled`
 /// up to 15 ms after it says that the container exited; the rest is for a machine under load.
 const OOM_WAIT: Duration = Duration::from_secs(1);
+
+/// How long Docker has to tell the starts of a container that it knows of: its stream of events has no limit of its
+/// own, and a daemon whose clock is behind ends it late.
+const EVENTS_WAIT: Duration = Duration::from_secs(10);
 
 /// The time between two of those looks.
 const OOM_POLL: Duration = Duration::from_millis(50);
@@ -92,6 +96,17 @@ const OOM_POLL: Duration = Duration::from_millis(50);
 ///   the host dies between start and write, or a file cannot be written, the container exits 1 with a message that
 ///   starts with `cicada:` on stderr, before its command runs; its logs tell that from the command's own exit 1. The
 ///   contents travel only over the attach stream: never in the container's config, command line, logs or a layer.
+/// - When stdin ended before the end line, [`inspect`](ContainerRuntime::inspect) reports `Failed` with the reason
+///   [`SECRET_FILES_LOST`], and [`create`](ContainerRuntime::create) makes the container again. The proof is its whole
+///   log, written since its last start: the script prints a random text from its own command line, which is gone once
+///   the command runs. There is no proof, and the end stays `Exited` with code 1, with [`init`](ContainerSpec::init),
+///   whose process keeps that command line for the command to read, with a log driver that cannot be read, and for a
+///   container that a version before 0.43.0 made. [`list`](ContainerRuntime::list) reads no log and tells every such
+///   end as `Exited`. A container with secret files and without `init` has no init process, also when the daemon gives
+///   one by default.
+/// - Docker starts a container that has ended again. When another caller started one with secret files since the look
+///   at its state, and it ended, the late start kills it (code 137) before it gets its files, so its command does not
+///   run.
 /// - [`make_dirs`](ContainerRuntime::make_dirs) asks Docker's archive stat for each part of a named folder from the
 ///   root, follows links itself, and uploads a tar of only the missing folders under their paths without links, owned
 ///   by uid and gid 0, so no existing folder's owner or mode changes. Docker's stat answers a link with its target
@@ -265,6 +280,43 @@ impl DockerRuntime {
             .ok_or_else(|| ContainerError::new(ErrorKind::Other, format!("inspect {name}: Docker reports no state")))
     }
 
+    /// Whether the command of the found container never ran because its secret files never arrived, shown by its whole
+    /// log ([`map::never_ran`]) and one start. Whatever else the log holds, and a log that Docker cannot read, is no,
+    /// and so is a doubt about the starts ([`started_once`](Self::started_once)). Only a daemon that does not answer
+    /// the read of the log is an error, as a later try can say more.
+    async fn lost_secret_files(docker: &Docker, name: &str, found: &Found) -> Result<bool, ContainerError> {
+        let Some(map::NeverRan { lines, started, finished }) = map::never_ran_log(&found.info) else {
+            return Ok(false);
+        };
+        let options = LogsOptionsBuilder::new().follow(false).stdout(true).stderr(true).timestamps(true).build();
+        let mut stream = docker.logs(&found.id, Some(options));
+        let mut log = Vec::new();
+        while let Some(frame) = stream.next().await {
+            match frame.map(|frame| map::log_line(name, frame)) {
+                Ok(Ok(line)) => log.push(line),
+                Err(e) if kind_of(&e) == ErrorKind::DaemonUnavailable => return Err(map::log_read_failed(name, &e)),
+                Ok(Err(_)) | Err(_) => return Ok(false),
+            }
+            if log.len() > lines.len() {
+                return Ok(false);
+            }
+        }
+        Ok(map::never_ran(&log, &lines, started) && Self::started_once(docker, &found.id, finished).await)
+    }
+
+    /// Whether Docker knows of no second start of the container `id`, which ended at the instant `finished`: the log of
+    /// its last start says nothing about the others. An error, and no whole answer within [`EVENTS_WAIT`], is a doubt
+    /// and so no. Docker keeps its last 256 events, and none over a restart of the daemon: it cannot tell of a start
+    /// that it forgot.
+    async fn started_once(docker: &Docker, id: &str, finished: SystemTime) -> bool {
+        // Docker sends the event of a start a moment after it, which can be after the end of a short run.
+        let until = finished.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default() + Duration::from_secs(1);
+        let filters = HashMap::from([("container", vec![id]), ("event", vec!["start"])]);
+        let options = EventsOptionsBuilder::new().since("1").until(&until.as_secs_f64().to_string()).filters(&filters);
+        let starts = docker.events(Some(options.build())).try_fold(0, |starts, _| std::future::ready(Ok(starts + 1)));
+        matches!(tokio::time::timeout(EVENTS_WAIT, starts).await, Ok(Ok(..=1)))
+    }
+
     /// Inspects again each of `unsure`, whose ends may be out of memory ([`map::may_be_out_of_memory`]), until Docker
     /// says so of each or [`OOM_WAIT`] is over: one wait for all. One that is gone keeps the end it had. A failed look is
     /// an error, as a caller stores the end it is told.
@@ -333,8 +385,13 @@ impl DockerRuntime {
         spec.check_runtime()?;
         let name = spec.name.as_str();
         let docker = self.docker().await?;
+        let mut lost = None;
         if let Some(found) = self.find(docker, name).await? {
-            return spec.check_owner(found.label(PREFIX_LABEL));
+            spec.check_owner(found.label(PREFIX_LABEL))?;
+            if !Self::lost_secret_files(docker, name, &found).await? {
+                return Ok(());
+            }
+            lost = Some(found.id);
         }
         if let Some(bad) = map::bad_env_name(spec) {
             return Err(ContainerError::new(
@@ -350,6 +407,11 @@ impl DockerRuntime {
         } else {
             map::create_body(spec)
         };
+        // Last, as its labels are gone with it; by its id, so that a container that another caller made in its place
+        // meanwhile stays.
+        if let Some(id) = lost {
+            Self::remove_id(docker, name, &id).await?;
+        }
         let options = CreateContainerOptionsBuilder::new().name(name).build();
         match docker.create_container(Some(options), body).await {
             Ok(_) => Ok(()),
@@ -410,6 +472,16 @@ impl DockerRuntime {
             // Started by someone else since the inspect: that caller writes the files; a container runs at most once.
             Err(e) if status_code(&e) == Some(304) => return Ok(()),
             Err(e) => return Err(fail("start", name, &e)),
+        }
+        // Another caller started it since the inspect and it ended, so this start ran it a second time. It has not got
+        // the files, so its command waits: ended by its id, and not left waiting nor told as one that never ran.
+        let info = docker.inspect_container(&found.id, None::<InspectContainerOptions>).await;
+        if map::ran_before(&info.map_err(|e| fail("start", name, &e))?) {
+            return match docker.kill_container(&found.id, None::<KillContainerOptions>).await {
+                Ok(()) => Ok(()),
+                Err(e) if matches!(status_code(&e), Some(404 | 409)) => Ok(()),
+                Err(e) => Err(fail("start", name, &e)),
+            };
         }
         let write_failed = |e: std::io::Error| {
             ContainerError::new(ErrorKind::Other, format!("start {name}: cannot write the secret files: {e}"))
@@ -595,6 +667,9 @@ impl ContainerRuntime for DockerRuntime {
         let Some(mut found) = self.find(docker, name).await? else { return Ok(ContainerStatus::Missing) };
         if map::may_be_out_of_memory(&found.info, SystemTime::now()) {
             Self::look_again(docker, vec![&mut found.info]).await?;
+        }
+        if Self::lost_secret_files(docker, name, &found).await? {
+            return Ok(ContainerStatus::Failed { code: Some(1), reason: SECRET_FILES_LOST.to_owned() });
         }
         Self::status(name, &found)
     }
@@ -1079,7 +1154,8 @@ mod tests {
 
     impl ScriptedDocker {
         /// Has the containers of `script`, each with its answers to an inspect in order, of which the last repeats; a
-        /// text is an error, `gone` a 404 and any other a 500. A container's name is also its id.
+        /// text is an error, `gone` a 404 and any other a 500. A container's name is also its id. The answer of
+        /// `events` is the list of Docker's events, and `silent` never comes.
         fn new(tag: &str, script: Vec<(String, Vec<Value>)>) -> Self {
             let path = std::env::temp_dir().join(format!("cicada-ctr-{}-{tag}.sock", std::process::id()));
             let _ = std::fs::remove_file(&path);
@@ -1095,7 +1171,10 @@ mod tests {
                     while stream.read_line(&mut line).await.unwrap() > 2 {
                         line.clear();
                     }
-                    let name = request.split_once("/containers/").unwrap().1.split_once("/json").map(|(name, _)| name);
+                    let name = match request.split_once("/containers/") {
+                        Some((_, path)) => path.split_once("/json").map(|(name, _)| name),
+                        None => Some("events"),
+                    };
                     let answer = match name {
                         None => script.iter().map(|(name, _)| json!({"Id": name})).collect(), // `/containers/json`
                         Some(name) => {
@@ -1106,12 +1185,20 @@ mod tests {
                             answers[before.min(answers.len() - 1)].clone()
                         }
                     };
+                    if answer == "silent" {
+                        std::future::pending::<()>().await;
+                    }
                     let (code, body) = match answer.as_str() {
                         None => (200, answer),
                         Some("gone") => (404, json!({"message": "No such container"})),
                         Some(error) => (500, json!({"message": error})),
                     };
-                    let body = body.to_string();
+                    let body = match (name, &body) {
+                        (Some("events"), Value::Array(events)) => {
+                            events.iter().map(|event| format!("{event}\n")).collect()
+                        }
+                        _ => body.to_string(),
+                    };
                     let head = format!(
                         "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}",
                         body.len()
@@ -1177,6 +1264,29 @@ mod tests {
         assert!(listed.iter().all(|container| container.status == exited), "{listed:?}");
         assert!(started.elapsed() >= OOM_WAIT, "{:?}", started.elapsed());
         assert!(started.elapsed() < OOM_WAIT * 10, "one wait for all: {:?}", started.elapsed());
+    }
+
+    /// Scenario: What Docker's events say of the starts of a container. Only an answer that came whole can say that
+    /// there was no second one.
+    #[tokio::test]
+    async fn a_doubt_about_the_starts_is_not_one_start() {
+        let start = || json!({"Type": "container", "Action": "start"});
+        let cases = [
+            ("none", json!([]), true),
+            ("one", json!([start()]), true),
+            ("two", json!([start(), start()]), false),
+            ("refused", json!("no events"), false),
+            ("broken", json!([start(), 7]), false),
+            ("silent", json!("silent"), false),
+        ];
+        for (tag, answer, once) in cases {
+            let docker = ScriptedDocker::new(&format!("events-{tag}"), vec![("events".into(), vec![answer])]);
+            if tag == "silent" {
+                tokio::time::pause();
+            }
+            let client = docker.runtime.docker().await.unwrap();
+            assert_eq!(DockerRuntime::started_once(client, "one", SystemTime::now()).await, once, "{tag}");
+        }
     }
 
     /// Scenario: Ends that Docker will not change any more.

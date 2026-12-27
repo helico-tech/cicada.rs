@@ -12,7 +12,7 @@ publish.workspace = true
 # `FakeRuntime`, an in-memory runtime for tests. Only dev-dependencies turn it on (the examples' guide doctests).
 testing = []
 # `DockerRuntime`, the backend over the Docker Engine API (bollard).
-docker = ["dep:base64", "dep:bollard", "dep:tar", "dep:tokio-util"]
+docker = ["dep:base64", "dep:bollard", "dep:tar", "dep:tokio-util", "dep:uuid"]
 # The routes of container jobs over HTTP (`ContainerRoutes`), which a host merges next to the actor API.
 http = ["dep:aide", "dep:axum", "dep:cicada-axum"]
 # `ObjectOutputStore`, an `OutputStore` on a host's object store (object_store, re-exported), ADR 0095.
@@ -51,7 +51,8 @@ tokio.workspace = true
 tokio-util = { workspace = true, optional = true, features = ["io", "io-util"] }
 # What the log archiver logs: it keeps going through every error.
 tracing.workspace = true
-# The generation ids and call ids of `ObjectOutputStore`.
+# The generation ids and call ids of `ObjectOutputStore`; the text in a Docker container that shows that its secret
+# files never arrived.
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -28,7 +28,7 @@ use cicada_containers::{
     ContainerSettings, ContainerSpec, ContainerState, ContainerStatus, CopyFile, CopyLimits, ErrorKind, FakeRuntime,
     Label, LogCursor, LogEnd, LogPage, MemoryOutputStore, Method, MountKind, NetworkAttachment, Networking,
     OUT_OF_MEMORY, OrphanSettings, OrphanWatch, Outcome, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL,
-    Phase, PullPolicy, StoredCopy, StoredFile, StoredLine,
+    Phase, PullPolicy, SECRET_FILES_LOST, StoredCopy, StoredFile, StoredLine,
 };
 use cicada_sandbox::{DoorAccess, Effort, HarnessSpec, RunFile};
 use cicada_test::TestActors;
@@ -2481,6 +2481,25 @@ async fn a_door_that_does_not_end_is_removed_and_the_run_answers() {
     let pending: Vec<String> = test.pending(&door).await.into_iter().map(|m| m.message_type).collect();
     assert!(pending.contains(&"Stop".to_owned()) && pending.contains(&"Remove".to_owned()), "{pending:?}");
     assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Missing);
+}
+
+/// Scenario: A door that lost its node before it got its files. It is made again with them, the agent goes on, and the
+/// run completes.
+#[tokio::test(start_paused = true)]
+async fn a_door_without_its_files_is_made_again_and_the_run_completes() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let test = Host::new(&store).build(&fake).await;
+    start(&test, "r1", claude_code(json!({}))).await;
+    let (name, door_name) = (name(&test, "r1").await, door_name(&test, "r1").await);
+    let files = fake.secret_files(&door_name);
+    fake.exit_with(&door_name, ContainerStatus::Failed { code: Some(1), reason: SECRET_FILES_LOST.into() });
+    test.advance_time_by(secs(10)).await;
+    assert_eq!(fake.inspect(&door_name).await.unwrap(), ContainerStatus::Running);
+    assert_eq!(fake.secret_files(&door_name), files, "the same config, token and key");
+    assert_eq!(fake.inspect(&name).await.unwrap(), ContainerStatus::Running, "the agent waits for its door");
+    finish(&test, &fake, &name, 0, &[end_file("completed", 0), summary()]).await;
+    assert_eq!(output(&test, "r1").await.outcome, RunOutcome::Completed);
+    assert_eq!(creates(&fake), 3, "the agent once, the door twice");
 }
 
 /// Scenario: A door that ends by itself. The door exits 2 before the agent, which then fails: the run fails with the

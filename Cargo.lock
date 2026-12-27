@@ -752,6 +752,7 @@ name = "cicada-e2e"
 version = "0.43.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",

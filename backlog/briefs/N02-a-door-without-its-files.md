@@ -14,15 +14,18 @@ container and one end, but the run did no work and could simply have started aga
 
 - A container job with secret files whose container ended because the files never arrived is started again, as its
   command never ran. The end of a command that did run is never repeated.
-- A run whose door ended ends soon after, and does not wait for the agent's time to reach the door.
+- A run whose door ended ends soon after, and does not wait for the agent's time to reach the door. (Dropped,
+  2026-12-27: to stop the agent at the end of its door lost the result of agents that needed the door no more, and left
+  a door that could not end when its agent was deleted.)
 
 ## Done when
 
-- [ ] A test with `FakeRuntime`: a node lost between the start and the write of the files, and the job runs its command
+- [x] A test with `FakeRuntime`: a node lost between the start and the write of the files, and the job runs its command
       once.
-- [ ] The same against Docker, in the E2E class of the agent runs: a kill at that moment, and the run completes.
-- [ ] A door that ends for another reason ends the run within seconds, with the door's reason.
-- [ ] `docs/guide/containers.md` and `docs/guide/agents.md` say what happens now.
+- [x] The same against Docker, in the E2E class of the agent runs: a kill at that moment, and the run completes.
+- [ ] A door that ends for another reason ends the run within seconds, with the door's reason. (Dropped, see Change: the
+      agent waits its 5 minutes, as before.)
+- [x] `docs/guide/containers.md` and `docs/guide/agents.md` say what happens now.
 
 ## Check
 

@@ -20,7 +20,7 @@ use crate::paths::{MountTarget, Mounted, place};
 use crate::{
     ContainerError, ContainerSpec, ContainerStatus, ContainerSummary, CopyFile, ErrorKind, LogCursor, LogLine,
     LogStream, MountKind, NetworkInfo, NetworkSpec, Networking, OUT_OF_MEMORY, PullPolicy, Resource, RuntimeInfo,
-    Tmpfs,
+    SECRET_FILES_LOST, Tmpfs,
 };
 
 /// The exit code of a process killed by SIGKILL, also for lack of memory.
@@ -326,31 +326,90 @@ pub(super) fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
 /// The script that the entrypoint of a container with secret files runs: it reads `<mode> <len> <path>` lines, each
 /// followed by `len` bytes, from stdin, writes each file with its mode, and at the line `end` runs its arguments in
 /// its place. A constant: nothing from a caller goes into shell code. The umask `077` holds only in the subshell of
-/// `dd`, so the command keeps the image's umask.
+/// `dd`, so the command keeps the image's umask. When stdin ends before the line `end`, it prints its `$0`, which has a
+/// random part ([`never_ran_log`]), and exits 1. The command runs through a second `/bin/sh`, whose command line does
+/// not have that `$0`: a shell such as bash runs a script without `#!` in its own process, where the script can read
+/// the command line of the shell.
 pub(super) const SECRET_SCRIPT: &str = r#"fail() { echo "cicada: $1" >&2; exit 1; }
 while read -r mode len path; do
-  if [ "$mode" = end ]; then exec "$@"; fi
+  if [ "$mode" = end ]; then exec /bin/sh -c 'exec "$@"' cicada-secret-files "$@"; fi
   (umask 077; dd of="$path" bs=1 count="$len" 2>/dev/null) || fail "cannot write the secret file $path"
   chmod "$mode" "$path" || fail "cannot set the mode of the secret file $path"
 done
+echo "cicada: the command never ran: $0" >&2
 fail "the secret files did not arrive""#;
 
-/// The `$0` of [`SECRET_SCRIPT`].
+/// What every version of [`SECRET_SCRIPT`] has before it runs the command.
+const SECRET_LOOP: &str = "then exec ";
+
+/// The start of the `$0` of [`SECRET_SCRIPT`]; a random part follows, but not before 0.43.0.
 const SECRET_ARGV0: &str = "cicada-secret-files";
 
-/// The wrapper's part of an entrypoint, before the command it runs.
-fn secret_wrapper() -> [&'static str; 4] {
-    ["/bin/sh", "-c", SECRET_SCRIPT, SECRET_ARGV0]
+/// The wrapper's part of an entrypoint, before the command it runs, with a new random part in its `$0`.
+fn secret_wrapper() -> [String; 4] {
+    let argv0 = format!("{SECRET_ARGV0}-{}", uuid::Uuid::new_v4().simple());
+    ["/bin/sh".to_owned(), "-c".to_owned(), SECRET_SCRIPT.to_owned(), argv0]
 }
 
-/// Whether the entrypoint of an inspected container is the wrapper of a container with secret files.
+/// Whether the entrypoint of an inspected container is the wrapper of a container with secret files, also one made by
+/// an earlier version, whose script ends otherwise.
 pub(super) fn has_secret_wrapper(entrypoint: Option<&[String]>) -> bool {
-    entrypoint.is_some_and(|e| e.len() > 4 && e.iter().zip(secret_wrapper()).all(|(a, b)| a == b))
+    let Some([shell, flag, script, argv0, _, ..]) = entrypoint else { return false };
+    let reads = SECRET_SCRIPT.split_once(SECRET_LOOP).map_or(SECRET_SCRIPT, |(reads, _)| reads);
+    shell == "/bin/sh" && flag == "-c" && script.starts_with(reads) && argv0.starts_with(SECRET_ARGV0)
+}
+
+/// What the whole log of a container is if its secret files never arrived.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NeverRan {
+    pub lines: [String; 2],
+    /// When it last started, and ended.
+    pub started: SystemTime,
+    pub finished: SystemTime,
+}
+
+/// What the whole log of the inspected container is if its secret files never arrived; `None` when its end or its
+/// making cannot show that ([`never_ran`]).
+///
+/// An init process keeps the whole command line, where a command can read the `$0`, so it must be known that there is
+/// none: [`secret_create_body`] says so to Docker, whose daemon can have one by default.
+pub(super) fn never_ran_log(info: &ContainerInspectResponse) -> Option<NeverRan> {
+    let state = info.state.as_ref()?;
+    let ended = status_of(state) == Some(ContainerStatus::Exited { code: 1 });
+    let no_init = info.host_config.as_ref().and_then(|host| host.init) == Some(false);
+    let entrypoint = info.config.as_ref()?.entrypoint.as_deref();
+    if !(ended && no_init && has_secret_wrapper(entrypoint)) {
+        return None;
+    }
+    let argv0 = entrypoint?.get(3)?;
+    argv0.strip_prefix(SECRET_ARGV0).filter(|random| random.len() > 1)?;
+    let time = |at: &Option<String>| cicada::time::parse_instant(at.as_deref()?).ok().map(SystemTime::from);
+    let lines = [format!("cicada: the command never ran: {argv0}"), format!("cicada: {SECRET_FILES_LOST}")];
+    Some(NeverRan { lines, started: time(&state.started_at)?, finished: time(&state.finished_at)? })
+}
+
+/// Whether `log`, the whole log of a container that exited 1, shows that its command never ran: exactly `lines` on
+/// stderr, and written since the container last `started`. The second part of the `$0` in them is random, the shell
+/// that knows it is replaced by another program before the command, and it ends when it has printed it. Docker keeps
+/// the log of an earlier start, which says nothing about a later one.
+pub(super) fn never_ran(log: &[LogLine], lines: &[String; 2], started: SystemTime) -> bool {
+    log.len() == lines.len()
+        && log.iter().zip(lines).all(|(logged, line)| {
+            logged.stream == LogStream::Err && logged.text == *line && SystemTime::from(logged.time) >= started
+        })
+}
+
+/// Whether the inspected container ran before its last start: Docker keeps the time of the earlier end, and has the
+/// year 1 for none.
+pub(super) fn ran_before(info: &ContainerInspectResponse) -> bool {
+    let finished = info.state.as_ref().and_then(|state| state.finished_at.as_deref()).unwrap_or_default();
+    !finished.is_empty() && !finished.starts_with("0001-")
 }
 
 /// The body of Docker's create call for `spec` with [`secret_files`](ContainerSpec::secret_files): the body of
-/// [`create_body`] with stdin open once and the entrypoint `/bin/sh -c SCRIPT cicada-secret-files <argv>...`, and an
-/// empty command. `<argv>` is what Docker would run: the spec's entrypoint or else the image's, then the spec's
+/// [`create_body`] with stdin open once, the entrypoint `/bin/sh -c SCRIPT cicada-secret-files-<random> <argv>...` and
+/// an empty command, and without an init process unless the spec has one ([`never_ran_log`]). `<argv>` is what Docker
+/// would run: the spec's entrypoint or else the image's, then the spec's
 /// command, or the image's only when the spec sets no entrypoint. An empty list counts as not set, as in Docker.
 /// `InvalidSpec` when `<argv>` is empty.
 pub(super) fn secret_create_body(
@@ -373,13 +432,17 @@ pub(super) fn secret_create_body(
             format!("create {}: secret files need a command, and neither the spec nor the image sets one", spec.name),
         ));
     }
+    let mut body = create_body(spec);
+    if let Some(host_config) = &mut body.host_config {
+        host_config.init = Some(spec.init);
+    }
     Ok(ContainerCreateBody {
-        entrypoint: Some(secret_wrapper().into_iter().map(str::to_owned).chain(argv).collect()),
+        entrypoint: Some(secret_wrapper().into_iter().chain(argv).collect()),
         cmd: Some(Vec::new()),
         open_stdin: Some(true),
         stdin_once: Some(true),
         attach_stdin: Some(true),
-        ..create_body(spec)
+        ..body
     })
 }
 
@@ -627,7 +690,8 @@ mod tests {
         let (entrypoint, cmd) = (strings(entrypoint), strings(cmd));
         let body = secret_create_body(spec, Some(&entrypoint), Some(&cmd))?;
         let full = body.entrypoint.unwrap();
-        assert_eq!(full[..4], secret_wrapper().map(str::to_owned));
+        assert_eq!(full[..3], secret_wrapper()[..3]);
+        assert!(full[3].starts_with("cicada-secret-files-") && full[3] != secret_wrapper()[3], "{full:?}");
         assert!(has_secret_wrapper(Some(&full)));
         assert_eq!(body.cmd, Some(vec![]), "an empty command: the image's would follow the wrapper");
         assert_eq!((body.open_stdin, body.stdin_once, body.attach_stdin), (Some(true), Some(true), Some(true)));
@@ -684,13 +748,16 @@ mod tests {
         spec.tmpfs.push(Tmpfs { uid: Some(1000), ..Tmpfs::new("/run/secrets") });
         let body = secret_create_body(&spec, None, None).unwrap();
         let plain = create_body(&spec);
-        assert_eq!((body.image, body.user, body.host_config), (plain.image, plain.user, plain.host_config));
+        let host_config = HostConfig { init: Some(false), ..plain.host_config.unwrap() };
+        assert_eq!((body.image, body.user, body.host_config), (plain.image, plain.user, Some(host_config)));
+        spec.init = true;
+        assert_eq!(secret_create_body(&spec, None, None).unwrap().host_config.unwrap().init, Some(true));
         assert_eq!((plain.open_stdin, plain.entrypoint), (None, None), "a plain body has no stdin and no wrapper");
     }
 
     #[test]
     fn only_the_wrapper_with_a_command_is_the_wrapper() {
-        let full: Vec<String> = secret_wrapper().into_iter().map(str::to_owned).chain(["true".to_owned()]).collect();
+        let full: Vec<String> = secret_wrapper().into_iter().chain(["true".to_owned()]).collect();
         assert!(has_secret_wrapper(Some(&full)));
         assert!(!has_secret_wrapper(Some(&full[..4])));
         assert!(!has_secret_wrapper(None));
@@ -698,6 +765,73 @@ mod tests {
         other[2] = "echo hi".into();
         assert!(!has_secret_wrapper(Some(&other)));
         assert!(!has_secret_wrapper(Some(&strings(&["/bin/sh", "-c", "echo hi", "x", "y"]))));
+
+        assert!(has_secret_wrapper(Some(&older())), "a container that an older version made still gets its files");
+    }
+
+    /// The entrypoint of a container that 0.42.1 made, whose `$0` has no random part.
+    fn older() -> Vec<String> {
+        let script = SECRET_SCRIPT
+            .replace("echo \"cicada: the command never ran: $0\" >&2\n", "")
+            .replace(r#"exec /bin/sh -c 'exec "$@"' cicada-secret-files "$@""#, r#"exec "$@""#);
+        assert!(script.contains(r#"then exec "$@"; fi"#) && !script.contains("$0"), "{script}");
+        vec!["/bin/sh".into(), "-c".into(), script, "cicada-secret-files".into(), "true".into()]
+    }
+
+    /// An inspected container of `entrypoint` that ended with `code`, with an init process or not.
+    fn ended(entrypoint: Vec<String>, code: i64, init: Option<bool>) -> ContainerInspectResponse {
+        ContainerInspectResponse {
+            state: Some(ContainerState {
+                status: Some(ContainerStateStatusEnum::EXITED),
+                exit_code: Some(code),
+                started_at: Some("2026-12-27T10:00:00.5Z".into()),
+                finished_at: Some("2026-12-27T10:00:01Z".into()),
+                ..Default::default()
+            }),
+            config: Some(bollard::models::ContainerConfig { entrypoint: Some(entrypoint), ..Default::default() }),
+            host_config: Some(HostConfig { init, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    /// Only the wrapper knows the log that shows that the command never ran, and only of a container where no other
+    /// process can read it. Every other end stays the command's own.
+    #[test]
+    fn the_log_of_a_command_that_never_ran_is_known_only_when_it_is_proof() {
+        let full: Vec<String> = secret_wrapper().into_iter().chain(["true".to_owned()]).collect();
+        let instant = |at: &str| SystemTime::from(cicada::time::parse_instant(at).unwrap());
+        let lines = [format!("cicada: the command never ran: {}", full[3]), format!("cicada: {SECRET_FILES_LOST}")];
+        let (started, finished) = (instant("2026-12-27T10:00:00.5Z"), instant("2026-12-27T10:00:01Z"));
+        let expected = NeverRan { lines: lines.clone(), started, finished };
+        assert_eq!(never_ran_log(&ended(full.clone(), 1, Some(false))), Some(expected));
+        assert_eq!(never_ran_log(&ended(full.clone(), 0, Some(false))), None, "another code");
+        assert_eq!(never_ran_log(&ended(full.clone(), 1, Some(true))), None, "an init process shows the `$0`");
+        assert_eq!(never_ran_log(&ended(full, 1, None)), None, "the daemon may add an init process");
+        assert_eq!(never_ran_log(&ended(older(), 1, Some(false))), None, "nothing random in it");
+        assert_eq!(never_ran_log(&ended(strings(&["false"]), 1, Some(false))), None, "no wrapper");
+
+        let line = |at: &str, stream, text: &str| LogLine::new(cicada::time::parse_instant(at).unwrap(), stream, text);
+        let said = |at: &str| lines.clone().map(|text| line(at, LogStream::Err, &text)).to_vec();
+        let proof = said("2026-12-27T10:00:00.6Z");
+        assert!(never_ran(&proof, &lines, started));
+        assert!(!never_ran(&[], &lines, started), "a silent command");
+        assert!(!never_ran(&proof[..1], &lines, started), "a part");
+        assert!(!never_ran(&said("2026-12-27T10:00:00.4Z"), &lines, started), "an earlier start wrote it");
+        let twice = [said("2026-12-27T10:00:00.4Z"), proof.clone()].concat();
+        assert!(!never_ran(&twice, &lines, started), "more than the last start wrote");
+        let out = lines.clone().map(|text| line("2026-12-27T10:00:00.6Z", LogStream::Out, &text));
+        assert!(!never_ran(&out, &lines, started), "on stdout");
+    }
+
+    /// Docker keeps the time of the end when it starts a container again.
+    #[test]
+    fn a_container_that_ran_before_its_last_start_is_known_by_its_earlier_end() {
+        let finished = |at: Option<&str>| {
+            let state = ContainerState { finished_at: at.map(str::to_owned), ..Default::default() };
+            ran_before(&ContainerInspectResponse { state: Some(state), ..Default::default() })
+        };
+        assert!(finished(Some("2026-12-27T10:00:01Z")));
+        assert!(!finished(Some("0001-01-01T00:00:00Z")) && !finished(Some("")) && !finished(None));
     }
 
     #[test]
@@ -718,7 +852,9 @@ mod tests {
     fn the_script_is_the_designed_one() {
         assert!(SECRET_SCRIPT.starts_with("fail() {"));
         assert!(!SECRET_SCRIPT.lines().any(|line| line.trim_start().starts_with("umask")));
-        assert!(SECRET_SCRIPT.contains(r#"if [ "$mode" = end ]; then exec "$@"; fi"#));
+        // Through a shell of its own, so that the `$0` of this one is gone before the command runs, also in bash.
+        let exec = r#"if [ "$mode" = end ]; then exec /bin/sh -c 'exec "$@"' cicada-secret-files "$@"; fi"#;
+        assert!(SECRET_SCRIPT.contains(exec));
         assert!(SECRET_SCRIPT.contains(r#"(umask 077; dd of="$path" bs=1 count="$len" 2>/dev/null) || fail"#));
         assert!(SECRET_SCRIPT.ends_with(r#"fail "the secret files did not arrive""#));
     }

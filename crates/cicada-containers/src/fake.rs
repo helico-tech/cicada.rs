@@ -356,7 +356,9 @@ impl FakeRuntime {
         Self::default()
     }
 
-    /// Ends the running container `name` with `status`, `Exited` or `Failed`.
+    /// Ends the running container `name` with `status`, `Exited` or `Failed`. `Failed` with the reason
+    /// [`SECRET_FILES_LOST`](crate::SECRET_FILES_LOST) is what a container is left with whose node died between its
+    /// start and the write of its secret files.
     ///
     /// # Panics
     ///
@@ -537,7 +539,12 @@ impl ContainerRuntime for FakeRuntime {
         }
         let mut state = self.enter(call)?;
         if let Some(found) = state.containers.get(&spec.name) {
-            return spec.check_owner(found.spec.labels.get(PREFIX_LABEL));
+            spec.check_owner(found.spec.labels.get(PREFIX_LABEL))?;
+            if !found.status.lost_secret_files() {
+                return Ok(());
+            }
+            // Its command never ran: made again below.
+            state.end_follows(&spec.name);
         }
         state.made += 1;
         let container = FakeContainer {

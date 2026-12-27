@@ -24,7 +24,7 @@ use cicada_containers::{
     ContainerProgress, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerState, ContainerStatus,
     ContainerSummary, CopyDir, CopyFile, ErrorKind, FailureKind, FakeRuntime, Goal, Inputs, Label, MemoryOutputStore,
     Method, NetworkAttachment, NetworkRemoval, NetworkSpec, Networking, OUT_OF_MEMORY, Outcome, OutputStore,
-    OutputsReport, PREFIX_LABEL, Phase, Swept, Tmpfs, VolumeSpec,
+    OutputsReport, PREFIX_LABEL, Phase, SECRET_FILES_LOST, Swept, Tmpfs, VolumeSpec,
 };
 use cicada_test::{TestActors, UPDATE_CONTRACTS_ENV, describe_changes, version_problem};
 use serde::{Deserialize, Serialize};
@@ -1753,6 +1753,207 @@ async fn a_created_container_being_followed_is_started_with_its_secret_files() {
             assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
         }
     }
+}
+
+/// The status of a container whose secret files never arrived.
+fn lost() -> ContainerStatus {
+    ContainerStatus::Failed { code: Some(1), reason: SECRET_FILES_LOST.into() }
+}
+
+/// The fake on a node that dies in the first start with secret files: the container has started, the files are not
+/// written, and the call never returns.
+struct Dying {
+    fake: FakeRuntime,
+}
+
+wrapper!(Dying {
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        self.fake.create(spec).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.fake.inspect(name).await
+    }
+    async fn start_with_files(&self, name: &str, _: &[CopyFile]) -> Result<(), ContainerError> {
+        self.fake.start(name).await?;
+        std::future::pending().await
+    }
+});
+
+/// The methods of the calls that make, start and remove containers.
+fn made(fake: &FakeRuntime) -> Vec<&'static str> {
+    methods(fake)
+        .into_iter()
+        .filter(|method| ["create", "start", "start_with_files", "remove"].contains(method))
+        .collect()
+}
+
+/// Scenario: A lost start, and then a version of the job that gives no secret files: the container is replaced all the
+/// same, with its number, and the command runs once.
+#[tokio::test(start_paused = true)]
+async fn a_lost_start_is_made_again_by_a_job_without_secret_files() {
+    let fake = FakeRuntime::new();
+    let mut old = own("app-j1", SECRETS_IMAGE);
+    old.secret_files = true;
+    old.tmpfs.push(Tmpfs::new("/run/secrets"));
+    fake.create(&old).await.unwrap();
+    fake.start("app-j1").await.unwrap();
+    fake.exit_with("app-j1", lost());
+    let (test, job) = started_with_secrets(Arc::new(fake.clone()), Inputs::default()).await;
+    test.advance_time_by(5 * 3600 * SECOND).await;
+    assert_eq!(made(&fake), ["create", "start", "create", "start"]);
+    let Some(Call::Create(spec)) = fake.calls().into_iter().rfind(|call| matches!(call, Call::Create(_))) else {
+        panic!("made again")
+    };
+    assert_eq!((spec.secret_files, spec.labels["cicada.container.start"].as_str()), (false, "2"));
+    fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+    test.advance_time_by(10 * SECOND).await;
+    let end = test.state::<_, State>(&job).await.end.unwrap();
+    assert_eq!((end.outcome, end.code), (Outcome::Exited, Some(0)));
+    assert_eq!(made(&fake).iter().filter(|method| **method != "remove").count(), 4, "the command ran once");
+}
+
+/// Scenario: A node lost between the start and the write of the secret files. The next node makes the container
+/// again, with its files, whether it first sees it still waiting for them or already ended, and the command runs once.
+#[tokio::test(start_paused = true)]
+async fn a_node_lost_before_the_secret_files_arrive_costs_a_start_and_no_run() {
+    for seen_waiting in [false, true] {
+        let fake = FakeRuntime::new();
+        let test = TestActors::builder()
+            .register::<ContainerActor<TestJob>>()
+            .with(|node| node.host(WatcherActor))
+            .build()
+            .await
+            .unwrap();
+        test.create(&Watcher, &Ends::default()).await;
+        let node = async |runtime: Arc<dyn ContainerRuntime>| {
+            let actor = ContainerActor::new(with(Ok(secret_at("/run/secrets/key"))), runtime, settings());
+            let node = cicada::runtime::ActorSystem::builder(test.store().clone()).host(actor).build();
+            node.start().await.unwrap();
+            node
+        };
+        let first = node(Arc::new(Dying { fake: fake.clone() })).await;
+        let job = container(&test, "j1", SECRETS_IMAGE).await;
+        test.send(&job, start()).await;
+        tokio::time::sleep(SECOND).await;
+        assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running, "waits for its files");
+        assert_eq!(test.state::<_, State>(&job).await.phase, Phase::New, "the start did not commit");
+        first.stop_with_grace(Duration::ZERO).await;
+        if !seen_waiting {
+            fake.exit_with("app-j1", lost());
+        }
+
+        let second = node(Arc::new(fake.clone())).await;
+        tokio::time::sleep(SECOND).await;
+        if seen_waiting {
+            assert_eq!(test.state::<_, State>(&job).await.phase, Phase::Started, "adopted");
+            fake.exit_with("app-j1", lost());
+        }
+        tokio::time::sleep(10 * SECOND).await;
+        assert_eq!(made(&fake), ["create", "start", "create", "start_with_files"], "seen waiting: {seen_waiting}");
+        assert_eq!(fake.secret_files("app-j1"), secret_at("/run/secrets/key").secret_files);
+        let state: State = test.state(&job).await;
+        assert_eq!((state.phase, state.errors, state.end), (Phase::Started, 0, None));
+
+        fake.exit_with("app-j1", ContainerStatus::Exited { code: 0 });
+        tokio::time::sleep(10 * SECOND).await;
+        assert_eq!(made(&fake).len(), 4, "a command that ran is not run again");
+        test.run_until_idle().await; // the target, on the harness's own node
+        let ends = ends(&test).await;
+        assert_eq!(ends.len(), 1);
+        assert_eq!((ends[0].end.outcome, ends[0].end.code), (Outcome::Exited, Some(0)));
+        second.stop().await;
+    }
+}
+
+/// Every other end of a container with secret files is its own, also one that looks like that of a container without
+/// its files, and is never repeated.
+#[tokio::test(start_paused = true)]
+async fn a_container_with_secret_files_that_ran_is_never_run_again() {
+    let other = ContainerStatus::Failed { code: Some(1), reason: format!("{SECRET_FILES_LOST}, or so") };
+    for status in [ContainerStatus::Exited { code: 1 }, other] {
+        let fake = FakeRuntime::new();
+        let (test, job) = started_with_secrets(Arc::new(fake.clone()), secret_at("/run/secrets/key")).await;
+        fake.set_logs("app-j1", "cicada: the secret files did not arrive");
+        fake.exit_with("app-j1", status);
+        test.advance_time_by(120 * SECOND).await;
+        assert_eq!(made(&fake), ["create", "start_with_files"]);
+        let end = test.state::<_, State>(&job).await.end.unwrap();
+        assert_eq!((end.code, end.logs.as_str()), (Some(1), "cicada: the secret files did not arrive\n"));
+    }
+}
+
+/// The starts of one job are bounded in every order of polls and errors, also when each container was seen running, and
+/// only starts count: errors of the daemon in between, and the settings' `max_errors`, make them no fewer and no more.
+#[tokio::test(start_paused = true)]
+async fn a_container_that_never_gets_its_secret_files_ends_not_started() {
+    for (max_errors, seen_running, daemon_errors) in [(10, false, 0), (10, true, 0), (3, true, 2), (1, false, 0)] {
+        let case = format!("max_errors {max_errors}, seen running {seen_running}, {daemon_errors} daemon errors");
+        let fake = FakeRuntime::new();
+        let mut settings = defaults();
+        settings.max_errors = max_errors;
+        let test = harness_on(Arc::new(fake.clone()), settings, with(Ok(secret_at("/run/secrets/key")))).await;
+        let job = container(&test, "j1", SECRETS_IMAGE).await;
+        test.send(&job, start()).await;
+        test.run_until_idle().await;
+        for start in 1..=5 {
+            assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running, "start {start}, {case}");
+            if seen_running {
+                test.advance_time_by(6 * SECOND).await;
+                assert_eq!(test.state::<_, State>(&job).await.errors, 0, "{case}");
+            }
+            for _ in 0..daemon_errors {
+                fake.fail_next(Method::Inspect, ErrorKind::DaemonUnavailable);
+            }
+            fake.exit_with("app-j1", lost());
+            assert!(test.state::<_, State>(&job).await.end.is_none(), "start {start}, {case}");
+            // The polls that fail, the one that sees it, and the longest backoff before the next start.
+            test.advance_time_by(120 * SECOND).await;
+        }
+        let state: State = test.state(&job).await;
+        let end = state.end.unwrap();
+        assert_eq!((end.outcome, end.kind, end.code), (Outcome::Failed, Some(FailureKind::NotStarted), None), "{case}");
+        assert_eq!(end.reason, "the secret files did not arrive in 5 starts");
+        assert_eq!(state.phase, Phase::Removed, "nothing ran: nothing to look at");
+        assert_eq!(made(&fake).iter().filter(|method| **method == "create").count(), 5, "{case}");
+    }
+}
+
+/// A job made again keeps nothing of the start that lost its files in the store, whose log would hold up the new one.
+#[tokio::test(start_paused = true)]
+async fn a_start_without_its_secret_files_leaves_nothing_in_the_store() {
+    let (fake, store) = (FakeRuntime::new(), MemoryOutputStore::new());
+    let (runtime, kept) = (Arc::new(fake.clone()), store.clone());
+    let test = TestActors::builder()
+        .with(move |node| {
+            let job = with(Ok(secret_at("/run/secrets/key")));
+            node.host(ContainerActor::new(job, runtime, defaults()).with_store(Arc::new(kept))).host(WatcherActor)
+        })
+        .build()
+        .await
+        .unwrap();
+    test.create(&Watcher, &Ends::default()).await;
+    let job = container(&test, "j1", SECRETS_IMAGE).await;
+    test.send(&job, start()).await;
+    test.run_until_idle().await;
+    store.put_file("app-j1", &CopyFile::new("/old", "x")).await.unwrap();
+    fake.exit_with("app-j1", lost());
+    test.advance_time_by(10 * SECOND).await;
+    assert_eq!(fake.inspect("app-j1").await.unwrap(), ContainerStatus::Running);
+    assert!(store.files("app-j1").await.unwrap().is_empty());
+}
+
+/// A `Stop` while a container waits to be made again ends the job, and nothing runs.
+#[tokio::test(start_paused = true)]
+async fn a_stop_after_a_lost_start_ends_the_job() {
+    let fake = FakeRuntime::new();
+    let (test, job) = started_with_secrets(Arc::new(fake.clone()), secret_at("/run/secrets/key")).await;
+    fake.exit_with("app-j1", lost());
+    test.advance_time_by(2 * SECOND).await;
+    assert_eq!(test.state::<_, State>(&job).await.phase, Phase::New);
+    test.send(&job, ContainerMsg::Stop).await;
+    test.advance_time_by(60 * SECOND).await;
+    assert_eq!(made(&fake), ["create", "start_with_files"]);
+    assert_eq!(test.state::<_, State>(&job).await.end.unwrap().outcome, Outcome::Stopped);
 }
 
 /// Scenario: No inputs: only `inspect`, `create` and `start`.

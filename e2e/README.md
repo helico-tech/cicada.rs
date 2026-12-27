@@ -30,7 +30,9 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   Teardown removes the three containers, their anonymous volumes and the network, also after a failure.
 - `ContainerDockerTest` runs tenth: `DockerRuntime` of `cicada-containers` against the daemon `connect()` finds, as
   the `docker` CLI does, so no `DOCKER_HOST` is needed. It uses `postgres:18`, pulls `busybox:1.37.0` (removed first when no container uses it) and runs a
-  `registry:2` with basic auth for the private pull, so it needs registry access. Everything it makes is named
+  `registry:2` with basic auth for the private pull, so it needs registry access. One test builds the image
+  `cicada-rs-e2e-ctr-bash-sh`, `postgres:18` with bash as its `/bin/sh`, and removes it; another puts a Unix socket of
+  its own before Docker's, so `DOCKER_HOST` or the context must name a Unix socket. Everything it makes is named
   `cicada-rs-e2e-ctr-*` and labelled `cicada-rs-e2e=containers`; its hooks sweep that label and the suite's teardown
   removes it. Run only this class with `CICADA_E2E_ONLY=ContainerDockerTest` (the stack still comes up first).
 - `ObjectStoreDockerTest` runs eleventh: `ObjectOutputStore` of `cicada-containers` (features `objects-aws` and
@@ -78,6 +80,10 @@ The sample service (`sample-service`) in Docker, driven over HTTP only:
   only, its program has the proxy variables at the door with that token and no LLM variable, its `curl -p` reaches the
   listed name and is refused `unlisted.e2e.test`, and the end counts one tunnel, the refused name and an `llm` without
   requests or cost, and names the door's outputs, while no part of the test's key is in the program's environment; and
+  a `command` run with that profile whose node is lost between the start of the door and the write of its files: the
+  node runs on a tokio runtime of its own, its `ContainerRuntime` starts the door through a `docker start -a -i` that it
+  kills without writing, and the runtime is then shut down; a second node on the same store takes the run over after the
+  lease of 30 s, makes the door again, and the run completes, its program run once; and
   a Claude Code run that asks for the tool `search` of the catalog's MCP server `remote`, at a `.invalid` host, whose
   door gets the server's secret trimmed as
   `/in/mcp-remote.key` and whose Claude Code MCP config holds the server `door` with the run token: the fake's

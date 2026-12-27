@@ -21,8 +21,9 @@
 //! whose agent run is a container job (ADR 0097).
 //!
 //! **Every call is safe to repeat.** A container is found by its name, which its owner chooses: [`create`] keeps an
-//! existing container, [`start`] never runs an ended one again, and [`stop`] and [`remove`] of a missing one are `Ok`.
-//! So a turn that is replayed after a crash calls the runtime again without harm.
+//! existing container (but makes one again whose secret files never arrived, [`SECRET_FILES_LOST`]), [`start`] never
+//! runs an ended one again, and [`stop`] and [`remove`] of a missing one are `Ok`. So a turn that is replayed after a
+//! crash calls the runtime again without harm.
 //!
 //! **Secrets.** [`ContainerSpec::secret_env`] is kept apart from the plain environment: `Debug` shows only its names,
 //! and a backend never puts its values on a command line.
@@ -108,7 +109,7 @@ pub use routes::ContainerRoutes;
 pub use run::{GenericJob, Run};
 pub use runtime::{
     ContainerRuntime, ContainerStatus, ContainerSummary, NetworkInfo, NetworkRemoval, OUT_OF_MEMORY, Resource,
-    RuntimeInfo, Skipped, Swept,
+    RuntimeInfo, SECRET_FILES_LOST, Skipped, Swept,
 };
 pub use spec::{
     ContainerSpec, CopyDir, CopyFile, Label, Mount, MountKind, NetworkAttachment, NetworkSpec, Networking, PullPolicy,

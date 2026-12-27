@@ -413,6 +413,9 @@ egress profile, whose door is only a proxy.
   door did not answer GET /ready within 5 minutes", without a door log tail; the door's container
   (`<prefix>door-<id>`) is stopped and removed with the run, so look before it goes, or at the node's log, the image's
   pull and the run's network.
+- **A node that dies while a door starts.** Another node, or the same one when it is back, takes the run over once the
+  lease ran out (30 seconds by default). A door that had not got its files yet is
+  [made again](guide/containers.md#a-start-without-its-secret-files), and the agent, which waits for it, goes on.
 - **Images.** Rebuild the door and agent images together at each release
   ([build an agent image](guide/agents.md#build-an-agent-image)).
 

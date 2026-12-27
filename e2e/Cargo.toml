@@ -37,6 +37,8 @@ tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# The agent run class's `ContainerRuntime`, whose first door loses its files.
+async-trait.workspace = true
 # The agent run on Docker, in the agent run class.
 cicada-agents = { path = "../crates/cicada-agents" }
 # The Docker backend under test in the container class (ADR 0056 allows it in a test crate), and `ObjectOutputStore`

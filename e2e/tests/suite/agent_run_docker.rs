@@ -7,7 +7,9 @@
 //! of their own, so everything is named `cicada-rs-e2e-agent-*` (a door `cicada-rs-e2e-agent-door-*`), its run's
 //! network too: the hooks remove that, and the suite's teardown too.
 
+use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use cicada::prelude::*;
@@ -18,9 +20,13 @@ use cicada_agents::{
     ActorTools, AgentRun, AgentRuns, Author, Catalog, CatalogConfig, DoorContainer, FolderSecrets, PatchState, RunEnd,
     RunOutcome, RunRequest, RunSpec, Runs, ToolCall, ToolDef, ToolProvider, ToolReply, Transcript,
 };
-use cicada_containers::{Container, ContainerSettings, DockerRuntime, FolderOutputStore, OutputStore};
+use cicada_containers::{
+    Container, ContainerError, ContainerRuntime, ContainerSettings, ContainerSpec, ContainerStatus, ContainerSummary,
+    CopyDir, CopyFile, CopyLimits, CopyOut, DockerRuntime, FolderOutputStore, FollowedLine, Label, LogCursor,
+    LogFollow, LogPage, NetworkInfo, NetworkRemoval, NetworkSpec, OutputStore, RuntimeInfo, Swept, VolumeSpec,
+};
 use cicada_e2e::cluster::eventually;
-use cicada_e2e::docker::{AGENT_IMAGES, FAKE_CLAUDE_IMAGE, docker_blocking};
+use cicada_e2e::docker::{AGENT_IMAGES, FAKE_CLAUDE_IMAGE, cli, docker_blocking};
 use cicada_e2e::{
     AGENT_PREFIX, CONTAINER_LABEL, Class, agent_containers, agent_networks, remove_agent_leftovers, step,
 };
@@ -50,6 +56,7 @@ pub fn class() -> Class {
                 step!(a_claude_code_runs_door_answers_on_its_run_network_only),
                 step!(a_runs_egress_passes_a_listed_host_only),
                 step!(a_command_runs_egress_goes_through_its_door),
+                step!(a_node_killed_before_its_door_has_its_files_loses_no_run),
                 step!(a_runs_tools_go_through_its_doors_mcp),
                 step!(the_apps_tools_go_through_its_doors_mcp),
                 step!(one_run_feeds_the_next),
@@ -85,7 +92,7 @@ struct Node {
     system: ActorSystem,
     runs: AgentRuns<E2eRuns>,
     outputs: Arc<FolderOutputStore>,
-    _dir: TempDir,
+    _dir: Arc<TempDir>,
 }
 
 impl Node {
@@ -108,7 +115,19 @@ impl Node {
     /// MCP servers or app tools; its secret folder holds [`REMOTE_SECRET`] as `remote-token` and [`APP_SECRET`] as
     /// `app-tools` too.
     async fn with_config(mounts: Value, llm: Option<Value>, more: Value) -> Node {
-        let dir = tempfile::tempdir().unwrap();
+        let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
+        Node::open(Arc::new(tempfile::tempdir().unwrap()), Arc::new(runtime), mounts, llm, more).await
+    }
+
+    /// A node as [`Node::with_config`] gives, on the folder `dir`, which another node may have used before it, with the
+    /// container runtime `runtime`.
+    async fn open(
+        dir: Arc<TempDir>,
+        runtime: Arc<dyn ContainerRuntime>,
+        mounts: Value,
+        llm: Option<Value>,
+        more: Value,
+    ) -> Node {
         let mut images: serde_json::Map<String, Value> = AGENT_IMAGES
             .iter()
             .map(|(target, tag)| ((*target).to_owned(), json!({"reference": tag, "pull": "never"})))
@@ -123,17 +142,16 @@ impl Node {
         }
         let config: CatalogConfig = serde_json::from_value(config).unwrap();
         let secrets = dir.path().join("secrets");
-        std::fs::create_dir(&secrets).unwrap();
+        std::fs::create_dir_all(&secrets).unwrap();
         std::fs::write(secrets.join("anthropic-key"), format!("{TEST_KEY}\n")).unwrap();
         std::fs::write(secrets.join("remote-token"), format!("  {REMOTE_SECRET}\n")).unwrap();
         std::fs::write(secrets.join(APP_SECRET_NAME), format!("{APP_SECRET}\n")).unwrap();
         let mut settings = ContainerSettings::new(AGENT_PREFIX).unwrap();
         settings.poll_interval = Duration::from_millis(500);
-        let runtime = DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
         let outputs = Arc::new(FolderOutputStore::new(dir.path().join("outputs")));
         let runs = AgentRuns::<E2eRuns>::new(
             Arc::new(Catalog::new(config).unwrap()),
-            Arc::new(runtime),
+            runtime,
             settings,
             Arc::clone(&outputs) as Arc<dyn OutputStore>,
         )
@@ -422,8 +440,8 @@ async fn a_run_gives_back_its_changes_as_a_patch() {
     let mounts = json!({"repo": {"kind": "bind", "source": repo.path(), "target": "/mnt/repo"}});
     let node = Node::with_mounts(mounts).await;
 
-    let script = "echo two >> a.txt && echo new > b.txt \
-        && setsid sh -c 'sleep 2; echo late > /work/late.txt; echo late > /out/late.txt' > /dev/null 2>&1 &";
+    let script = "echo two >> a.txt && echo new > b.txt || exit 1; \
+        setsid sh -c 'sleep 2; echo late > /work/late.txt; echo late > /out/late.txt' > /dev/null 2>&1 &";
     let spec = json!({"harness": {"kind": "command", "argv": ["sh", "-c", script]}, "image": "command",
         "prompt": "Change", "mounts": ["repo"], "checkout": {"mount": "repo", "commit": commit}, "changes": true});
     let run = FlowRun::named("changes");
@@ -752,6 +770,162 @@ async fn a_command_runs_egress_goes_through_its_door() {
     let refused: Vec<(&str, u64)> = egress.refused_hosts.iter().map(|(host, n)| (host.as_str(), *n)).collect();
     assert_eq!((egress.tunnels, refused), (1, vec![(UNLISTED, 1)]));
     assert!(end.door_outputs.is_some(), "{end:?}");
+    no_container_left().await;
+    remove_egress_target();
+    node.stop().await;
+}
+
+/// `DockerRuntime` on a node that is killed before its first door has its files: that start runs the door as the node
+/// does, without writing a file, and is then cut off, as Docker sees the end of a killed node, and never returns.
+struct KilledAtTheDoor {
+    docker: DockerRuntime,
+    killed: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl ContainerRuntime for KilledAtTheDoor {
+    async fn start_with_files(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+        if !name.starts_with(&format!("{AGENT_PREFIX}door-")) {
+            return self.docker.start_with_files(name, files).await;
+        }
+        let mut start = tokio::process::Command::new(cli())
+            .args(["start", "-a", "-i", name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        while self.docker.inspect(name).await? != ContainerStatus::Running {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        start.kill().await.unwrap();
+        self.killed.store(true, Ordering::SeqCst);
+        std::future::pending().await
+    }
+
+    async fn create(&self, spec: &ContainerSpec) -> Result<(), ContainerError> {
+        self.docker.create(spec).await
+    }
+    async fn copy_in(&self, name: &str, files: &[CopyFile]) -> Result<(), ContainerError> {
+        self.docker.copy_in(name, files).await
+    }
+    async fn make_dirs(&self, name: &str, dirs: &[CopyDir]) -> Result<(), ContainerError> {
+        self.docker.make_dirs(name, dirs).await
+    }
+    async fn start(&self, name: &str) -> Result<(), ContainerError> {
+        self.docker.start(name).await
+    }
+    async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
+        self.docker.inspect(name).await
+    }
+    async fn has_label(&self, name: &str, label: &Label) -> Result<Option<bool>, ContainerError> {
+        self.docker.has_label(name, label).await
+    }
+    async fn logs(&self, name: &str, tail_lines: u32) -> Result<String, ContainerError> {
+        self.docker.logs(name, tail_lines).await
+    }
+    async fn logs_since(&self, name: &str, from: Option<LogCursor>, max: u32) -> Result<LogPage, ContainerError> {
+        self.docker.logs_since(name, from, max).await
+    }
+    async fn logs_tail(&self, name: &str, max: u32) -> Result<Vec<FollowedLine>, ContainerError> {
+        self.docker.logs_tail(name, max).await
+    }
+    async fn follow_logs(&self, name: &str, from: Option<LogCursor>) -> Result<LogFollow, ContainerError> {
+        self.docker.follow_logs(name, from).await
+    }
+    async fn copy_out(&self, name: &str, path: &str, limits: CopyLimits) -> Result<CopyOut, ContainerError> {
+        self.docker.copy_out(name, path, limits).await
+    }
+    async fn stop(&self, name: &str, grace: Duration) -> Result<(), ContainerError> {
+        self.docker.stop(name, grace).await
+    }
+    async fn remove(&self, name: &str) -> Result<(), ContainerError> {
+        self.docker.remove(name).await
+    }
+    async fn list(&self, label: &Label) -> Result<Vec<ContainerSummary>, ContainerError> {
+        self.docker.list(label).await
+    }
+    async fn ensure_network(&self, spec: &NetworkSpec) -> Result<(), ContainerError> {
+        self.docker.ensure_network(spec).await
+    }
+    async fn remove_network(&self, name: &str) -> Result<NetworkRemoval, ContainerError> {
+        self.docker.remove_network(name).await
+    }
+    async fn inspect_network(&self, name: &str) -> Result<Option<NetworkInfo>, ContainerError> {
+        self.docker.inspect_network(name).await
+    }
+    async fn ensure_volume(&self, spec: &VolumeSpec) -> Result<(), ContainerError> {
+        self.docker.ensure_volume(spec).await
+    }
+    async fn sweep(&self, label: &Label) -> Result<Swept, ContainerError> {
+        self.docker.sweep(label).await
+    }
+    async fn info(&self) -> Result<RuntimeInfo, ContainerError> {
+        self.docker.info().await
+    }
+}
+
+/// The id of the container whose name starts with `prefix`, running or not, and its state; `None` when there is none.
+fn container_of(prefix: &str) -> Option<(String, String)> {
+    let filter = format!("name=^{prefix}");
+    let found = docker_blocking(&["ps", "-a", "--no-trunc", "--filter", &filter, "--format", "{{.ID}} {{.State}}"]);
+    assert!(found.ok(), "{}", found.text);
+    let line = found.text.lines().next()?;
+    line.split_once(' ').map(|(id, state)| (id.to_owned(), state.to_owned()))
+}
+
+/// Scenario: A node killed while a run's door starts, on Docker. The first node, on a runtime of its own that ends with
+/// everything in it, is lost between the start of the door and the write of its files: the door ends without its
+/// command. A second node on the same store takes the run over after the lease: it makes the door again, with its
+/// files, and the agent, which waited for it, reaches the listed name and completes in the container it started in.
+async fn a_node_killed_before_its_door_has_its_files_loses_no_run() {
+    start_egress_target();
+    let more = json!({"egress": {"e2e": {"marks": ["exit"],
+        "hosts": [{"host": PRIVATE_OK, "port": 8080, "private": true}]}}});
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let connect = || DockerRuntime::connect().unwrap_or_else(|e| panic!("a Docker connection: {e}"));
+    let script = format!(
+        "echo ran >> /out/runs.txt; \
+         curl -s -p -o /dev/null --max-time 20 -w '%{{http_code}}' http://{PRIVATE_OK}:8080/ \
+         > /out/egress.txt; sleep 5"
+    );
+
+    let first = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let killed = Arc::new(AtomicBool::new(false));
+    let runtime = Arc::new(KilledAtTheDoor { docker: connect(), killed: Arc::clone(&killed) });
+    let (node_dir, node_more) = (Arc::clone(&dir), more.clone());
+    let started = first.spawn(async move {
+        let node = Node::open(node_dir, runtime, json!({}), None, node_more).await;
+        let extra = json!({"egress": "e2e"});
+        let run = node.run_with("door-lost", "fake-claude", &["sh", "-c", &script], None, extra).await;
+        (node, run)
+    });
+    let (lost_node, run) = started.await.unwrap();
+    eventually("the kill at the door's start", secs(60), async || Ok(killed.load(Ordering::SeqCst).then_some(())))
+        .await;
+    first.shutdown_background();
+    drop(lost_node);
+    let door = format!("{AGENT_PREFIX}door-");
+    let lost_door = eventually("the door ended without its files", secs(30), async || {
+        Ok(container_of(&door).and_then(|(id, state)| (state == "exited").then_some(id)))
+    })
+    .await;
+
+    let node = Node::open(dir, Arc::new(connect()), json!({}), None, more).await;
+    eventually("the door made again", secs(90), async || {
+        Ok(container_of(&door).filter(|(id, state)| *id != lost_door && state == "running").map(|_| ()))
+    })
+    .await;
+    let end = node.end(&run).await;
+    let door_state = node.door_state(&run).await;
+    assert_eq!(end.outcome, RunOutcome::Completed, "{door_state}; {end:?}");
+    let outputs = end.outputs.as_deref().unwrap();
+    for (path, contents) in [("/out/runs.txt", "ran\n"), ("/out/egress.txt", "200")] {
+        let file = node.outputs.read_file(outputs, path).await.unwrap().unwrap_or_else(|| panic!("no {path}"));
+        assert_eq!(String::from_utf8(file.contents).unwrap(), contents, "{path}");
+    }
+    assert_eq!(end.egress.as_ref().map(|egress| egress.tunnels), Some(1), "{door_state}");
     no_container_left().await;
     remove_egress_target();
     node.stop().await;

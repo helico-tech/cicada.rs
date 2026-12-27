@@ -1209,6 +1209,11 @@ host's `ContainerJob` type name.
   adopted container keeps its stored log, and a job can turn this off (`ContainerJob::CLEAR_STORE`), as the agent
   container does for the run's record.
 - It copies in files of its output store (`Inputs::stored`).
+- It makes a container again whose secret files never arrived, as its command never ran (ADR 0147), and gives up after 5
+  starts. The runtime says so (`SECRET_FILES_LOST`) and only when it is certain; its `create` then replaces the
+  container. The number of the start is in a label of the container. `DockerRuntime` knows such a container by its whole
+  log since its one start, which holds a random text that only the script before the command knows. Every other end is
+  final.
 - Its single end, with a failure kind, goes to a target, or through a flow's reply route (ADR 0085), in the commit that
   records it. After that it removes a container that was collected or never started (`remove_on_end`, on by default). A
   log cut at its cap counts as collected when its tail is in the end.
