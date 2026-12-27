@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bollard::container::{AttachContainerResults, LogOutput};
@@ -26,6 +26,7 @@ use bollard::{ClientVersion, Docker};
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 use self::map::{PullStep, Upload, fail, kind_of, message_of, status_code};
 use crate::copy::Collector;
@@ -43,6 +44,13 @@ const API_FLOOR: ClientVersion = ClientVersion { major_version: 1, minor_version
 
 /// How much longer than the grace period a stop may take before the request gives up.
 const STOP_SLACK: Duration = Duration::from_secs(60);
+
+/// How long an end that may be out of memory is looked at again before it is told as it is. Docker 29 sets `OOMKilled`
+/// up to 15 ms after it says that the container exited; the rest is for a machine under load.
+const OOM_WAIT: Duration = Duration::from_secs(1);
+
+/// The time between two of those looks.
+const OOM_POLL: Duration = Duration::from_millis(50);
 
 /// A [`ContainerRuntime`] over the Docker Engine API, by [bollard](https://docs.rs/bollard), without TLS.
 ///
@@ -65,6 +73,11 @@ const STOP_SLACK: Duration = Duration::from_secs(60);
 /// - [`list`](ContainerRuntime::list) leaves out a container removed since Docker listed it, and one whose state
 ///   Docker does not report; [`inspect`](ContainerRuntime::inspect), [`start`](ContainerRuntime::start),
 ///   [`copy_in`](ContainerRuntime::copy_in) and [`stop`](ContainerRuntime::stop) of such a name fail with `Other`.
+/// - Docker says that a container exited a moment before it says that it ran out of memory. So
+///   [`inspect`](ContainerRuntime::inspect) and [`list`](ContainerRuntime::list) look again, for at most a second in all,
+///   at a container with a memory limit that ended with code 137 in the last 30 seconds by this machine's clock. One
+///   that was killed for another reason, as by [`stop`](ContainerRuntime::stop) past its grace period, is told as
+///   `Exited` with 137 after that second.
 /// - [`stop`](ContainerRuntime::stop) sends the image's stop signal, as `docker stop` does: SIGTERM (exit code 143)
 ///   unless the image names another, such as SIGINT (130) for `postgres`.
 /// - [`copy_in`](ContainerRuntime::copy_in) writes with a read-only root only below a volume or bind mount. It never
@@ -250,6 +263,30 @@ impl DockerRuntime {
             .as_ref()
             .and_then(map::status_of)
             .ok_or_else(|| ContainerError::new(ErrorKind::Other, format!("inspect {name}: Docker reports no state")))
+    }
+
+    /// Inspects again each of `unsure`, whose ends may be out of memory ([`map::may_be_out_of_memory`]), until Docker
+    /// says so of each or [`OOM_WAIT`] is over: one wait for all. One that is gone keeps the end it had. A failed look is
+    /// an error, as a caller stores the end it is told.
+    async fn look_again(docker: &Docker, mut unsure: Vec<&mut ContainerInspectResponse>) -> Result<(), ContainerError> {
+        let until = Instant::now() + OOM_WAIT;
+        while !unsure.is_empty() && Instant::now() < until {
+            tokio::time::sleep(OOM_POLL).await;
+            let mut still = Vec::new();
+            for info in unsure {
+                let Some(id) = info.id.as_deref() else { continue };
+                match docker.inspect_container(id, None::<InspectContainerOptions>).await {
+                    Ok(next) => *info = next,
+                    Err(e) if status_code(&e) == Some(404) => continue,
+                    Err(e) => return Err(fail("inspect", id, &e)),
+                }
+                if map::may_be_out_of_memory(info, SystemTime::now()) {
+                    still.push(info);
+                }
+            }
+            unsure = still;
+        }
+        Ok(())
     }
 
     /// Gets the image of `spec` onto the machine as its [`pull`](ContainerSpec::pull) policy says.
@@ -555,10 +592,11 @@ impl ContainerRuntime for DockerRuntime {
 
     async fn inspect(&self, name: &str) -> Result<ContainerStatus, ContainerError> {
         let docker = self.docker().await?;
-        match self.find(docker, name).await? {
-            Some(found) => Self::status(name, &found),
-            None => Ok(ContainerStatus::Missing),
+        let Some(mut found) = self.find(docker, name).await? else { return Ok(ContainerStatus::Missing) };
+        if map::may_be_out_of_memory(&found.info, SystemTime::now()) {
+            Self::look_again(docker, vec![&mut found.info]).await?;
         }
+        Self::status(name, &found)
     }
 
     async fn has_label(&self, name: &str, label: &Label) -> Result<Option<bool>, ContainerError> {
@@ -704,15 +742,20 @@ impl ContainerRuntime for DockerRuntime {
         let options = ListContainersOptionsBuilder::new().all(true).filters(&filter).build();
         let what = format!("{}={}", label.key, label.value);
         let listed = docker.list_containers(Some(options)).await.map_err(|e| fail("list", &what, &e))?;
-        let mut summaries = Vec::new();
+        let mut infos = Vec::new();
         for id in listed.into_iter().filter_map(|c| c.id) {
             let info = match docker.inspect_container(&id, None::<InspectContainerOptions>).await {
                 Ok(info) => info,
                 Err(e) if status_code(&e) == Some(404) => continue, // removed since the list
                 Err(e) => return Err(fail("inspect", &id, &e)),
             };
-            summaries.extend(map::summary(&info)); // none when Docker reports no state
+            let unsure = map::may_be_out_of_memory(&info, SystemTime::now()); // now, as a long list takes a while
+            infos.push((info, unsure));
         }
+        let unsure = infos.iter_mut().filter(|(_, unsure)| *unsure).map(|(info, _)| info).collect();
+        Self::look_again(docker, unsure).await?;
+        // None when Docker reports no state.
+        let mut summaries: Vec<_> = infos.iter().filter_map(|(info, _)| map::summary(info)).collect();
         summaries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(summaries)
     }
@@ -855,6 +898,11 @@ impl ContainerRuntime for DockerRuntime {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use tokio::io::AsyncBufReadExt;
+
     use super::*;
 
     /// A runtime on a socket file with no daemon behind it: bound once, then closed. `tag` keeps tests apart.
@@ -1011,6 +1059,170 @@ mod tests {
         assert!(error.message.starts_with("connect to ***: "), "{error}");
         assert!(!error.message.contains("docker"), "{error}");
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// A Docker that answers from a script, on a socket.
+    struct ScriptedDocker {
+        path: PathBuf,
+        runtime: DockerRuntime,
+        /// Every container it was asked to inspect, in order.
+        inspected: Arc<Mutex<Vec<String>>>,
+        serving: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for ScriptedDocker {
+        fn drop(&mut self) {
+            self.serving.abort();
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    impl ScriptedDocker {
+        /// Has the containers of `script`, each with its answers to an inspect in order, of which the last repeats; a
+        /// text is an error, `gone` a 404 and any other a 500. A container's name is also its id.
+        fn new(tag: &str, script: Vec<(String, Vec<Value>)>) -> Self {
+            let path = std::env::temp_dir().join(format!("cicada-ctr-{}-{tag}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let inspected = Arc::new(Mutex::new(Vec::new()));
+            let asked = inspected.clone();
+            let serving = tokio::spawn(async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut stream = tokio::io::BufReader::new(stream);
+                    let (mut request, mut line) = (String::new(), String::new());
+                    stream.read_line(&mut request).await.unwrap();
+                    while stream.read_line(&mut line).await.unwrap() > 2 {
+                        line.clear();
+                    }
+                    let name = request.split_once("/containers/").unwrap().1.split_once("/json").map(|(name, _)| name);
+                    let answer = match name {
+                        None => script.iter().map(|(name, _)| json!({"Id": name})).collect(), // `/containers/json`
+                        Some(name) => {
+                            let mut asked = asked.lock().unwrap();
+                            let before = asked.iter().filter(|other| *other == name).count();
+                            asked.push(name.to_owned());
+                            let answers = &script.iter().find(|(other, _)| other == name).unwrap().1;
+                            answers[before.min(answers.len() - 1)].clone()
+                        }
+                    };
+                    let (code, body) = match answer.as_str() {
+                        None => (200, answer),
+                        Some("gone") => (404, json!({"message": "No such container"})),
+                        Some(error) => (500, json!({"message": error})),
+                    };
+                    let body = body.to_string();
+                    let head = format!(
+                        "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}",
+                        body.len()
+                    );
+                    stream.write_all(format!("{head}\r\n\r\n{body}").as_bytes()).await.unwrap();
+                }
+            });
+            let docker = Docker::connect_with_unix(path.to_str().unwrap(), 60, &API_FLOOR).unwrap();
+            let runtime = DockerRuntime::new();
+            runtime.negotiated.set(docker).unwrap();
+            Self { path, runtime, inspected, serving }
+        }
+
+        fn looks(&self, name: &str) -> usize {
+            self.inspected.lock().unwrap().iter().filter(|other| *other == name).count()
+        }
+    }
+
+    /// An inspected container `name` with a memory limit that a kill ended just now, with Docker's `OOMKilled`.
+    fn killed(name: &str, oom_killed: bool) -> Value {
+        let now = cicada::time::format_instant(std::time::SystemTime::now().into());
+        json!({
+            "Id": name,
+            "Name": format!("/{name}"),
+            "State": {
+                "Status": "exited", "ExitCode": 137, "OOMKilled": oom_killed, "Error": "", "FinishedAt": now,
+            },
+            "HostConfig": {"Memory": 32 << 20},
+        })
+    }
+
+    fn out_of_memory() -> ContainerStatus {
+        ContainerStatus::Failed { code: Some(137), reason: crate::OUT_OF_MEMORY.into() }
+    }
+
+    /// Scenario: Docker says that the container exited, and only then that it ran out of memory.
+    #[tokio::test]
+    async fn out_of_memory_that_docker_tells_late_is_the_end() {
+        let answers = |name| vec![killed(name, false), killed(name, false), killed(name, true)];
+        let script = ["one", "listed"].map(|name| (name.to_owned(), answers(name))).to_vec();
+        let docker = ScriptedDocker::new("oom-late", script);
+        assert_eq!(docker.runtime.inspect("one").await.unwrap(), out_of_memory());
+        assert_eq!(docker.looks("one"), 3, "told as soon as Docker says it");
+        let listed = docker.runtime.list(&Label::new("run", "a")).await.unwrap();
+        assert!(listed.iter().all(|container| container.status == out_of_memory()), "{listed:?}");
+        assert_eq!((listed.len(), docker.looks("listed")), (2, 3));
+    }
+
+    /// Scenario: A user killed the containers. A list of many of them waits once, not once for each.
+    #[tokio::test]
+    async fn a_killed_container_is_told_as_code_137_after_the_wait() {
+        let script = (0..30).map(|i| format!("job-{i}")).map(|name| (name.clone(), vec![killed(&name, false)]));
+        let docker = ScriptedDocker::new("oom-never", script.collect());
+        let exited = ContainerStatus::Exited { code: 137 };
+        let started = Instant::now();
+        assert_eq!(docker.runtime.inspect("job-1").await.unwrap(), exited);
+        assert!(started.elapsed() >= OOM_WAIT, "{:?}", started.elapsed());
+        assert!(docker.looks("job-1") > 2, "{}", docker.looks("job-1"));
+
+        let started = Instant::now();
+        let listed = docker.runtime.list(&Label::new("run", "a")).await.unwrap();
+        assert_eq!(listed.len(), 30);
+        assert!(listed.iter().all(|container| container.status == exited), "{listed:?}");
+        assert!(started.elapsed() >= OOM_WAIT, "{:?}", started.elapsed());
+        assert!(started.elapsed() < OOM_WAIT * 10, "one wait for all: {:?}", started.elapsed());
+    }
+
+    /// Scenario: Ends that Docker will not change any more.
+    #[tokio::test]
+    async fn any_other_end_is_told_at_the_first_look() {
+        let with = |name: &str, pointer: &str, value: Value| {
+            let mut info = killed(name, false);
+            *info.pointer_mut(pointer).unwrap() = value;
+            (name.to_owned(), vec![info])
+        };
+        let docker = ScriptedDocker::new(
+            "oom-other",
+            vec![
+                with("code", "/State/ExitCode", json!(1)),
+                with("error", "/State/Error", json!("lost")),
+                with("old", "/State/FinishedAt", json!("2026-01-01T10:00:00.123456789+01:00")),
+                with("running", "/State/Status", json!("running")),
+                with("unlimited", "/HostConfig/Memory", json!(0)),
+            ],
+        );
+        let expected = [
+            ("code", ContainerStatus::Exited { code: 1 }),
+            ("error", ContainerStatus::Failed { code: Some(137), reason: "lost".into() }),
+            ("old", ContainerStatus::Exited { code: 137 }),
+            ("running", ContainerStatus::Running),
+            ("unlimited", ContainerStatus::Exited { code: 137 }),
+        ];
+        for (name, status) in &expected {
+            assert_eq!(docker.runtime.inspect(name).await.unwrap(), *status, "{name}");
+            assert_eq!(docker.looks(name), 1, "{name}");
+        }
+        let listed = docker.runtime.list(&Label::new("run", "a")).await.unwrap();
+        assert!(listed.iter().map(|c| (c.name.as_str(), &c.status)).eq(expected.iter().map(|(n, s)| (*n, s))));
+        assert!(expected.iter().all(|(name, _)| docker.looks(name) == 2));
+    }
+
+    /// Scenario: The container is removed, or Docker fails, before the second look. A failure is an error, which a
+    /// caller tries again, as the end that is known may be the wrong one.
+    #[tokio::test]
+    async fn a_second_look_that_finds_nothing_keeps_the_end_and_one_that_fails_is_an_error() {
+        let script = ["gone", "boom"].map(|then| (then.to_owned(), vec![killed(then, false), json!(then)]));
+        let docker = ScriptedDocker::new("oom-gone", script.to_vec());
+        assert_eq!(docker.runtime.inspect("gone").await.unwrap(), ContainerStatus::Exited { code: 137 });
+        let error = docker.runtime.inspect("boom").await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Other, "{error}");
+        assert_eq!((docker.looks("gone"), docker.looks("boom")), (2, 2));
     }
 
     #[test]

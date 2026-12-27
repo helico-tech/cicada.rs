@@ -824,3 +824,6 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, M20. The log of a container job over HTTP, live and stored, by pages and as a stream that goes on
   after a lost connection, also on another node: `GET …/log` and `…/log/stream`, `cicada logs [-f] [--tail N]`,
   `cicada.containers.log` and `.followLog`. The transcript of agent runs uses the same reader. Three review rounds.
+- 2026-12-27, T16. A container that ran out of memory always ends as `out of memory`, and no longer now and then as
+  a bare code 137: Docker says it a moment after the exit, so Cicada looks again for up to a second. Found by the
+  gate; one review round.

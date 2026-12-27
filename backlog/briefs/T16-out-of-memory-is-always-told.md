@@ -27,11 +27,11 @@ in place of `Failed` with `out of memory`. The end is stored, so it stays wrong.
 
 ## Done when
 
-- [ ] Tests with a scripted Docker answer: first `false` and then `true` gives `out of memory`; always `false` gives
+- [x] Tests with a scripted Docker answer: first `false` and then `true` gives `out of memory`; always `false` gives
       code 137 after the short while; an old exit and one without a limit are told at once.
-- [ ] The probe of the Problem, 200 containers eight at a time through `DockerRuntime`, gives `out of memory` each time;
+- [x] The probe of the Problem, 200 containers eight at a time through `DockerRuntime`, gives `out of memory` each time;
       the report has the numbers. It need not become a test.
-- [ ] A line in `CHANGELOG.md`.
+- [x] A line in `CHANGELOG.md`.
 
 ## Check
 

@@ -4,6 +4,7 @@
 //! the daemon.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, SystemTime};
 
 use bollard::ClientVersion;
 use bollard::container::LogOutput;
@@ -21,6 +22,13 @@ use crate::{
     LogStream, MountKind, NetworkInfo, NetworkSpec, Networking, OUT_OF_MEMORY, PullPolicy, Resource, RuntimeInfo,
     Tmpfs,
 };
+
+/// The exit code of a process killed by SIGKILL, also for lack of memory.
+const KILLED: i64 = 137;
+
+/// How old an end is that Docker no longer changes. Docker is done in far less; the rest is for its clock, which is not
+/// this machine's when Docker runs in a VM.
+const LONG_PAST: Duration = Duration::from_secs(30);
 
 const API_ISOLATED_NETWORK: ClientVersion = ClientVersion { major_version: 1, minor_version: 48 };
 const GATEWAY_MODES: [&str; 2] =
@@ -407,6 +415,17 @@ pub(super) fn status_of(state: &ContainerState) -> Option<ContainerStatus> {
         S::DEAD => failed(error.unwrap_or("dead")),
         S::EMPTY => return None,
     })
+}
+
+/// Whether an inspected container that ended with code 137 may have run out of memory though Docker does not say so,
+/// yet: Docker sets `OOMKilled` a moment after the exit. Only one with a memory limit whose end is not
+/// [`LONG_PAST`]; an end without a time counts as new.
+pub(super) fn may_be_out_of_memory(info: &ContainerInspectResponse, now: SystemTime) -> bool {
+    let limited = info.host_config.as_ref().and_then(|h| h.memory).is_some_and(|bytes| bytes > 0);
+    let Some(state) = info.state.as_ref().filter(|_| limited) else { return false };
+    let finished = state.finished_at.as_deref().and_then(|at| cicada::time::parse_instant(at).ok());
+    let long_past = finished.is_some_and(|at| now.duration_since(at.into()).is_ok_and(|age| age >= LONG_PAST));
+    status_of(state) == Some(ContainerStatus::Exited { code: KILLED }) && !long_past
 }
 
 /// The summary of an inspected container for `list`; `None` when Docker reports no state or an empty status, so

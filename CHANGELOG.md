@@ -273,6 +273,10 @@ moves: a correction is a new version.
   A stored log now starts with a cursor before it has lines. If your code reads a container on from the store, pass
   `end.read_from()` to `logs_since` and `follow_logs` in place of `end.cursor`
   ([one write](docs/guide/containers.md#one-write-for-lines-and-cursor)).
+- `cicada-containers` — A container that ran out of memory always says so. On a busy machine Docker says it a moment after
+  the exit, and the job then ended as `Exited` with code 137. `DockerRuntime` now looks again for up to a second when a
+  container with a memory limit ends with that code. One that was killed for another reason still ends as 137, up to
+  that second later ([runtime calls](docs/guide/containers.md#runtime-calls)).
 - `cicada` — The changes of a projection also name a deleted actor whose type the projection no longer takes, or whose
   type was removed right after it. Without that hint a screen kept showing its rows.
 - `cicada` — On PostgreSQL, listings and counts stay as fast as on a new connection. After some requests PostgreSQL could

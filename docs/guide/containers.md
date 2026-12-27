@@ -375,7 +375,8 @@ Every call is safe to repeat, so a turn replayed after a crash can call the runt
 `ContainerStatus::Exited` is the program's exit; a stopped container is `Exited` too. `Failed` is the runtime's
 failure, such as a dead container or one killed for lack of memory (the reason `OUT_OF_MEMORY`). On Docker, `stop`
 sends the image's stop signal as `docker stop` does: exit code 143 after SIGTERM, 130 after SIGINT (`postgres`), 137
-when the grace period runs out.
+when the grace period runs out. Docker says a moment late that a container ran out of memory. So after an exit with code
+137 of a container with a memory limit, `inspect` and `list` look again for up to a second before they say `Exited`.
 
 `ContainerSpec::new(name, image)` has public fields. Put secrets in `secret_env`: its `Debug` shows only the names,
 and Docker gets the values only in the body of the create call. The hardening fields (`read_only_root`,
