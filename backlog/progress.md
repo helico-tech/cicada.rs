@@ -930,3 +930,4 @@ One line per landed task and per gate run: the date, the id, what users get.
   limited to types (N01), and what the proof left out: Linux, PostgreSQL, Claude Code with a key.
 - 2026-12-27, **0.42.1 released** on the owner's yes: Bun. `main` and `v0.42.1` at `4f8b1dc5`, three assets; the package
   installs and loads on Bun. The guides name it in a commit after it, not pushed yet.
+- 2026-12-27, P05. Version 0.43.0 is open.

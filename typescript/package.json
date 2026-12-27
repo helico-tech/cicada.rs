@@ -1,6 +1,6 @@
 {
   "name": "@helico-tech/cicada",
-  "version": "0.42.1",
+  "version": "0.43.0",
   "description": "Cicada for TypeScript: talk to a Cicada node over HTTP, and host actors on it",
   "license": "MIT OR Apache-2.0",
   "repository": {

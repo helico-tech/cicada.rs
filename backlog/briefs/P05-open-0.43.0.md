@@ -16,9 +16,9 @@ other `0.42.0` and `0.42.1` as it is: those are pins, history or test data.
 
 ## Done when
 
-- [ ] Every version place holds 0.43.0: the skill tests pass, and `version.test.ts` of the TypeScript package.
-- [ ] The OpenAPI drift test passes without the update variable.
-- [ ] `CHANGELOG.md` has `## 0.43.0 — unreleased` with its three headings.
+- [x] Every version place holds 0.43.0: the skill tests pass, and `version.test.ts` of the TypeScript package.
+- [x] The OpenAPI drift test passes without the update variable.
+- [x] `CHANGELOG.md` has `## 0.43.0 — unreleased` with its three headings.
 
 ## Check
 
