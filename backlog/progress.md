@@ -557,6 +557,11 @@ Problems seen outside the task at hand that did not become a task.
   spec that is little help.
 - P06: `docs/how-to/test-a-worker.md:28` installs the referee from v0.29.1, and `images/agent/Dockerfile:9` names 0.36.0 in
   its example. Both can follow the version at the next release.
+- N03: a `worker --server` whose node goes down while it registers its types ends, and needs something that starts it again
+  (seen by the reviewer in a trial with kills). One that has registered waits for the node.
+- N03: a job whose state a node cannot decode has no row in `cicada.container-jobs`
+  (`crates/cicada-containers/src/container_jobs.rs:55`), so the removal of old files does not spare it. Not real today: for
+  whoever raises `CONTAINER_VERSION`.
 
 ## Log
 
