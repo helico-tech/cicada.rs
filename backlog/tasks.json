@@ -100,7 +100,7 @@
     {"id": "M11", "status": "done", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M05"], "title": "Find failures that are still open, and what ran where", "brief": "M11-outcomes-that-tell-more.md"},
     {"id": "M12", "status": "done", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M11"], "title": "Dismiss failures, and retry what the list shows", "brief": "M12-dismiss-and-retry-by-what-you-see.md"},
     {"id": "M13", "status": "done", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M11"], "title": "Counts per type, paused actors, and projections nobody declares", "brief": "M13-counts-per-type-and-paused-actors.md"},
-    {"id": "M14", "status": "todo", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "cicada-conformance", "ts"], "after": ["M11"], "title": "What each worker is and what it does now", "brief": "M14-what-a-worker-is.md"},
+    {"id": "M14", "status": "doing", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "cicada-conformance", "ts"], "after": ["M11"], "title": "What each worker is and what it does now", "brief": "M14-what-a-worker-is.md"},
     {"id": "M15", "status": "todo", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M05"], "title": "Pause every actor of a type, also those created later", "brief": "M15-pause-a-type.md"},
     {"id": "M16", "status": "todo", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M12"], "title": "Repair the state of an actor", "brief": "M16-repair-the-state-of-an-actor.md"},
     {"id": "M17", "status": "todo", "phase": 8, "touches": ["cicada", "cicada-axum", "cicada-client", "cicada-app", "ts"], "after": ["M13", "M15"], "title": "Pause, resume and delete many actors in one call", "brief": "M17-bulk-actions-on-actors.md"},
@@ -116,7 +116,7 @@
     {"id": "M27", "status": "done", "phase": 8, "touches": ["cicada", "cicada-actors", "ts"], "after": ["M08"], "title": "A retry keeps the sender of a message", "brief": "M27-a-retry-keeps-the-sender.md"},
     {"id": "T14", "status": "done", "phase": 8, "touches": ["scripts"], "after": [], "title": "The test of an interrupted TypeScript check has no race", "brief": "T14-the-interrupt-test-has-no-race.md"},
     {"id": "T15", "status": "done", "phase": 8, "touches": ["cicada"], "after": [], "title": "G1 holds in the scenario of the fault simulation that broke it", "brief": "T15-g1-in-the-fault-simulation.md"},
-    {"id": "T16", "status": "todo", "phase": 8, "touches": ["cicada-containers", "e2e"], "after": [], "title": "A container that ran out of memory always says so", "brief": "T16-out-of-memory-is-always-told.md"},
+    {"id": "T16", "status": "doing", "phase": 8, "touches": ["cicada-containers", "e2e"], "after": [], "title": "A container that ran out of memory always says so", "brief": "T16-out-of-memory-is-always-told.md"},
     {"id": "T13", "status": "blocked", "phase": 9, "touches": ["ts", "scripts", "e2e"], "after": ["M23"], "title": "Bun is a supported runtime of the TypeScript package", "brief": "T13-bun-as-a-runtime.md", "note": "waits for the release of the management API, on the owner's word; then add the task that opens the next version, put it in `after` and set this to todo"}
   ]
 }
