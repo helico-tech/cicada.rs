@@ -572,6 +572,10 @@ Problems seen outside the task at hand that did not become a task.
   UnknownEvent`; `event.kind === "other"` compiles; `DownloadOptions.signal` lacks `| undefined`, which matters under
   `exactOptionalPropertyTypes`.
 - N07: `crates/cicada/tests/scopes.rs` fails once with `CICADA_UPDATE_OPENAPI=true`, as it embeds the old document.
+- N06: the pinned Claude Code 2.1.346 does not know `claude-opus-5-6` and asks for the beta `context-1m-2025-08-07` with it. A
+  newer pin is worth a look; the recorded streams and `claude_code.mjs` show what changes.
+- N06: a `compact_boundary` with a `preservedSegment` and no `preservedMessages` would keep a `headUuid` that is gone
+  (`crates/cicada-sandbox/src/runner.rs:665`). The pinned version always writes both.
 
 ## Log
 
