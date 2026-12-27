@@ -915,3 +915,7 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-27, P04. Version 0.42.1 is open.
 - 2026-12-27, T13. Bun 1.5.0 or later runs the TypeScript package: workers, flows, tests and compiled programs, and
   the gate checks it. A worker keeps its lease calls out of the limit of 256 requests of Bun.
+- 2026-12-27, `e803e2a8` (the guides name 0.42.0) pushed to `main` on the owner's word.
+- 2026-12-27, gate with E2E on `f8ae0d5f`: green, full checks and E2E (P04 and T13). 0.42.1 waits for the owner's yes.
+- 2026-12-27, the proof of agent runs in the stock server started, on the local branch `proof/agent-runs`: not a task, not
+  merged, not pushed.
