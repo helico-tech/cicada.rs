@@ -34,6 +34,7 @@ The owner's standing decisions. Only the owner's word changes this section.
   that is not merged, and tokens that can be limited to actor types (ADR 0087 left that for later). This ends the wait of
   agent runs over HTTP of 2026-12-26. No push or release comes with it.
 - 0.42.1 went out on the owner's yes of 2026-12-27, which is used up as well.
+- 2026-12-28. The owner said yes to the push of `main` and the release of 0.43.0. It covers that release only.
 - 2026-12-27. The repository is public ("Cicada is public"). The documents say so, and ask for no account where none is
   needed (P06).
 
@@ -270,8 +271,7 @@ Questions, blocked tasks, and what waits for a yes.
   runs over HTTP wait until someone needs them. The owner said yes to the proof on
   2026-12-27; whether it lands is decided on its result. Its case is one Linux machine with SQLite and a folder that both processes share, which a
   worker with `--server` ignores today.
-- 0.43.0 is built and green on `92a0e589`. Waits for a yes: the push of `main` and the release. Not tried: Claude Code with a
-  real key and model, a Linux host outside Docker, a real S3 bucket.
+- 0.43.0: not tried are Claude Code with a real key and model, a Linux host outside Docker, and a real S3 bucket.
 
 ## Machine
 

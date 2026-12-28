@@ -10,7 +10,7 @@ One dependency line, in the `Cargo.toml` of a project of your own (`cargo new qu
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["app", "sqlite", "actors", "docker"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.43.0", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
 and this in `src/main.rs`: an actor, a flow of a step, a message, a sleep and a container, and a `main` that hosts them.
@@ -221,7 +221,7 @@ Cicada is a Git dependency, one line as in the [quick start](#quick-start). With
 Docker:
 
 ```toml
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["app", "sqlite", "actors", "docker"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.43.0", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
 [Installation](docs/how-to/install.md) lists the features and covers workspaces, the TypeScript package and the skills.
