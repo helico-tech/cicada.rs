@@ -9,7 +9,7 @@ One line has everything. For an app binary backed by SQLite, with flows and cont
 
 ```toml
 [dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["app", "sqlite", "actors", "docker"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.43.0", features = ["app", "sqlite", "actors", "docker"] }
 ```
 
 The core is at the root of `cicada`. Each other part is a module behind a feature, such as `cicada::actors::Flow`:
@@ -39,7 +39,7 @@ the `FakeRuntime`:
 
 ```toml
 [dev-dependencies]
-cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.42.1", features = ["test"] }
+cicada = { git = "https://github.com/helico-tech/cicada.rs", tag = "v0.43.0", features = ["test"] }
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 ```
 
@@ -78,7 +78,7 @@ For a service or script in TypeScript, install the npm package `@helico-tech/cic
 each release, in the release's version. It needs Node 26 or later, or Bun 1.5.0 or later:
 
 ```sh
-npm install https://github.com/helico-tech/cicada.rs/releases/download/v0.42.1/cicada-typescript-v0.42.1.tgz
+npm install https://github.com/helico-tech/cicada.rs/releases/download/v0.43.0/cicada-typescript-v0.43.0.tgz
 ```
 
 With Bun, use `bun add` and the same URL. Your `package.json` then has the URL, and your lockfile the hash of the file.
@@ -145,7 +145,7 @@ For a **first install** into a project without either skill folder:
 
 ```sh
 staging=$(mktemp -d)
-curl -fL https://github.com/helico-tech/cicada.rs/releases/download/v0.42.1/cicada-skill-v0.42.1.tar.gz | tar -xz -C "$staging"
+curl -fL https://github.com/helico-tech/cicada.rs/releases/download/v0.43.0/cicada-skill-v0.43.0.tar.gz | tar -xz -C "$staging"
 # Inspect both skills, the helper and the design template before copying them.
 mkdir -p .claude/skills
 cp -R "$staging/cicada" "$staging/actor-design" .claude/skills/

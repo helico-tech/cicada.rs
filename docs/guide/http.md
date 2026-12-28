@@ -1147,10 +1147,10 @@ redirect resends a POST and is not `Fatal`, and too many redirects come out as `
 classify these statuses under `actorApi` in `status.json`.
 
 For a worker implementation in another language, test against the portable fixtures. Download the archive matching your
-server version; for 0.42.1:
+server version; for 0.43.0:
 
 ```sh
-curl -fL https://github.com/helico-tech/cicada.rs/releases/download/v0.42.1/cicada-fixtures-v0.42.1.tar.gz | tar -xz
+curl -fL https://github.com/helico-tech/cicada.rs/releases/download/v0.43.0/cicada-fixtures-v0.43.0.tar.gz | tar -xz
 ```
 
 `cicada-fixtures/SOURCE.json` identifies the repository, tag, commit and version. The six files declare `format: 1`:

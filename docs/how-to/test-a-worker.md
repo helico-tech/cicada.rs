@@ -25,7 +25,7 @@ and `lease-request-about` in [fixtures/leases.json](../../fixtures/leases.json) 
 ## Run the referee
 
 ```sh
-cargo install --git https://github.com/helico-tech/cicada.rs --tag v0.29.1 cicada-conformance
+cargo install --git https://github.com/helico-tech/cicada.rs --tag v0.43.0 cicada-conformance
 cicada-conformance --command './my-worker' --report report.json
 ```
 

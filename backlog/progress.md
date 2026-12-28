@@ -34,7 +34,8 @@ The owner's standing decisions. Only the owner's word changes this section.
   that is not merged, and tokens that can be limited to actor types (ADR 0087 left that for later). This ends the wait of
   agent runs over HTTP of 2026-12-26. No push or release comes with it.
 - 0.42.1 went out on the owner's yes of 2026-12-27, which is used up as well.
-- 2026-12-28. The owner said yes to the push of `main` and the release of 0.43.0. It covers that release only.
+- 2026-12-28. The owner said yes to the push of `main` and the release of 0.43.0. It went out,
+  and the yes is used up.
 - 2026-12-27. The repository is public ("Cicada is public"). The documents say so, and ask for no account where none is
   needed (P06).
 
@@ -997,3 +998,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   of 3 GB, and those of a long log catch up in 3 seconds instead of 3 minutes.
 - 2026-12-28, gate with E2E on `803c1de6` (N04 to N07, N09): green, 35 minutes. N08 landed while it ran.
 - 2026-12-28, gate with E2E on `92a0e589`, with all of phase 10: green, 32 minutes. 0.43.0 waits for the owner's yes.
+- 2026-12-28, **0.43.0 released** on the owner's yes: agent runs in the stock server, limited tokens, `cicada.agentRun`.
+  `main` and `v0.43.0` at `c32d0ecd`, three assets, all downloaded without an account. The guides name 0.43.0; that commit
+  is local. `images/agent/Dockerfile:9` still names 0.36.0 in a comment: a change there needs the full gate, so it goes
+  with the next task that touches the images.
