@@ -1011,3 +1011,4 @@ One line per landed task and per gate run: the date, the id, what users get.
   data and retention policy. The briefs record the design; no new ADR or release requested.
 - 2026-12-29, P07. Version 0.43.1 is open for development. Installation pins stay at 0.43.0.
 - 2026-12-29, R01. Stop, files and transcript now read the same facts about a run without changing their answers.
+- 2026-12-29, R02. Cleanup uses the output store's naming rule, including for prefixes longer than 64 characters.

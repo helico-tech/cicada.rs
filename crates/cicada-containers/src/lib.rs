@@ -108,6 +108,8 @@ pub use object_store;
 pub use orphans::{InvalidOrphanWatch, OrphanSettings, OrphanWatch};
 #[cfg(feature = "objects")]
 pub use outputs::ObjectOutputStore;
+#[doc(hidden)]
+pub use outputs::stored_prefix;
 pub use outputs::{
     FileContents, FolderOutputStore, LineRule, LogEnd, OpenFile, OutputError, OutputErrorKind, OutputStore, StoredFile,
     StoredLine, check_container_name, clean_output_path, stored_name,

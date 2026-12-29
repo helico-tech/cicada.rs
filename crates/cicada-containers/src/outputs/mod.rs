@@ -337,11 +337,17 @@ pub fn clean_output_path(path: &str) -> Result<String, OutputError> {
 const NAME_PREFIX: usize = 64;
 const NAME_HASH: usize = 16;
 
+/// Every container name that starts with `prefix` has a [`stored_name`] that starts with this string. The server
+/// spares such outputs when it does not know a run's container yet. Case folding and truncation can spare others too.
+pub fn stored_prefix(prefix: &str) -> String {
+    prefix.chars().take(NAME_PREFIX).collect::<String>().to_ascii_lowercase()
+}
+
 /// The name that [`FolderOutputStore`] and `ObjectOutputStore` keep the outputs of `container` under, as a folder or a
 /// part of an object key: the container name's first 64 characters in lower case, `-`, and 16 hex digits of the SHA-256
 /// of the whole name. So `Job` and `job` stay apart where case is not kept.
 pub fn stored_name(container: &str) -> String {
-    let mut name: String = container.chars().take(NAME_PREFIX).collect::<String>().to_ascii_lowercase();
+    let mut name = stored_prefix(container);
     name.push('-');
     name.push_str(&hex(container.as_bytes())[..NAME_HASH]);
     name
@@ -381,6 +387,18 @@ mod tests {
         let long = check_container_name(&"a".repeat(201)).unwrap_err();
         assert_eq!(long.kind, OutputErrorKind::Invalid);
         assert!(long.message.ends_with("at most 200 characters"), "{long}");
+    }
+
+    #[test]
+    fn a_stored_name_starts_with_the_stored_prefix() {
+        let base = "Ab".repeat(31);
+        let lower = "ab".repeat(31);
+        for (tail, kept) in [("C", "c"), ("CD", "cd"), ("CDE", "cd")] {
+            let prefix = format!("{base}{tail}");
+            let stored = stored_prefix(&prefix);
+            assert_eq!(stored, format!("{lower}{kept}"));
+            assert!(stored_name(&format!("{prefix}job-1")).starts_with(&stored));
+        }
     }
 
     #[test]

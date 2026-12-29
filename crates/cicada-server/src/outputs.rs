@@ -23,7 +23,7 @@ use cicada_containers::object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
 use cicada_containers::object_store::path::Path;
 use cicada_containers::{
     ContainerJob as _, ContainerJobs, ContainerRuntime, FolderOutputStore, GenericJob, Label, LogArchiver,
-    ObjectOutputStore, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, stored_name,
+    ObjectOutputStore, OutputError, OutputErrorKind, OutputStore, PREFIX_LABEL, stored_name, stored_prefix,
 };
 use url::Url;
 
@@ -51,8 +51,6 @@ const DOCKER_RETRY: Duration = Duration::from_secs(10);
 /// How long to wait for the lists of the jobs and the runs to be made, and to be readable again after an error.
 const LIST_RETRY: Duration = Duration::from_secs(1);
 const DOWN_RETRY: Duration = Duration::from_secs(60);
-/// How many characters of a container's name its [`stored_name`] keeps.
-const MAX_STORED_PREFIX: usize = 64;
 
 /// What `CICADA_OUTPUTS` comes to for one command.
 #[derive(Debug, Default)]
@@ -336,11 +334,6 @@ impl Running {
     fn has(&self, name: &str) -> bool {
         self.names.contains(name) || self.runs.as_ref().is_some_and(|runs| name.starts_with(runs))
     }
-}
-
-/// How the [`stored_name`] of every container starts whose name starts with `prefix`.
-fn stored_prefix(prefix: &str) -> String {
-    prefix.to_ascii_lowercase().chars().take(MAX_STORED_PREFIX).collect()
 }
 
 /// Every row of `query`; `None` while the list is not whole.
@@ -752,6 +745,26 @@ mod tests {
             outputs.prepare(runs, |_| Err(ErrorKind::StorageFull.into())).unwrap();
             assert_eq!(folder.exists(), stays, "{name}");
         }
+    }
+
+    #[test]
+    fn startup_spares_even_unrelated_outputs_with_the_same_stored_prefix() {
+        let root = tempfile::tempdir().unwrap();
+        let store = FolderOutputStore::new(root.path());
+        let base = "Ab".repeat(32);
+        let runs = agents::prefix(&base);
+        let agent = store.folder(&format!("{runs}1")).unwrap();
+        let other = store.folder(&format!("{base}other")).unwrap();
+        let outside = store.folder("outside").unwrap();
+        assert_ne!(agent, other);
+        for folder in [&agent, &other, &outside] {
+            std::fs::create_dir_all(folder).unwrap();
+            age(folder, 31);
+        }
+        let outputs = Outputs::from_env(&env(&[(IMAGE_OUTPUTS, root.path().to_str().unwrap())]), None, false).unwrap();
+        outputs.prepare(&runs, |_| Err(ErrorKind::StorageFull.into())).unwrap();
+        assert!(agent.exists() && other.exists());
+        assert!(!outside.exists());
     }
 
     /// What `dev` hosts and lists on `runtime`, with its outputs in `store` and names that start with `ci-`. Without
