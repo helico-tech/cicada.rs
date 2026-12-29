@@ -1002,3 +1002,7 @@ One line per landed task and per gate run: the date, the id, what users get.
   `main` and `v0.43.0` at `c32d0ecd`, three assets, all downloaded without an account. The guides name 0.43.0; that commit
   is local. `images/agent/Dockerfile:9` still names 0.36.0 in a comment: a change there needs the full gate, so it goes
   with the next task that touches the images.
+- 2026-12-29, phase 11. The owner approved three internal refactors. R01 moves journal interpretation to the run;
+  R02 moves stored-prefix construction to the output store. They may start together. R03 follows R01 and keeps the
+  difference between direct Rust reads and HTTP runtime access. Keep the existing wire, TypeScript client, persisted
+  data and retention policy. The briefs record the design; no new ADR or release requested.

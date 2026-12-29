@@ -9,6 +9,20 @@ Use [Design with actors](docs/guide/design.md) to choose actors, ownership and p
 [Operations](docs/operations.md) covers running nodes; [upgrading](docs/how-to/upgrading.md) and
 [releasing](docs/how-to/releasing.md) have their own procedures.
 
+## Agent skills
+
+### Issue tracker
+
+Track work in `backlog/`. See [Issue tracker](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+Use the default roles in [Triage labels](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Cicada uses a single-context layout. See [Domain docs](docs/agents/domain.md).
+
 ## Build and test
 
 ```sh

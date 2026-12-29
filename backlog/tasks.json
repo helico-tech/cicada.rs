@@ -1,5 +1,5 @@
 {
-  "phases": {"0": "Ground", "1": "Audit fixes", "2": "Start fast", "3": "Flows", "4": "Containers", "5": "Less to write", "6": "TypeScript", "7": "Kept from the old list", "8": "Management API", "9": "Bun", "10": "Agent runs in the stock server"},
+  "phases": {"0": "Ground", "1": "Audit fixes", "2": "Start fast", "3": "Flows", "4": "Containers", "5": "Less to write", "6": "TypeScript", "7": "Kept from the old list", "8": "Management API", "9": "Bun", "10": "Agent runs in the stock server", "11": "Agent run readers and stored names"},
   "tasks": [
     {"id": "P01", "status": "done", "phase": 0, "touches": ["*"], "after": [], "title": "Open version 0.41.0", "brief": "P01-open-0.41.0.md"},
     {"id": "P02", "status": "done", "phase": 0, "touches": ["*"], "after": [], "title": "Guides without \"since 0.x\" notes", "brief": "P02-guides-without-since-notes.md"},
@@ -132,6 +132,9 @@
     {"id": "P06", "status": "done", "phase": 10, "touches": ["docs"], "after": ["P05"], "title": "The repository is public", "brief": "P06-the-repository-is-public.md"},
     {"id": "N07", "status": "done", "phase": 10, "touches": ["cicada-containers"], "after": ["N04"], "title": "A stop before the container starts", "brief": "N07-a-stop-before-the-container-starts.md"},
     {"id": "N08", "status": "done", "phase": 10, "touches": ["cicada-agents", "cicada-containers"], "after": ["N04", "N06", "N07"], "title": "Many readers of a transcript and a log", "brief": "N08-many-readers-of-a-transcript.md"},
-    {"id": "N09", "status": "done", "phase": 10, "touches": ["e2e", "scripts"], "after": [], "title": "An image is built from its own sources", "brief": "N09-an-image-is-built-from-its-own-sources.md"}
+    {"id": "N09", "status": "done", "phase": 10, "touches": ["e2e", "scripts"], "after": [], "title": "An image is built from its own sources", "brief": "N09-an-image-is-built-from-its-own-sources.md"},
+    {"id": "R01", "status": "todo", "phase": 11, "touches": ["cicada-agents"], "after": [], "title": "Read the facts of an agent run in one place", "brief": "R01-agent-run-facts.md", "design": true},
+    {"id": "R02", "status": "todo", "phase": 11, "touches": ["cicada-containers", "cicada-server"], "after": [], "title": "Keep stored names and prefixes together", "brief": "R02-stored-names.md", "design": true},
+    {"id": "R03", "status": "todo", "phase": 11, "touches": ["cicada-agents"], "after": ["R01"], "title": "Let transcript readers configure runtime access", "brief": "R03-transcript-runtime-access.md", "design": true}
   ]
 }
