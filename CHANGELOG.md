@@ -7,13 +7,14 @@ Each section is headed `## X.Y.Z — YYYY-MM-DD`; the next version is `## X.Y.Z 
 the version is 0.x, a breaking change raises the minor number and anything else the patch number. A published tag never
 moves: a correction is a new version.
 
-## 0.43.1 — unreleased
+## 0.43.1 — 2026-12-29
 
-### Added
+This patch changes how Cicada reads agent runs and identifies stored outputs. No changes to applications, stored data or configuration are needed.
 
 ### Changed
 
-### Fixed
+- `cicada-agents` — The stop, file and transcript readers now use the same code to interpret a run's journal and identify its container. Transcript readers decide whether HTTP requests can use the runtime when the node binds its routes. Direct Rust reads still use the configured runtime.
+- `cicada-containers`, `cicada-server` — Cleanup now uses the output store's own rule for matching container names by prefix. Stored names and retention settings are unchanged.
 
 ## 0.43.0 — 2026-12-28
 
