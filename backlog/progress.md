@@ -1006,3 +1006,4 @@ One line per landed task and per gate run: the date, the id, what users get.
   R02 moves stored-prefix construction to the output store. They may start together. R03 follows R01 and keeps the
   difference between direct Rust reads and HTTP runtime access. Keep the existing wire, TypeScript client, persisted
   data and retention policy. The briefs record the design; no new ADR or release requested.
+- 2026-12-29, P07. Version 0.43.1 is open for development. Installation pins stay at 0.43.0.

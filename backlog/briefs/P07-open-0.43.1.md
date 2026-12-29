@@ -10,9 +10,9 @@ Follow P05 for 0.43.1. Update the workspace and lockfile, both consumer skills, 
 
 ## Done when
 
-- [ ] The workspace, plugin, skills and TypeScript versions agree at 0.43.1; the skill and TypeScript version tests pass.
-- [ ] OpenAPI differs only in the version and passes the drift check without the update variable. Check the generated TypeScript diff for unintended changes.
-- [ ] The changelog opens 0.43.1 with the three headings. Existing release pins still name the published version.
+- [x] The workspace, plugin, skills and TypeScript versions agree at 0.43.1; the skill and TypeScript version tests pass.
+- [x] OpenAPI differs only in the version and passes the drift check without the update variable. Check the generated TypeScript diff for unintended changes.
+- [x] The changelog opens 0.43.1 with the three headings. Existing release pins still name the published version.
 
 ## Check
 
