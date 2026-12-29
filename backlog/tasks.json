@@ -134,8 +134,8 @@
     {"id": "N08", "status": "done", "phase": 10, "touches": ["cicada-agents", "cicada-containers"], "after": ["N04", "N06", "N07"], "title": "Many readers of a transcript and a log", "brief": "N08-many-readers-of-a-transcript.md"},
     {"id": "N09", "status": "done", "phase": 10, "touches": ["e2e", "scripts"], "after": [], "title": "An image is built from its own sources", "brief": "N09-an-image-is-built-from-its-own-sources.md"},
     {"id": "P07", "status": "done", "phase": 11, "touches": ["*"], "after": [], "title": "Open version 0.43.1", "brief": "P07-open-0.43.1.md"},
-    {"id": "R01", "status": "todo", "phase": 11, "touches": ["cicada-agents"], "after": [], "title": "Read the facts of an agent run in one place", "brief": "R01-agent-run-facts.md", "design": true},
-    {"id": "R02", "status": "todo", "phase": 11, "touches": ["cicada-containers", "cicada-server"], "after": [], "title": "Keep stored names and prefixes together", "brief": "R02-stored-names.md", "design": true},
+    {"id": "R01", "status": "done", "phase": 11, "touches": ["cicada-agents"], "after": [], "title": "Read the facts of an agent run in one place", "brief": "R01-agent-run-facts.md", "design": true},
+    {"id": "R02", "status": "doing", "phase": 11, "touches": ["cicada-containers", "cicada-server"], "after": [], "title": "Keep stored names and prefixes together", "brief": "R02-stored-names.md", "design": true},
     {"id": "R03", "status": "todo", "phase": 11, "touches": ["cicada-agents"], "after": ["R01"], "title": "Let transcript readers configure runtime access", "brief": "R03-transcript-runtime-access.md", "design": true}
   ]
 }

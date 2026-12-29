@@ -21,7 +21,6 @@ use cicada::api::problem_types;
 use cicada::runtime::{ActorSystem, SendResult};
 use cicada::store::StoreError;
 use cicada::{ActorAddress, OpError, SendOptions};
-use cicada_actors::FlowStatus;
 use cicada_axum::support::{self, ApiError, ApiProblem, Params, described, json, no_such_instance, run};
 use cicada_axum::{ApiRoutes, Scope};
 use cicada_containers::route_support::{FileBody, attachment, in_time, late_store, stopped};
@@ -33,10 +32,9 @@ use schemars::JsonSchema;
 use serde_json::json;
 use tokio::sync::Semaphore;
 
-use crate::run::{AgentRuns, Runs, START};
+use crate::run::{AgentRuns, RunFacts, RunState, Runs};
 use crate::transcript::{
-    self, Item, Items, MAX_FOLLOWS, MAX_TRANSCRIPT_BYTES, Readers, RunState, TranscriptError, TranscriptLine,
-    container_address, container_key, is_ended,
+    self, Item, Items, MAX_FOLLOWS, MAX_TRANSCRIPT_BYTES, Readers, TranscriptError, TranscriptLine,
 };
 
 /// The path before `{type}/{key}`.
@@ -459,10 +457,10 @@ fn kind(error: &TranscriptError) -> &'static str {
     }
 }
 
-/// The name of the outputs of the run at `address` with `state`; `None` before it has a container.
-fn outputs_of(address: &ActorAddress, state: &RunState, readers: &Readers) -> Result<Option<String>, ApiError> {
-    let key = container_key(state).map_err(|why| corrupt(address, why))?;
-    Ok(key.map(|key| format!("{}{key}", readers.prefix)))
+/// The name of the outputs of the run at `address`; `None` before setup.
+fn outputs_of(address: &ActorAddress, facts: &RunFacts<'_>, readers: &Readers) -> Result<Option<String>, ApiError> {
+    let setup = facts.setup().map_err(|why| corrupt(address, why))?;
+    Ok(setup.map(|setup| setup.container_name(&readers.prefix)))
 }
 
 async fn files(State(served): State<Arc<Served>>, req: Request) -> Response {
@@ -470,7 +468,8 @@ async fn files(State(served): State<Arc<Served>>, req: Request) -> Response {
         let (address, named) = served.find(req.uri())?;
         let readers = named.readers()?;
         let state = served.state(&address).await?;
-        let stored = match outputs_of(&address, &state, readers)? {
+        let facts = RunFacts::new(&state);
+        let stored = match outputs_of(&address, &facts, readers)? {
             Some(name) => answered(&address, readers.outputs.files(&name)).await?,
             None => Vec::new(),
         };
@@ -478,7 +477,7 @@ async fn files(State(served): State<Arc<Served>>, req: Request) -> Response {
         let items = stored.iter().filter_map(|file| {
             Some(AgentRunFileView { path: file.path.strip_prefix(OUT)?.to_owned(), size: file.size })
         });
-        Ok(json(StatusCode::OK, &AgentRunFileListView { items: items.collect(), complete: is_ended(&state) }))
+        Ok(json(StatusCode::OK, &AgentRunFileListView { items: items.collect(), complete: facts.is_ended() }))
     })
     .await
 }
@@ -489,12 +488,13 @@ async fn download(State(served): State<Arc<Served>>, req: Request) -> Response {
         let (address, named) = served.find(req.uri())?;
         let readers = named.readers()?;
         let state = served.state(&address).await?;
-        let file = match outputs_of(&address, &state, readers)? {
+        let facts = RunFacts::new(&state);
+        let file = match outputs_of(&address, &facts, readers)? {
             Some(name) => answered(&address, readers.outputs.open_file(&name, &path)).await?,
             None => None,
         };
         let file = file.ok_or_else(|| {
-            let hint = if is_ended(&state) { "" } else { ": the files of a run are stored when its agent ends" };
+            let hint = if facts.is_ended() { "" } else { ": the files of a run are stored when its agent ends" };
             let why = format!("No file {path} of {address} is stored here{hint}");
             ApiProblem::new(StatusCode::NOT_FOUND, problem_types::NO_SUCH_FILE, "No such file", why)
         })?;
@@ -522,12 +522,13 @@ async fn stop(State(served): State<Arc<Served>>, req: Request) -> Response {
     run(support::instance(&req), async move {
         let (address, named) = served.find(req.uri())?;
         let state = served.state(&address).await?;
-        // A run that is being cancelled has stopped its container already.
-        if state.status != FlowStatus::Running {
+        let facts = RunFacts::new(&state);
+        // A cancelling run takes care of its own stop.
+        if !facts.is_running() {
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        let key = container_key(&state).map_err(|why| corrupt(&address, why))?;
-        let Some(key) = key.filter(|_| state.journal.iter().any(|entry| entry.id() == START)) else {
+        let setup = facts.setup().map_err(|why| corrupt(&address, why))?;
+        let Some(setup) = setup.filter(|_| facts.requested()) else {
             let why = format!(
                 "{address} has not asked for its container yet, so there is nothing to stop: try again, or cancel the \
                  run with POST /flows/{address}/cancel"
@@ -535,7 +536,7 @@ async fn stop(State(served): State<Arc<Served>>, req: Request) -> Response {
             let problem = problem_types::AGENT_RUN_NOT_STARTED;
             return Err(ApiProblem::new(StatusCode::CONFLICT, problem, "Agent run not started", why).into());
         };
-        let container = container_address(named.containers, &key).map_err(|why| corrupt(&address, why))?;
+        let container = setup.container_address(named.containers).map_err(|why| corrupt(&address, why))?;
         match served.system.send_message(&container, "Stop", json!({}), SendOptions::new()).await? {
             // The start made it, so one that is not there has ended and was removed: the run is about to end.
             SendResult::Accepted(_) | SendResult::Duplicate(_) | SendResult::NoSuchInstance => {}

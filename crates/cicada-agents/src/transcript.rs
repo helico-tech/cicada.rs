@@ -11,10 +11,8 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use cicada::address::{AddressError, TypeName};
 use cicada::prelude::*;
 use cicada::runtime::{ActorSystem, OpError};
-use cicada_actors::{FlowState, FlowStatus};
 use cicada_containers::log_reader::{
     self, JobLog, LogError, LogEvent, LogJob, LogPlaces, LogReader, Look, MAX_ERRORS, Position, ReadLine, ReadText,
 };
@@ -25,10 +23,9 @@ use cicada_containers::{
 use cicada_sandbox::AgentEvent;
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
-use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use crate::run::{Runs, SETUP, START, Setup};
+use crate::run::{RunFacts, RunState, Runs};
 
 /// The most follows of containers' logs one [`AgentRuns`](crate::AgentRuns) holds at once for its transcript readers:
 /// a reader past them asks the container for new lines at each interval.
@@ -249,25 +246,6 @@ impl Readers {
     }
 }
 
-/// A run's state as its readers need it: its input and output are JSON, as only its status and its setup matter.
-pub(crate) type RunState = FlowState<Value, Value>;
-
-/// Whether the run of `state` has ended.
-pub(crate) fn is_ended(state: &RunState) -> bool {
-    matches!(state.status, FlowStatus::Done | FlowStatus::Cancelled | FlowStatus::Failed)
-}
-
-/// The address of the actor of the container `key`, whose type is `containers`.
-pub(crate) fn container_address(containers: &str, key: &str) -> Result<ActorAddress, AddressError> {
-    ActorAddress::of(&TypeName::parse(containers)?, key)
-}
-
-/// The key of the container of the run of `state`, once the run saved it: after the containers' prefix it is the name
-/// of the container and of its outputs.
-pub(crate) fn container_key(state: &RunState) -> Result<Option<String>, serde_json::Error> {
-    Ok(state.result::<Setup>(SETUP).transpose()?.map(|setup| setup.container))
-}
-
 /// The transcript of the run at `run` from `from_seq`, or `None` when the run is absent.
 pub(crate) async fn read(
     readers: Readers,
@@ -404,20 +382,19 @@ impl LogJob for Run {
         let run = self.system.get_actor(&self.address).await.map_err(LogError::Actors)?;
         // Without its run, what the container left is the transcript.
         let mut ended = run.is_none();
-        let mut ran = false;
+        let mut expect_outputs = false;
         if let Some(run) = run {
             let state: RunState = serde_json::from_value(run.state).map_err(unreadable)?;
+            let facts = RunFacts::new(&state);
             if self.container.is_none()
-                && let Some(key) = container_key(&state).map_err(unreadable)?
+                && let Some(setup) = facts.setup().map_err(unreadable)?
             {
-                let address = container_address(self.containers, &key).map_err(unreadable)?;
-                self.container = Some((address, format!("{}{key}", self.prefix)));
+                let address = setup.container_address(self.containers).map_err(unreadable)?;
+                self.container = Some((address, setup.container_name(&self.prefix)));
             }
-            ended = is_ended(&state);
-            let end = |name: &str| state.output.as_ref().and_then(|end| end.get(name));
-            self.last_seq = end("lastSeq").and_then(Value::as_u64);
-            ran = state.journal.iter().any(|entry| entry.id() == START)
-                && end("outcome").and_then(Value::as_str) != Some("notStarted");
+            ended = facts.is_ended();
+            self.last_seq = facts.last_seq();
+            expect_outputs = ended && !self.no_file && facts.requested() && !facts.not_started();
         }
         let Some((container, name)) = &self.container else {
             return Ok(if ended { Look::Stop } else { Look::Wait });
@@ -427,7 +404,7 @@ impl LogJob for Run {
             // The store's listing comes first, so a file over the cap is never read.
             let listed = self.outputs.files(name).await.map_err(LogError::Outputs)?;
             // The run stores its record before it asks for its container.
-            self.removed = ran && listed.is_empty();
+            self.removed = expect_outputs && listed.is_empty();
             let size = listed.iter().find(|file| file.path == TRANSCRIPT_FILE).map(|file| file.size);
             self.oversized = size.filter(|size| *size > MAX_TRANSCRIPT_BYTES as u64);
             if size.is_some() && self.oversized.is_none() {

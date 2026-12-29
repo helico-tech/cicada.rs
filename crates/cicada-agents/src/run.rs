@@ -1,6 +1,8 @@
 //! The run: a flow under the host's type name, [`AgentRun`], that checks a spec, runs one agent container as its
 //! child and answers once with a [`RunEnd`]; [`AgentRuns`] gives a host both of its actor types.
 
+mod facts;
+
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -36,6 +38,8 @@ use crate::tools::{self, ToolProvider};
 use crate::transcript::{self, EventsOnly, MAX_FOLLOWS, Readers, Transcript, TranscriptError};
 use crate::usage::{DoorCounts, DoorRead, read_usage};
 
+pub(crate) use facts::{RunFacts, RunState};
+
 /// The version of Cicada's part of the contracts of an agent run, its container and its door (ADR 0100): the spec,
 /// [`RunEnd`], the container's request and the door's. The three types' version is the host's [`Runs::VERSION`] plus
 /// this number, which Cicada raises in the release that changes that part, as it raises `FLOW_VERSION` for flows; both
@@ -69,11 +73,11 @@ pub const AGENTS_VERSION: u32 = 8;
 pub const END_ROOM: Duration = Duration::from_secs(90 * 60);
 
 // The ids of the steps, kept in saved journals: never change them.
-pub(crate) const SETUP: &str = "setup";
+const SETUP: &str = "setup";
 const CHECK: &str = "check";
 const PERMIT: &str = "permit";
 const PLACE: &str = "place";
-pub(crate) const START: &str = "start";
+const START: &str = "start";
 const END: &str = "end";
 const READ: &str = "read";
 const STOP: &str = "stop";
@@ -604,7 +608,7 @@ impl<R: Runs> fmt::Debug for AgentRun<R> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Setup {
-    pub(crate) container: String,
+    container: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permits: Option<Permits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -932,7 +936,7 @@ impl<R: Runs> Flow for AgentRun<R> {
             })
             .await?;
         // The container's name, also the key of its outputs; its network is named after it, so no two runs share one.
-        let outputs = format!("{}{}", self.prefix, setup.container);
+        let outputs = setup.container_name(&self.prefix);
         let (policy, store, prefix) = (Arc::clone(&self.policy), Arc::clone(&self.outputs), self.prefix.clone());
         let (spec, author, key) = (request.spec.clone(), request.author.clone(), outputs.clone());
         let checked: Checked = step
@@ -1111,7 +1115,7 @@ impl<R: Runs> Flow for AgentRun<R> {
         if start.is_none()
             && let Some(setup) = cleanup.main_result::<Setup>(SETUP)?
         {
-            let outputs = format!("{}{}", self.prefix, setup.container);
+            let outputs = setup.container_name(&self.prefix);
             let _left = Self::forget(cleanup, &self.outputs, &outputs).await?;
         }
         Ok(())

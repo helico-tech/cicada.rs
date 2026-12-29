@@ -245,6 +245,9 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-27, N07. The start of a container gets a turn of its own only when what came before it took a second or more, as
   with a pull. An extra turn for every job made starts wait behind the pulls of others on a full node.
 
+- 2026-12-29, R01. Borrow the run state and read only the facts needed. Setup names the container; each reader keeps its own decisions and errors.
+- 2026-12-29, R02. Share the stored prefix through a hidden export. Keep the full name and both cleanup policies unchanged.
+
 ## For the owner
 
 Questions, blocked tasks, and what waits for a yes.
@@ -1007,3 +1010,4 @@ One line per landed task and per gate run: the date, the id, what users get.
   difference between direct Rust reads and HTTP runtime access. Keep the existing wire, TypeScript client, persisted
   data and retention policy. The briefs record the design; no new ADR or release requested.
 - 2026-12-29, P07. Version 0.43.1 is open for development. Installation pins stay at 0.43.0.
+- 2026-12-29, R01. Stop, files and transcript now read the same facts about a run without changing their answers.

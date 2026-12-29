@@ -704,6 +704,24 @@ async fn an_absent_run_is_none_and_a_refused_one_empty() {
     assert_eq!((seqs.len(), error.is_none()), (0, true));
 }
 
+/// A viewer that saw the live container still finds the transcript file after the run is deleted.
+#[tokio::test(start_paused = true)]
+async fn an_open_transcript_keeps_the_container_name_when_the_run_disappears() {
+    let node = Node::new(false).await;
+    node.start("r1", "node-agent").await;
+    let name = node.name("r1").await;
+    node.write(&name, &[event(1, "thought")]);
+    let mut transcript = node.transcript("r1", 1).await.unwrap();
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 1);
+
+    node.finish(&name, Some(&[event(1, "thought"), event(2, "thought")])).await;
+    node.test.system().delete_actor(&FlowRun::<Run>::named("r1").address().unwrap()).await.unwrap();
+    assert!(node.transcript("r1", 1).await.is_none());
+    assert_eq!(transcript.next().await.unwrap().unwrap().seq, 2);
+    assert!(transcript.next().await.is_none());
+    assert!(!transcript.is_cut());
+}
+
 /// Scenario: A log stored by an older node: its `delta`s and stderr lines are not given.
 #[tokio::test(start_paused = true)]
 async fn a_log_stored_by_an_older_node_gives_no_delta_and_no_stderr() {

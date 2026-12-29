@@ -11,7 +11,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use cicada::runtime::ActorSystem;
-use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus, Permits, PermitsActor, PermitsState};
+use cicada_actors::{FlowMsg, FlowRun, FlowState, FlowStatus, JournalEntry, Permits, PermitsActor, PermitsState};
 use cicada_agents::{
     AgentRun, AgentRunRoutes, AgentRuns, Author, Catalog, FolderSecrets, RunEnd, RunOutcome, RunRequest, Runs,
     ToolCall, ToolDef, ToolError, ToolProvider,
@@ -214,11 +214,15 @@ impl Node {
     }
 
     async fn create(&self, key: &str, extra: Value) {
+        self.test.create(&FlowRun::<Run>::named(key), &Self::initial(extra)).await;
+    }
+
+    fn initial(extra: Value) -> FlowState<RunRequest, RunEnd> {
         let mut spec = json!({"harness": {"kind": "command", "argv": ["make"]}, "image": "node-agent",
             "prompt": "Run the tests"});
         spec.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let request = RunRequest::new(serde_json::from_value(spec).unwrap(), Author::new("ann", ["a"]));
-        self.test.create(&FlowRun::<Run>::named(key), &FlowRun::<Run>::initial(request)).await;
+        FlowRun::<Run>::initial(request)
     }
 
     async fn state(&self, key: &str) -> FlowState<RunRequest, RunEnd> {
@@ -455,6 +459,20 @@ async fn a_stop_of_a_run_that_has_ended_changes_nothing() {
     tokio::time::sleep(secs(60)).await;
     node.stop("r3").await;
     assert_eq!(node.state("r3").await.status, FlowStatus::Cancelled);
+}
+
+/// A stop needs no setup during or after cancellation, but a file listing still needs the container name.
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_a_cancelling_or_ended_run_does_not_read_a_bad_setup() {
+    let node = Node::start(Pulls::new()).await;
+    for (key, status) in [("r1", FlowStatus::Cancelling), ("r2", FlowStatus::Cancelled)] {
+        let mut state = Node::initial(json!({}));
+        state.status = status;
+        state.journal.push(JournalEntry::Step { id: "setup".into(), result: json!({"container": 1}), at: None });
+        node.test.create(&FlowRun::<Run>::named(key), &state).await;
+        node.stop(key).await;
+        assert_eq!(ask(&node.routes, Method::GET, &path(key, "files")).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }
 
 /// A run that waits for its permit has no container yet. Once it has one, the stop works.
