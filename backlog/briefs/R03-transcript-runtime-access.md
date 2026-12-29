@@ -76,7 +76,7 @@ Not chosen:
 
 - [x] Inspect `route.rs`: it neither accesses `LogPlaces` nor mutates nested runtime configuration. Shared `log_reader.rs` is unchanged.
 - [x] Through the existing interfaces and fake runtime, verify no HTTP probe on a non-host, direct Rust access with a configured runtime, presence despite a remote pin, and absence versus a runtime outage. Add only missing cases.
-- [ ] Route and transcript tests retain store fallback, retry limits, follow-slot release, reconnect by sequence and `cut`. The stock-server TypeScript scenario still passes in the work-loop E2E gate.
+- [x] Route and transcript tests retain store fallback, retry limits, follow-slot release, reconnect by sequence and `cut`. The stock-server TypeScript scenario still passes in the work-loop E2E gate.
 
 ## Check
 

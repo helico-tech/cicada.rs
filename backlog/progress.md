@@ -1015,3 +1015,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-29, R01. Stop, files and transcript now read the same facts about a run without changing their answers.
 - 2026-12-29, R02. Cleanup uses the output store's naming rule, including for prefixes longer than 64 characters.
 - 2026-12-29, R03. Transcript setup decides whether HTTP reads can use the runtime. Direct Rust reads are unchanged.
+- 2026-12-29, gate on `7b26a3c8` (P07, R01–R03). Full checks passed. All 137 Docker E2E tests passed, including the TypeScript app that follows, stops and reads agent runs.
