@@ -152,12 +152,8 @@ impl AgentRunRoutes {
     pub fn build(mut self, system: ActorSystem) -> ApiRoutes {
         let hosted = system.hosted_types();
         for named in self.runs.values_mut() {
-            if let Some(readers) = &mut named.readers
-                && !hosted.iter().any(|hosted| hosted.as_str() == named.containers)
-            {
-                // The containers are on the machine of another node or worker.
-                readers.places.runtime = None;
-            }
+            let hosts_containers = hosted.iter().any(|hosted| hosted.as_str() == named.containers);
+            named.readers = named.readers.take().map(|readers| readers.for_routes(hosts_containers));
         }
         let mut document = support::empty_document();
         let served = Arc::new(Served { system, runs: self.runs });

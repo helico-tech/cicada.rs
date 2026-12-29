@@ -1018,24 +1018,47 @@ async fn six_failed_opens_free_the_follow_slot() {
 /// stored before that.
 #[tokio::test(start_paused = true)]
 async fn a_runtime_that_does_not_answer_ends_the_stream() {
-    let mut node = Node::new(false).await;
+    for pooled in [false, true] {
+        let mut node = Node::new(pooled).await;
+        node.archive();
+        node.start("r1", "node-agent").await;
+        let name = node.name("r1").await;
+        node.write(&name, &[event(1, "thought")]);
+        node.test.advance_time_by(secs(4)).await;
+        node.fake.fail_always(Method::List, ErrorKind::DaemonUnavailable);
+        let started = tokio::time::Instant::now();
+        let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
+        assert_eq!(seqs, [1]);
+        assert!(matches!(error, Some(TranscriptError::Runtime(e)) if e.kind == ErrorKind::DaemonUnavailable));
+        assert_eq!(started.elapsed(), secs(31));
+
+        // It answers again: the next viewer reads on.
+        node.fake.clear_failures();
+        let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
+        node.write(&name, &[event(2, "thought")]);
+        assert_eq!(viewer.seen().await, [1, 2]);
+    }
+}
+
+/// With a pin to another node, an unanswered probe does not stop the reader of the stored log.
+#[tokio::test(start_paused = true)]
+async fn a_runtime_that_does_not_answer_for_a_remote_pin_leaves_the_stream_open() {
+    let mut node = Node::new(true).await;
     node.archive();
     node.start("r1", "node-agent").await;
     let name = node.name("r1").await;
-    node.write(&name, &[event(1, "thought")]);
-    node.test.advance_time_by(secs(4)).await;
-    node.fake.fail_always(Method::List, ErrorKind::DaemonUnavailable);
-    let started = tokio::time::Instant::now();
-    let (seqs, error) = read_all(node.transcript("r1", 1).await.unwrap()).await;
-    assert_eq!(seqs, [1]);
-    assert!(matches!(error, Some(TranscriptError::Runtime(e)) if e.kind == ErrorKind::DaemonUnavailable));
-    assert_eq!(started.elapsed(), secs(31));
+    let other = ActorSystem::builder(node.test.store().clone()).build();
+    let fake = FakeRuntime::new();
+    fake.fail_always(Method::List, ErrorKind::DaemonUnavailable);
+    let settings = ContainerSettings::new(PREFIX).unwrap();
+    let runs = AgentRuns::<TestRuns>::new(catalog(), Arc::new(fake.clone()), settings, Arc::new(node.store.clone()));
+    let mut transcript = runs.transcript(&other, "r1", 1).await.unwrap().unwrap();
 
-    // It answers again: the next viewer reads on.
-    node.fake.clear_failures();
-    let mut viewer = Viewer::new(node.transcript("r1", 1).await.unwrap());
-    node.write(&name, &[event(2, "thought")]);
-    assert_eq!(viewer.seen().await, [1, 2]);
+    assert!(tokio::time::timeout(secs(32), transcript.next()).await.is_err());
+    assert!(fake.calls().iter().any(|call| matches!(call, Call::List(_))));
+    node.write(&name, &[event(1, "thought")]);
+    let next = tokio::time::timeout(secs(5), transcript.next()).await.unwrap();
+    assert_eq!(next.unwrap().unwrap().seq, 1);
 }
 
 /// Even an empty read before a follow and a successful open do not interrupt a series of failures.

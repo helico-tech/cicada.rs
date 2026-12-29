@@ -248,6 +248,8 @@ What was decided where the owner or a brief left a choice open: the date, the ta
 - 2026-12-29, R01. Borrow the run state and read only the facts needed. Setup names the container; each reader keeps its own decisions and errors.
 - 2026-12-29, R02. Share the stored prefix through a hidden export. Keep the full name and both cleanup policies unchanged.
 
+- 2026-12-29, R03. Apply hosting once when binding HTTP readers. Direct Rust readers keep their configured runtime.
+
 ## For the owner
 
 Questions, blocked tasks, and what waits for a yes.
@@ -1012,3 +1014,4 @@ One line per landed task and per gate run: the date, the id, what users get.
 - 2026-12-29, P07. Version 0.43.1 is open for development. Installation pins stay at 0.43.0.
 - 2026-12-29, R01. Stop, files and transcript now read the same facts about a run without changing their answers.
 - 2026-12-29, R02. Cleanup uses the output store's naming rule, including for prefixes longer than 64 characters.
+- 2026-12-29, R03. Transcript setup decides whether HTTP reads can use the runtime. Direct Rust reads are unchanged.

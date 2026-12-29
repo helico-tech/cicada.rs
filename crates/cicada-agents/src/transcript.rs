@@ -224,7 +224,7 @@ pub(crate) struct Readers {
     /// The type name of the runs' containers.
     pub(crate) containers: &'static str,
     /// The runtime and the store of the runs' containers.
-    pub(crate) places: LogPlaces,
+    places: LogPlaces,
     /// The store of the runs' `/out`.
     pub(crate) outputs: Arc<dyn OutputStore>,
     pub(crate) prefix: String,
@@ -243,6 +243,14 @@ impl Readers {
         let store: Arc<dyn OutputStore> = Arc::new(EventsOnly(Arc::clone(&outputs)));
         let places = LogPlaces { runtime, store: Some(store), interval, follows };
         Readers { containers: R::CONTAINER_TYPE, places, outputs, prefix }
+    }
+
+    /// Only HTTP readers need the node to host the container type to ask its runtime (ADR 0149).
+    pub(crate) fn for_routes(mut self, hosts_containers: bool) -> Self {
+        if !hosts_containers {
+            self.places.runtime = None;
+        }
+        self
     }
 }
 
